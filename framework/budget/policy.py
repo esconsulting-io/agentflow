@@ -139,16 +139,8 @@ def require_single_funder_policy(document: BudgetPolicyDocument) -> None:
 
 
 def registered_counter_rule_types() -> Sequence[dict[str, object]]:
-    """Return the bounded server-advertised rule vocabulary for admin clients."""
-
-    return tuple(
-        {
-            "counter_kind": counter_kind,
-            "schema_version": COUNTER_RULE_SCHEMA_VERSION,
-            "selector_dimension": dimension,
-        }
-        for counter_kind, dimension in _COUNTER_DIMENSION.items()
-    )
+    """Report dimension rules that the current admission authority can enforce."""
+    return ()
 
 
 __all__ = [

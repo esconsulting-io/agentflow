@@ -8,8 +8,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WORKER_PATH = _REPO_ROOT / "framework" / "workers" / "scheduled_job_worker.py"
 
@@ -58,7 +56,6 @@ def test_execution_key_normalizes_timezone_to_utc():
     assert key == "job-123:2026-04-25T12:34:56+00:00"
 
 
-@pytest.mark.asyncio
 async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeypatch):
     from framework.workers import scheduled_job_worker
 
@@ -76,7 +73,6 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
         scheduled_job_worker._HANDLERS.update(saved_handlers)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("lane", ["general", "funder_recovery", "reporting"])
 async def test_worker_lanes_claim_only_their_allowed_jobs(monkeypatch, lane):
     from unittest.mock import AsyncMock, MagicMock
@@ -157,7 +153,6 @@ class _NoopMetrics:
         return None
 
 
-@pytest.mark.asyncio
 async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     completed: list[tuple[str, str, str | None, object]] = []
@@ -208,7 +203,6 @@ async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
     ]
 
 
-@pytest.mark.asyncio
 async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     completed: list[tuple[str, str, str | None, object]] = []
@@ -260,7 +254,6 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     assert updates == [("job-1", error)]
 
 
-@pytest.mark.asyncio
 async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     completed: list[tuple[str, str, str | None, object]] = []
@@ -328,7 +321,6 @@ class _FakeReapSession:
         self.committed = True
 
 
-@pytest.mark.asyncio
 async def test_reap_stale_executions_marks_orphaned_running_rows_failed(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     session = _FakeReapSession()
@@ -374,7 +366,6 @@ class _FakeStartSession:
         self.committed = True
 
 
-@pytest.mark.asyncio
 async def test_mark_execution_started_transitions_queued_claim_to_running(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     session = _FakeStartSession()
@@ -390,7 +381,6 @@ async def test_mark_execution_started_transitions_queued_claim_to_running(monkey
     assert session.params[0] == {"id": "exec-1"}
 
 
-@pytest.mark.asyncio
 async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch):
     """Handlers execute under a tenant-scoped service principal (so warehouse
     GraphQL authenticates), the DB-routing tenant survives for the bookkeeping
@@ -466,7 +456,6 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     clear_context()
 
 
-@pytest.mark.asyncio
 async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_cancellation(monkeypatch):
     """A long-lived poller must not carry one tenant into the next job.
 
@@ -548,7 +537,6 @@ async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_canc
     clear_context()
 
 
-@pytest.mark.asyncio
 async def test_concurrent_tenant_polls_keep_task_local_principals(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     from framework.context.tool_context import clear_context, get_auth_principal, get_tenant_id

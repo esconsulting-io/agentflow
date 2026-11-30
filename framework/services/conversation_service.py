@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 import uuid
 
 if TYPE_CHECKING:
+    from framework.batch.job_store import JobMetadata
+    from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
     from framework.services.response_write_fences import SelectedResponseWriter
     from framework.tools.runtime_context import ToolRuntimeContext
 
@@ -118,16 +120,11 @@ _CONTEXT_REF_INPUT_FIELDS = frozenset(
 
 
 async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
-    """Queue a completion callback for a run this caller just terminalised.
+    """Wake an already-committed callback delivery, or bridge an older registration.
 
-    ``settled`` is ``None`` when the compare-and-set matched nothing — the run
-    was already terminal, so another caller owns its notification and this one
-    stays silent. That is what makes delivery once-per-run without a separate
-    guard.
-
-    Failures never propagate. The run's durable outcome is already committed,
-    and a lost notification degrades to the receiver's own deadline rather than
-    corrupting the run it describes.
+    PostgreSQL's terminal CAS now commits the callback outbox intent atomically.
+    This optional low-latency wake may fail without losing a modern delivery.
+    Legacy Redis registrations retain their original post-commit limitation.
     """
     if settled is None or settled.status not in CONVERSATION_RUN_TERMINAL_STATUSES:
         return
@@ -287,10 +284,13 @@ class ConversationService:
         access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None = None,
         context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None = None,
         automatic_title: bool = False,
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationData:
         """Create a new conversation with a server-generated opaque id.
 
         Origin-based dedup lives in ``get_or_create_conversation_by_origin``.
+        A supplied session keeps the conversation, grants and profile observation in the caller's transaction.
         """
         if origin_type not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
@@ -328,7 +328,7 @@ class ConversationService:
         )
         validate_goal_metadata_update(metadata)
         db = await get_database()
-        return await db.create_conversation(conversation)
+        return await db.create_conversation(conversation, **({"session": session} if session is not None else {}))
 
     @staticmethod
     def _build_access_grant_rows(
@@ -535,6 +535,8 @@ class ConversationService:
         expected_agent_lab_metadata: dict[str, Any],
         message_id: str,
         message_responses: list[dict[str, Any]],
+        lane_dispatch: "JobMetadata | None" = None,
+        request_claims: "list[RequestLaneClaim] | None" = None,
     ) -> tuple[ConversationData, ConversationData] | None:
         db = await get_database()
         return await db.commit_agent_lab_recommendation_approval(
@@ -549,6 +551,8 @@ class ConversationService:
             expected_agent_lab_metadata=expected_agent_lab_metadata,
             message_id=message_id,
             message_responses=message_responses,
+            **({"lane_dispatch": lane_dispatch} if lane_dispatch is not None else {}),
+            **({"request_claims": request_claims} if request_claims is not None else {}),
         )
 
     @staticmethod
@@ -1265,8 +1269,10 @@ class ConversationService:
         *,
         status: str | None = None,
         statuses: Sequence[str] | None = None,
+        include_runs_with_active_children: bool = False,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
+        origin_type: str | None = None,
         limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
@@ -1292,8 +1298,10 @@ class ConversationService:
             conversation_id,
             status=status,
             statuses=statuses_tuple,
+            include_runs_with_active_children=include_runs_with_active_children,
             message_id=message_id,
             message_ids=message_ids_tuple,
+            origin_type=origin_type,
             limit=limit,
             offset=offset,
         )
@@ -1316,6 +1324,7 @@ class ConversationService:
         *,
         since: datetime,
         exclude_root_call_id: str,
+        exclude_seed_part_id: str | None = None,
     ) -> GoalBackgroundTurnCountsData:
         """Count prior hidden goal runs for rolling and lifetime budgets."""
         db = await get_database()
@@ -1323,6 +1332,7 @@ class ConversationService:
             conversation_id,
             since=since,
             exclude_root_call_id=exclude_root_call_id,
+            exclude_seed_part_id=exclude_seed_part_id,
         )
 
     @staticmethod
@@ -1819,6 +1829,8 @@ class ConversationService:
         extra_metadata: dict[str, Any] | None = None,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationPartData:
         """Add or update a durable system-authored conversation event.
 
@@ -1833,9 +1845,13 @@ class ConversationService:
 
         Stored rows use ``part_type='system_event'``. The rendered envelope
         is ``<system_events>``.
+
+        A supplied session owns commit and the subsequent stream notification.
+        Integrity errors propagate to its owner without retrying inside an aborted transaction.
         """
         if not isinstance(part_id, str) or not part_id.strip():
             raise ValueError("part_id is required for system event parts")
+        session_kwargs: dict[str, Any] = {"session": session} if session is not None else {}
         db = await get_database()
         metadata = json_object_arg(extra_metadata, "extra_metadata")
         existing = await db.update_conversation_part(
@@ -1846,10 +1862,13 @@ class ConversationService:
                 "completed_at": utc_now_naive(),
             },
             bump_conversation_activity=True,
+            **session_kwargs,
         )
         if existing:
             return existing
-        seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        seq = await ConversationService.reserve_conversation_part_seq_block(
+            conversation_id, block_size=1, **session_kwargs
+        )
         try:
             return await db.create_conversation_part(
                 ConversationService._system_event_part_data(
@@ -1860,9 +1879,12 @@ class ConversationService:
                     parent_call_id=parent_call_id,
                     root_call_id=root_call_id,
                     seq=seq,
-                )
+                ),
+                **session_kwargs,
             )
         except IntegrityError as exc:
+            if session is not None:
+                raise  # The caller owns rollback; never retry inside an aborted transaction.
             replayed = await db.update_conversation_part(
                 part_id,
                 {
@@ -1921,6 +1943,10 @@ class ConversationService:
         )
 
     @staticmethod
+    async def is_visible_feedback_assistant_part(conversation_id: str, part_id: str) -> bool:
+        return await (await get_database()).is_visible_feedback_assistant_part(conversation_id, part_id)
+
+    @staticmethod
     async def get_conversation_parts(
         conversation_id: str,
         parent_call_id: str | None = "__unset__",
@@ -1934,6 +1960,7 @@ class ConversationService:
         include_replaced: bool = False,
         omit_summarized_tool_output: bool = False,
         *,
+        max_seq: int | None = None,
         hydrate_trace_payloads: bool = True,
         newest_first: bool = False,
         root_scope_only: bool = False,
@@ -1948,6 +1975,7 @@ class ConversationService:
         Canonical replay readers should rely on the unbounded default. Callers that
         want pagination must pass an explicit `limit` and `offset`.
         If min_seq is provided, only parts with seq > min_seq are returned.
+        If max_seq is provided, only parts with seq <= max_seq are returned.
         If part_type (exact) or part_types (any-of set) or root_call_id are
         provided, only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
@@ -1962,6 +1990,7 @@ class ConversationService:
             limit=limit,
             offset=offset,
             min_seq=min_seq,
+            max_seq=max_seq,
             part_type=part_type,
             part_types=part_types,
             root_call_id=root_call_id,
@@ -2145,6 +2174,13 @@ class ConversationService:
         )
 
     @staticmethod
+    async def get_completed_follow_up_root_call_id(
+        conversation_id: str, seed_part_id: str, original_root_call_id: str | None
+    ) -> str | None:
+        db = await get_database()
+        return await db.get_completed_follow_up_root_call_id(conversation_id, seed_part_id, original_root_call_id)
+
+    @staticmethod
     async def get_conversation_part(
         part_id: str,
         *,
@@ -2195,6 +2231,57 @@ class ConversationService:
     async def get_execution_responses_by_cache_id(conversation_id: str, cache_id: str) -> list[ConversationPartData]:
         db = await get_database()
         return await db.get_execution_responses_by_cache_id(conversation_id, cache_id)
+
+    @staticmethod
+    async def truncate_from_user_part(
+        conversation_id: str, part_id: str, *, preserve_part_id: str | None = None
+    ) -> tuple[int, bool]:
+        """Replace one user turn's tail under root ownership and invalidate its covered checkpoint.
+
+        Regeneration reuses its actual root lease. Manual truncation acquires the same lease without
+        inventing a conversation run; its caller holds admission while cancelling earlier runs.
+        """
+        from framework.execution.root_turn import hold_root_turn
+        from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn
+
+        async def apply() -> tuple[int, bool]:
+            part = await ConversationService.get_conversation_part(part_id, conversation_id=conversation_id)
+            if (
+                part is None
+                or part.part_type != "user"
+                or part.parent_call_id is not None
+                or part.replaced_at is not None
+            ):
+                return 0, False
+            conversation = await ConversationService.get_conversation(conversation_id)
+            if conversation is None:
+                raise ValueError("Conversation disappeared during truncation")
+            checkpoint = conversation.metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
+            covered = checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
+            invalidated = isinstance(covered, int) and part.seq <= covered
+            count = await ConversationService.mark_parts_replaced_from_seq(
+                conversation_id=conversation_id, from_seq=part.seq, preserve_part_id=preserve_part_id
+            )
+            if not count:
+                return 0, False
+            return count, invalidated
+
+        lease = current_root_turn()
+        if lease is not None:
+            if lease.authority.conversation_id != conversation_id:
+                raise ValueError("Truncation belongs to a different root turn")
+            lease.check()
+            return await apply()
+        from framework.database.connection import resolved_tenant_name
+
+        tenant = resolved_tenant_name()
+        if tenant is None:
+            raise ValueError("Truncation requires a tenant")
+        async with hold_root_turn(
+            tenant_id=tenant, conversation_id=conversation_id, acquisition_timeout_seconds=0
+        ) as lease:
+            with bind_root_turn(lease):
+                return await apply()
 
     @staticmethod
     async def mark_parts_replaced_from_seq(
@@ -2276,7 +2363,6 @@ class ConversationService:
         # Imported lazily: ``artifact_service`` -> ``context_writer`` ->
         # ``conversation_service`` is a module-level import cycle.
         from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
-        from framework.streaming.artifact_middleware import supersede_streamed_artifacts
 
         creator_ids = (
             replaced_part_ids | {artifact_creator_part_id(call_id) for call_id in replaced_call_ids} | replaced_call_ids
@@ -2284,7 +2370,7 @@ class ConversationService:
         artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
         orphaned_ids = [a.id for a in artifacts if a.created_by_part_id in creator_ids]
         if orphaned_ids:
-            await supersede_streamed_artifacts(orphaned_ids)
+            await ArtifactService.supersede_streamed_artifacts(orphaned_ids)
 
     @staticmethod
     async def invalidate_memory_checkpoint(conversation_id: str) -> None:

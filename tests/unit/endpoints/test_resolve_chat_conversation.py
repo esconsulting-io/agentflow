@@ -13,9 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import execution
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from app import agent_start_service as execution
 
 
 def _kwargs(**overrides):
@@ -39,7 +37,6 @@ def _kwargs(**overrides):
     return base
 
 
-@pytest.mark.asyncio
 async def test_origin_keyed_request_returns_the_staged_sync_flag(monkeypatch):
     """The origin path is the only one that can leave a sync pending; losing
     that flag silently skips the origin sync for every origin-keyed turn."""
@@ -61,7 +58,6 @@ async def test_origin_keyed_request_returns_the_staged_sync_flag(monkeypatch):
     assert calls["origin"]["origin_id"] == "origin_42"
 
 
-@pytest.mark.asyncio
 async def test_origin_path_propagates_a_not_pending_sync(monkeypatch):
     """A hardcoded ``True`` would be as wrong as a hardcoded ``False``."""
     resolved = SimpleNamespace(was_created=False, conversation=SimpleNamespace(id="conv_1"))
@@ -78,7 +74,6 @@ async def test_origin_path_propagates_a_not_pending_sync(monkeypatch):
     assert origin_sync_pending is False
 
 
-@pytest.mark.asyncio
 async def test_continuation_takes_the_ordinary_resolve_path(monkeypatch):
     """A request carrying a conversation id must never take the origin branch,
     even when an origin id is also present."""
@@ -110,7 +105,6 @@ async def test_continuation_takes_the_ordinary_resolve_path(monkeypatch):
     assert took_origin_path is False
 
 
-@pytest.mark.asyncio
 async def test_fresh_non_origin_request_resolves_without_a_pending_sync(monkeypatch):
     resolved = SimpleNamespace(was_created=True, conversation=SimpleNamespace(id="conv_new"))
 
@@ -126,7 +120,6 @@ async def test_fresh_non_origin_request_resolves_without_a_pending_sync(monkeypa
     assert origin_sync_pending is False
 
 
-@pytest.mark.asyncio
 async def test_internal_eval_continues_its_own_conversation(monkeypatch):
     """A later eval turn must reuse its conversation without opening public chat writes."""
     conversation = SimpleNamespace(
@@ -153,7 +146,6 @@ async def test_internal_eval_continues_its_own_conversation(monkeypatch):
     assert pending is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("conversation", "expected"),
     [

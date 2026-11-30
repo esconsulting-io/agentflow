@@ -15,21 +15,19 @@ from app.endpoints.tenant_provisioning import (
     provision_tenant,
 )
 from framework.database.tenant_provisioning import TenantDeprovisionResult
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 
-pytestmark = pytest.mark.unit
 
-
-def _machine_principal(*, tenant: str = "tenant-a", scopes: list[str] | None = None):
-    return SimpleNamespace(
-        user_id="m2m|client",
+def _machine_principal(*, tenant: str = "tenant-a", scopes: list[str] | None = None, kind="service"):
+    return AuthenticatedPrincipal(
+        identity=PrincipalRef(subject="m2m|client", provider="auth0", issuer="https://issuer.test/", kind=kind),
         tenant_name=tenant,
-        principal_kind="service",
-        token_scopes=["agentflow:admin"] if scopes is None else scopes,
+        token_scopes=tuple(["agentflow:admin", "agentflow:tenants:provision"] if scopes is None else scopes),
     )
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_calls_existing_provisioner(monkeypatch):
+    monkeypatch.setattr(tenant_provisioning_endpoint.settings, "AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED", False)
     provision_mock = AsyncMock(
         return_value={
             "tenant": "tenant-a",
@@ -51,6 +49,7 @@ async def test_provision_tenant_calls_existing_provisioner(monkeypatch):
         "tenant-a",
         TenantProvisionRequest(run_migrations=True, seed_data=True, provision_s3_bucket=True),
         current_principal=_machine_principal(),
+        prefer="respond-async",
     )
 
     provision_mock.assert_awaited_once_with(
@@ -68,12 +67,12 @@ async def test_provision_tenant_calls_existing_provisioner(monkeypatch):
     assert response.errors == []
 
 
-@pytest.mark.asyncio
-async def test_get_tenant_provisioning_status_reports_existing_database(monkeypatch):
-    database_exists_mock = AsyncMock(return_value=True)
+@pytest.mark.parametrize("ready", [False, True])
+async def test_get_tenant_provisioning_status_distinguishes_existing_database_from_ready_tenant(monkeypatch, ready):
+    database_exists_mock = AsyncMock(return_value=(True, ready))
 
     class FakeProvisioner:
-        database_exists = database_exists_mock
+        provisioning_status = database_exists_mock
 
     monkeypatch.setattr(tenant_provisioning_endpoint, "TenantProvisioner", FakeProvisioner)
 
@@ -85,15 +84,14 @@ async def test_get_tenant_provisioning_status_reports_existing_database(monkeypa
     database_exists_mock.assert_awaited_once_with("tenant-a")
     assert response.tenant == "tenant-a"
     assert response.database_exists is True
-    assert response.provisioned is True
+    assert response.provisioned is ready
 
 
-@pytest.mark.asyncio
 async def test_get_tenant_provisioning_status_reports_missing_database(monkeypatch):
-    database_exists_mock = AsyncMock(return_value=False)
+    database_exists_mock = AsyncMock(return_value=(False, False))
 
     class FakeProvisioner:
-        database_exists = database_exists_mock
+        provisioning_status = database_exists_mock
 
     monkeypatch.setattr(tenant_provisioning_endpoint, "TenantProvisioner", FakeProvisioner)
 
@@ -107,7 +105,6 @@ async def test_get_tenant_provisioning_status_reports_missing_database(monkeypat
     assert response.provisioned is False
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_uses_default_options(monkeypatch):
     provision_mock = AsyncMock(
         return_value={
@@ -134,7 +131,6 @@ async def test_provision_tenant_uses_default_options(monkeypatch):
     )
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_passes_s3_skip_option(monkeypatch):
     provision_mock = AsyncMock(
         return_value={
@@ -167,20 +163,18 @@ async def test_provision_tenant_passes_s3_skip_option(monkeypatch):
     )
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_rejects_unscoped_machine_principal():
     with pytest.raises(HTTPException) as exc:
         await provision_tenant(
             "tenant-a",
             TenantProvisionRequest(),
-            current_principal=_machine_principal(scopes=[]),
+            current_principal=_machine_principal(scopes=["agentflow:admin"]),
         )
 
     assert exc.value.status_code == 403
-    assert exc.value.detail == "Tenant admin permission required for tenant provisioning."
+    assert exc.value.detail == "Machine token is missing required scope: agentflow:tenants:provision"
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_rejects_cross_tenant_target():
     with pytest.raises(HTTPException) as exc:
         await provision_tenant(
@@ -193,7 +187,6 @@ async def test_provision_tenant_rejects_cross_tenant_target():
     assert exc.value.detail == "Tenant provisioning target must match the authenticated tenant."
 
 
-@pytest.mark.asyncio
 async def test_get_tenant_provisioning_status_rejects_cross_tenant_target():
     with pytest.raises(HTTPException) as exc:
         await get_tenant_provisioning_status(
@@ -205,7 +198,6 @@ async def test_get_tenant_provisioning_status_rejects_cross_tenant_target():
     assert exc.value.detail == "Tenant provisioning status target must match the authenticated tenant."
 
 
-@pytest.mark.asyncio
 async def test_get_tenant_provisioning_status_rejects_unscoped_machine_principal():
     with pytest.raises(HTTPException) as exc:
         await get_tenant_provisioning_status(
@@ -214,10 +206,9 @@ async def test_get_tenant_provisioning_status_rejects_unscoped_machine_principal
         )
 
     assert exc.value.status_code == 403
-    assert exc.value.detail == "Tenant admin permission required for tenant provisioning status."
+    assert exc.value.detail == "Machine token is missing required scope: agentflow:tenants:provision"
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_returns_bad_request_for_invalid_tenant(monkeypatch):
     provision_mock = AsyncMock(side_effect=ValueError("Invalid tenant name"))
 
@@ -237,12 +228,11 @@ async def test_provision_tenant_returns_bad_request_for_invalid_tenant(monkeypat
     assert exc.value.detail == "Invalid tenant name"
 
 
-@pytest.mark.asyncio
 async def test_get_tenant_provisioning_status_returns_bad_request_for_invalid_tenant(monkeypatch):
     database_exists_mock = AsyncMock(side_effect=ValueError("Invalid tenant name"))
 
     class FakeProvisioner:
-        database_exists = database_exists_mock
+        provisioning_status = database_exists_mock
 
     monkeypatch.setattr(tenant_provisioning_endpoint, "TenantProvisioner", FakeProvisioner)
 
@@ -256,7 +246,6 @@ async def test_get_tenant_provisioning_status_returns_bad_request_for_invalid_te
     assert exc.value.detail == "Invalid tenant name"
 
 
-@pytest.mark.asyncio
 async def test_deprovision_tenant_reports_database_and_s3_deletion(monkeypatch):
     deprovision_mock = AsyncMock(
         return_value=TenantDeprovisionResult(
@@ -275,7 +264,7 @@ async def test_deprovision_tenant_reports_database_and_s3_deletion(monkeypatch):
     response = await deprovision_tenant(
         "tenant-a",
         TenantDeprovisionRequest(confirm_tenant="tenant-a", force=True),
-        current_principal=_machine_principal(),
+        current_principal=_machine_principal(scopes=["agentflow:tenants:deprovision"]),
     )
 
     deprovision_mock.assert_awaited_once_with(tenant="tenant-a", force=True)
@@ -285,7 +274,6 @@ async def test_deprovision_tenant_reports_database_and_s3_deletion(monkeypatch):
     assert response.s3_bucket_deleted is True
 
 
-@pytest.mark.asyncio
 async def test_deprovision_tenant_returns_success_for_orphan_bucket_cleanup(monkeypatch):
     deprovision_mock = AsyncMock(
         return_value=TenantDeprovisionResult(
@@ -304,14 +292,13 @@ async def test_deprovision_tenant_returns_success_for_orphan_bucket_cleanup(monk
     response = await deprovision_tenant(
         "tenant-a",
         TenantDeprovisionRequest(confirm_tenant="tenant-a"),
-        current_principal=_machine_principal(),
+        current_principal=_machine_principal(scopes=["agentflow:tenants:deprovision"]),
     )
 
     assert response.database_dropped is False
     assert response.s3_bucket_deleted is True
 
 
-@pytest.mark.asyncio
 async def test_deprovision_tenant_returns_existing_not_found_contract_when_nothing_exists(monkeypatch):
     deprovision_mock = AsyncMock(
         return_value=TenantDeprovisionResult(
@@ -331,8 +318,41 @@ async def test_deprovision_tenant_returns_existing_not_found_contract_when_nothi
         await deprovision_tenant(
             "tenant-a",
             TenantDeprovisionRequest(confirm_tenant="tenant-a"),
-            current_principal=_machine_principal(),
+            current_principal=_machine_principal(scopes=["agentflow:tenants:deprovision"]),
         )
 
     assert exc.value.status_code == 404
     assert exc.value.detail == "Tenant database not found"
+
+
+@pytest.mark.parametrize("kind", ["human", "service"])
+async def test_tenant_admin_cannot_deprovision_tenant(monkeypatch, kind):
+    deprovision = AsyncMock()
+    monkeypatch.setattr(
+        tenant_provisioning_endpoint, "TenantProvisioner", lambda: SimpleNamespace(deprovision_tenant=deprovision)
+    )
+    principal = _machine_principal(kind=kind)
+    with pytest.raises(HTTPException) as error:
+        await deprovision_tenant(
+            "tenant-a", TenantDeprovisionRequest(confirm_tenant="tenant-a"), current_principal=principal
+        )
+    assert error.value.status_code == 403
+    deprovision.assert_not_awaited()
+
+
+def test_tenant_lifecycle_writes_are_mounted_only_on_the_internal_router():
+    from fastapi.routing import APIRoute
+
+    from app.asgi import app
+
+    assert {
+        (route.path, method)
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and route.endpoint in {provision_tenant, deprovision_tenant, get_tenant_provisioning_status}
+        for method in route.methods
+    } == {
+        ("/internal/tenants/{tenant}/provision", "POST"),
+        ("/internal/tenants/{tenant}", "DELETE"),
+        ("/api/v1/tenants/{tenant}/provisioning-status", "GET"),
+    }

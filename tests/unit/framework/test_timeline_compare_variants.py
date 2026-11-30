@@ -12,12 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import pytest
-
 from framework.database.base import ConversationPartData, ConversationRunData
 from framework.services.timeline_service import TimelineBuilder
-
-pytestmark = [pytest.mark.unit]
 
 _CONVERSATION_START = datetime(2026, 6, 22, 12, 0, tzinfo=timezone.utc)
 

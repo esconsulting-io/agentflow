@@ -732,3 +732,88 @@ async def test_cancelled_claim_cannot_start_sources_or_record_late_failures(sour
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": job_id})
             await session.commit()
+
+
+@pytest.mark.parametrize("document_count", [1, 25])
+async def test_orphan_chunk_deletion_uses_one_guarded_transaction_at_both_cardinalities(
+    source_kb, monkeypatch, document_count
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    import framework.knowledge.vectordb.pgvector_db as vector_module
+    from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
+
+    kb, database = source_kb
+    selected = [f"orphan-{index}" for index in range(document_count)]
+    await database.add_document_chunk_batches(
+        [
+            DocumentChunkBatch(
+                document_id=identity,
+                chunks=[Document(content=identity, metadata={})],
+                embeddings=[[0.1] * 1536],
+                file_hash=identity,
+                source_file=f"{identity}.txt",
+                s3_key=f"knowledge_bases/{kb.id}/{identity}.txt",
+            )
+            for identity in [*selected, "keep"]
+        ]
+    )
+    original_connection = vector_module.tenant_asyncpg_connection
+    calls = []
+
+    @asynccontextmanager
+    async def checked_connection():
+        async with original_connection() as connection:
+
+            async def fetchrow(sql, *args):
+                calls.append("fetchrow")
+                return await connection.fetchrow(sql, *args)
+
+            async def fetchval(sql, *args):
+                calls.append("fetchval")
+                return await connection.fetchval(sql, *args)
+
+            async def fetch(sql, *args):
+                calls.append("fetch")
+                return await connection.fetch(sql, *args)
+
+            async def execute(sql, *args):
+                calls.append("execute")
+                return await connection.execute(sql, *args)
+
+            yield SimpleNamespace(
+                transaction=connection.transaction, fetchrow=fetchrow, fetchval=fetchval, fetch=fetch, execute=execute
+            )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vector_module, "tenant_asyncpg_connection", checked_connection)
+        assert await database.delete_document_chunks_many([*selected, selected[0], "already-absent"]) == document_count
+    # Chunk retirement and a bounded exact-key receipt/job now commit together.
+    # The round-trip budget stays constant as the selected document count grows.
+    assert len(calls) == 9
+    assert [document["document_id"] for document in await database.list_documents()] == ["keep"]
+
+
+async def test_orphan_chunk_batch_preserves_all_rows_when_any_source_generation_requires_ownership(source_kb):
+    from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
+
+    kb, database = source_kb
+    identities = ["untracked", "managed"]
+    await database.add_document_chunk_batches(
+        [
+            DocumentChunkBatch(
+                document_id=identity,
+                chunks=[Document(content=identity, metadata={})],
+                embeddings=[[0.1] * 1536],
+                file_hash=identity,
+                source_file=f"{identity}.txt",
+                s3_key=f"knowledge_bases/{kb.id}/{identity}.txt",
+            )
+            for identity in identities
+        ]
+    )
+    await _register(kb.id, [_source(kb.id, "managed")])
+    with pytest.raises(SourceGenerationConflict):
+        await database.delete_document_chunks_many(identities)
+    assert {document["document_id"] for document in await database.list_documents()} == set(identities)

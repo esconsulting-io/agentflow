@@ -55,7 +55,6 @@ from app.endpoints.budget import (
     BudgetSubjectResponse,
     _enabled_guardrails,
     _reporting_entitlement,
-    _resolve_scoped_budget_principal,
 )
 from app.endpoints.decimal_response import (
     DecimalCompatibilityResponse,
@@ -63,21 +62,24 @@ from app.endpoints.decimal_response import (
     LegacyDecimal,
     canonical_decimal,
 )
+from app.endpoints.download_headers import download_responses
 from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.scope_selection import resolve_scoped_budget_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import (
-    LLM_BUDGET_PER_USER,
     USAGE_METRICS_DEADLINE_SECONDS,
     USAGE_METRICS_SHARED_GATE,
 )
-from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
+from framework.billing.scoped_usage_metrics import EXECUTION_ACTIVITY, FEEDBACK_BREAKDOWNS, scope_usage_metrics_queries
 from framework.billing.usage_cache_metrics import (
     RANGE_DAYS as _RANGE_DAYS,
+    CacheUsageFields,
     UsageRange as RangeLiteral,
     cache_usage_fields as _cache_usage_fields,
     usage_since as _resolve_since,
 )
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
+from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
 from framework.budget.principals import has_individual_budget, is_chat_bot_principal
 from framework.budget.providers import tenant_budget_context
@@ -86,8 +88,8 @@ from framework.database import PostgreSQLDatabase
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
+from framework.identity.channel_reporting import load_channel_principal_displays
 from framework.identity.display import PrincipalDisplay, load_principal_displays
-from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
@@ -96,19 +98,19 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,
 )
-from framework.services.tenant_config_service import get_tenant_monthly_cap
-from framework.services.user_budget_service import list_user_monthly_budgets
-from framework.slack.identity import SLACK_BOT_PROVIDER, slack_bot_identity
-from framework.teams.identity import teams_bot_identity
+from framework.services.usage_reporting import agent_usage_select
+from framework.slack.reporting import SLACK_REPORTING_SOURCE
+from framework.teams.reporting import TEAMS_REPORTING_SOURCE
 
 logger = get_logger()
 
+_CHANNEL_REPORTING_SOURCES = (SLACK_REPORTING_SOURCE, TEAMS_REPORTING_SOURCE)
+
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 
-
+_USAGE_ENTITY_TREND_LIMIT = 5
 _USAGE_METRICS_QUERY_CONCURRENCY = 4
 _USAGE_METRICS_QUERIES_PER_SESSION = 2
-_USAGE_ENTITY_TREND_LIMIT = 5
 # Opt-in (USAGE_METRICS_SHARED_GATE) for unmanaged pools. Off keeps one gate per
 # report there: a report never waits for another report's queries. Admission-
 # leased databases always share the gate (see _execute_usage_metric_query_batch).
@@ -189,55 +191,6 @@ def _bounded_reporting_read(
 
 def _usage_query(select_sql: str) -> sa.TextClause:
     return sa.text(f"{_USAGE_ROWS_CTE}\n{select_sql}")
-
-
-def _usage_entity_query(
-    with_sql: str,
-    rollup_sql: str,
-    *,
-    source: str,
-    history_filter: str,
-    timestamp: str,
-    identities: Mapping[str, str],
-    volume: str,
-) -> sa.TextClause:
-    """Read sparse counts from the same scoped events without materializing detailed rows."""
-    keys = ", ".join(identities)
-    order = f"{volume} DESC, {keys}"
-    selected_keys = ", ".join(f"leader.{key}" for key in identities)
-    source_match = " AND ".join(f"{column} = leader.{key}" for key, column in identities.items())
-    return sa.text(
-        f"""
-        {with_sql},
-        entity_rollup AS MATERIALIZED (
-            {rollup_sql}
-            ORDER BY {order}
-            LIMIT :top_limit
-        ),
-        trend_entities AS (
-            SELECT {keys}
-            FROM entity_rollup
-            ORDER BY {order}
-            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
-        ),
-        entity_days AS (
-            SELECT {selected_keys}, to_char({timestamp}, 'YYYY-MM-DD') AS day, COUNT(*) AS count
-            FROM {source} AS src
-            JOIN trend_entities AS leader ON {source_match}
-            WHERE {history_filter}
-            GROUP BY {selected_keys}, day
-        ),
-        entity_history AS (
-            SELECT {keys}, jsonb_object_agg(day, count) AS daily_counts
-            FROM entity_days
-            GROUP BY {keys}
-        )
-        SELECT entity_rollup.*, entity_history.daily_counts
-        FROM entity_rollup
-        LEFT JOIN entity_history USING ({keys})
-        ORDER BY {order}
-        """
-    )
 
 
 def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> sa.TextClause:
@@ -374,56 +327,53 @@ async def _execute_usage_metric_query_batch(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _usage_rows_by_agent_select(extra_select: str, order_by: str, *, conversation_fallback: bool = True) -> str:
-    """Roll up usage rows by agent, excluding embedding operations.
-
-    ``resolved_agent.id`` is the single source of truth for the group key:
-    the row's own ``agent_id`` wins, then the id of the agent whose name
-    matches the row's ``agent_name`` under the same case-insensitive identity
-    rule as ``uq_agents_name_ci`` (rows recorded via the agent-name contextvar
-    carry a name but no id). Names with no matching agent group by name. The
-    owning conversation's agent is a fallback only when the usage row carries
-    no explicit agent attribution. Embedding calls are provider spend, not
-    agent-run spend, so they are excluded from this breakdown only; totals,
-    by-day, and by-model keep them so the page still matches the provider bill.
-    """
-    conversation_join = (
-        "LEFT JOIN conversations c ON c.id = usage_rows.conversation_id "
-        "AND usage_rows.agent_id IS NULL AND usage_rows.agent_name IS NULL"
-        if conversation_fallback
-        else ""
-    )
-    fallback_id = "c.agent_id" if conversation_fallback else "NULL"
-    return f"""
-        SELECT
-            resolved_agent.id AS agent_id,
-            COALESCE(
-                MAX(agent.name),
-                MAX(usage_rows.agent_name) FILTER (WHERE usage_rows.agent_name IS NOT NULL)
-            ) AS agent_name,
-            {extra_select}
-        FROM usage_rows
-        {conversation_join}
-        LEFT JOIN agents named_agent
-            ON usage_rows.agent_id IS NULL
-           AND usage_rows.agent_name_lookup_key IS NOT NULL
-           -- ``uq_agents_name_ci`` indexes lower(agents.name).
-           AND lower(named_agent.name) = usage_rows.agent_name_lookup_key
-        CROSS JOIN LATERAL (
-            SELECT CASE
-                WHEN usage_rows.agent_id IS NOT NULL THEN usage_rows.agent_id
-                WHEN named_agent.id IS NOT NULL THEN named_agent.id
-                WHEN usage_rows.agent_name IS NOT NULL THEN NULL
-                ELSE {fallback_id}
-            END AS id
-        ) AS resolved_agent
-        LEFT JOIN agents agent ON agent.id = resolved_agent.id
-        WHERE NOT usage_rows.is_embedding
-        GROUP BY
-            resolved_agent.id,
-            COALESCE(resolved_agent.id, usage_rows.agent_name, 'unattributed')
-        ORDER BY {order_by}
+def _usage_entity_query(
+    with_sql: str,
+    rollup_sql: str,
+    *,
+    source: str,
+    history_filter: str,
+    timestamp: str,
+    identities: Mapping[str, str],
+    volume: str,
+) -> sa.TextClause:
+    """Read sparse counts from the same scoped events without materializing detailed rows."""
+    keys = ", ".join(identities)
+    order = f"{volume} DESC, {keys}"
+    selected_keys = ", ".join(f"leader.{key}" for key in identities)
+    source_match = " AND ".join(f"{column} = leader.{key}" for key, column in identities.items())
+    return sa.text(
+        f"""
+        {with_sql},
+        entity_rollup AS MATERIALIZED (
+            {rollup_sql}
+            ORDER BY {order}
+            LIMIT :top_limit
+        ),
+        trend_entities AS (
+            SELECT {keys}
+            FROM entity_rollup
+            ORDER BY {order}
+            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
+        ),
+        entity_days AS (
+            SELECT {selected_keys}, to_char({timestamp}, 'YYYY-MM-DD') AS day, COUNT(*) AS count
+            FROM {source} AS src
+            JOIN trend_entities AS leader ON {source_match}
+            WHERE {history_filter}
+            GROUP BY {selected_keys}, day
+        ),
+        entity_history AS (
+            SELECT {keys}, jsonb_object_agg(day, count) AS daily_counts
+            FROM entity_days
+            GROUP BY {keys}
+        )
+        SELECT entity_rollup.*, entity_history.daily_counts
+        FROM entity_rollup
+        LEFT JOIN entity_history USING ({keys})
+        ORDER BY {order}
         """
+    )
 
 
 def _usage_user_id(value: object) -> str | None:
@@ -440,46 +390,6 @@ def _user_budget_lookup_id(user_id: str | None) -> str | None:
     if user_id is None or user_id != user_id.strip():
         return None
     return user_id
-
-
-async def _load_chat_bot_displays(
-    session: Any,
-    *,
-    tenant: str,
-    principal_ids: list[str],
-    include_roster: bool = False,
-) -> dict[str, PrincipalDisplay]:
-    """Read bot names once; only unrestricted tenant reports may include unused bots."""
-    slack_ids = []
-    teams_ids = []
-    for principal_id in principal_ids:
-        if is_chat_bot_principal(principal_id, tenant_id=tenant):
-            identity = parse_canonical_principal_id(principal_id)
-            (slack_ids if identity.provider == SLACK_BOT_PROVIDER else teams_ids).append(identity.subject)
-    if not include_roster and not (slack_ids or teams_ids):
-        return {}
-    rows = await session.execute(
-        sa.text(
-            "SELECT id, name, 'slack' AS transport FROM slack_bots "
-            "WHERE (:include_roster AND is_active) OR id = ANY(CAST(:slack_ids AS uuid[])) "
-            "UNION ALL "
-            "SELECT id, name, 'teams' AS transport FROM teams_bots "
-            "WHERE (:include_roster AND enabled) OR id = ANY(CAST(:teams_ids AS uuid[])) "
-            "ORDER BY transport, id"
-        ),
-        {"include_roster": include_roster, "slack_ids": slack_ids, "teams_ids": teams_ids},
-    )
-    displays = {}
-    for row in rows.mappings():
-        identity_for = slack_bot_identity if row["transport"] == "slack" else teams_bot_identity
-        principal_id = identity_for(tenant, uuid.UUID(str(row["id"]))).user_id
-        displays[principal_id] = PrincipalDisplay(
-            principal_id=principal_id,
-            kind="service",
-            display_name=f"{row['name']} (Teams bot)" if row["transport"] == "teams" else row["name"],
-            profile_status="known",
-        )
-    return displays
 
 
 class UsageTotals(DecimalCompatibilityResponse):
@@ -1162,7 +1072,7 @@ def _required_int_row_value(row: Any, key: str) -> int:
         raise RuntimeError(f"Usage query row has non-numeric aggregate column {key!r}: {value!r}") from exc
 
 
-def _cache_usage_row_fields(row: Any) -> dict[str, int | float | None]:
+def _cache_usage_row_fields(row: Any) -> CacheUsageFields:
     return _cache_usage_fields(
         _required_int_row_value(row, "input_tokens"),
         _required_int_row_value(row, "cached_tokens"),
@@ -1608,7 +1518,7 @@ def _csv_safe_cell(value: object) -> object:
     return value
 
 
-@router.get("/events.csv")
+@router.get("/events.csv", response_class=Response, responses=download_responses("text/csv"))
 async def export_usage_events_csv(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     limit: int = Query(500, ge=1, le=5000),
@@ -1714,8 +1624,11 @@ async def _admission_diagnostics_response(
     state, fence = page.funder, page.funder.fence
     can_update_user = "user" in _enabled_guardrails(current_user)
     async with _usage_metric_query_gate(db), db.async_session_factory() as session:
-        bot_displays = await _load_chat_bot_displays(
-            session, tenant=current_user.tenant_name, principal_ids=[row.user_id for row in page.principals]
+        bot_displays = await load_channel_principal_displays(
+            session,
+            sources=_CHANNEL_REPORTING_SOURCES,
+            tenant=current_user.tenant_name,
+            principal_ids=[row.user_id for row in page.principals],
         )
     return UsageEnforcementDiagnosticsResponse(
         scope_key=page.scope_key,
@@ -1762,7 +1675,7 @@ async def _admission_diagnostics_response(
 async def get_usage_enforcement_reconciliation(
     limit: Annotated[int, Query(ge=1, le=500)] = 500,
     cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> UsageEnforcementDiagnosticsResponse:
     """Sequential monthly admission observations for the tenant's human and bot roster."""
     return await _admission_diagnostics_response(current_user, limit=limit, cursor=cursor)
@@ -1772,7 +1685,7 @@ async def get_usage_enforcement_reconciliation(
 @_bounded_reporting_read
 async def query_usage_enforcement_reconciliation(
     request: UsageEnforcementQuery,
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> UsageEnforcementDiagnosticsResponse:
     """Read a bounded visible-user batch without putting hundreds of IDs in a URL."""
     return await _admission_diagnostics_response(current_user, user_ids=request.user_ids)
@@ -1782,7 +1695,7 @@ async def query_usage_enforcement_reconciliation(
 @_bounded_reporting_read
 async def get_usage_summary(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> UsageSummaryResponse:
     """Aggregate durable usage rows and monthly cap settings into a dashboard payload.
 
@@ -1885,13 +1798,12 @@ async def get_usage_summary(
         """
 
     by_agent_sql = str(
-        _usage_rows_by_agent_select(
+        agent_usage_select(
             """
             COALESCE(SUM(usage_rows.total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(requests), 0) AS requests
             """,
             "cost_usd DESC",
-            conversation_fallback=False,
         )
     )
 
@@ -2055,31 +1967,24 @@ async def get_usage_summary(
         if user_id:
             user_ids_set.add(user_id)
     async with _usage_metric_query_gate(db), db.async_session_factory() as session:
-        bot_displays = await _load_chat_bot_displays(
+        bot_displays = await load_channel_principal_displays(
             session,
+            sources=_CHANNEL_REPORTING_SOURCES,
             tenant=tenant,
             principal_ids=sorted(user_ids_set),
             include_roster=entitlement.mode == "all",
         )
-        bot_budget_ids = sorted(
-            user_id for user_id in user_ids_set | bot_displays.keys() if is_chat_bot_principal(user_id)
-        )
-        bot_caps = {}
-        if bot_budget_ids:
-            try:
-                policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
-            except BudgetPolicyNotProvisionedError as exc:
-                raise HTTPException(503, "Bot budget policy is not provisioned.") from exc
-            bot_caps = await user_caps_in_session(session, policy=policy, user_ids=bot_budget_ids)
-    if entitlement.mode == "all":
-        user_ids_set.update(bot_displays)
-    user_ids = sorted(user_ids_set)
-    user_budget_ids = sorted(
-        lookup_id for user_id in user_ids if (lookup_id := _user_budget_lookup_id(user_id)) is not None
-    )
-    user_budget_overrides = await list_user_monthly_budgets(user_budget_ids) if user_budget_ids else {}
+        if entitlement.mode == "all":
+            user_ids_set.update(bot_displays)
+        user_ids = sorted(user_ids_set)
+        budget_ids = [user_id for user_id in user_ids if _user_budget_lookup_id(user_id) is not None]
+        try:
+            policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        except BudgetPolicyNotProvisionedError as exc:
+            raise HTTPException(503, "Budget policy is not provisioned.") from exc
+        user_caps = await user_caps_in_session(session, policy=policy, user_ids=budget_ids)
+        cap = resolve_effective_budget_policy(budget_context=context, active_template=policy).document.monthly_cap_usd
     durable_user_spends = {user_id: _money(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
-    cap = _money(await get_tenant_monthly_cap())
     by_user = []
 
     def append_user_row(
@@ -2090,11 +1995,8 @@ async def get_usage_summary(
         range_requests: int,
     ) -> None:
         budget_lookup_id = _user_budget_lookup_id(user_id)
-        user_override = user_budget_overrides.get(budget_lookup_id) if budget_lookup_id else None
-        user_cap = _money(
-            bot_caps.get(budget_lookup_id, user_override if user_override is not None else LLM_BUDGET_PER_USER)
-        )
-        has_user_cap = budget_lookup_id is not None and has_individual_budget(principal_type, budget_lookup_id)
+        budget_editable = budget_lookup_id is not None and has_individual_budget(principal_type, budget_lookup_id)
+        user_cap = user_caps.get(budget_lookup_id) if budget_editable and budget_lookup_id is not None else None
         durable_user_spend = durable_user_spends.get(user_id, Decimal(0)) if user_id else Decimal(0)
         recorded_monthly_spend = durable_user_spend if user_id else Decimal(0)
         by_user.append(
@@ -2104,16 +2006,16 @@ async def get_usage_summary(
                 principal=bot_displays.get(user_id) if user_id is not None else None,
                 cost_usd=range_cost_usd,
                 requests=range_requests,
-                budget_editable=has_user_cap,
-                user_cap_usd=user_cap if has_user_cap else None,
+                budget_editable=budget_editable,
+                user_cap_usd=user_cap,
                 tenant_cap_usd=cap,
                 recorded_monthly_cost_usd=durable_user_spend,
                 user_cap_remaining_usd=max(_money(user_cap) - recorded_monthly_spend, Decimal(0))
-                if has_user_cap
+                if user_cap is not None
                 else None,
-                user_cap_percent_used=float(recorded_monthly_spend / user_cap * Decimal(100))
-                if has_user_cap and user_cap > 0
-                else (0.0 if has_user_cap else None),
+                user_cap_percent_used=(float(recorded_monthly_spend / user_cap * Decimal(100)) if user_cap > 0 else 0.0)
+                if user_cap is not None
+                else None,
             )
         )
 
@@ -2154,9 +2056,7 @@ async def get_usage_summary(
     ]
 
     durable_spend = _money(monthly_spend_row["cost_usd"])
-    # Use the resolved tenant cap (admin override or default). Reading
-    # LLM_BUDGET_PER_TENANT directly would ignore admin edits made via
-    # /admin/budget.
+    # Financial history uses recorded charges. Live reservations are served by enforcement diagnostics.
     budget = UsageBudget(
         tenant_cap_usd=cap,
         recorded_monthly_cost_usd=durable_spend,
@@ -2223,7 +2123,7 @@ async def get_usage_summary(
 @router.get("/metrics", response_model=UsageMetricsResponse)
 @_bounded_usage_metric_read
 async def get_usage_metrics(
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_resolve_scoped_budget_principal)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(resolve_scoped_budget_principal)],
     range_: Annotated[RangeLiteral, Query(alias="range", description="Time window: 7d|30d|90d|all")] = "7d",
     top_limit: Annotated[
         int, Query(ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup.")
@@ -2240,23 +2140,49 @@ async def get_usage_metrics(
     conversation_run_duration_ms = _timestamp_duration_ms_expr("cr")
     conversation_part_duration_ms = _part_duration_ms_expr("cp")
 
-    usage_totals_sql = _usage_query(
-        """
-        SELECT
-            COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
-            COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd,
-            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms,
-            percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
-                FILTER (WHERE duration_ms IS NOT NULL) AS p50_request_duration_ms,
-            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
-                FILTER (WHERE duration_ms IS NOT NULL) AS p95_request_duration_ms
-        FROM usage_rows
+    # GROUPING distinguishes the total even when a provider has a null dimension.
+    # Keep it first so LIMIT applies only to the model breakdown.
+    request_metrics_sql = _usage_query(
+        f"""
+        , request_groups AS (
+            SELECT GROUPING(model_name) AS is_total, provider, model_name AS model,
+                   COUNT(*) AS requests,
+                   COUNT(*) FILTER (WHERE success = FALSE) AS failed_requests,
+                   COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                   COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                   COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                   COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                   COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
+                   COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd,
+                   AVG(duration_ms) AS avg_duration_ms,
+                   percentile_cont(ARRAY[0.05, 0.50, 0.95]) WITHIN GROUP (ORDER BY duration_ms) AS percentiles
+            FROM usage_rows
+            GROUP BY GROUPING SETS ((), (provider, model_name))
+        )
+        , model_leaders AS (
+            SELECT provider, model FROM request_groups WHERE is_total = 0
+            ORDER BY requests DESC, model ASC, provider ASC
+            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
+        ), model_days AS (
+            SELECT leader.provider, leader.model,
+                   to_char(src.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS count
+            FROM llm_usage_events src
+            JOIN model_leaders leader ON src.provider IS NOT DISTINCT FROM leader.provider
+                AND src.model_name IS NOT DISTINCT FROM leader.model
+            WHERE src.tenant_name = :tenant AND src.created_at >= :since
+            GROUP BY leader.provider, leader.model, day
+        ), model_history AS (
+            SELECT provider, model, jsonb_object_agg(day, count) AS daily_counts
+            FROM model_days GROUP BY provider, model
+        )
+        SELECT request_groups.*, percentiles[1] AS p5_duration_ms,
+               percentiles[2] AS p50_duration_ms, percentiles[3] AS p95_duration_ms, model_history.daily_counts
+        FROM request_groups
+        LEFT JOIN model_history ON request_groups.is_total = 0
+            AND request_groups.provider IS NOT DISTINCT FROM model_history.provider
+            AND request_groups.model IS NOT DISTINCT FROM model_history.model
+        ORDER BY is_total DESC, requests DESC, request_groups.model ASC, request_groups.provider ASC
+        LIMIT (:top_limit + 1)
         """
     )
     conversation_activity_sql = _usage_query(
@@ -2530,50 +2456,6 @@ async def get_usage_metrics(
         ORDER BY 1 ASC
         """
     )
-    feedback_by_day_sql = sa.text(
-        """
-        SELECT
-            to_char(date_trunc('day', feedback_updated_at), 'YYYY-MM-DD') AS day,
-            COUNT(*) FILTER (WHERE feedback = 'thumbs_up') AS feedback_thumbs_up,
-            COUNT(*) FILTER (WHERE feedback = 'thumbs_down') AS feedback_thumbs_down
-        FROM conversation_parts
-        WHERE part_type = 'agent_text'
-          AND parent_call_id IS NULL
-          AND feedback IS NOT NULL
-          AND feedback_updated_at >= :history_since
-        GROUP BY 1
-        ORDER BY 1 ASC
-        """
-    )
-    by_model_sql = _usage_entity_query(
-        _USAGE_ROWS_CTE,
-        """
-        SELECT
-            provider,
-            model_name AS model,
-            COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            -- Keep these aliases in sync with UsageMetricsByModel construction below.
-            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
-            percentile_cont(0.05) WITHIN GROUP (ORDER BY duration_ms)
-                FILTER (WHERE duration_ms IS NOT NULL) AS p5_duration_ms,
-            percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
-                FILTER (WHERE duration_ms IS NOT NULL) AS p50_duration_ms,
-            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
-                FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms
-        FROM usage_rows
-        GROUP BY provider, model_name
-        """,
-        source="llm_usage_events",
-        history_filter="src.tenant_name = :tenant AND src.created_at >= :since",
-        timestamp="src.created_at AT TIME ZONE 'UTC'",
-        identities={"model": "src.model_name", "provider": "src.provider"},
-        volume="requests",
-    )
     by_tool_sql = _usage_entity_query(
         f"WITH {_tool_call_rows_cte()}",
         """
@@ -2661,58 +2543,8 @@ async def get_usage_metrics(
         GROUP BY owner_user_id
         """
     )
-    tools_by_user_sql = sa.text(
-        f"""
-        SELECT
-            c.owner_user_id AS user_id,
-            COUNT(*) AS tool_calls,
-            COALESCE(
-                SUM({_failed_execution_call_case("cp")}),
-                0
-            ) AS failed_tool_calls
-        FROM conversation_parts cp
-        JOIN conversations c ON c.id = cp.conversation_id
-        WHERE cp.part_type = 'tool_request'
-          AND cp.started_at >= :history_since
-          AND c.owner_user_id IS NOT NULL
-        GROUP BY c.owner_user_id
-        """
-    )
-    sub_agents_by_user_sql = sa.text(
-        f"""
-        SELECT
-            c.owner_user_id AS user_id,
-            COUNT(*) AS sub_agent_calls,
-            COALESCE(
-                SUM({_failed_execution_call_case("cp")}),
-                0
-            ) AS failed_sub_agent_calls
-        FROM conversation_parts cp
-        JOIN conversations c ON c.id = cp.conversation_id
-        WHERE cp.part_type = 'sub_agent_request'
-          AND cp.started_at >= :history_since
-          AND c.owner_user_id IS NOT NULL
-        GROUP BY c.owner_user_id
-        """
-    )
-    feedback_by_user_sql = sa.text(
-        """
-        SELECT
-            c.owner_user_id AS user_id,
-            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS feedback_thumbs_up,
-            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS feedback_thumbs_down
-        FROM conversation_parts cp
-        JOIN conversations c ON c.id = cp.conversation_id
-        WHERE cp.part_type = 'agent_text'
-          AND cp.parent_call_id IS NULL
-          AND cp.feedback IS NOT NULL
-          AND cp.feedback_updated_at >= :history_since
-          AND c.owner_user_id IS NOT NULL
-        GROUP BY c.owner_user_id
-        """
-    )
     usage_by_agent_sql = _usage_query(
-        _usage_rows_by_agent_select(
+        agent_usage_select(
             """
             COUNT(*) AS requests,
             COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
@@ -2732,59 +2564,6 @@ async def get_usage_metrics(
         GROUP BY c.agent_id, a.name
         """
     )
-    tools_by_agent_sql = sa.text(
-        f"""
-        SELECT
-            c.agent_id,
-            a.name AS agent_name,
-            COUNT(*) AS tool_calls,
-            COALESCE(
-                SUM({_failed_execution_call_case("cp")}),
-                0
-            ) AS failed_tool_calls
-        FROM conversation_parts cp
-        JOIN conversations c ON c.id = cp.conversation_id
-        LEFT JOIN agents a ON a.id = c.agent_id
-        WHERE cp.part_type = 'tool_request'
-          AND cp.started_at >= :history_since
-        GROUP BY c.agent_id, a.name
-        """
-    )
-    sub_agents_by_agent_sql = sa.text(
-        f"""
-        SELECT
-            c.agent_id,
-            a.name AS agent_name,
-            COUNT(*) AS sub_agent_calls,
-            COALESCE(
-                SUM({_failed_execution_call_case("cp")}),
-                0
-            ) AS failed_sub_agent_calls
-        FROM conversation_parts cp
-        JOIN conversations c ON c.id = cp.conversation_id
-        LEFT JOIN agents a ON a.id = c.agent_id
-        WHERE cp.part_type = 'sub_agent_request'
-          AND cp.started_at >= :history_since
-        GROUP BY c.agent_id, a.name
-        """
-    )
-    feedback_by_agent_sql = sa.text(
-        """
-        SELECT
-            c.agent_id,
-            a.name AS agent_name,
-            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS feedback_thumbs_up,
-            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS feedback_thumbs_down
-        FROM conversation_parts cp
-        JOIN conversations c ON c.id = cp.conversation_id
-        LEFT JOIN agents a ON a.id = c.agent_id
-        WHERE cp.part_type = 'agent_text'
-          AND cp.parent_call_id IS NULL
-          AND cp.feedback IS NOT NULL
-          AND cp.feedback_updated_at >= :history_since
-        GROUP BY c.agent_id, a.name
-        """
-    )
     usage_heatmap_sql = _usage_query(
         """
         SELECT
@@ -2799,31 +2578,6 @@ async def get_usage_metrics(
         GROUP BY 1, 2
         """
     )
-    tool_heatmap_sql = sa.text(
-        """
-        SELECT
-            EXTRACT(DOW FROM started_at)::int AS day_of_week,
-            EXTRACT(HOUR FROM started_at)::int AS hour_utc,
-            COUNT(*) AS tool_calls
-        FROM conversation_parts
-        WHERE part_type = 'tool_request'
-          AND started_at >= :history_since
-        GROUP BY 1, 2
-        """
-    )
-    sub_agent_heatmap_sql = sa.text(
-        """
-        SELECT
-            EXTRACT(DOW FROM started_at)::int AS day_of_week,
-            EXTRACT(HOUR FROM started_at)::int AS hour_utc,
-            COUNT(*) AS sub_agent_calls
-        FROM conversation_parts
-        WHERE part_type = 'sub_agent_request'
-          AND started_at >= :history_since
-        GROUP BY 1, 2
-        """
-    )
-
     comparison_queries: list[_UsageMetricQuerySpec] = []
     previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if range_ != "all" else None
     if previous_since is not None:
@@ -2872,8 +2626,9 @@ async def get_usage_metrics(
             db,
             scope_usage_metrics_queries(
                 [
-                    ("usage_totals", usage_totals_sql, params, "one"),
+                    ("request_metrics", request_metrics_sql, params, "all"),
                     ("conversation_activity", conversation_activity_sql, params, "one"),
+                    ("execution_activity", EXECUTION_ACTIVITY, params, "all"),
                     ("tool_totals", tool_totals_sql, params, "one"),
                     ("latency_totals", latency_totals_sql, params, "one"),
                     ("feedback_totals", feedback_totals_sql, params, "one"),
@@ -2882,23 +2637,14 @@ async def get_usage_metrics(
                     ("active_users_by_day", active_users_by_day_sql, params, "all"),
                     ("tools_by_day", tools_by_day_sql, params, "all"),
                     ("sub_agents_by_day", sub_agents_by_day_sql, params, "all"),
-                    ("feedback_by_day", feedback_by_day_sql, params, "all"),
-                    ("by_model", by_model_sql, params, "all"),
+                    ("feedback_breakdowns", FEEDBACK_BREAKDOWNS, params, "all"),
                     ("by_tool", by_tool_sql, params, "all"),
                     ("by_sub_agent", by_sub_agent_sql, params, "all"),
                     ("usage_by_user", usage_by_user_sql, params, "all"),
                     ("conversations_by_user", conversations_by_user_sql, params, "all"),
-                    ("tools_by_user", tools_by_user_sql, params, "all"),
-                    ("sub_agents_by_user", sub_agents_by_user_sql, params, "all"),
-                    ("feedback_by_user", feedback_by_user_sql, params, "all"),
                     ("usage_by_agent", usage_by_agent_sql, params, "all"),
                     ("conversations_by_agent", conversations_by_agent_sql, params, "all"),
-                    ("tools_by_agent", tools_by_agent_sql, params, "all"),
-                    ("sub_agents_by_agent", sub_agents_by_agent_sql, params, "all"),
-                    ("feedback_by_agent", feedback_by_agent_sql, params, "all"),
                     ("usage_heatmap", usage_heatmap_sql, params, "all"),
-                    ("tool_heatmap", tool_heatmap_sql, params, "all"),
-                    ("sub_agent_heatmap", sub_agent_heatmap_sql, params, "all"),
                     *comparison_queries,
                 ],
                 entitlement,
@@ -2912,7 +2658,7 @@ async def get_usage_metrics(
             data={"error": str(exc)},
         )
         raise HTTPException(status_code=500, detail="Failed to load usage metrics") from exc
-    usage_totals_row = metric_rows["usage_totals"]
+    usage_totals_row, *by_model_rows = metric_rows["request_metrics"]
     conversation_activity_row = metric_rows["conversation_activity"]
     tool_totals_row = metric_rows["tool_totals"]
     latency_totals_row = metric_rows["latency_totals"]
@@ -2922,23 +2668,13 @@ async def get_usage_metrics(
     active_users_by_day_rows = metric_rows["active_users_by_day"]
     tools_by_day_rows = metric_rows["tools_by_day"]
     sub_agents_by_day_rows = metric_rows["sub_agents_by_day"]
-    feedback_by_day_rows = metric_rows["feedback_by_day"]
-    by_model_rows = metric_rows["by_model"]
     by_tool_rows = metric_rows["by_tool"]
     by_sub_agent_rows = metric_rows["by_sub_agent"]
     usage_by_user_rows = metric_rows["usage_by_user"]
     conversations_by_user_rows = metric_rows["conversations_by_user"]
-    tools_by_user_rows = metric_rows["tools_by_user"]
-    sub_agents_by_user_rows = metric_rows["sub_agents_by_user"]
-    feedback_by_user_rows = metric_rows["feedback_by_user"]
     usage_by_agent_rows = metric_rows["usage_by_agent"]
     conversations_by_agent_rows = metric_rows["conversations_by_agent"]
-    tools_by_agent_rows = metric_rows["tools_by_agent"]
-    sub_agents_by_agent_rows = metric_rows["sub_agents_by_agent"]
-    feedback_by_agent_rows = metric_rows["feedback_by_agent"]
     usage_heatmap_rows = metric_rows["usage_heatmap"]
-    tool_heatmap_rows = metric_rows["tool_heatmap"]
-    sub_agent_heatmap_rows = metric_rows["sub_agent_heatmap"]
 
     requests = int(usage_totals_row["requests"])
     failed_requests = int(usage_totals_row["failed_requests"])
@@ -2985,9 +2721,9 @@ async def get_usage_metrics(
         feedback_positive_rate=_safe_percent(feedback_thumbs_up, feedback_total),
         feedback_coverage=_safe_percent(assistant_messages_with_feedback, assistant_messages),
         assistant_messages=assistant_messages,
-        avg_request_duration_ms=_optional_float(usage_totals_row["avg_request_duration_ms"]),
-        p50_request_duration_ms=_optional_float(usage_totals_row["p50_request_duration_ms"]),
-        p95_request_duration_ms=_optional_float(usage_totals_row["p95_request_duration_ms"]),
+        avg_request_duration_ms=_optional_float(usage_totals_row["avg_duration_ms"]),
+        p50_request_duration_ms=_optional_float(usage_totals_row["p50_duration_ms"]),
+        p95_request_duration_ms=_optional_float(usage_totals_row["p95_duration_ms"]),
         avg_tool_duration_ms=_optional_float(tool_totals_row["avg_tool_duration_ms"]),
         p50_tool_duration_ms=_optional_float(tool_totals_row["p50_tool_duration_ms"]),
         p95_tool_duration_ms=_optional_float(tool_totals_row["p95_tool_duration_ms"]),
@@ -3063,7 +2799,9 @@ async def get_usage_metrics(
         item.failed_sub_agent_calls = int(row["failed_sub_agent_calls"])
         item.avg_sub_agent_duration_ms = _optional_float(row["avg_sub_agent_duration_ms"])
         item.avg_tool_calls_per_sub_agent_call = _optional_float(row["avg_tool_calls_per_sub_agent_call"])
-    for row in feedback_by_day_rows:
+    for row in metric_rows["feedback_breakdowns"]:
+        if row["dimension"] != "day":
+            continue
         day = row["day"]
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
         item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
@@ -3159,17 +2897,18 @@ async def get_usage_metrics(
         user_id = _usage_user_id(row["user_id"])
         item = get_user_metrics(user_id)
         item.conversations = int(row["conversations"])
-    for row in tools_by_user_rows:
+    for row in metric_rows["execution_activity"]:
+        if row["dimension"] != "user":
+            continue
         user_id = _usage_user_id(row["user_id"])
         item = get_user_metrics(user_id)
         item.tool_calls = int(row["tool_calls"])
         item.failed_tool_calls = int(row["failed_tool_calls"])
-    for row in sub_agents_by_user_rows:
-        user_id = _usage_user_id(row["user_id"])
-        item = get_user_metrics(user_id)
         item.sub_agent_calls = int(row["sub_agent_calls"])
         item.failed_sub_agent_calls = int(row["failed_sub_agent_calls"])
-    for row in feedback_by_user_rows:
+    for row in metric_rows["feedback_breakdowns"]:
+        if row["dimension"] != "user":
+            continue
         user_id = _usage_user_id(row["user_id"])
         item = get_user_metrics(user_id)
         item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
@@ -3192,7 +2931,11 @@ async def get_usage_metrics(
                 principal_ids=principal_ids,
                 partition_keys=None if entitlement.mode == "all" else entitlement.conversation_scope_partition_keys,
             )
-            profiles.update(await _load_chat_bot_displays(profile_session, tenant=tenant, principal_ids=principal_ids))
+            profiles.update(
+                await load_channel_principal_displays(
+                    profile_session, sources=_CHANNEL_REPORTING_SOURCES, tenant=tenant, principal_ids=principal_ids
+                )
+            )
     for item in by_user:
         profile = profiles.get(item.user_id) if item.user_id is not None else None
         if profile is None:
@@ -3234,15 +2977,17 @@ async def get_usage_metrics(
     for row in conversations_by_agent_rows:
         item = get_agent_metrics(row["agent_id"], row["agent_name"])
         item.conversations = int(row["conversations"])
-    for row in tools_by_agent_rows:
+    for row in metric_rows["execution_activity"]:
+        if row["dimension"] != "agent":
+            continue
         item = get_agent_metrics(row["agent_id"], row["agent_name"])
         item.tool_calls = int(row["tool_calls"])
         item.failed_tool_calls = int(row["failed_tool_calls"])
-    for row in sub_agents_by_agent_rows:
-        item = get_agent_metrics(row["agent_id"], row["agent_name"])
         item.sub_agent_calls = int(row["sub_agent_calls"])
         item.failed_sub_agent_calls = int(row["failed_sub_agent_calls"])
-    for row in feedback_by_agent_rows:
+    for row in metric_rows["feedback_breakdowns"]:
+        if row["dimension"] != "agent":
+            continue
         item = get_agent_metrics(row["agent_id"], row["agent_name"])
         item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
         item.feedback_thumbs_down = int(row["feedback_thumbs_down"])
@@ -3260,11 +3005,11 @@ async def get_usage_metrics(
         item = heatmap_index[key]
         item.requests = int(row["requests"])
         item.active_users = int(row["active_users"])
-    for row in tool_heatmap_rows:
+    for row in metric_rows["execution_activity"]:
+        if row["dimension"] != "heatmap":
+            continue
         key = (int(row["day_of_week"]), int(row["hour_utc"]))
         heatmap_index[key].tool_calls = int(row["tool_calls"])
-    for row in sub_agent_heatmap_rows:
-        key = (int(row["day_of_week"]), int(row["hour_utc"]))
         heatmap_index[key].sub_agent_calls = int(row["sub_agent_calls"])
     heatmap = [heatmap_index[(day, hour)] for day in range(7) for hour in range(24)]
 

@@ -20,7 +20,6 @@ def isolated_runtime(monkeypatch):
     return authority, owner, connect
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("available", [False, True])
 async def test_startup_reports_redis_readiness_and_fails_without_it(isolated_runtime, monkeypatch, available):
     _, owner, _ = isolated_runtime
@@ -38,7 +37,6 @@ async def test_startup_reports_redis_readiness_and_fails_without_it(isolated_run
     await runtime.close_funder_runtime()
 
 
-@pytest.mark.asyncio
 async def test_retired_opt_in_cannot_disable_admission(isolated_runtime, monkeypatch):
     authority, owner, connect = isolated_runtime
     monkeypatch.setenv("AGENTFLOW_FUNDER_ADMISSION_ENABLED", "false")
@@ -49,7 +47,6 @@ async def test_retired_opt_in_cannot_disable_admission(isolated_runtime, monkeyp
     owner.__aexit__.assert_awaited_once_with(None, None, None)
 
 
-@pytest.mark.asyncio
 async def test_single_owner_and_idempotent_shutdown(isolated_runtime):
     authority, owner, connect = isolated_runtime
     await runtime.start_funder_runtime()
@@ -64,7 +61,6 @@ async def test_single_owner_and_idempotent_shutdown(isolated_runtime):
         runtime.runtime_authority()
 
 
-@pytest.mark.asyncio
 async def test_failed_connect_can_retry_without_publishing_authority(isolated_runtime):
     authority, owner, _ = isolated_runtime
     owner.__aenter__.side_effect = AuthorityUnavailable("Redis unavailable")
@@ -79,7 +75,6 @@ async def test_failed_connect_can_retry_without_publishing_authority(isolated_ru
     await runtime.close_funder_runtime()
 
 
-@pytest.mark.asyncio
 async def test_shutdown_failure_still_unpublishes_authority(isolated_runtime):
     _, owner, _ = isolated_runtime
     await runtime.start_funder_runtime()

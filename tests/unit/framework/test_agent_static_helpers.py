@@ -22,8 +22,6 @@ from framework.llm._prompt_cache import _validate_anthropic_ordered_system_messa
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
 from framework.vision.content_parts import extract_text_from_content
 
-pytestmark = pytest.mark.unit
-
 
 def test_active_turn_system_steering_is_allowed_after_current_user():
     """Temporary guardrail steering must satisfy Anthropic ordering."""

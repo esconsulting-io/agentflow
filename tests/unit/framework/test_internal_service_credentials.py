@@ -1,13 +1,23 @@
-from framework.services import internal_service_credentials
+import pytest
+
+from framework.extensions.contracts import AgentFlowExtension
+from framework.extensions.registry import DuplicateExtensionError, ExtensionRegistry, LoadedExtension
 
 
-def test_get_internal_api_token_prefers_existing_env(monkeypatch):
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "env-token")
-
-    assert internal_service_credentials.get_internal_api_token() == "env-token"
-
-
-def test_get_internal_api_token_returns_empty_when_unavailable(monkeypatch):
-    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
-
-    assert internal_service_credentials.get_internal_api_token() == ""
+def test_internal_proxy_capability_has_one_live_owner(monkeypatch):
+    registry = ExtensionRegistry()
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "unowned")
+    assert not registry.internal_proxy_available()
+    enabled = False
+    owner = AgentFlowExtension(id="first", version="1.0.0", internal_proxy_available=lambda: enabled)
+    registry.register(LoadedExtension("first", owner))
+    assert not registry.internal_proxy_available()
+    enabled = True
+    assert registry.internal_proxy_available()
+    with pytest.raises(DuplicateExtensionError, match="one extension"):
+        registry.register(
+            LoadedExtension(
+                "second", AgentFlowExtension(id="second", version="1.0.0", internal_proxy_available=lambda: False)
+            )
+        )
+    assert registry.internal_proxy_available()

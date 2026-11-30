@@ -8,12 +8,14 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
+from app import agent_lab_sessions
 from app.endpoints import agent_lab_evaluations as improvements
 from app.endpoints.shared import AgentRuntimeOverrides
+from framework.evals.judge_contract import capture_judge_contract
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
-from framework.services.conversation_title_store import TITLE_STATE_KEY, validate_title_metadata
+from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict
 
 
 def source() -> EvaluationLabSource:
@@ -37,6 +39,7 @@ def source() -> EvaluationLabSource:
         judge_model_id="openai/gpt-5.4-mini",
         judge_reasoning=ReasoningConfig(mode="effort", effort="medium"),
         judge_max_tokens=4096,
+        judge_contract=capture_judge_contract(instructions="Fixture rubric", role="Fixture judge", response_format={}),
         runtime_overrides={
             "model": "openai/gpt-5.4-mini",
             "reasoning": {"mode": "effort", "effort": "low"},
@@ -48,7 +51,8 @@ def source() -> EvaluationLabSource:
     )
 
 
-async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatch):
+@pytest.mark.parametrize("snapshot_tokens", [4096, "invalid-historical-value"])
+async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatch, snapshot_tokens):
     from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -68,6 +72,7 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
                 model_id=snapshot.judge_model_id,
                 reasoning=snapshot.judge_reasoning,
                 verdict=snapshot.verdict,
+                judge_contract=snapshot.judge_contract.model_dump(mode="json"),
             )
         ],
     )
@@ -77,6 +82,7 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
         scenario_id=None,
         eval_environment=snapshot.eval_environment,
         tool_mocks=snapshot.tool_mocks,
+        tool_effects_mode=snapshot.tool_effects_mode,
         candidate_attempts=[attempt],
     )
     parts = [
@@ -116,38 +122,40 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
     monkeypatch.setattr(
         improvements.evals,
         "require_tenant_evaluation_run",
-        AsyncMock(return_value=SimpleNamespace(id=snapshot.run_id, questions=[question])),
+        AsyncMock(return_value=SimpleNamespace(id=snapshot.run_id, questions=[question], agent_configuration=None)),
     )
     monkeypatch.setattr(improvements.ConversationService, "get_conversation_parts", AsyncMock(return_value=parts))
-    monkeypatch.setattr(improvements, "_snapshot_parameters", AsyncMock(return_value={"max_tokens": 4096}))
+    monkeypatch.setattr(improvements, "_snapshot_parameters", AsyncMock(return_value={"max_tokens": snapshot_tokens}))
     monkeypatch.setattr(improvements, "configuration_fingerprint", AsyncMock(return_value="a" * 64))
     session = SimpleNamespace(id="lab-session")
     create = AsyncMock(return_value=session)
-    monkeypatch.setattr(improvements.lab, "create_agent_lab_session", create)
-    monkeypatch.setattr(
-        improvements.lab,
-        "_require_agent_lab_session",
-        AsyncMock(return_value=SimpleNamespace(metadata={TITLE_STATE_KEY: {"status": "manual"}})),
+    monkeypatch.setattr(improvements.lab, "_create_agent_lab_session", create)
+
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant", token_scopes=("agentflow:admin",)
     )
-    monkeypatch.setattr(improvements.lab, "_agent_lab_payload", lambda _: {"source_seed": {}})
-    monkeypatch.setattr(improvements.lab, "_stored_candidates", lambda _: [])
-
-    async def persist_metadata(_session_id, *, metadata):
-        validate_title_metadata(metadata)
-        # The PostgreSQL metadata merge serializes this payload with json.dumps.
-        stored = json.loads(json.dumps(metadata))[improvements.lab.AGENT_LAB_METADATA_KEY]
-        assert stored["source_seed"]["source_runtime_defaults"]["reasoning"] == snapshot.runtime_overrides["reasoning"]
-
-    monkeypatch.setattr(improvements.ConversationService, "update_conversation", persist_metadata)
-    monkeypatch.setattr(improvements.lab, "_session_message_parts_for_mutation", AsyncMock(return_value=[object()]))
-    monkeypatch.setattr(improvements.lab, "_stored_message_responses", lambda _: [])
-    monkeypatch.setattr(improvements.lab, "_replace_seeded_message_responses", AsyncMock())
-    monkeypatch.setattr(improvements.lab, "get_agent_lab_session", AsyncMock(return_value=session))
-
-    principal = authenticated_principal_fixture(user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant")
+    if isinstance(snapshot_tokens, str):
+        with pytest.raises(HTTPException) as invalid:
+            await improvements.improve_evaluation_in_lab(snapshot.run_id, attempt.id, principal)
+        assert invalid.value.status_code == 409
+        assert invalid.value.detail == "The retained parameters no longer meet the current contract; run a new baseline"
+        create.assert_not_called()
+        return
     result = await improvements.improve_evaluation_in_lab(snapshot.run_id, attempt.id, principal)
 
     assert result.id == "lab-session"
+    passed_source = create.await_args.kwargs["evaluation_source"]
+    assert passed_source.runtime_overrides == {
+        "model": snapshot.runtime_overrides["model"],
+        "reasoning": snapshot.runtime_overrides["reasoning"],
+        "max_tokens": 4096,
+    }
+    assert passed_source.run_id == snapshot.run_id
+    assert passed_source.judge_contract == snapshot.judge_contract
+    assert (
+        json.loads(passed_source.model_dump_json())["runtime_overrides"]["reasoning"]
+        == snapshot.runtime_overrides["reasoning"]
+    )
     seed = create.await_args.kwargs["request"].seed
     assert seed.source_conversation_id == attempt.conversation_id
     assert seed.source_user_part_id == "visible-prompt"
@@ -257,6 +265,14 @@ def test_invalid_comparison_is_refused_before_dispatch(payload) -> None:
         "stale_fingerprint",
         "selected_sweep",
         "fresh_validation",
+        "fresh_selected_sweep",
+        "overlapping_question",
+        "baseline_missing",
+        "baseline_unjudged",
+        "baseline_changed",
+        "both_fail",
+        "tie",
+        "regressed",
         "per_call_settings",
         "reasoning_summary",
         "complete",
@@ -311,7 +327,7 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
         run.source_evaluation["candidate_ids"] = ["different-draft"]
     if state == "stale_fingerprint":
         run.source_evaluation["source_config_fingerprint"] = "b" * 64
-    if state == "selected_sweep":
+    if state in {"selected_sweep", "fresh_selected_sweep"}:
         candidate.model_id = "openai/gpt-5.4"
         candidate.reasoning = {"mode": "effort", "effort": "high"}
         candidate.candidate_position = 1
@@ -321,12 +337,13 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
             SimpleNamespace(candidate_position=0, attempt_number=1, status="failed")
         )
     monkeypatch.setattr(
-        improvements.lab, "_agent_lab_payload", lambda _: {"evaluation_source": snapshot.model_dump(mode="json")}
+        agent_lab_sessions, "agent_lab_payload", lambda _: {"evaluation_source": snapshot.model_dump(mode="json")}
     )
     monkeypatch.setattr(
-        improvements.lab, "_stored_candidates", lambda _: [SimpleNamespace(id="proposal-1", agent_id="source-agent")]
+        agent_lab_sessions, "stored_candidates", lambda _: [SimpleNamespace(id="proposal-1", agent_id="source-agent")]
     )
     monkeypatch.setattr(improvements, "require_configuration_fingerprint", AsyncMock())
+    monkeypatch.setattr(agent_lab_sessions, "require_configuration_fingerprint", AsyncMock())
     monkeypatch.setattr(
         improvements.EvaluationRunService,
         "list_lab_evaluations",
@@ -339,13 +356,26 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
         ),
     )
     original = SimpleNamespace(questions=list(run.questions))
-    if state == "fresh_validation":
+    if state in {
+        "fresh_validation",
+        "fresh_selected_sweep",
+        "reasoning_summary",
+        "overlapping_question",
+        "baseline_missing",
+        "baseline_unjudged",
+        "baseline_changed",
+        "both_fail",
+        "tie",
+        "regressed",
+    }:
         original.question_set_ids = ["working-set"]
         run.question_set_ids = ["reserved-set"]
         run.source_evaluation["validation_question_set_ids"] = ["reserved-set"]
         original.questions = [
             SimpleNamespace(**{**vars(run.questions[0]), "turns": [{"question": "Earlier question"}]})
         ]
+    if state == "overlapping_question":
+        original.questions = list(run.questions)
     if state == "partial_set":
         original.questions = original.questions * 2
     if state == "changed_mocks":
@@ -353,22 +383,57 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
     if state == "changed_judge":
         run.judge_request_overrides = {"max_tokens": 2048}
 
+    baseline_model, baseline_reasoning, baseline_overrides = improvements._execution_config(
+        snapshot, improvements.lab.AgentLabStoredMessageResponse(candidate_id="baseline", message_id="baseline")
+    )
+    baseline = SimpleNamespace(
+        candidate_position=len(run.source_evaluation["candidate_ids"]),
+        attempt_number=1,
+        status="completed",
+        model_id=baseline_model,
+        reasoning=baseline_reasoning.model_dump(mode="json"),
+        request_overrides=baseline_overrides,
+        judge_attempts=[SimpleNamespace(attempt_number=1, status="completed", verdict={"verdict": "fail"})],
+    )
+    for attempt in (candidate, baseline):
+        for judge in attempt.judge_attempts:
+            judge.model_id = snapshot.judge_model_id
+            judge.reasoning = snapshot.judge_reasoning.model_dump(mode="json")
+            judge.judge_contract = snapshot.judge_contract.model_dump(mode="json")
+    if state != "baseline_missing":
+        run.source_evaluation["baseline_candidate_position"] = baseline.candidate_position
+        run.questions[0].candidate_attempts.append(baseline)
+    if state == "baseline_unjudged":
+        baseline.judge_attempts = []
+    if state == "baseline_changed":
+        baseline.request_overrides = {**baseline.request_overrides, "max_tokens": 123}
+    if state in {"both_fail", "regressed"}:
+        candidate.judge_attempts[0].verdict = {"verdict": "fail"}
+    if state in {"tie", "regressed"}:
+        baseline.judge_attempts[0].verdict = {"verdict": "pass"}
+
     async def get_run(*, run_id):
         return original if run_id == snapshot.run_id else run
 
     monkeypatch.setattr(improvements.EvaluationRunService, "get_run", get_run)
-    if state in {"complete", "selected_sweep", "fresh_validation"}:
+    if state in {"fresh_validation", "fresh_selected_sweep"}:
         validated = await improvements.require_evaluated_lab_winner(
             SimpleNamespace(id="lab-session", owner_user_id="owner"),
             "proposal-1",
             proposed,
-            **({"evaluation_run_id": "eval-validation", "candidate_position": 1} if state == "selected_sweep" else {}),
+            **(
+                {"evaluation_run_id": "eval-validation", "candidate_position": 1}
+                if state == "fresh_selected_sweep"
+                else {}
+            ),
         )
-        assert validated.max_tokens == 4096
-        assert validated.reasoning == (
-            ReasoningConfig(mode="effort", effort="high") if state == "selected_sweep" else reasoning
+        assert validated.runtime.max_tokens == 4096
+        assert validated.runtime.reasoning == (
+            ReasoningConfig(mode="effort", effort="high") if state == "fresh_selected_sweep" else reasoning
         )
-        assert validated.model == ("openai/gpt-5.4" if state == "selected_sweep" else "openai/gpt-5.4-mini")
+        assert validated.runtime.model == (
+            "openai/gpt-5.4" if state == "fresh_selected_sweep" else "openai/gpt-5.4-mini"
+        )
     else:
         with pytest.raises(HTTPException) as failure:
             await improvements.require_evaluated_lab_winner(
@@ -382,10 +447,19 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
             )
 
 
-async def test_source_snapshot_is_exact_and_ambiguous_provider_settings_are_refused(monkeypatch) -> None:
+async def test_legacy_snapshot_is_exact_and_missing_or_ambiguous_successful_calls_are_refused(monkeypatch) -> None:
+    monkeypatch.setattr(improvements, "get_parameters", AsyncMock(return_value=[]))
     calls = [
-        {"call_id": "root-call", "request_snapshot": {"params": {"max_tokens": 4096, "temperature": 0.0}}},
-        {"call_id": "child-call", "request_snapshot": {"params": {"max_tokens": 16384, "temperature": 0.2}}},
+        {
+            "call_id": "root-call",
+            "usage": {"success": True},
+            "request_snapshot": {"params": {"max_tokens": 4096, "temperature": 0.0}},
+        },
+        {
+            "call_id": "child-call",
+            "usage": {"success": True},
+            "request_snapshot": {"params": {"max_tokens": 16384, "temperature": 0.2}},
+        },
     ]
     monkeypatch.setattr(improvements, "get_conversation_trace", AsyncMock(return_value={"calls": calls}))
     assert await improvements._snapshot_parameters("conversation", "root-call") == {
@@ -395,6 +469,53 @@ async def test_source_snapshot_is_exact_and_ambiguous_provider_settings_are_refu
     with pytest.raises(HTTPException) as failure:
         await improvements._snapshot_parameters("conversation")
     assert failure.value.status_code == 409
+    calls.append({"call_id": "root-call", "usage": {"success": True}, "request_snapshot": None})
+    with pytest.raises(HTTPException) as incomplete:
+        await improvements._snapshot_parameters("conversation", "root-call")
+    assert incomplete.value.status_code == 409
+
+
+@pytest.mark.parametrize("selection", ["matching", "missing", "changed", "wrong_model"])
+async def test_retained_parameters_require_the_exact_saved_schema_and_provider_model(monkeypatch, selection):
+    from framework.services.llm_parameter_receipts import parameters_from_request
+
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "answer",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"value": {"type": "string"}},
+                "required": ["value"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    receipt = parameters_from_request(
+        {"model": "openai/gpt-5.4", "max_tokens": 1234, "response_format": response_format}
+    )
+    monkeypatch.setattr(improvements, "get_parameters", AsyncMock(return_value=[receipt]))
+    monkeypatch.setattr(
+        improvements, "get_conversation_trace", AsyncMock(side_effect=AssertionError("No diagnostic dependency"))
+    )
+    provided = (
+        None if selection == "missing" else {"type": "json_object"} if selection == "changed" else response_format
+    )
+    expected_model = "openai/gpt-5.4-mini" if selection == "wrong_model" else "openai/gpt-5.4"
+    if selection == "matching":
+        assert await improvements._snapshot_parameters(
+            "saved", recorded_response_format=provided, expected_model=expected_model
+        ) == {
+            "max_tokens": 1234,
+            "response_format": response_format,
+        }
+    else:
+        with pytest.raises(HTTPException) as failure:
+            await improvements._snapshot_parameters(
+                "saved", recorded_response_format=provided, expected_model=expected_model
+            )
+        assert failure.value.status_code == 409
 
 
 @pytest.mark.parametrize(
@@ -414,7 +535,9 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     snapshot = source()
-    principal = authenticated_principal_fixture(user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant")
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant", token_scopes=("agentflow:admin",)
+    )
     conversation = SimpleNamespace(id="lab-session")
     proposed = response()
     proposed = improvements.lab.AgentLabMessageResponse(
@@ -439,25 +562,32 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
             scenario_id="scenario-a",
             eval_environment="demo",
             tool_mocks=snapshot.tool_mocks,
+            tool_effects_mode=snapshot.tool_effects_mode,
         ),
         SimpleNamespace(
-            id="second-question", turns=snapshot.turns, scenario_id="scenario-b", eval_environment="demo", tool_mocks=[]
+            id="second-question",
+            turns=snapshot.turns,
+            scenario_id="scenario-b",
+            eval_environment="demo",
+            tool_mocks=[],
+            tool_effects_mode=snapshot.tool_effects_mode,
         ),
     ]
-    original = SimpleNamespace(question_set_ids=["deleted-set"], questions=original_questions)
+    original = SimpleNamespace(question_set_ids=["deleted-set"], questions=original_questions, source_evaluation=None)
     monkeypatch.setattr(improvements, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(improvements.lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
-    monkeypatch.setattr(improvements.lab, "_require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(
-        improvements.lab,
-        "_agent_lab_payload",
+        agent_lab_sessions,
+        "agent_lab_payload",
         lambda _: {
             "evaluation_source": snapshot.model_dump(mode="json"),
             "source_seed": {"source_agent_id": candidate.agent_id},
         },
     )
-    monkeypatch.setattr(improvements.lab, "_stored_candidates", lambda _: candidates)
+    monkeypatch.setattr(agent_lab_sessions, "stored_candidates", lambda _: candidates)
     monkeypatch.setattr(improvements, "require_configuration_fingerprint", AsyncMock())
+    monkeypatch.setattr(agent_lab_sessions, "require_configuration_fingerprint", AsyncMock())
     monkeypatch.setattr(
         improvements.lab,
         "agent_lab_auto_state",
@@ -470,7 +600,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         ),
     )
     monkeypatch.setattr(improvements.lab, "_session_message_parts_for_mutation", AsyncMock(return_value=[object()]))
-    monkeypatch.setattr(improvements.lab, "_stored_message_responses", lambda _: proposals)
+    monkeypatch.setattr(agent_lab_sessions, "stored_message_responses", lambda _: proposals)
     database = SimpleNamespace(
         get_agent=AsyncMock(
             return_value=improvements.lab.AgentConfig(name="Source", llm_config=snapshot.runtime_overrides)
@@ -535,8 +665,10 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     assert arguments["judge"].request_overrides == {"max_tokens": 4096}
     assert arguments["judge"].reasoning == snapshot.judge_reasoning
     assert arguments["candidates"][0].request_overrides["selected_tools"] == []
-    assert [c.label for c in arguments["candidates"]] == [f"Draft {i + 1}" for i in positions]
-    assert len(arguments["candidates"]) == len(selected)
+    assert [c.label for c in arguments["candidates"]] == [*[f"Draft {i + 1}" for i in positions], "Baseline"]
+    assert len(arguments["candidates"]) == len(selected) + 1
+    assert arguments["source_evaluation"]["baseline_candidate_position"] == len(selected)
+    assert arguments["candidates"][-1].request_overrides == {"max_tokens": 4096, "temperature": 1.0}
     for shared_read in [database.get_agent, resource_ids, assignments]:
         shared_read.assert_awaited_once()
     assert arguments["question_set_ids"] == (["fresh-set"] if fresh else ["deleted-set"])
@@ -556,19 +688,25 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         "session_id": "lab-session",
         "candidate_ids": [c.id for c in selected],
         "scope": scope,
+        "baseline_candidate_position": len(selected),
         "source_config_fingerprint": "a" * 64,
     }
     runnable.assert_awaited_once_with(
         "lab-tenant",
         principal=principal,
-        candidate_model_ids=["openai/gpt-5.4-mini"] * len(selected),
+        candidate_model_ids=["openai/gpt-5.4-mini"] * (len(selected) + 1),
         judge_model_ids=[snapshot.judge_model_id],
     )
 
 
 @pytest.mark.parametrize(
     "creation_error",
-    [None, ValueError("The agent or its assigned resources changed; start a new comparison before continuing")],
+    [
+        None,
+        EvaluationConfigurationConflict(
+            "The agent or its assigned resources changed; start a new comparison before continuing"
+        ),
+    ],
 )
 async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_conflict(monkeypatch, creation_error):
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -599,20 +737,73 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         get_guardrails=AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
-    monkeypatch.setattr(lab, "_require_writable_agent_lab_session", AsyncMock())
-    monkeypatch.setattr(lab, "_agent_lab_payload", lambda _: {"evaluation_source": source().model_dump(mode="json")})
+    monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(
+        agent_lab_sessions, "agent_lab_payload", lambda _: {"evaluation_source": source().model_dump(mode="json")}
+    )
     monkeypatch.setattr(
         lab.ConversationService, "get_conversation_part", AsyncMock(return_value=SimpleNamespace(extra_metadata={}))
     )
-    monkeypatch.setattr(lab, "_stored_message_responses", lambda _: [proposed])
-    monkeypatch.setattr(lab, "_stored_candidates", lambda _: [candidate])
+    monkeypatch.setattr(agent_lab_sessions, "stored_message_responses", lambda _: [proposed])
+    monkeypatch.setattr(agent_lab_sessions, "stored_candidates", lambda _: [candidate])
     validated = AgentRuntimeOverrides(
         model="openai/gpt-5.4-mini",
         max_tokens=4096,
         reasoning=ReasoningConfig(mode="effort", effort="medium"),
         temperature=0,
     )
-    monkeypatch.setattr(improvements, "require_evaluated_lab_winner", AsyncMock(return_value=validated))
+    validation = {
+        "id": "validation",
+        "status": "completed",
+        "agent_configuration": {"fingerprint": "a" * 64},
+        "questions": [
+            {
+                "position": 0,
+                "scenario_id": None,
+                "turns": source().model_dump(mode="json")["turns"],
+                "eval_environment": "demo",
+                "tool_mocks": [],
+                "candidate_attempts": [
+                    {
+                        "id": f"candidate-{position}",
+                        "candidate_position": position,
+                        "attempt_number": 1,
+                        "status": "completed",
+                        "model_id": validated.model,
+                        "reasoning": validated.reasoning.model_dump(),
+                        "judge_attempts": [
+                            {
+                                "id": f"judge-{position}",
+                                "attempt_number": 1,
+                                "status": "completed",
+                                "model_id": source().judge_model_id,
+                                "reasoning": source().judge_reasoning.model_dump(),
+                                "judge_contract": source().judge_contract.model_dump(),
+                                "verdict": {"verdict": verdict, "reason": "Evidence"},
+                                "turn_verdicts": [{"turn": 1, "verdict": verdict, "reason": "Evidence"}],
+                            }
+                        ],
+                    }
+                    for position, verdict in [(0, "pass"), (1, "fail")]
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        improvements,
+        "require_evaluated_lab_winner",
+        AsyncMock(return_value=improvements.ValidatedLabWinner(validated, validation, 0, 1)),
+    )
+    retained = AsyncMock(
+        return_value={
+            "session_id": "lab-session",
+            "candidate_id": "proposal",
+            "promotion_receipt_id": "retained-receipt",
+        }
+    )
+    from framework.services import agent_lab_promotions
+
+    monkeypatch.setattr(agent_lab_promotions, "retain_promotion_evidence", retained)
     monkeypatch.setattr(lab, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(lab, "_resolve_agent_lab_effective_config", AsyncMock(return_value=proposed.effective_config))
     monkeypatch.setattr(lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
@@ -623,10 +814,14 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
             return_value=SimpleNamespace(get_effective_prompt_config=AsyncMock(return_value={"block_ids": ["base"]}))
         ),
     )
-    create = AsyncMock(return_value=SimpleNamespace(id="new-agent", name="Winner", description="Reviewed improvement"))
+    create = AsyncMock(
+        return_value=SimpleNamespace(id="new-agent", name="Winner", description="Reviewed improvement", metadata={})
+    )
     create.side_effect = creation_error
-    monkeypatch.setattr(lab.SubAgentService, "create_agent", create)
-    principal = authenticated_principal_fixture(user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant")
+    monkeypatch.setattr(lab.AgentConfigurationService, "create_agent", create)
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant", token_scopes=("agentflow:admin",)
+    )
     monkeypatch.setattr(lab, "bind_knowledge_base_scope_authority", AsyncMock())
     monkeypatch.setattr(
         lab,
@@ -651,8 +846,15 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     result = await operation
     assert result.agent_id == "new-agent"
     assert create.await_args.kwargs["creation_metadata"] == {
-        "agent_lab_origin": {"session_id": "lab-session", "candidate_id": "proposal"}
+        "agent_lab_origin": {
+            "session_id": "lab-session",
+            "candidate_id": "proposal",
+            "promotion_receipt_id": "retained-receipt",
+        }
     }
+    assert retained.await_args.args[0].validated.candidate_position == 0
+    assert retained.await_args.args[0].baseline.candidate_position == 1
+    assert create.await_args.kwargs["record_initial_configuration"] is True
     assert create.await_args.kwargs["llm_config"] == validated.model_dump(exclude_none=True)
     assert create.await_args.kwargs["tool_ids"] == []
     assert create.await_args.kwargs["block_ids"] == ["base"]

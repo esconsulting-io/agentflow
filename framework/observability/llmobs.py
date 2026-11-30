@@ -8,17 +8,16 @@ unconditionally without paying a failure penalty in local/dev environments.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 from dataclasses import dataclass
 import hashlib
 import json
 import os
-import re
 from typing import TYPE_CHECKING, Any
 
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.observability._noop import NOOP_SPAN
-from framework.security.redaction import redact_text
+from framework.observability.metrics import suppress_telemetry_errors
+from framework.security.redaction import redact_text, redact_value
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
@@ -28,11 +27,6 @@ _LLMOBS = None
 _LLMOBS_LOAD_ERROR: Exception | None = None
 
 _NOOP_SPAN = NOOP_SPAN
-
-_SENSITIVE_LLMOBS_KEY_RE = re.compile(
-    r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|api[_-]?key|authorization|bearer|cookie|credential|passwd|private[_-]?key)",
-    re.IGNORECASE,
-)
 
 # Cached at module import — these env vars don't change during process lifetime.
 _DD_ML_APP_ENV = (os.environ.get("DD_LLMOBS_ML_APP") or "").strip() or None
@@ -122,35 +116,6 @@ def _enter_context_manager(factory: Any, kwargs: dict[str, Any], default_span: A
         return cm, span
     except Exception:  # noqa: BLE001 — best-effort; ddtrace raises internal types
         return contextlib.nullcontext(default_span), default_span
-
-
-def _looks_like_signature_mismatch(error: TypeError) -> bool:
-    message = str(error).lower()
-    return "unexpected keyword" in message or "positional argument" in message or "required positional" in message
-
-
-def _open_llmobs_context_manager(factory: Any, candidate_kwargs: list[dict[str, Any]]) -> tuple[Any, Any]:
-    """Try factory(**kwargs) for each candidate-kwargs shape in order.
-
-    ``ddtrace``'s workflow/tool/agent span factories have evolved their
-    signatures across versions. Callers that want to stay compatible pass
-    a list of kwarg shapes in order of richness; we try each and fall
-    back on signature mismatch.
-    """
-    for kwargs in candidate_kwargs:
-        try:
-            cm = factory(**_filter_kwargs(kwargs))
-            if hasattr(cm, "__enter__"):
-                span = cm.__enter__()
-                return cm, span
-            return contextlib.nullcontext(cm), cm
-        except TypeError as exc:
-            if _looks_like_signature_mismatch(exc):
-                continue
-            break
-        except (ValueError, RuntimeError):
-            continue
-    return contextlib.nullcontext(_NOOP_SPAN), _NOOP_SPAN
 
 
 @dataclass(slots=True)
@@ -280,8 +245,7 @@ def start_llmobs_span(
 
     Returns a no-op handle when ddtrace is unavailable, not enabled, or
     the requested ``kind`` factory doesn't exist on the installed
-    version. Tries a ladder of kwarg shapes so callers don't have to
-    know exactly what the installed ddtrace accepts.
+    version.
     """
     llmobs = _load_llmobs()
     if llmobs is None:
@@ -291,24 +255,7 @@ def start_llmobs_span(
     if not callable(factory):
         return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
 
-    candidate_kwargs = [
-        {
-            "name": name,
-            "ml_app": ml_app,
-            "session_id": session_id,
-            "input_data": input_data,
-            "output_data": output_data,
-            "metadata": metadata,
-            "metrics": metrics,
-            "tags": tags,
-        },
-        {"name": name, "ml_app": ml_app, "session_id": session_id},
-        {"name": name, "ml_app": ml_app},
-        {"name": name, "session_id": session_id},
-        {"name": name},
-        {},
-    ]
-    cm, span = _open_llmobs_context_manager(factory, candidate_kwargs)
+    cm, span = _enter_context_manager(factory, {"name": name, "ml_app": ml_app, "session_id": session_id})
     handle = LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
     if any(value is not None for value in (input_data, output_data, metadata, metrics, tags)):
         annotate_llmobs_span(
@@ -343,10 +290,11 @@ def annotate_llmobs_span(
     if llmobs is not None:
         annotate = getattr(llmobs, "annotate", None)
         if callable(annotate):
+            capture = (input_data is not None or output_data is not None) and llmobs_capture_content_enabled()
             kwargs = {
                 "span": span,
-                "input_data": input_data,
-                "output_data": output_data,
+                "input_data": redact_value(input_data) if capture else None,
+                "output_data": redact_value(output_data) if capture else None,
                 "metadata": metadata,
                 "metrics": metrics,
                 "tags": tags,
@@ -387,7 +335,7 @@ def mark_llmobs_span_error(
     if span is None or span is _NOOP_SPAN:
         return
 
-    try:
+    with suppress_telemetry_errors(operation="llmobs.mark_span_error"):
         span.error = 1
         error_tags: dict[str, str] = {}
         if error_type:
@@ -396,8 +344,6 @@ def mark_llmobs_span_error(
             error_tags["error.message"] = redact_text(str(error_message))
         if error_tags:
             span.set_tags(error_tags)
-    except Exception:  # noqa: BLE001 — observability must never affect execution
-        pass
 
 
 def _stringify_llmobs_tag(value: Any) -> str:
@@ -406,112 +352,6 @@ def _stringify_llmobs_tag(value: Any) -> str:
     if isinstance(value, str):
         return value
     return str(value)
-
-
-def sanitize_llmobs_value(
-    value: Any,
-    *,
-    max_depth: int = 4,
-    max_items: int = 25,
-    max_string: int = 4096,
-    _depth: int = 0,
-    _seen: set[int] | None = None,
-) -> Any:
-    """Best-effort redaction + truncation for LLMObs annotations.
-
-    Redacts values under keys matching ``_SENSITIVE_LLMOBS_KEY_RE``
-    (tokens, secrets, credentials). Truncates long strings and large
-    collections. Unwraps dataclasses / Pydantic models / objects with
-    ``__dict__``. Breaks cycles with an id-based visited set.
-    """
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, str):
-        if len(value) <= max_string:
-            return value
-        return f"{value[:max_string]}…<truncated {len(value) - max_string} chars>"
-    if isinstance(value, (bytes, bytearray)):
-        decoded = bytes(value).decode("utf-8", errors="replace")
-        return sanitize_llmobs_value(decoded, max_depth=max_depth, max_items=max_items, max_string=max_string)
-    if _seen is None:
-        _seen = set()
-    if _depth >= max_depth:
-        return "<max_depth_exceeded>"
-
-    object_id = id(value)
-    if object_id in _seen:
-        return "<recursive>"
-    _seen.add(object_id)
-    try:
-        if isinstance(value, dict):
-            sanitized: dict[Any, Any] = {}
-            for index, (key, item) in enumerate(value.items()):
-                if index >= max_items:
-                    sanitized["<truncated>"] = f"{len(value) - max_items} additional items omitted"
-                    break
-                key_text = str(key)
-                if _SENSITIVE_LLMOBS_KEY_RE.search(key_text):
-                    sanitized[key] = "[REDACTED]"
-                else:
-                    sanitized[key] = sanitize_llmobs_value(
-                        item,
-                        max_depth=max_depth,
-                        max_items=max_items,
-                        max_string=max_string,
-                        _depth=_depth + 1,
-                        _seen=_seen,
-                    )
-            return sanitized
-        if isinstance(value, (list, tuple, set, frozenset)):
-            sanitized_items = [
-                sanitize_llmobs_value(
-                    item,
-                    max_depth=max_depth,
-                    max_items=max_items,
-                    max_string=max_string,
-                    _depth=_depth + 1,
-                    _seen=_seen,
-                )
-                for item in list(value)[:max_items]
-            ]
-            if len(value) > max_items:
-                sanitized_items.append(f"<truncated {len(value) - max_items} items>")
-            return sanitized_items
-        if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            return sanitize_llmobs_value(
-                dataclasses.asdict(value),
-                max_depth=max_depth,
-                max_items=max_items,
-                max_string=max_string,
-                _depth=_depth + 1,
-                _seen=_seen,
-            )
-        model_dump = getattr(value, "model_dump", None)
-        if callable(model_dump):
-            try:
-                dumped = model_dump(mode="json")
-            except TypeError:
-                dumped = model_dump()
-            return sanitize_llmobs_value(
-                dumped,
-                max_depth=max_depth,
-                max_items=max_items,
-                max_string=max_string,
-                _depth=_depth + 1,
-                _seen=_seen,
-            )
-        if hasattr(value, "__dict__") and value.__dict__:
-            return sanitize_llmobs_value(
-                dict(value.__dict__),
-                max_depth=max_depth,
-                max_items=max_items,
-                max_string=max_string,
-                _depth=_depth + 1,
-                _seen=_seen,
-            )
-        return _stringify_llmobs_tag(value)
-    finally:
-        _seen.discard(object_id)
 
 
 def build_llmobs_context_tags(
@@ -567,7 +407,7 @@ def build_prompt_metadata(
     messages: list[dict[str, Any]],
     model: str,
     stream: bool,
-    tool_choice: str | None,
+    tool_choice: str | dict[str, Any] | None,
     tool_count: int,
     reasoning_effort: str | None,
     reasoning_summary: str | None,
@@ -583,7 +423,7 @@ def build_prompt_metadata(
         content = message.get("content")
         if isinstance(content, str) and content.strip():
             if llmobs_capture_content_enabled():
-                system_messages.append(sanitize_llmobs_value(content.strip(), max_string=4096))
+                system_messages.append(redact_value(content.strip(), max_string=4096))
             else:
                 system_messages.append(f"<redacted system message chars={len(content)}>")
 
@@ -625,7 +465,7 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         content = message.get("content")
         if content is not None:
             if capture_content:
-                entry["content"] = sanitize_llmobs_value(content)
+                entry["content"] = redact_value(content)
             else:
                 entry["content_redacted"] = True
                 entry["content_chars"] = len(str(content))
@@ -633,7 +473,7 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         reasoning_content = message.get("reasoning_content")
         if isinstance(reasoning_content, str) and reasoning_content.strip():
             if capture_content:
-                entry["reasoning_content"] = sanitize_llmobs_value(reasoning_content)
+                entry["reasoning_content"] = redact_value(reasoning_content)
             else:
                 entry["reasoning_content_redacted"] = True
                 entry["reasoning_content_chars"] = len(reasoning_content)
@@ -645,7 +485,7 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     {
                         "name": (tool_call.get("function") or {}).get("name"),
                         **(
-                            {"arguments": sanitize_llmobs_value((tool_call.get("function") or {}).get("arguments"))}
+                            {"arguments": redact_value((tool_call.get("function") or {}).get("arguments"))}
                             if capture_content
                             else {"arguments_redacted": True}
                         ),
@@ -661,7 +501,7 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 entry["tool_results"] = [
                     {
                         **(
-                            {"result": sanitize_llmobs_value(content if content is not None else "")}
+                            {"result": redact_value(content if content is not None else "")}
                             if capture_content
                             else {"result_redacted": True, "result_chars": len(str(content or ""))}
                         ),
@@ -689,7 +529,7 @@ def build_output_data(
             "role": "assistant",
         }
         if capture_content:
-            entry["content"] = sanitize_llmobs_value(content or "")
+            entry["content"] = redact_value(content or "")
         else:
             entry["content_redacted"] = True
             entry["content_chars"] = len(content or "")
@@ -698,7 +538,7 @@ def build_output_data(
                 {
                     "name": (tool_call.get("function") or {}).get("name"),
                     **(
-                        {"arguments": sanitize_llmobs_value((tool_call.get("function") or {}).get("arguments"))}
+                        {"arguments": redact_value((tool_call.get("function") or {}).get("arguments"))}
                         if capture_content
                         else {"arguments_redacted": True}
                     ),
@@ -713,7 +553,7 @@ def build_output_data(
     if reasoning_summary:
         entry = {"role": "assistant", "metadata": {"content_type": "reasoning"}}
         if capture_content:
-            entry["content"] = sanitize_llmobs_value(reasoning_summary)
+            entry["content"] = redact_value(reasoning_summary)
         else:
             entry["content_redacted"] = True
             entry["content_chars"] = len(reasoning_summary)

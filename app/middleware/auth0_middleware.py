@@ -621,19 +621,6 @@ async def _resolve_admin_provider_tenant(request: Request | None, principal: Aut
     return principal.model_copy(update={"tenant_name": tenant_name, "tenant_id": mapping.tenant_id or tenant_name})
 
 
-async def _verify_legacy_principal_token(token: str) -> tuple[TokenKind, dict]:
-    """Preserve the legacy user-to-machine fallback and its rejection status."""
-    try:
-        return "user", await _verify_user_token(token)
-    except HTTPException as user_exc:
-        try:
-            return "machine", await _verify_machine_token(token)
-        except HTTPException as machine_exc:
-            if machine_exc.status_code == 403 and machine_exc.detail == MACHINE_TOKEN_CLASSIFICATION_DETAIL:
-                raise user_exc from machine_exc
-            raise machine_exc from user_exc
-
-
 async def verify_token_for_request(
     request: Request | None,
     token: str,
@@ -643,9 +630,8 @@ async def verify_token_for_request(
     """Route credentials once and cache successful verification for this request.
 
     Native sessions and auth-service tokens always retain their own verifiers.
-    Legacy user-only requests use user trust, even for machine-shaped tokens;
-    general principal requests retain the legacy user-to-machine fallback.
-    Tenant lookup is best-effort and does not need that fallback.
+    Auth0 can issue both user and machine credentials from the same issuer.
+    The selected verifier checks the signature, audience and credential class.
     """
     legacy_user_only = purpose == "user" and not _custom_admin_auth_enabled()
     cached = _cached_verified_token(request, token)
@@ -665,8 +651,6 @@ async def verify_token_for_request(
     elif _custom_admin_auth_enabled():
         claims = await _verify_admin_provider(request, token)
         kind = "admin_provider"
-    elif purpose == "principal":
-        kind, claims = await _verify_legacy_principal_token(token)
     else:
         claims = await _verify_user_token(token)
         kind = "user"
@@ -1791,24 +1775,6 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
     )
 
 
-async def _dev_bypass_principal_for_request(request: Request | None) -> AuthenticatedPrincipal:
-    """Return the local-dev principal, remapped to the eval actor when requested.
-
-    Eval remapping may change identity, name, and email. It must not change the
-    tenant already resolved for this request.
-    """
-    from framework.evals.actor import principal_for_eval_environment_request
-
-    base_user = await _get_dev_user(request)
-    dev_user = principal_for_eval_environment_request(base_user, request)
-    if dev_user.tenant_name != base_user.tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Dev bypass tenant is invalid.",
-        )
-    return dev_user
-
-
 def is_delegated_principal(principal: AuthenticatedPrincipal) -> bool:
     return principal.delegated_actor is not None
 
@@ -1837,7 +1803,7 @@ async def _get_current_user(
     # - If credentials ARE provided, prefer real Auth0-derived identity (dynamic per user).
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
-        dev_user = await _dev_bypass_principal_for_request(request)
+        dev_user = await _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             invalid_detail="Dev bypass tenant is invalid.",
@@ -1959,6 +1925,36 @@ def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:
     return _extract_user_token_tenant(claims)
 
 
+def cached_rate_limit_subject(request: Request, token: str) -> str | None:
+    """Read the signed credential identity after the pre-auth tenant check."""
+    cached = _cached_verified_token(request, token)
+    if cached is None:
+        return None
+    kind, claims = cached
+    if kind == "runtime":
+        # The JWT sub identifies the session. Its signed user_id survives renewal.
+        subject = claims.get("user_id")
+        return subject if isinstance(subject, str) and subject else None
+    if kind == "admin_provider":
+        identity = AuthPrincipal.model_validate(claims)
+        return PrincipalRef(
+            provider=identity.provider, issuer=identity.issuer, subject=identity.subject, kind="human"
+        ).user_id
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject or subject != subject.strip():
+        return None
+    try:
+        service = kind == "machine" or (kind == "auth_service" and _auth_service_principal_type(claims) == "machine")
+        return _principal_ref(
+            claims=claims,
+            provider="agentflow-auth" if kind == "auth_service" else "auth0",
+            subject=subject,
+            kind="service" if service else "human",
+        ).user_id
+    except HTTPException:
+        return None
+
+
 async def verified_tenant_from_token(request: Request | None, token: str) -> str | None:
     """Return the tenant from a cryptographically verified bearer token, or None.
 
@@ -2003,7 +1999,7 @@ async def get_optional_user(
     """
     # Dev mode bypass only when no real credentials are provided
     if settings.DEV_AUTH_BYPASS and not credentials:
-        dev_user = await _dev_bypass_principal_for_request(request)
+        dev_user = await _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             invalid_detail="Dev bypass tenant is invalid.",

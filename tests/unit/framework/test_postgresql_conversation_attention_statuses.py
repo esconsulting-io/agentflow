@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-import pytest
 from sqlalchemy import select
 
 from framework.database.migration_models import Conversation
@@ -28,7 +27,6 @@ class _CapturingSession:
         return _RowsResult(self.rows)
 
 
-@pytest.mark.asyncio
 async def test_conversation_attention_statuses_prefers_highest_priority_visible_marker() -> None:
     db = make_postgresql_db()
     episode_started_at = datetime(2026, 7, 1, 12, 0, 0)
@@ -61,7 +59,6 @@ async def test_conversation_attention_statuses_prefers_highest_priority_visible_
     assert "conversation_markers.user_id IS NULL" in sql
 
 
-@pytest.mark.asyncio
 async def test_conversation_attention_statuses_without_viewer_limits_to_global_markers() -> None:
     db = make_postgresql_db()
     episode_started_at = datetime(2026, 7, 1, 12, 0, 0)

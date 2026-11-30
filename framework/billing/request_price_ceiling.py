@@ -12,6 +12,7 @@ from typing import Any
 
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.budget.funder_authority import AuthorityUnavailable, usd_units
+from framework.llm.providers.operation_bounds import operation_quantity_bound
 
 
 def price_request_reservation(
@@ -49,12 +50,17 @@ def price_request_reservation(
         return estimate_chat_reservation(snapshot, input_tokens=input_tokens, request_params=request_params)
     if snapshot.operation == "image_generation":
         return estimate_image_reservation(snapshot, image_request_estimate(request_params))
-    if snapshot.operation == "rerank":
-        if snapshot.provider != "cohere":
-            raise AuthorityUnavailable("This rerank provider has no certified admission bound")
-        return estimate_cohere_rerank_reservation(snapshot, request_params=request_params)
-    if snapshot.operation == "tts":
-        return estimate_xai_tts_reservation(snapshot, request_params=request_params)
+    if snapshot.operation in {"tts", "rerank"}:
+        bound = operation_quantity_bound(snapshot.provider, snapshot.model_name, snapshot.operation)
+        quantity = bound.count(request_params)
+        if not snapshot.rates or any(rate.meter != bound.meter or rate.unit != bound.unit for rate in snapshot.rates):
+            raise AuthorityUnavailable(f"{snapshot.operation} request contains an unsupported billable meter")
+        unit_price = max(rate.unit_price / rate.unit_size for rate in snapshot.rates)
+        ceiling = (unit_price * quantity).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
+        if ceiling <= 0:
+            raise AuthorityUnavailable(f"{snapshot.operation} admission requires a positive captured price ceiling")
+        usd_units(ceiling)
+        return replace(snapshot, conservative=True, ceiling_usd=ceiling)
     if snapshot.operation != "embedding" or type(context_window) is not int or context_window <= 0:
         raise AuthorityUnavailable("This provider operation has no certified admission bound")
     inputs = request_params.get("input")
@@ -78,36 +84,6 @@ def price_request_reservation(
     ceiling = (rate * context_window * count).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
     if ceiling <= 0:
         raise AuthorityUnavailable("Embedding admission requires a positive captured price ceiling")
-    usd_units(ceiling)
-    return replace(snapshot, conservative=True, ceiling_usd=ceiling)
-
-
-def estimate_xai_tts_reservation(
-    snapshot: AttemptPriceSnapshot, *, request_params: Mapping[str, Any]
-) -> AttemptPriceSnapshot:
-    """Bound xAI's input-character charge with the submitted UTF-8 byte count.
-
-    Bytes cover code points, UTF-16 units and grapheme clusters without guessing
-    a provider's Unicode counting convention. Output duration adds no meter:
-    https://docs.x.ai/developers/models/text-to-speech
-    """
-    if snapshot.provider != "xai" or snapshot.model_name != "xai/tts" or snapshot.operation != "tts":
-        raise AuthorityUnavailable("This provider operation has no certified admission bound")
-    text = request_params.get("text")
-    if not isinstance(text, str) or not text:
-        raise AuthorityUnavailable("TTS admission requires non-empty text")
-    try:
-        count = len(text.encode("utf-8"))
-    except UnicodeError as exc:
-        raise AuthorityUnavailable("TTS admission requires valid UTF-8 text") from exc
-    if not snapshot.rates or any(
-        rate.meter != "input_characters" or rate.unit != "character" for rate in snapshot.rates
-    ):
-        raise AuthorityUnavailable("TTS request contains an unsupported billable meter")
-    rate = max(rate.unit_price / rate.unit_size for rate in snapshot.rates)
-    ceiling = (rate * count).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
-    if ceiling <= 0:
-        raise AuthorityUnavailable("TTS admission requires a positive captured price ceiling")
     usd_units(ceiling)
     return replace(snapshot, conservative=True, ceiling_usd=ceiling)
 
@@ -162,46 +138,13 @@ def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
     else:
         image_tokens = {"1K": 1120, "2K": 1680, "4K": 2520}[options.size]
         text_tokens = get_model_spec(model).max_tokens  # Explicit output limit, including thinking.
-    assert text_tokens is not None
+    if text_tokens is None:
+        raise AuthorityUnavailable("Image admission requires a captured output-token limit")
     return {
         "input_tokens": len(prompt.encode("utf-8")),
         "output_tokens": text_tokens,
         "output_image_tokens": image_tokens,
     }
-
-
-def estimate_cohere_rerank_reservation(
-    snapshot: AttemptPriceSnapshot, *, request_params: Mapping[str, Any]
-) -> AttemptPriceSnapshot:
-    """Bound Cohere search units, including automatic splitting of long documents.
-
-    Cohere prices one search per 100 chunks of at most 500 query/document
-    tokens (https://cohere.com/pricing). UTF-8 bytes conservatively bound text
-    tokens; repeating the query in each chunk must also fit that allowance.
-    A long query uses the conservative one-byte-per-chunk bound.
-    This reserves a ceiling; settlement requires the provider's search units.
-    """
-    query, documents = request_params.get("query"), request_params.get("documents")
-    if snapshot.provider != "cohere" or snapshot.operation != "rerank":
-        raise AuthorityUnavailable("This rerank provider has no certified admission bound")
-    if not isinstance(query, str) or not query or not isinstance(documents, list) or not 1 <= len(documents) <= 1000:
-        raise AuthorityUnavailable("Rerank admission requires a query and a bounded document collection")
-    if any(not isinstance(document, str) or not document for document in documents):
-        raise AuthorityUnavailable("Rerank admission requires non-empty text documents")
-    if not snapshot.rates or any(rate.meter != "search_queries" or rate.unit != "query" for rate in snapshot.rates):
-        raise AuthorityUnavailable("Rerank request contains an unsupported billable meter")
-    try:
-        capacity = max(1, 500 - len(query.encode("utf-8")))
-        chunks = sum(max(1, (len(document.encode("utf-8")) + capacity - 1) // capacity) for document in documents)
-    except UnicodeError as exc:
-        raise AuthorityUnavailable("Rerank admission requires valid UTF-8 text") from exc
-    search_units = (chunks + 99) // 100
-    rate = max(rate.unit_price / rate.unit_size for rate in snapshot.rates)
-    ceiling = (rate * search_units).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
-    if ceiling <= 0:
-        raise AuthorityUnavailable("Rerank admission requires a positive captured price ceiling")
-    usd_units(ceiling)
-    return replace(snapshot, conservative=True, ceiling_usd=ceiling)
 
 
 def estimate_provider_batch_reservation(

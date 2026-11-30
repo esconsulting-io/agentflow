@@ -22,8 +22,6 @@ from framework.observability.usage_context import (
     SYSTEM_USAGE_AGENT_NAME,
 )
 
-pytestmark = pytest.mark.unit
-
 
 class _RecordingSession:
     """Async-context session that records whether any row was staged/committed."""
@@ -42,7 +40,7 @@ class _RecordingSession:
     def add(self, obj: object) -> None:
         self.added.append(obj)
 
-    async def get(self, _model, _agent_id: str) -> Agent | None:
+    async def get(self, _model, _agent_id: str, *, with_for_update=False, populate_existing=False) -> Agent | None:
         return self.existing
 
     async def execute(self, _stmt):

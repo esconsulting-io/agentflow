@@ -9,16 +9,21 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from framework.attachments.ingestion import get_attachment_content
 from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMENT_STATUS_READY
+from framework.citations.handles import PageCitation
+from framework.citations.read_pages import cited_read_page, source_text_sha256
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
+
+if TYPE_CHECKING:
+    from framework.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 
@@ -172,7 +177,13 @@ async def _load_attachment_text(
 
 
 async def read_attachment_page(
-    metadata: dict[str, Any], *, start_line: int, max_lines: int, tenant_id: str, tool_name: str
+    metadata: dict[str, Any],
+    *,
+    start_line: int,
+    max_lines: int,
+    tenant_id: str,
+    tool_name: str,
+    runtime: ToolRuntimeContext | None = None,
 ) -> str:
     """Render the page of an authorized attachment that starts at ``start_line``."""
     text = await load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name)
@@ -183,7 +194,21 @@ async def read_attachment_page(
         f"**Attachment:** {metadata['original_name']} ({metadata['file_type']}) · file_id {metadata['file_id']}",
         f"**Content trust:** {UNTRUSTED_DOCUMENT_CONTENT}",
     ]
-    return render_line_page(header, page)
+    rendered = render_line_page(header, page)
+    if not page.lines or runtime is None or runtime.conversation.conversation_id is None:
+        return rendered
+    return await cited_read_page(
+        rendered,
+        PageCitation(
+            citation_type="file",
+            locator=metadata["file_id"],
+            file=metadata["original_name"],
+            start_line=page.start_line,
+            end_line=page.end_line,
+            text_sha256=source_text_sha256(text),
+        ),
+        runtime=runtime,
+    )
 
 
 __all__ = [

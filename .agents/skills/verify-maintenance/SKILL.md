@@ -56,7 +56,7 @@ Backoff is abstracted as permission to attempt the next claim. The database test
 
 ## Historical counterexamples
 
-- [PR #1458 review](https://github.com/esconsulting-io/agentflow/pull/1458#discussion_r3969524576). `verification/maintenance/pr_1458_classifier.py` preserves the classifier from commit `6593390d4c890ee09a51f2e1d2c62d168d225f89`, with comments and annotations simplified. Claim, freeze, dispatch, provider settlement, then reconciliation advances without application. `CompletionHasApplication` fails.
+- [PR #1458 review](https://github.com/esconsulting-io/agentflow/pull/1458#discussion_r3969524576). `verification/maintenance/settlement_without_application.py` preserves the classifier from commit `6593390d4c890ee09a51f2e1d2c62d168d225f89`, with comments and annotations simplified. Claim, freeze, dispatch, provider settlement, then reconciliation advances without application. `CompletionHasApplication` fails.
 - [PR #2417](https://github.com/esconsulting-io/agentflow/pull/2417). Claim, freeze, dispatch, provider response, then rejection retains the claim. `RejectedResponsesRelease` fails. The replay changes this transition only; the current policy is derived from the real settlement function.
 
 For source-mutation proof in a scratch checkout, make the classifier return `complete_applied` whenever `evidence.settled` is nonzero, then run the current model without replay flags. It must fail `CompletionHasApplication`. Restore it. Next, replace the rejected branch of `_settle_review` with a return that does not call `finish_maintenance`. It must fail `RejectedResponsesRelease`. Restore it and require the current model to pass.

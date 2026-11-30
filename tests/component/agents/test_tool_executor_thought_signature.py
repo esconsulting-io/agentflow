@@ -10,16 +10,9 @@ carries the same tool_calls so the run's next Gemini request resends them.
 import json
 from unittest.mock import AsyncMock, patch
 
-import pytest
-
 from framework.agents.tool_executor import ToolExecutor
-from framework.models.enums import ExecutionType
-from framework.models.executable import Event, ExecutionContext
-
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.unit,
-]
+from framework.models.executable import ExecutionContext
+from framework.tools.tool import Tool
 
 SIGNATURE = "EsoBCkgIDhABGAIiP2J"
 
@@ -28,24 +21,8 @@ class _FakeMemoryManager:
     """Stands in for the memory manager; the tool executor only evicts through it."""
 
 
-class _FakeTool:
-    name = "search_web"
-    role = ExecutionType.TOOL
-    auth = "service"
-    supports_async = True
-    icon = None
-    icon_color = None
-    animation_type = None
-    inferred_content_type = "json"
-    label = "search_web"
-    description = None
-    source_type = None
-
-    def get_display_metadata(self):
-        return {}
-
-    async def run(self, **kwargs):
-        yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+async def _search(query: str) -> dict:
+    return {"query": query, "ok": True}
 
 
 class _FakeToolManager:
@@ -54,7 +31,15 @@ class _FakeToolManager:
 
     def get_tool(self, name):
         if name == "search_web":
-            return _FakeTool()
+            return Tool(
+                name="search_web",
+                description="Search fixture",
+                func=_search,
+                auth="service",
+                supports_async=True,
+                parallel_safe=True,
+                side_effects="none",
+            )
         return None
 
     def get_effective_approval_config(self, tool_name):
@@ -76,7 +61,6 @@ class _FakeToolManager:
 PROVENANCE = {"model": "gemini/gemini-3.5-flash", "account": "scope-1", "tools_digest": "d"}
 
 
-@pytest.mark.asyncio
 async def test_thought_signatures_stored_on_the_turn_anchor_and_kept_in_memory():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
@@ -117,9 +101,10 @@ async def test_thought_signatures_stored_on_the_turn_anchor_and_kept_in_memory()
 
     extra_by_call_id = {call.kwargs["call_id"]: call.kwargs["extra_metadata"] for call in start_mock.await_args_list}
     assert extra_by_call_id["tool_call_signed"] == {
-        "reasoning_artifact": {"provenance": PROVENANCE, "thought_signatures": {"tool_call_signed": SIGNATURE}}
+        "reasoning_artifact": {"provenance": PROVENANCE, "thought_signatures": {"tool_call_signed": SIGNATURE}},
+        "tool_replay_policy": "none",
     }
-    assert extra_by_call_id["tool_call_bare"] is None
+    assert extra_by_call_id["tool_call_bare"] == {"tool_replay_policy": "none"}
 
     # The in-memory assistant message carries the same tool_calls dicts, so
     # the run's next request replays the signature without a DB rebuild.

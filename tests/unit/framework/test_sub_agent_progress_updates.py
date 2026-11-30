@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
@@ -286,3 +286,47 @@ async def test_sub_agent_do_no_progress_when_phrases_empty(monkeypatch: pytest.M
         if e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("type") == "tool_progress"
     ]
     assert progress_events == []
+
+
+async def test_paused_sub_agent_backpressures_its_producer_and_closes_in_the_owner_task(monkeypatch):
+    from contextvars import ContextVar
+
+    from framework.agents.agent import Agent
+    from framework.agents.sub_agent import SubAgent
+    from framework.artifacts import ProgressPhrase
+    from framework.decorators import sub_agent
+    from framework.models.executable import Event, ExecutionContext
+
+    owner = ContextVar("sub_agent_progress_owner", default="caller")
+    closed = asyncio.Event()
+    produced = []
+
+    async def inner(_self, _message, context, **_kwargs):
+        token = owner.set("producer")
+        try:
+            for index in range(2000):
+                produced.append(index)
+                yield Event.delta(call_id=context.call_id, content=f"chunk-{index}", seq=context.next_seq())
+        finally:
+            # Reset must happen in the task that entered the actual agent loop.
+            owner.reset(token)
+            closed.set()
+
+    monkeypatch.setattr(Agent, "_do", inner)
+
+    @sub_agent(
+        name="BackpressuredChild",
+        icon="cpu_chip",
+        progress_updates=(ProgressPhrase(phase="working", status="Working"),),
+    )
+    class BackpressuredChild(SubAgent):
+        pass
+
+    stream = BackpressuredChild()._do("work", ExecutionContext(call_id="paused-child"))
+    try:
+        await asyncio.wait_for(anext(stream), timeout=2)
+        assert 1 <= len(produced) <= 202, "a paused consumer allowed unbounded child generation"
+        assert not closed.is_set()
+    finally:
+        await asyncio.wait_for(stream.aclose(), timeout=2)
+    assert closed.is_set() and owner.get() == "caller"

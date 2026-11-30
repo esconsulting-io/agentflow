@@ -18,6 +18,7 @@ from framework.context.tool_context import (
     set_interactive_client,
 )
 from framework.decorators.exceptions import InvalidDefinitionError
+from framework.exceptions import MalformedSchemaError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.executable import EventType
@@ -25,34 +26,33 @@ from framework.plugins.contracts import ScopeRef
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context, tool_runtime_scope
 from framework.tools.tool import Tool
 
-pytestmark = pytest.mark.unit
 
+@pytest.mark.parametrize("entrypoint", ["decorator", "constructor"])
+@pytest.mark.parametrize("signature", ["kwargs", "hidden", "untyped_runtime"])
+def test_all_tool_entrypoints_reject_legacy_runtime_signatures(isolated_service_registry, entrypoint, signature):
+    async def kwargs_tool(query: str, **kwargs: object) -> str:
+        """Reject a catch-all argument bag."""
+        return query
 
-def test_decorated_tool_rejects_untyped_hidden_kwargs(isolated_service_registry) -> None:  # noqa: ARG001
-    with pytest.raises(InvalidDefinitionError, match=r"may not declare \*\*kwargs"):
+    async def hidden_tool(query: str, call_id: str | None = None) -> str:
+        """Reject a hidden runtime argument."""
+        return query
 
-        @tool(name="untyped_runtime_kwargs_fixture")
-        async def untyped_runtime_kwargs_fixture(query: str, **kwargs: object) -> str:  # noqa: ARG001
-            """Fixture untyped runtime kwargs fixture."""
-            return query
+    async def untyped_runtime_tool(query: str, *, runtime: object) -> str:
+        """Require the typed runtime capability."""
+        return query
 
-
-def test_decorated_tool_rejects_legacy_hidden_runtime_parameters(isolated_service_registry) -> None:  # noqa: ARG001
-    with pytest.raises(InvalidDefinitionError, match="legacy hidden runtime parameters: call_id"):
-
-        @tool(name="legacy_call_id_fixture")
-        async def legacy_call_id_fixture(query: str, call_id: str | None = None) -> str:  # noqa: ARG001
-            """Fixture legacy call id fixture."""
-            return query
-
-
-def test_decorated_tool_rejects_unmarked_runtime_parameter(isolated_service_registry) -> None:  # noqa: ARG001
-    with pytest.raises(InvalidDefinitionError, match="must be annotated as ToolRuntimeContext"):
-
-        @tool(name="unmarked_runtime_fixture")
-        async def unmarked_runtime_fixture(query: str, *, runtime: object) -> str:  # noqa: ARG001
-            """Fixture unmarked runtime fixture."""
-            return query
+    func, message = {
+        "kwargs": (kwargs_tool, r"may not declare \*\*kwargs"),
+        "hidden": (hidden_tool, "legacy hidden runtime parameters: call_id"),
+        "untyped_runtime": (untyped_runtime_tool, "must be annotated as ToolRuntimeContext"),
+    }[signature]
+    error = InvalidDefinitionError if entrypoint == "decorator" else MalformedSchemaError
+    with pytest.raises(error, match=message):
+        if entrypoint == "decorator":
+            tool(name=func.__name__)(func)
+        else:
+            Tool(name=func.__name__, description="Runtime signature probe", func=func)
 
 
 def test_tool_run_requires_explicit_runtime() -> None:
@@ -62,7 +62,6 @@ def test_tool_run_requires_explicit_runtime() -> None:
         instance.run(input="{}")  # type: ignore[call-arg]
 
 
-@pytest.mark.asyncio
 async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(isolated_service_registry) -> None:  # noqa: ARG001
     @tool(name="typed_runtime_injection_fixture")
     async def typed_runtime_injection_fixture(query: str, *, runtime: ToolRuntimeContext) -> dict[str, object]:
@@ -106,7 +105,6 @@ async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(
     )
 
 
-@pytest.mark.asyncio
 async def test_injected_runtime_never_appears_in_error_inputs(isolated_service_registry) -> None:  # noqa: ARG001
     @tool(name="runtime_error_inputs_fixture")
     async def runtime_error_inputs_fixture(query: str, *, runtime: ToolRuntimeContext) -> None:  # noqa: ARG001
@@ -272,7 +270,6 @@ def test_tool_runtime_scope_binds_kb_authority_independently_of_selection() -> N
         clear_context()
 
 
-@pytest.mark.asyncio
 async def test_tool_run_keeps_runtime_scope_in_worker_across_cross_task_iteration(isolated_service_registry) -> None:  # noqa: ARG001
     clear_context()
     request_cache = ensure_request_cache()
@@ -332,7 +329,6 @@ async def test_tool_run_keeps_runtime_scope_in_worker_across_cross_task_iteratio
         clear_context()
 
 
-@pytest.mark.asyncio
 async def test_tool_run_populates_runtime_with_registered_cancellation_token(isolated_service_registry) -> None:  # noqa: ARG001
     seen_token = None
 
@@ -357,7 +353,6 @@ async def test_tool_run_populates_runtime_with_registered_cancellation_token(iso
     assert any(event.type == EventType.END and event.content["result"] is True for event in events)
 
 
-@pytest.mark.asyncio
 async def test_runtime_tool_failure_surfaces_the_tool_exception(isolated_service_registry) -> None:  # noqa: ARG001
     @tool(name="runtime_failure_fixture")
     async def runtime_failure_fixture(ref: str, *, runtime: ToolRuntimeContext) -> None:  # noqa: ARG001
@@ -382,7 +377,6 @@ async def test_runtime_tool_failure_surfaces_the_tool_exception(isolated_service
     assert error.content["error_info"]["inputs"]["ref"] == "x"
 
 
-@pytest.mark.asyncio
 async def test_tool_run_rejects_conflicting_cancellation_tokens() -> None:
     instance = Tool(name="runtime_cancellation_conflict", description="fixture", func=lambda: None)
     runtime = build_tool_runtime_context(
@@ -411,7 +405,6 @@ def test_tool_cache_mode_is_explicit_and_validated(isolated_service_registry) ->
             return None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field_name", "field_value"),
     [
@@ -430,7 +423,6 @@ async def test_tool_run_rejects_retired_agent_runtime_fields(field_name: str, fi
             pass
 
 
-@pytest.mark.asyncio
 async def test_installation_policy_blocks_existing_tool_before_side_effects():
     from framework.exceptions import ToolExecutionError
     from framework.extensions import register_catalog_exposure_policy, register_tool_runtime_policy

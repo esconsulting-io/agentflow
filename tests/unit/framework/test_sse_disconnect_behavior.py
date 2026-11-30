@@ -9,8 +9,6 @@ from framework.streaming import capacity
 from framework.streaming.capacity import try_acquire_sse_slot
 from framework.streaming.response import create_sse_response
 
-pytestmark = pytest.mark.unit
-
 
 async def _consume_until_blocked(body_iterator):
     await anext(body_iterator)  # retry directive
@@ -22,7 +20,6 @@ async def _consume_until_blocked(body_iterator):
         await pending
 
 
-@pytest.mark.asyncio
 async def test_sse_disconnect_cancels_root_call_by_default(monkeypatch):
     cancel_call = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
@@ -40,7 +37,6 @@ async def test_sse_disconnect_cancels_root_call_by_default(monkeypatch):
     cancel_call.assert_awaited_once_with("root-call")
 
 
-@pytest.mark.asyncio
 async def test_sse_disconnect_can_detach_without_cancelling_root_call(monkeypatch):
     cancel_call = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
@@ -58,7 +54,6 @@ async def test_sse_disconnect_can_detach_without_cancelling_root_call(monkeypatc
     cancel_call.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
     cancel_call = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
@@ -83,7 +78,6 @@ async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
     cancel_call.assert_awaited_once_with("root-call")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("finish", ["eof", "error", "disconnect", "disconnect_eof", "disconnect_error"])
 async def test_slow_sse_consumer_bounds_production_and_closes_source(monkeypatch, finish):
     """A stalled socket cannot eagerly consume the source; full-buffer teardown must settle."""
@@ -139,7 +133,6 @@ async def test_slow_sse_consumer_bounds_production_and_closes_source(monkeypatch
         await stream.aclose()
 
 
-@pytest.mark.asyncio
 async def test_sse_source_cancellation_propagates_without_waiting_for_connection_timeout():
     async def source():
         yield {"content": "first"}
@@ -150,3 +143,23 @@ async def test_sse_source_cancellation_propagates_without_waiting_for_connection
     await anext(stream)
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(anext(stream), timeout=1)
+
+
+async def test_sse_projection_error_closes_parked_source_before_response_finishes():
+    closed = asyncio.Event()
+
+    async def events():
+        try:
+            yield Event.start(call_id="bad-sequence", name="Agent", role="agent", input={}, seq=None)
+            for value in range(4):
+                yield {"content": value}
+        finally:
+            closed.set()
+
+    producer = events()
+    try:
+        frames = [frame async for frame in create_sse_response(producer).body_iterator]
+        assert json.loads(frames[-1].split("data: ", 1)[1])["type"] == "error"
+        assert closed.is_set()
+    finally:
+        await producer.aclose()

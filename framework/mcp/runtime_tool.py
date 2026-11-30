@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 import copy
 from dataclasses import dataclass
 from functools import cached_property
+import math
 from typing import Any, TypeVar
 
 from jsonschema import ValidationError
+from mcp.shared.session import ProgressFnT
 from referencing.exceptions import Unresolvable
 
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.mcp.client import McpClientError, StreamableHttpMcpClient
+from framework.mcp.client import McpClientError, McpRequestTimeoutError, McpToolResultError, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialError,
     McpCredentialRecord,
@@ -28,6 +31,7 @@ from framework.mcp.models import (
     mcp_schema_validator,
     parse_mcp_tool_configuration,
 )
+from framework.mcp.session_pool import McpSessionScope
 from framework.mcp.token_refresh import (
     McpReauthRequiredError,
     McpTokenRefreshError,
@@ -38,7 +42,10 @@ from framework.models.approval_models import ApprovalConfig, validate_approval_t
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import compact_tool_schema
+from framework.tools.content_trust import UNTRUSTED_EXTERNAL
+from framework.tools.progress import PROGRESS_UPDATE_INTERVAL_SECONDS, ToolProgress
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool, reject_reserved_tool_parameters
 
 T = TypeVar("T")
@@ -132,6 +139,18 @@ def mcp_request_tool_error(
     if isinstance(exc, McpServerRequestError):
         server_details = mcp_server_identity(exc.server)
         exc = exc.error
+    if isinstance(exc, (McpToolResultError, McpRequestTimeoutError)):
+        return ToolExecutionError(
+            message=redact_text(str(exc)),
+            tool_name=tool_name,
+            inputs=redact_value(inputs),
+            execution_id=call_id,
+            is_retryable=False,
+            error_type="MCP_TOOL_ERROR" if isinstance(exc, McpToolResultError) else "MCP_TIMEOUT",
+            details={**server_details, "content_trust": UNTRUSTED_EXTERNAL}
+            if isinstance(exc, McpToolResultError)
+            else server_details or None,
+        )
     if isinstance(exc, McpReauthRequiredError):
         # Scope-aware so the agent can tell the user who must re-authorize.
         return ToolExecutionError(
@@ -214,10 +233,7 @@ class McpTool(Tool):
             self.mcp_config = mcp_config
         else:
             self.mcp_config = parse_mcp_tool_configuration({"mcp": mcp_config})
-        self._mcp_client = client or StreamableHttpMcpClient(
-            timeout_seconds=float(execution_timeout),
-            read_timeout_seconds=float(execution_timeout),
-        )
+        self._mcp_client = client
         approval_config = ApprovalConfig(enabled=True, timeout_seconds=approval_timeout) if require_approval else None
         # MCP parameter names are remote-owned; AgentFlow reserves only its execution controls, so a remote tool
         # that declares one cannot receive its own argument and is refused.
@@ -246,7 +262,6 @@ class McpTool(Tool):
             auth=auth,
             supports_async=supports_async,
             runtime_visibility=runtime_visibility,
-            strict_runtime_contract=True,
             timeout=float(execution_timeout),
         )
 
@@ -323,6 +338,11 @@ class McpTool(Tool):
         if not server.available:
             raise McpServerRequestError(
                 server=server, error=McpCredentialError(f"MCP server '{server.name}' is not available")
+            )
+        if isinstance(server.last_catalog, dict) and server.last_catalog.get("notification_token") is not None:
+            raise McpServerRequestError(
+                server=server,
+                error=McpClientError("MCP tool catalog changed; rediscover the server before calling its tools"),
             )
         return server
 
@@ -471,10 +491,25 @@ class McpTool(Tool):
         try:
             resolved = await self._resolve_credential_context(server=server, runtime=runtime)
             try:
-                return await request(self._mcp_client, server.endpoint_url, resolved.headers)
+                scope = None
+                if runtime.identity.tenant_id and runtime.identity.user_id and runtime.conversation.conversation_id:
+                    scope = McpSessionScope(
+                        runtime.identity.tenant_id,
+                        runtime.identity.user_id,
+                        runtime.conversation.conversation_id,
+                        runtime.identity.agent_id,
+                        server.id,
+                    )
+                client = self._mcp_client or StreamableHttpMcpClient(
+                    session_scope=scope, credential_id=resolved.credential.id if resolved.credential else ""
+                )
+                async with asyncio.timeout(self.execution_timeout):
+                    return await request(client, server.endpoint_url, resolved.headers)
             except McpClientError as exc:
                 await self._handle_mcp_call_error(exc, server=server, resolved=resolved)
                 raise
+            except TimeoutError as exc:
+                raise McpRequestTimeoutError() from exc
         except MCP_SERVER_FAILURES as exc:
             raise McpServerRequestError(server=server, error=exc) from exc
 
@@ -506,13 +541,14 @@ class McpTool(Tool):
                 details={"output": redact_value(structured)},
             ) from exc
 
-    async def _execute_live(
+    async def _execute_call(
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime: ToolRuntimeContext,
         *,
         call_timeout: float,
+        progress_callback: ProgressFnT,
     ) -> Any:
         if self.mcp_config.catalog_status != "active":
             raise ToolExecutionError(
@@ -532,11 +568,12 @@ class McpTool(Tool):
                         remote_tool_name=self.mcp_config.remote_tool_name,
                         arguments=validated_args,
                         headers=headers,
+                        progress_callback=progress_callback,
                     ),
                     runtime=runtime,
                 )
                 self._validate_output(result, context)
-                return result
+                return {**result, "content_trust": UNTRUSTED_EXTERNAL}
 
             return await await_with_cancellation(
                 _execute_mcp_call(),
@@ -563,3 +600,77 @@ class McpTool(Tool):
                 inputs=validated_args,
                 call_id=context.call_id,
             ) from exc
+
+    async def _execute_live(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime: ToolRuntimeContext,
+        *,
+        call_timeout: float,
+    ) -> AwaitableToolStream:
+        async def stream() -> AsyncIterator[Any]:
+            # Notifications are advisory. Keep only the latest pending update so
+            # a fast remote producer cannot accumulate an unbounded event queue.
+            updates: asyncio.Queue[ToolProgress] = asyncio.Queue(maxsize=1)
+            last_progress = -math.inf
+
+            async def publish(progress: float, total: float | None, message: str | None) -> None:
+                nonlocal last_progress
+                if not math.isfinite(progress) or progress < 0 or progress <= last_progress:
+                    return
+                if total is not None and (not math.isfinite(total) or total < progress):
+                    return
+                last_progress = progress
+                payload = ToolProgress.model_validate(
+                    {
+                        "phase": "Running remote tool",
+                        "status": redact_text(message) if message is not None else None,
+                        "progress": progress,
+                        "total": total,
+                        "content_trust": UNTRUSTED_EXTERNAL,
+                    }
+                )
+                if updates.full():
+                    updates.get_nowait()
+                updates.put_nowait(payload)
+
+            work = asyncio.create_task(
+                self._execute_call(
+                    validated_args, context, runtime, call_timeout=call_timeout, progress_callback=publish
+                )
+            )
+            next_update: asyncio.Task[ToolProgress] | None = None
+            pending: ToolProgress | None = None
+            last_emitted = -math.inf
+            loop = asyncio.get_running_loop()
+            try:
+                while not work.done():
+                    next_update = asyncio.create_task(updates.get())
+                    done, _ = await asyncio.wait({work, next_update}, return_when=asyncio.FIRST_COMPLETED)
+                    if next_update in done:
+                        pending = next_update.result()
+                        now = loop.time()
+                        if now - last_emitted >= PROGRESS_UPDATE_INTERVAL_SECONDS:
+                            yield pending
+                            pending = None
+                            last_emitted = now
+                    else:
+                        next_update.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await next_update
+                    next_update = None
+                while not updates.empty():
+                    pending = updates.get_nowait()
+                if pending is not None:
+                    yield pending
+                yield await work
+            finally:
+                for task in (next_update, work):
+                    if task is not None and not task.done():
+                        task.cancel()
+                    if task is not None:
+                        with suppress(asyncio.CancelledError, Exception):
+                            await task
+
+        return AwaitableToolStream(stream)

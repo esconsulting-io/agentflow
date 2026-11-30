@@ -14,10 +14,12 @@ import httpx
 
 from framework.observability.datadog_monitors import (
     ALERT_ROUTE_ENV_VAR,
+    GUARDRAIL_ROUTE_ENV_VAR,
     MANAGED_TAG,
     MonitorDefinition,
     MonitorTarget,
     background_maintenance_monitors,
+    guardrail_monitors,
 )
 from framework.security.redaction import redact_text
 
@@ -45,9 +47,10 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--dry-run", action="store_true", help="Render locally without contacting Datadog (default).")
     mode.add_argument("--validate-only", action="store_true", help="Ask Datadog to validate every rendered monitor.")
     mode.add_argument("--apply", action="store_true", help="Validate, then create or update every rendered monitor.")
+    parser.add_argument("--family", choices=("background", "guardrails"), default="background")
     parser.add_argument("--deployment", required=True, help="Stable installation name used in monitor IDs and tags.")
     parser.add_argument("--env", required=True, dest="environment", help="Exact Datadog env tag emitted by AgentFlow.")
-    parser.add_argument("--service", required=True, help="Exact Datadog service tag emitted by the worker.")
+    parser.add_argument("--service", required=True, help="Exact Datadog service tag emitted by the monitored process.")
     parser.add_argument(
         "--telemetry-verified",
         action="store_true",
@@ -77,9 +80,9 @@ def _client(environment: Mapping[str, str]) -> httpx.Client:
     )
 
 
-def _target_search_query(target: MonitorTarget) -> str:
+def _target_search_query(target: MonitorTarget, family: str) -> str:
     return (
-        f"tag:{MANAGED_TAG} tag:service:agentflow-background tag:deployment:{target.deployment} "
+        f"tag:{MANAGED_TAG} tag:service:agentflow-{family} tag:deployment:{target.deployment} "
         f"tag:env:{target.environment} tag:target_service:{target.service}"
     )
 
@@ -89,12 +92,12 @@ def _managed_id(tags: Sequence[str]) -> str | None:
     return values[0] if len(values) == 1 else None
 
 
-def _load_managed_monitors(client: httpx.Client, target: MonitorTarget) -> dict[str, dict[str, Any]]:
+def _load_managed_monitors(client: httpx.Client, target: MonitorTarget, family: str) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for page in range(MAX_SEARCH_PAGES):
         response = client.get(
             "/api/v1/monitor/search",
-            params={"query": _target_search_query(target), "page": page, "per_page": SEARCH_PAGE_SIZE},
+            params={"query": _target_search_query(target, family), "page": page, "per_page": SEARCH_PAGE_SIZE},
         )
         response.raise_for_status()
         monitors = response.json().get("monitors", [])
@@ -136,8 +139,8 @@ def _validate(client: httpx.Client, definitions: Sequence[MonitorDefinition]) ->
         print(f"validated {definition.name}")
 
 
-def _apply(client: httpx.Client, target: MonitorTarget, definitions: Sequence[MonitorDefinition]) -> None:
-    existing = _load_managed_monitors(client, target)
+def _apply(client: httpx.Client, target: MonitorTarget, definitions: Sequence[MonitorDefinition], family: str) -> None:
+    existing = _load_managed_monitors(client, target, family)
     expected_ids = {definition.managed_id for definition in definitions}
     for definition in definitions:
         payload = definition.datadog_payload()
@@ -178,11 +181,16 @@ def run(
             "--telemetry-verified is required for network modes; verify the runbook metrics and tags first"
         )
 
-    route = env.get(ALERT_ROUTE_ENV_VAR, "")
+    render, route_key = (
+        (guardrail_monitors, GUARDRAIL_ROUTE_ENV_VAR)
+        if args.family == "guardrails"
+        else (background_maintenance_monitors, ALERT_ROUTE_ENV_VAR)
+    )
+    route = env.get(route_key, "")
     if not network_mode and not route:
         route = "@example-agentflow-alerts"
     target = MonitorTarget(args.deployment, args.environment, args.service)
-    definitions = background_maintenance_monitors(target, alert_route=route)
+    definitions = render(target, alert_route=route)
 
     if not network_mode:
         for definition in definitions:
@@ -198,7 +206,7 @@ def run(
     try:
         _validate(active_client, definitions)
         if args.apply:
-            _apply(active_client, target, definitions)
+            _apply(active_client, target, definitions, args.family)
     finally:
         if owned_client:
             active_client.close()

@@ -9,4 +9,4 @@ from framework.decorators import agent
     label="AI Agent",
 )
 class MainAgent(Agent):
-    pass
+    configuration_cloneable = True

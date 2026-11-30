@@ -38,7 +38,7 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
             self.deletions = []
             self.fail_embeddings = False
 
-        async def upload_kb_file(self, kb_id, local_file_path, *, original_filename=None):
+        async def upload_kb_file(self, kb_id, local_file_path, *, original_filename=None, expected_kb_created_at=None):
             key = build_s3_key("knowledge_bases", kb_id, Path(local_file_path).name)
             self.objects[key] = Path(local_file_path).read_bytes()
             return key
@@ -48,6 +48,9 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
             path = tmp_path / f"download-{len(self.downloads)}.txt"
             path.write_bytes(self.objects[key])
             return str(path)
+
+        async def purge_kb_object_keys(self, kb_id, object_keys):
+            await self.delete_kb_files(kb_id=kb_id, s3_keys=object_keys)
 
         async def delete_kb_files(self, *, kb_id, s3_keys):
             self.deletions.extend(s3_keys)
@@ -59,7 +62,7 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     for module in (
         "app.endpoints.knowledge_bases.documents",
-        "app.endpoints.knowledge_bases.source_actions",
+        "framework.services.s3_service",
         "framework.knowledge.knowledge_base",
     ):
         monkeypatch.setattr(module + ".get_s3_service", lambda _tenant: store)
@@ -243,6 +246,20 @@ async def test_remove_empty_source_invalidates_exact_generation_and_does_not_rem
         params={"generation": str(candidate.generation)},
     )
     assert response.status_code == 204, response.text
+    from framework.database.migration_models import KnowledgeBaseObjectDeletion
+    from framework.knowledge.kb_object_purge import process_kb_object_purge_job
+
+    deletion_id = UUID(response.headers["X-KB-Object-Deletion-Id"])
+    async with get_async_session() as session:
+        receipt = await session.get(KnowledgeBaseObjectDeletion, deletion_id)
+        assert receipt is not None and receipt.completed_at is None
+        assert receipt.object_keys == [candidate.object_key]
+    assert candidate.object_key in store.objects
+    await process_kb_object_purge_job(
+        job_id=receipt.job_id,
+        request_payload={"deletion_id": str(deletion_id)},
+        tenant_id=owner.tenant_name,
+    )
     assert candidate.object_key not in store.objects
     assert await _chunks(kb) == [(original.document_id, "Original searchable evidence")]
     repeated = await _request(
@@ -271,6 +288,7 @@ async def test_untracked_file_kb_stays_searchable_and_file_changes_name_recreati
     )
     assert upload.status_code == 409, upload.text
     assert upload.json() == {
+        "request_id": upload.headers["X-Request-ID"],
         "code": "source_upload_conflict",
         "message": f"This knowledge base has files added before file tracking. {recreate}",
         "details": None,

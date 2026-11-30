@@ -6,6 +6,7 @@ import hashlib
 from typing import Any
 
 from framework.exceptions import ToolError
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.logging.enhanced_logger import get_logger
@@ -55,7 +56,9 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
         conversation_id=record.snapshot.goal.conversation_id,
         root_call_id=root_call_id,
     )
-    budget_checkpoint = await enforce_goal_background_turn_budget(record.snapshot, root_call_id=root_call_id)
+    budget_checkpoint = await enforce_goal_background_turn_budget(
+        record.snapshot, root_call_id=root_call_id, seed_part_id=goal_wake_follow_up_part_id(record)
+    )
     if budget_checkpoint is not None:
         return budget_checkpoint
     await _complete_resuming_continuation(record)
@@ -84,13 +87,16 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
                 "source_event_id": record.source_event_id,
                 **trigger_metadata,
             },
-            run_on_duplicate_seed=True,
+            run_on_incomplete_duplicate_seed=True,
+            background=True,
             run_kwargs={
                 "request_context": context.request_context,
             },
             conversation_run_id=conversation_run_id,
             run_user_id=context.snapshot.goal.created_by_user_id,
         )
+    except BackgroundTurnDeferred:
+        raise
     except Exception as exc:
         await _record_follow_up_failure(record, error_payload_from_exception(exc))
         raise GoalWakeFollowUpError("Goal continuation follow-up run failed") from exc
@@ -107,9 +113,11 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
         )
         await _record_follow_up_failure(record, follow_up.error)
         raise GoalWakeFollowUpError("Goal continuation follow-up run failed")
-    if follow_up.skipped:
+    if follow_up.root_call_id is not None:
+        contract_root_call_id = follow_up.root_call_id
+    elif follow_up.skipped:
         contract_root_call_id = root_call_id
-    elif follow_up.root_call_id is None:
+    else:
         await _record_follow_up_failure(
             record,
             {
@@ -118,8 +126,6 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
             },
         )
         raise GoalWakeFollowUpError("Goal continuation follow-up did not produce a root call id")
-    else:
-        contract_root_call_id = follow_up.root_call_id
 
     try:
         return await enforce_goal_turn_contract(context.snapshot.goal.id, contract_root_call_id)

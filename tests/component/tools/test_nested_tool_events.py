@@ -19,7 +19,6 @@ from tests.utils.agent_dispatch import execute_agent_sub_agent
 from tests.utils.mock_services import MockLLMService
 
 # Mark all tests in this module as core tests
-pytestmark = [pytest.mark.core, pytest.mark.streaming]
 
 
 @pytest.fixture(autouse=True)

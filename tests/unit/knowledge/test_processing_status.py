@@ -9,8 +9,6 @@ from framework.knowledge.processing_status import get_processing_status
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.mark.parametrize("source_type", ["file", "website"])
 @pytest.mark.parametrize("status", [None, "ready", "processing", "failed"])

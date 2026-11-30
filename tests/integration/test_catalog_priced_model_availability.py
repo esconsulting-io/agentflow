@@ -25,13 +25,14 @@ from framework.database.connection import get_database
 from framework.llm import litellm_service as litellm_service_module
 from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
 from framework.llm.model_registry import ModelSpec
+from framework.llm.providers import litellm_transport
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 from tests.integration.test_provider_cost_persistence import TEST_REDIS_URL, _create_conversation
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "provider_responses"
 _WEATHER_TOOL = {
@@ -87,7 +88,8 @@ async def _replay(monkeypatch: pytest.MonkeyPatch, fixture: str, *, stream: bool
             lambda _request: httpx.Response(200, headers={"content-type": content_type}, content=body)
         )
     )
-    monkeypatch.setattr(litellm_service_module, "_install_shared_http_client_for_request", lambda **_: handler)
+    monkeypatch.setattr(litellm_transport, "shared_request_client", lambda **_: handler)
+    monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: handler.client)
 
 
 async def _run_turn(
@@ -163,7 +165,6 @@ async def _usage_row(usage_event_key: str) -> sa.RowMapping:
         )
 
 
-@pytest.mark.asyncio
 async def test_catalog_only_models_are_offered_enabled_and_dispatched_by_one_pricing_rule(
     processing_tenant: str,
     funded_processing_tenant,
@@ -210,7 +211,6 @@ async def test_catalog_only_models_are_offered_enabled_and_dispatched_by_one_pri
     )
 
 
-@pytest.mark.asyncio
 async def test_recorded_gemini_tool_call_settles_at_the_code_rate_card_to_the_cent(
     processing_tenant: str,
     funded_processing_tenant,

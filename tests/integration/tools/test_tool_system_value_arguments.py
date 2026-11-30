@@ -23,7 +23,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import execution as execution_endpoint, shared as shared_endpoint, tools as tools_endpoint
+from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
@@ -150,10 +150,12 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
     paths: list[str] = []
     requests: list[dict] = []
     script: list[tuple[str, dict]] = []
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", _scripted_provider(requests, script))
+    monkeypatch.setattr(
+        "framework.llm.providers.litellm_transport.litellm.aresponses", _scripted_provider(requests, script)
+    )
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
     app.include_router(tools_endpoint.router, prefix="/api/v1")
     owner = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
     admin = authenticated_principal_fixture(
@@ -162,7 +164,7 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
         principal_type="user",
         token_scopes=[],
     )
-    app.dependency_overrides[execution_endpoint.get_current_principal] = lambda: owner
+    app.dependency_overrides[execution_routes.get_current_principal] = lambda: owner
     app.dependency_overrides[get_current_user] = lambda: admin
     try:
         previous_registry = shared_endpoint.get_agent_registry()
@@ -177,6 +179,7 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client,
         ):
             integration = await get_custom_api_integration_service().create_integration(
+                actor_principal_kind="human",
                 tenant_id=state.tenant,
                 slug=slug,
                 display_name="Orders API",
@@ -767,7 +770,7 @@ async def test_current_user_id_is_the_canonical_account_id_on_every_sign_in_meth
         return current_user_id.resolve(runtime), current_user_email.resolve(runtime)
 
     web = authenticated_principal_fixture(user_id=account, tenant_name=processing_tenant, email="ada@example.com")
-    # A linked Slack turn runs as the account principal, with the Slack profile's email (app/slack_runtime.py).
+    # A linked Slack turn runs as the account principal, with the Slack profile's email (app/channel_runtime.py).
     linked_slack = authenticated_principal_fixture(
         user_id=account, tenant_name=processing_tenant, email="ada.slack@example.com"
     )

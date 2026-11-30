@@ -22,9 +22,9 @@ from framework.prompts.block_registry import (
     SkipPromptBlockCache,
     prompt_block_registry,
 )
+from framework.prompts.builtins.dynamic.available_wiki import PROMPT as available_wiki_prompt
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from framework.wiki import upsert_wiki_page
-from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -148,21 +148,32 @@ async def test_available_wiki_propagates_errors_other_than_storage_and_partition
 
 
 async def test_available_wiki_scope_key_separates_partitions_and_tool_availability(user: str) -> None:
+    await _seed(user, _DOWNTOWN, "office.md")
+    await _seed(user, _AIRPORT, "hangar.md")
     registration = prompt_block_registry.get_block("available_wiki")
-    assert registration is not None and registration.scope_key is not None
+    assert registration is not None
+    registry = PromptBlockRegistry()
+    registry._register(registration)
 
-    with bound_scope_partition(_DOWNTOWN.scope_partition_key):
-        downtown_key = registration.scope_key()
-    with bound_scope_partition(_AIRPORT.scope_partition_key):
-        airport_key = registration.scope_key()
-    set_tools([])
-    disabled_key = registration.scope_key()
+    with patch.object(registry, "_distributed_cache_keys", new=AsyncMock(side_effect=lambda keys: keys)):
+        with bound_scope_partition(_DOWNTOWN.scope_partition_key):
+            downtown = await registry.build_blocks("MainAgent", names=["available_wiki"])
+        with bound_scope_partition(_AIRPORT.scope_partition_key):
+            airport = await registry.build_blocks("MainAgent", names=["available_wiki"])
+        set_tools([])
+        disabled = await registry.build_blocks("MainAgent", names=["available_wiki"])
+        set_tools(["load_wiki"])
+        with bound_scope_partition(_DOWNTOWN.scope_partition_key):
+            restored = await registry.build_blocks("MainAgent", names=["available_wiki"])
 
-    assert downtown_key == f"load_wiki:available|eval-environment:live|partition:{_DOWNTOWN.scope_partition_key}"
-    assert airport_key == f"load_wiki:available|eval-environment:live|partition:{_AIRPORT.scope_partition_key}"
-    assert disabled_key == "load_wiki:unavailable|eval-environment:live"
-    with pytest.raises(SkipPromptBlockCache):
-        await available_wiki_prompt.render()
+    assert [
+        page.attrib["path"] for page in ElementTree.fromstring(downtown["available_wiki"]).findall("root_pages/page")
+    ] == ["office.md"]
+    assert [
+        page.attrib["path"] for page in ElementTree.fromstring(airport["available_wiki"]).findall("root_pages/page")
+    ] == ["hangar.md"]
+    assert disabled == {}
+    assert restored == downtown
 
 
 async def test_available_wiki_warm_cache_does_not_leak_when_the_tool_is_disabled(user: str) -> None:
@@ -180,7 +191,7 @@ async def test_available_wiki_warm_cache_does_not_leak_when_the_tool_is_disabled
         set_tools([])
         disabled = await registry.build_blocks("MainAgent", names=["available_wiki"])
 
-    assert preloaded == enabled
+    assert preloaded == {}
     assert '<page path="home.md" />' in enabled["available_wiki"]
     assert disabled == {}
 

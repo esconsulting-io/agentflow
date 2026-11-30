@@ -159,7 +159,10 @@ def test_configuration_api_cannot_select_custom_prices():
 async def test_receipt_authority_is_not_replaced_by_catalog_rates(monkeypatch, model):
     from framework.llm import litellm_service as service
 
-    monkeypatch.setattr(service, "_code_catalog_rate_card", lambda **_kwargs: pytest.fail("Receipt replaced by rates"))
+    monkeypatch.setattr(
+        "framework.billing.provider_charge_plan._code_catalog_rate_card",
+        lambda **_kwargs: pytest.fail("Receipt replaced by rates"),
+    )
     plan = await service.capture_provider_charge_plan(
         model=model,
         operation="chat_completion",

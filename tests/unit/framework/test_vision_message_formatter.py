@@ -2,13 +2,9 @@
 
 from uuid import uuid4
 
-import pytest
-
 from framework.models.enums import FileType
 from framework.vision.message_formatter import create_vision_message, is_ready_vision_file, is_vision_file
 from framework.vision.types import VISION_FILE_TYPES
-
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 def test_vision_file_types_cover_supported_attachment_images():
@@ -67,7 +63,7 @@ def test_text_attachment_renderer_escapes_attachment_markup():
 
     assert 'id="id&quot; onmouseover=&quot;bad"' in result
     assert 'file="bad&lt;/attached_document&gt;.txt"' in result
-    assert "safe <\\/attached_document> content" in result
+    assert "safe &lt;/attached_document&gt; content" in result
     assert result.count("</attached_document>") == 1
 
 

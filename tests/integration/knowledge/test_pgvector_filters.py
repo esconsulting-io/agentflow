@@ -11,7 +11,7 @@ from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 
-pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _EMBEDDING_DIM = 16
 
@@ -26,7 +26,6 @@ async def _fresh_database(tenant: str) -> PGVectorDB:
     return PGVectorDB(kb_id=await new_knowledge_base_id(tenant, name="semantic-filters"))
 
 
-@pytest.mark.asyncio
 async def test_semantic_search_applies_json_dsl_filters_before_ranking(processing_tenant) -> None:
     database = await _fresh_database(processing_tenant)
     documents = [
@@ -98,7 +97,6 @@ async def test_semantic_search_applies_json_dsl_filters_before_ranking(processin
     assert {document.content for document, _score in source_filtered} == {document.content for document in documents}
 
 
-@pytest.mark.asyncio
 async def test_keyword_search_accepts_punctuation_in_metadata_keys(processing_tenant) -> None:
     database = await _fresh_database(processing_tenant)
     document = Document(
@@ -129,7 +127,6 @@ async def test_keyword_search_accepts_punctuation_in_metadata_keys(processing_te
     assert [result.content for result, _score in results] == [document.content]
 
 
-@pytest.mark.asyncio
 async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordinary_key(processing_tenant) -> None:
     database = await _fresh_database(processing_tenant)
     platform_content = "Platform engineering handbook"
@@ -227,7 +224,6 @@ async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordi
     ]
 
 
-@pytest.mark.asyncio
 async def test_custom_metadata_values_never_project_nested_keys(processing_tenant) -> None:
     database = await _fresh_database(processing_tenant)
     array_content = "Array custom metadata handbook"
@@ -276,7 +272,6 @@ async def test_custom_metadata_values_never_project_nested_keys(processing_tenan
     assert {document.content for document, _score in missing} == {array_content, scalar_content}
 
 
-@pytest.mark.asyncio
 async def test_filters_preserve_scalar_types_and_bind_arbitrary_keys(processing_tenant) -> None:
     database = await _fresh_database(processing_tenant)
     injected_key = "x') OR TRUE --"

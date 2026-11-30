@@ -15,7 +15,7 @@ from framework.integrations.shared_provider import (
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
-pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class _Provider:

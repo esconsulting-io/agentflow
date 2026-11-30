@@ -1,10 +1,6 @@
 from types import SimpleNamespace
 
-import pytest
-
 from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
-
-pytestmark = pytest.mark.unit
 
 
 def principal(*segments):

@@ -8,7 +8,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictStr
 
-from app.endpoints.conversations import ConversationRunListResponse, _conversation_run_to_response
+from app.endpoints.conversations import ConversationRunListResponse, conversation_run_to_response
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import get_batch_queue_depth
@@ -103,7 +103,7 @@ async def list_admin_runs(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ConversationRunListResponse(
-        runs=[_conversation_run_to_response(run) for run in runs],
+        runs=[conversation_run_to_response(run) for run in runs],
         total=total,
         limit=limit,
         offset=offset,

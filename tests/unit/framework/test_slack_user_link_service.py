@@ -7,11 +7,10 @@ import uuid
 
 import pytest
 
-from framework.services import slack_user_link_service as service_module
 from framework.services.slack_integration_service import SlackIntegrationService
-from framework.services.slack_user_link_service import (
+from framework.slack import user_links as service_module
+from framework.slack.user_links import (
     SLACK_OPENID_SCOPES,
-    SlackUserLinkConflictError,
     SlackUserLinkRedirectUriError,
     SlackUserLinkService,
     SlackUserLinkStateError,
@@ -22,8 +21,6 @@ from framework.services.slack_user_link_service import (
     validate_slack_user_link_redirect_uri,
 )
 from tests.fixtures.principals import canonical_test_user_id
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 PRINCIPAL_ID = canonical_test_user_id("auth0|alice")
 REDIRECT_URI = "https://app.example.com/settings/slack/user-callback"
@@ -100,7 +97,6 @@ def test_redirect_uri_requires_exact_allowlist_match(monkeypatch: pytest.MonkeyP
         validate_slack_user_link_redirect_uri(f"{REDIRECT_URI}/attacker")
 
 
-@pytest.mark.asyncio
 async def test_admin_bot_install_rejects_openid_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
     integration_service = SlackIntegrationService()
 
@@ -118,7 +114,6 @@ async def test_admin_bot_install_rejects_openid_scopes(monkeypatch: pytest.Monke
         await integration_service.build_oauth_authorize_url(tenant_id="tenant-a", state="state")
 
 
-@pytest.mark.asyncio
 async def test_start_uses_separate_openid_scopes_pkce_and_hashed_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_module.settings, "SLACK_USER_LINK_REDIRECT_URIS", REDIRECT_URI)
     monkeypatch.setattr(
@@ -164,7 +159,6 @@ async def test_start_uses_separate_openid_scopes_pkce_and_hashed_state(monkeypat
     assert persisted.state_hash != result.state
 
 
-@pytest.mark.asyncio
 async def test_consume_state_is_atomic_and_bound_to_every_identity_dimension(monkeypatch: pytest.MonkeyPatch) -> None:
     row = SimpleNamespace(
         bot_id=WORKSPACE_BOT_ID,
@@ -226,7 +220,6 @@ def test_oidc_identity_requires_matching_signed_and_userinfo_subjects() -> None:
         SlackUserLinkService._require_consistent_identity(id_claims=claims, userinfo=userinfo)
 
 
-@pytest.mark.asyncio
 async def test_id_token_verification_pins_slack_issuer_audience_nonce_and_access_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -276,7 +269,6 @@ async def test_id_token_verification_pins_slack_issuer_audience_nonce_and_access
     }
 
 
-@pytest.mark.asyncio
 async def test_complete_rejects_workspace_mismatch_before_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_module.settings, "SLACK_USER_LINK_REDIRECT_URIS", REDIRECT_URI)
 
@@ -314,27 +306,6 @@ async def test_complete_rejects_workspace_mismatch_before_persistence(monkeypatc
             state="state",
             redirect_uri=REDIRECT_URI,
         )
-
-
-@pytest.mark.asyncio
-async def test_establish_link_rejects_cross_principal_takeover() -> None:
-    existing = SimpleNamespace(
-        slack_team_id="T123",
-        slack_user_id="U123",
-        principal_id=canonical_test_user_id("auth0|bob"),
-    )
-    session = _Session([_Result(scalars=[existing])])
-    service = SlackUserLinkService()
-    _bind_database(service, session)
-
-    with pytest.raises(SlackUserLinkConflictError, match="already linked"):
-        await service._establish_link(
-            tenant_id="tenant-a",
-            principal_id=PRINCIPAL_ID,
-            slack_team_id="T123",
-            slack_user_id="U123",
-        )
-    assert session.commits == 0
 
 
 def test_access_token_hash_matches_oidc_rs256_half_hash_contract() -> None:

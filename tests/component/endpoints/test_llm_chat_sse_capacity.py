@@ -14,8 +14,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.llm.litellm_service import UserBudgetLimitReached
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.core, pytest.mark.unit]
-
 
 def _request(*, stream: bool) -> llm.LLMChatRequest:
     return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=stream)
@@ -43,7 +41,6 @@ def _user_budget_exceeded() -> UserBudgetLimitReached:
     return UserBudgetLimitReached()
 
 
-@pytest.mark.asyncio
 async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
     events: list[str] = []
     lease = Mock()
@@ -67,7 +64,9 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(
+            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+        ),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=_acquire),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
@@ -77,13 +76,14 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
     assert events == ["acquire", "provider", "create"]
 
 
-@pytest.mark.asyncio
 async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_response():
     service = SimpleNamespace(create_chat_completion=AsyncMock(return_value=_empty_stream()))
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(
+            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+        ),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(HTTPException) as exc_info,
@@ -96,26 +96,28 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
     create_sse_response.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_llm_chat_non_streaming_preserves_user_budget_exception():
     service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=_user_budget_exceeded()))
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(
+            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+        ),
         pytest.raises(UserBudgetLimitReached),
     ):
         await llm.llm_chat(_request(stream=False), _http_request(), current_user=_user())
 
 
-@pytest.mark.asyncio
 async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_slot():
     service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=_user_budget_exceeded()))
     lease = Mock()
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(
+            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+        ),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(UserBudgetLimitReached),
@@ -126,7 +128,6 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
     create_sse_response.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_provider_iteration():
     class _ClosableStream:
         def __init__(self) -> None:
@@ -154,7 +155,9 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(
+            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+        ),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
@@ -170,7 +173,6 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
     assert provider_stream.closed is True
 
 
-@pytest.mark.asyncio
 async def test_llm_chat_forwards_request_messages_without_identity_injection():
     captured_messages: list[dict[str, object]] = []
 
@@ -188,8 +190,58 @@ async def test_llm_chat_forwards_request_messages_without_identity_injection():
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(
+            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+        ),
     ):
         await llm.llm_chat(_request(stream=False), _http_request(), current_user=current_user)
 
     assert captured_messages == [{"role": "user", "content": "hello"}]
+
+
+@pytest.mark.parametrize("outage", ["missing", "invalid_config", "command", "stalled"])
+async def test_production_stream_admission_refuses_redis_outage_before_provider(monkeypatch, outage):
+    from framework.streaming import capacity
+
+    class UnavailableRedis:
+        def register_script(self, _script):
+            async def fail(**kwargs):
+                if outage == "stalled":
+                    await asyncio.Event().wait()
+                raise ConnectionError("redis down")
+
+            return fail
+
+        async def zrem(self, *_args):
+            return 0
+
+        async def zcard(self, *_args):
+            return 0
+
+        async def delete(self, *_args):
+            return 0
+
+    monkeypatch.setattr(capacity.settings.settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(capacity.settings, "REDIS_URL", None if outage == "missing" else "redis://shared")
+    monkeypatch.setattr(capacity, "_sse_semaphore", asyncio.Semaphore(1))
+    monkeypatch.setattr(capacity, "_shutting_down", False)
+    monkeypatch.setattr(
+        capacity,
+        "get_shared_redis",
+        AsyncMock(return_value=UnavailableRedis() if outage in {"command", "stalled"} else None),
+    )
+    service = SimpleNamespace(create_chat_completion=AsyncMock())
+    with (
+        patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(
+            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+        ),
+        pytest.raises(HTTPException) as rejected,
+    ):
+        await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
+    assert rejected.value.status_code == 503
+    assert rejected.value.headers == {"Retry-After": "1"}
+    service.create_chat_completion.assert_not_awaited()
+    # Failed shared admission returns the local permit, so recovery can admit again.
+    await asyncio.wait_for(capacity._sse_semaphore.acquire(), timeout=0.1)
+    capacity._sse_semaphore.release()

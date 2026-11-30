@@ -15,6 +15,7 @@ from decimal import Decimal
 import hashlib
 import hmac
 import json
+import time
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, assert_never
 import uuid
@@ -61,6 +62,7 @@ from framework.batch.job_store import (
     mark_failed,
     mark_processing,
     mark_provider_batch_submitted,
+    monitor_job_lease,
     processing_attempt_finished,
     refresh_processing_lease,
     release_provider_poll_lease,
@@ -71,6 +73,7 @@ from framework.batch.job_store import (
     verify_provider_poll_ownership,
 )
 from framework.batch.models import CompletionRequest
+from framework.batch.payloads import AsyncJobTarget, GoalProgressPayload, GoalVersionPayload
 from framework.batch.provider_batches import (
     ProviderBatchCancelled,
     ProviderBatchCompleted,
@@ -96,7 +99,9 @@ from framework.batch.subtree_cancellation import (
     process_subtree_cancellation_job,
     schedule_subtree_cancellation,
 )
+from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
 from framework.billing.provider_receipts import (
@@ -104,6 +109,8 @@ from framework.billing.provider_receipts import (
     ProviderCostReceipt,
     xai_batch_cost_receipt,
 )
+from framework.billing.provider_usage_pricing import captured_rate_card_dimensions
+from framework.billing.usage_recording import record_provider_attempt_failure, require_provider_execution_accounting
 from framework.budget.context import BudgetContext, budget_context_scope
 from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import (
@@ -125,6 +132,8 @@ from framework.database.connection import (
 )
 from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
+from framework.execution.approval_dispatch import ApprovalDispatchParked
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.delegation_events import (
     DelegationParked,
     DelegationResumeUnavailable,
@@ -138,27 +147,14 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.extensions.registry import extension_registry
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
-from framework.knowledge.sources.url_safety import (
-    PublicNetworkResolver,
-    UnsafeUrlError,
-    assert_url_fetch_allowed,
-)
 from framework.llm._prompt_cache import _cache_write_quantities_for_pricing
-from framework.llm.litellm_service import (
-    PROVIDER_BATCH_DISPATCH_OPERATION,
-    ProviderChargePlan,
-    _captured_rate_card_dimensions,
-    _extract_cache_tokens,
-    arm_provider_dispatch_accounting,
-    capture_provider_charge_plan,
-    record_provider_attempt_failure,
-    require_provider_execution_accounting,
-)
 from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.task_executor import execute_operation
-from framework.llm.usage_helpers import usage_details, usage_field, usage_int
+from framework.llm.usage_helpers import extract_cache_tokens, extract_reasoning_tokens, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
@@ -174,6 +170,11 @@ from framework.models.executable import (
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
+from framework.security.url_safety import (
+    PublicNetworkResolver,
+    UnsafeUrlError,
+    assert_url_fetch_allowed,
+)
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.services.conversation_root_turn_service import detached_root_turn
@@ -194,12 +195,11 @@ from framework.services.execution_guard import execution_guard, execution_start_
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
-from framework.services.internal_service_credentials import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.tools.auth import validate_tool_execution_policy
+from framework.tools.auth import require_connected_tool_account, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
@@ -376,16 +376,6 @@ async def _provider_batch_dispatch_attempt(
         raise ProviderBatchError(f"Provider batch {job_id} admitted dispatch attempt is unreadable: {exc}") from exc
 
 
-def _batch_usage_reasoning_tokens(usage: Any) -> int:
-    if usage_field(usage, "reasoning_tokens") is not None:
-        return usage_int(usage, "reasoning_tokens")
-    for details_name in ("completion_tokens_details", "output_tokens_details"):
-        details = usage_details(usage, details_name)
-        if details is not None and usage_field(details, "reasoning_tokens") is not None:
-            return usage_int(details, "reasoning_tokens")
-    return 0
-
-
 def _provider_batch_usage_items(
     provider_metadata: dict[str, Any],
     item_results: list[dict[str, Any]],
@@ -411,7 +401,7 @@ def _provider_batch_usage_items(
 
 
 def _batch_usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     cache_read = cache_usage.cache_read_tokens
     cache_create = cache_usage.cache_creation_tokens
     return {
@@ -422,7 +412,7 @@ def _batch_usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
         "cache_write_5m_tokens": cache_usage.cache_write_5m_tokens,
         "cache_write_1h_tokens": cache_usage.cache_write_1h_tokens,
         "cache_write_ttl_breakdown_present": int(cache_usage.ttl_breakdown_present),
-        "reasoning_tokens": _batch_usage_reasoning_tokens(usage),
+        "reasoning_tokens": extract_reasoning_tokens(usage),
     }
 
 
@@ -536,7 +526,7 @@ def _provider_batch_rate_card_breakdown(
                     rate_card=rate_card,
                     model=model,
                     operation=charge_plan.operation,
-                    request_dimensions=_captured_rate_card_dimensions(
+                    request_dimensions=captured_rate_card_dimensions(
                         charge_plan=charge_plan,
                         model=model,
                         service_tier=_provider_batch_service_tier(charge_plan.provider),
@@ -555,7 +545,7 @@ def _provider_batch_rate_card_breakdown(
                     rate_card=rate_card,
                     model=model,
                     operation=charge_plan.operation,
-                    request_dimensions=_captured_rate_card_dimensions(
+                    request_dimensions=captured_rate_card_dimensions(
                         charge_plan=charge_plan,
                         model=model,
                         service_tier=_provider_batch_service_tier(charge_plan.provider),
@@ -625,7 +615,7 @@ async def _record_provider_batch_usage_event(
         raise ProviderBatchError(f"Provider batch {job_id} billing provider does not match its captured charge plan")
     dispatch_attempt = await _provider_batch_dispatch_attempt(job_id, provider_metadata, tenant_id=tenant_id)
 
-    from framework.llm.litellm_service import record_llm_usage_event
+    from framework.billing.usage_recording import record_llm_usage_event
 
     provider_cost = _provider_reported_batch_cost_usd(provider, provider_metadata, item_results)
     if provider == "xai" and provider_cost is None:
@@ -1627,9 +1617,9 @@ async def process_provider_batch_submission(
                 "provider_batch_id": submission.provider_metadata.get("provider_batch_id"),
             },
         )
-    except ProviderBatchNotAcceptedError as exc:
+    except (ProviderBatchNotAcceptedError, ProviderRequestNotSent) as exc:
         logger.warning(
-            "Provider authoritatively rejected batch submission",
+            "Batch submission ended without provider acceptance",
             event="provider_batch.submission_rejected",
             data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
@@ -1639,7 +1629,7 @@ async def process_provider_batch_submission(
                 tenant_id=tenant_id,
                 charge_plan=charge_plan,
                 model=request_model(request),
-                provider_started=True,
+                provider_started=isinstance(exc, ProviderBatchNotAcceptedError),
                 error_type=type(exc).__name__,
             )
         if await mark_failed(ownership, str(exc)):
@@ -1969,8 +1959,8 @@ def _require_async_job_internal_auth_marker(request_payload: dict[str, Any]) -> 
 
 def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
     _require_async_job_internal_auth_marker(request_payload)
-    if not get_internal_api_token():
-        raise ValueError("INTERNAL_API_TOKEN is required to process async tool/sub-agent jobs")
+    if not extension_registry.internal_proxy_available():
+        raise ValueError("Internal proxy authentication is unavailable for async tool/sub-agent jobs")
 
 
 def _normalize_async_job_raw_args(value: Any, *, operation: str) -> str:
@@ -1995,6 +1985,7 @@ def _require_async_tool_policy(*, request_payload: dict[str, Any], tool_obj: Any
         raise ValueError(
             f"Async tool job for '{tool_name}' auth policy drifted: queued={expected_auth!r}, current={current_auth!r}"
         )
+    require_connected_tool_account(tool_name, current_auth)
 
 
 async def process_async_job(
@@ -2037,28 +2028,27 @@ async def process_async_job(
         _require_async_job_internal_auth_marker(request_payload)
     else:
         _require_async_job_internal_auth(request_payload)
-    conversation_id = request_payload.get("conversation_id")
-    agent_id = request_payload.get("agent_id")
-    resolved_agent_id: str | None = None
     conversation: ConversationData | None = None
     if operation == SUBTREE_CANCELLATION_OPERATION:
-        # A retained Stop drains recorded work and must outlive deletion of its agent.
+        # Retained cancellations drain recorded work even after the agent is deleted.
+        conversation_id = request_payload.get("conversation_id")
         resolved_agent_id = None
-    elif isinstance(agent_id, str) and agent_id:
-        if agent_id != agent_id.strip():
-            raise ValueError("agent_id cannot include leading or trailing whitespace")
-        resolved_agent_id = agent_id
-    elif isinstance(conversation_id, str) and conversation_id:
-        if conversation_id != conversation_id.strip():
-            raise ValueError("conversation_id cannot include leading or trailing whitespace")
-        conversation = await ConversationService.get_conversation(conversation_id)
-        if not conversation or not conversation.agent_id:
-            raise ValueError(
-                f"Conversation '{conversation_id}' is missing an agent_id required for async job dispatch."
-            )
-        resolved_agent_id = str(conversation.agent_id)
     else:
-        raise ValueError("agent_id or conversation_id is required for async job dispatch")
+        target = AsyncJobTarget(
+            agent_id=request_payload.get("agent_id"), conversation_id=request_payload.get("conversation_id")
+        )
+        conversation_id, agent_id = target.conversation_id, target.agent_id
+        if agent_id is not None:
+            resolved_agent_id = agent_id
+        else:
+            # The shared target contract requires at least one identity.
+            assert conversation_id is not None
+            conversation = await ConversationService.get_conversation(conversation_id)
+            if not conversation or not conversation.agent_id:
+                raise ValueError(
+                    f"Conversation '{conversation_id}' is missing an agent_id required for async job dispatch."
+                )
+            resolved_agent_id = conversation.agent_id
 
     resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
     resolved_user_id = require_non_empty_str(user_id, "user_id")
@@ -2086,7 +2076,7 @@ async def process_async_job(
     try:
         # Queued work runs as an internal principal with no request scope. Keep it in the
         # durable partition of the conversation that queued it, as the originating chat was.
-        if conversation is None and isinstance(conversation_id, str) and conversation_id:
+        if conversation is None and conversation_id is not None:
             conversation = await ConversationService.get_conversation(conversation_id)
         if conversation is not None:
             partition_binding.enter_context(
@@ -2094,16 +2084,14 @@ async def process_async_job(
             )
         if operation == "goal_check_now":
             overlay = require_runtime_model_policy_overlay(request_payload, owner="goal check-now job")
-            expected_goal_version = request_payload.get("goal_version")
-            if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
-                raise ValueError("goal_version must be a positive integer")
-            if expected_goal_version <= 0:
-                raise ValueError("goal_version must be a positive integer")
+            goal_payload = GoalVersionPayload.from_request(request_payload)
             with runtime_model_policy_overlay_scope(overlay):
                 await process_goal_check_now_job(
+                    tenant_id=resolved_tenant_id,
+                    user_id=resolved_user_id,
                     job_id=job_id,
-                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                    expected_goal_version=expected_goal_version,
+                    goal_id=goal_payload.goal_id,
+                    expected_goal_version=goal_payload.goal_version,
                 )
             return
         if operation == "agent_message_wake":
@@ -2144,6 +2132,7 @@ async def process_async_job(
             overlay = require_runtime_model_policy_overlay(request_payload, owner="goal continuation job")
             with runtime_model_policy_overlay_scope(overlay):
                 await process_goal_continuation_follow_up_job(
+                    tenant_id=resolved_tenant_id,
                     job_id=job_id,
                     continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
                     idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
@@ -2152,42 +2141,25 @@ async def process_async_job(
             return
         if operation == GOAL_PROGRESS_FOLLOW_UP_OPERATION:
             overlay = require_runtime_model_policy_overlay(request_payload, owner="goal progress job")
-            goal_version = request_payload.get("goal_version")
-            if isinstance(goal_version, bool) or not isinstance(goal_version, int) or goal_version <= 0:
-                raise ValueError("goal_version must be a positive integer")
-            eval_environment = request_payload.get("eval_environment")
-            if eval_environment is not None:
-                eval_environment = require_non_empty_str(eval_environment, "eval_environment")
-            wake_reason = request_payload.get("wake_reason")
-            wake_payload = request_payload.get("wake_payload")
-            if (wake_reason is None) != (wake_payload is None):
-                raise ValueError("wake_reason and wake_payload must be provided together")
-            if wake_reason is not None:
-                wake_reason = require_non_empty_str(wake_reason, "wake_reason")
-                if not isinstance(wake_payload, dict):
-                    raise ValueError("wake_payload must be a JSON object")
-                from framework.services.goal_wake import PROGRESS_WAKE_REASONS, WakeReason
-
-                parsed_wake_reason = WakeReason(wake_reason)
-                if parsed_wake_reason not in PROGRESS_WAKE_REASONS:
-                    raise ValueError(f"Goal progress job cannot dispatch {parsed_wake_reason.value}")
-                wake_reason = parsed_wake_reason.value
+            progress_payload = GoalProgressPayload.from_request(request_payload)
             with runtime_model_policy_overlay_scope(overlay):
                 await process_goal_progress_follow_up_job(
+                    tenant_id=resolved_tenant_id,
                     job_id=job_id,
-                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                    goal_version=goal_version,
-                    reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
+                    goal_id=progress_payload.goal_id,
+                    goal_version=progress_payload.goal_version,
+                    reason_key=progress_payload.reason_key,
                     user_id=resolved_user_id,
-                    eval_environment=eval_environment,
-                    wake_reason=wake_reason,
-                    wake_payload=wake_payload,
+                    eval_environment=progress_payload.eval_environment,
+                    wake_reason=progress_payload.wake_reason,
+                    wake_payload=progress_payload.wake_payload,
                 )
             return
         if operation == "goal_start_follow_up":
             overlay = require_runtime_model_policy_overlay(request_payload, owner="goal start job")
             with runtime_model_policy_overlay_scope(overlay):
                 await process_goal_start_follow_up_job(
+                    tenant_id=resolved_tenant_id,
                     job_id=job_id,
                     goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
                     conversation_run_id=require_non_empty_str(
@@ -2311,6 +2283,7 @@ async def process_async_job(
                     ),
                     request_context=request_context,
                     approval_config=approval_config,
+                    approval_wait_id=request_payload.get("approval_wait_id"),
                     timeout_seconds=timeout_seconds,
                     locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
                     requested_arguments=_requested_arguments_from_payload(request_payload),
@@ -2374,94 +2347,55 @@ async def process_goal_check_now_job(
     job_id: str,
     goal_id: str,
     expected_goal_version: int,
+    user_id: str,
+    tenant_id: str,
 ) -> None:
-    """Run a persisted user-requested goal reassessment."""
-    try:
-        ownership = await mark_processing(job_id)
-    except (TypeError, ValueError, RuntimeError):
-        logger.warning(
-            f"mark_processing raised for goal check-now job {job_id}; cleaning up",
-            event="goal_check_now_mark_processing_failed",
-            data={"job_id": job_id},
-            exc_info=True,
-        )
-        return
-    if ownership is None:
-        logger.info(
-            "Skipping goal check-now job because job is not queued",
-            event="goal_check_now_job_skipped",
-            data={"job_id": job_id},
-        )
-        return
+    """Run goal-check-now through the shared cancellable internal-wake lifecycle."""
+    from framework.batch.internal_wake_jobs import run_internal_wake_job
 
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership,
-        role="goal-check-now",
-        stop_event=heartbeat_stop,
-    )
-    try:
-        from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
-        from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
-        from framework.services.goal_progress_follow_up import (
-            goal_progress_follow_up_call_id,
-            run_goal_progress_follow_up,
-        )
-        from framework.services.goal_service import GoalService
+    async def work(_ownership: BatchJobOwnership) -> str:
+        try:
+            from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
+            from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
+            from framework.services.goal_progress_follow_up import (
+                goal_progress_follow_up_call_id,
+                run_goal_progress_follow_up,
+            )
+            from framework.services.goal_service import GoalService
 
-        snapshot = await GoalService.get_goal(goal_id)
-        if snapshot is None:
-            raise ValueError(f"Goal {goal_id} not found for check-now reassessment")
+            snapshot = await GoalService.get_goal(goal_id)
+            if snapshot is None:
+                raise ValueError(f"Goal {goal_id} not found for check-now reassessment")
 
-        if snapshot.goal.version == expected_goal_version:
-            await ensure_goal_background_run_slot(
-                conversation_id=snapshot.goal.conversation_id,
-                root_call_id=goal_progress_follow_up_call_id(
-                    goal_id,
-                    expected_goal_version,
+            if snapshot.goal.version == expected_goal_version:
+                await ensure_goal_background_run_slot(
+                    conversation_id=snapshot.goal.conversation_id,
+                    root_call_id=goal_progress_follow_up_call_id(
+                        goal_id,
+                        expected_goal_version,
+                        reason_key=GOAL_CHECK_NOW_REASON_KEY,
+                    ),
+                )
+                await run_goal_progress_follow_up(
+                    snapshot,
                     reason_key=GOAL_CHECK_NOW_REASON_KEY,
-                ),
-            )
-            await run_goal_progress_follow_up(
-                snapshot,
-                reason_key=GOAL_CHECK_NOW_REASON_KEY,
-                seed_note=USER_CHECK_NOW_SEED_NOTE,
-                allow_waiting_start=True,
-                expected_start_version=expected_goal_version,
-            )
-        await mark_completed(ownership)
-    except GoalBackgroundRunInFlightError as exc:
-        if await defer_processing_job(
-            ownership,
-            str(exc),
-            delay_seconds=_GOAL_CHECK_NOW_DEFER_SECONDS,
-        ):
-            logger.info(
-                "Goal check-now job deferred because another run is in flight",
-                event="goal_check_now_job_deferred",
-                data={
-                    "job_id": job_id,
-                    "goal_id": goal_id,
-                    "active_run_id": exc.active_run_id,
-                    "active_root_call_id": exc.active_root_call_id,
-                },
-            )
-            return
-        await mark_failed(ownership, str(exc))
-    except BatchJobClaimLost:
-        return
-    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
-        logger.error(
-            "Goal check-now job failed",
-            event="goal_check_now_job_failed",
-            data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
-            exc_info=True,
-        )
-        await mark_failed(ownership, str(exc))
-    finally:
-        heartbeat_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
+                    seed_note=USER_CHECK_NOW_SEED_NOTE,
+                    allow_waiting_start=True,
+                    expected_start_version=expected_goal_version,
+                )
+            return "completed"
+        except GoalBackgroundRunInFlightError as exc:
+            raise BackgroundTurnDeferred(str(exc)) from exc
+
+    await run_internal_wake_job(
+        job_id=job_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        role="goal-check-now",
+        work=work,
+        defer_seconds=_GOAL_CHECK_NOW_DEFER_SECONDS,
+        max_attempts=1,
+    )
 
 
 async def process_goal_continuation_follow_up_job(
@@ -2470,128 +2404,53 @@ async def process_goal_continuation_follow_up_job(
     continuation_id: str,
     idempotency_key: str,
     user_id: str,
+    tenant_id: str,
 ) -> None:
-    """Run a persisted goal continuation follow-up from the async worker."""
-    try:
-        ownership = await mark_processing(job_id)
-    except (TypeError, ValueError, RuntimeError):
-        logger.warning(f"mark_processing raised for goal continuation job {job_id}; cleaning up", exc_info=True)
-        return
-    if ownership is None:
-        logger.info(
-            "Skipping goal continuation follow-up job because job is not queued",
-            data={"job_id": job_id, "continuation_id": continuation_id},
-        )
-        return
+    """Run goal-continuation through the shared cancellable internal-wake lifecycle."""
+    from framework.batch.internal_wake_jobs import run_internal_wake_job
 
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="goal-continuation", stop_event=heartbeat_stop
-    )
-    try:
-        from framework.services.goal_continuation_runner import run_goal_wake_follow_up
-        from framework.services.goal_service import GoalService
+    async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
+        try:
+            from framework.services.goal_continuation_runner import run_goal_wake_follow_up
+            from framework.services.goal_service import GoalService
 
-        record = await GoalService.get_continuation_request_record(
-            continuation_id,
-            idempotency_key=idempotency_key,
-        )
-        _validate_goal_continuation_job_owner(record, user_id)
-        logger.info(
-            "Goal continuation follow-up job started",
-            event="goal_continuation_follow_up_job_started",
-            data={
-                "job_id": job_id,
-                "continuation_id": continuation_id,
-                "idempotency_key": idempotency_key,
-                "goal_id": record.snapshot.goal.id,
-                "conversation_id": record.snapshot.goal.conversation_id,
-            },
-        )
-        handled_snapshot = await run_goal_wake_follow_up(record)
-        result = {
-            "status": "completed",
-            "continuation_id": continuation_id,
-            "goal_id": record.snapshot.goal.id,
-            "goal_status": (
-                handled_snapshot.goal.status if handled_snapshot is not None else record.snapshot.goal.status
-            ),
-        }
-        await save_results(ownership, _single_result(True, result))
-        await mark_completed(ownership)
-        logger.info(
-            "Goal continuation follow-up job completed",
-            event="goal_continuation_follow_up_job_completed",
-            data={
-                "job_id": job_id,
-                "continuation_id": continuation_id,
-                "idempotency_key": idempotency_key,
-                "goal_id": record.snapshot.goal.id,
-                "conversation_id": record.snapshot.goal.conversation_id,
-                "goal_status": result["goal_status"],
-            },
-        )
-    except GoalBackgroundRunInFlightError as exc:
-        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
-        if retry_outcome is RetryProcessingOutcome.REQUEUED:
+            record = await GoalService.get_continuation_request_record(
+                continuation_id,
+                idempotency_key=idempotency_key,
+            )
+            _validate_goal_continuation_job_owner(record, user_id)
             logger.info(
-                "Goal continuation follow-up deferred because another run is in flight",
-                event="goal_continuation_follow_up_deferred",
+                "Goal continuation follow-up job started",
+                event="goal_continuation_follow_up_job_started",
                 data={
                     "job_id": job_id,
                     "continuation_id": continuation_id,
                     "idempotency_key": idempotency_key,
-                    "active_run_id": exc.active_run_id,
-                    "active_root_call_id": exc.active_root_call_id,
+                    "goal_id": record.snapshot.goal.id,
+                    "conversation_id": record.snapshot.goal.conversation_id,
                 },
             )
-            return
-        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
-            return
-        from framework.services.goal_continuation_runner import record_goal_continuation_busy_failure
-
-        busy_snapshot = await record_goal_continuation_busy_failure(record)
-        if busy_snapshot is None:
-            raise RuntimeError("Goal continuation busy checkpoint was not recorded") from exc
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(
-                    False,
-                    {
-                        "error_message": str(exc),
-                        "error_type": type(exc).__name__,
-                        "continuation_id": continuation_id,
-                    },
-                ),
-            )
-        await mark_failed(ownership, str(exc))
-    except BatchJobClaimLost:
-        return
-    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for durable callback processing.
-        logger.error(
-            "Goal continuation follow-up job failed",
-            event="goal_continuation_follow_up_job_failed",
-            data={
-                "job_id": job_id,
+            handled_snapshot = await run_goal_wake_follow_up(record)
+            return {
+                "status": "completed",
                 "continuation_id": continuation_id,
-                "idempotency_key": idempotency_key,
-                "error_type": type(exc).__name__,
-            },
-            exc_info=True,
-        )
-        error = {
-            "error_message": str(exc),
-            "error_type": type(exc).__name__,
-            "continuation_id": continuation_id,
-        }
-        with contextlib.suppress(Exception):
-            await save_results(ownership, _single_result(False, error))
-        await mark_failed(ownership, str(exc))
-    finally:
-        heartbeat_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
+                "goal_id": record.snapshot.goal.id,
+                "goal_status": (
+                    handled_snapshot.goal.status if handled_snapshot is not None else record.snapshot.goal.status
+                ),
+            }
+        except GoalBackgroundRunInFlightError as exc:
+            raise BackgroundTurnDeferred(str(exc)) from exc
+
+    await run_internal_wake_job(
+        job_id=job_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        role="goal-continuation",
+        work=work,
+        defer_seconds=30,
+        max_attempts=1,
+    )
 
 
 async def process_goal_progress_follow_up_job(
@@ -2601,112 +2460,59 @@ async def process_goal_progress_follow_up_job(
     goal_version: int,
     reason_key: str,
     user_id: str,
+    tenant_id: str,
     eval_environment: str | None = None,
     wake_reason: str | None = None,
     wake_payload: dict[str, Any] | None = None,
 ) -> None:
-    """Run a persisted goal progress reassessment from the async worker."""
-    try:
-        ownership = await mark_processing(job_id)
-    except (TypeError, ValueError, RuntimeError):
-        logger.warning(
-            "Mark processing raised for goal progress job",
-            event="goal_progress_follow_up_mark_processing_failed",
-            data={"job_id": job_id},
-            exc_info=True,
-        )
-        return
-    if ownership is None:
-        logger.info(
-            "Skipping goal progress follow-up job because job is not queued",
-            event="goal_progress_follow_up_job_skipped",
-            data={"job_id": job_id, "reason": "job_not_queued"},
-        )
-        return
+    """Run a goal progress reassessment through the shared internal-wake lifecycle."""
+    from framework.batch.internal_wake_jobs import run_internal_wake_job
 
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="goal-progress", stop_event=heartbeat_stop
+    async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
+        try:
+            from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
+            from framework.services.goal_service import GoalService
+
+            snapshot = await GoalService.get_goal(goal_id)
+            if snapshot is None:
+                raise ValueError(f"Goal {goal_id} not found for progress follow-up")
+            if not await verify_conversation_access(
+                snapshot.goal.conversation_id,
+                user_id,
+                required_access_level="editor",
+            ):
+                raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
+
+            with optional_eval_environment_scope(eval_environment):
+                handled_snapshot = await run_goal_progress_follow_up(
+                    snapshot,
+                    reason_key=reason_key,
+                    allow_waiting_start=wake_reason is not None,
+                    run_user_id=user_id,
+                    wake_reason=wake_reason,
+                    wake_payload=wake_payload,
+                )
+            if handled_snapshot is None:
+                raise RuntimeError("Goal progress follow-up did not persist a resulting goal snapshot")
+            return {
+                "status": "completed",
+                "goal_id": goal_id,
+                "goal_status": handled_snapshot.goal.status,
+                "enqueued_goal_version": goal_version,
+                "completed_goal_version": handled_snapshot.goal.version,
+            }
+        except GoalBackgroundRunInFlightError as exc:
+            raise BackgroundTurnDeferred(str(exc)) from exc
+
+    await run_internal_wake_job(
+        job_id=job_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        role="goal-progress",
+        work=work,
+        defer_seconds=30,
+        max_attempts=1,
     )
-    try:
-        from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
-        from framework.services.goal_service import GoalService
-
-        snapshot = await GoalService.get_goal(goal_id)
-        if snapshot is None:
-            raise ValueError(f"Goal {goal_id} not found for progress follow-up")
-        if not await verify_conversation_access(
-            snapshot.goal.conversation_id,
-            user_id,
-            required_access_level="editor",
-        ):
-            raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
-
-        with optional_eval_environment_scope(eval_environment):
-            handled_snapshot = await run_goal_progress_follow_up(
-                snapshot,
-                reason_key=reason_key,
-                allow_waiting_start=wake_reason is not None,
-                run_user_id=user_id,
-                wake_reason=wake_reason,
-                wake_payload=wake_payload,
-            )
-        if handled_snapshot is None:
-            raise RuntimeError("Goal progress follow-up did not persist a resulting goal snapshot")
-        result = {
-            "status": "completed",
-            "goal_id": goal_id,
-            "goal_status": handled_snapshot.goal.status,
-            "enqueued_goal_version": goal_version,
-            "completed_goal_version": handled_snapshot.goal.version,
-        }
-        await save_results(ownership, _single_result(True, result))
-        await mark_completed(ownership)
-    except GoalBackgroundRunInFlightError as exc:
-        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
-        if retry_outcome is RetryProcessingOutcome.REQUEUED:
-            return
-        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
-            return
-        from framework.services.goal_progress_follow_up import record_goal_progress_busy_failure
-
-        busy_snapshot = await record_goal_progress_busy_failure(
-            snapshot,
-            idempotency_key=f"goal_progress_busy:{job_id}",
-        )
-        if busy_snapshot is None:
-            raise RuntimeError("Goal progress busy checkpoint was not recorded") from exc
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(
-                    False,
-                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
-                ),
-            )
-        await mark_failed(ownership, str(exc))
-    except BatchJobClaimLost:
-        return
-    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
-        logger.error(
-            "Goal progress follow-up job failed",
-            event="goal_progress_follow_up_job_failed",
-            data={"job_id": job_id, "goal_id": goal_id, "reason_key": reason_key, "error_type": type(exc).__name__},
-            exc_info=True,
-        )
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(
-                    False,
-                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
-                ),
-            )
-        await mark_failed(ownership, str(exc))
-    finally:
-        heartbeat_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
 
 
 async def process_goal_start_follow_up_job(
@@ -2716,92 +2522,44 @@ async def process_goal_start_follow_up_job(
     conversation_run_id: str,
     root_call_id: str,
     user_id: str,
+    tenant_id: str,
 ) -> None:
-    """Run a persisted goal-start follow-up from the async worker."""
-    try:
-        ownership = await mark_processing(job_id)
-    except (TypeError, ValueError, RuntimeError):
-        logger.warning(f"mark_processing raised for goal start job {job_id}; cleaning up", exc_info=True)
-        return
-    if ownership is None:
-        logger.info("Skipping goal start follow-up job because job is not queued", data={"job_id": job_id})
-        return
+    """Run goal-start through the shared cancellable internal-wake lifecycle."""
+    from framework.batch.internal_wake_jobs import run_internal_wake_job
 
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="goal-start", stop_event=heartbeat_stop
+    async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
+        try:
+            from framework.services.goal_service import GoalService
+            from framework.services.goal_start_follow_up import run_goal_start_follow_up
+
+            snapshot = await GoalService.get_goal(goal_id)
+            if snapshot is None:
+                raise ValueError(f"Goal {goal_id} not found for start follow-up")
+            if snapshot.goal.created_by_user_id is not None and snapshot.goal.created_by_user_id != user_id:
+                raise ValueError("Goal start follow-up job user does not match the goal owner")
+
+            handled_snapshot = await run_goal_start_follow_up(
+                snapshot,
+                conversation_run_id=conversation_run_id,
+                root_call_id=root_call_id,
+            )
+            return {
+                "status": "completed",
+                "goal_id": goal_id,
+                "goal_status": handled_snapshot.goal.status if handled_snapshot is not None else snapshot.goal.status,
+            }
+        except GoalBackgroundRunInFlightError as exc:
+            raise BackgroundTurnDeferred(str(exc)) from exc
+
+    await run_internal_wake_job(
+        job_id=job_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        role="goal-start",
+        work=work,
+        defer_seconds=30,
+        max_attempts=1,
     )
-    try:
-        from framework.services.goal_service import GoalService
-        from framework.services.goal_start_follow_up import run_goal_start_follow_up
-
-        snapshot = await GoalService.get_goal(goal_id)
-        if snapshot is None:
-            raise ValueError(f"Goal {goal_id} not found for start follow-up")
-        if snapshot.goal.created_by_user_id is not None and snapshot.goal.created_by_user_id != user_id:
-            raise ValueError("Goal start follow-up job user does not match the goal owner")
-
-        handled_snapshot = await run_goal_start_follow_up(
-            snapshot,
-            conversation_run_id=conversation_run_id,
-            root_call_id=root_call_id,
-        )
-        result = {
-            "status": "completed",
-            "goal_id": goal_id,
-            "goal_status": handled_snapshot.goal.status if handled_snapshot is not None else snapshot.goal.status,
-        }
-        await save_results(ownership, _single_result(True, result))
-        await mark_completed(ownership)
-    except GoalBackgroundRunInFlightError as exc:
-        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
-        if retry_outcome is RetryProcessingOutcome.REQUEUED:
-            return
-        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
-            return
-        from framework.services.goal_start_follow_up import record_goal_start_busy_failure
-
-        busy_snapshot = await record_goal_start_busy_failure(snapshot)
-        if busy_snapshot is None:
-            raise RuntimeError("Goal start busy checkpoint was not recorded") from exc
-        from framework.services.agent_chat_runtime import settle_conversation_run
-
-        await settle_conversation_run(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info={"error_type": type(exc).__name__, "error_message": str(exc)},
-        )
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(
-                    False,
-                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
-                ),
-            )
-        await mark_failed(ownership, str(exc))
-    except BatchJobClaimLost:
-        return
-    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
-        logger.error(
-            "Goal start follow-up job failed",
-            event="goal_start_follow_up_job_failed",
-            data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
-            exc_info=True,
-        )
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(
-                    False,
-                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
-                ),
-            )
-        await mark_failed(ownership, str(exc))
-    finally:
-        heartbeat_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
 
 
 async def process_goal_timer_job(
@@ -2893,20 +2651,6 @@ def _validate_goal_continuation_job_owner(record: Any, user_id: str) -> None:
         raise ValueError("Goal continuation follow-up job user does not match the goal owner")
 
 
-async def _retry_goal_background_run_conflict(
-    ownership: BatchJobOwnership,
-    error: GoalBackgroundRunInFlightError,
-) -> RetryProcessingOutcome:
-    from config.settings import GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS
-
-    return await retry_processing_job(
-        ownership,
-        str(error),
-        max_attempts=GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS,
-        retry_backoff_seconds=30,
-    )
-
-
 async def process_artifact_goal_follow_up_job(
     job_id: str,
     *,
@@ -2926,7 +2670,6 @@ async def process_artifact_goal_follow_up_job(
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
     from framework.services.question_answer_follow_up import (
         QUESTION_ANSWER_FOLLOW_UP_OPERATION,
-        fail_question_answer_follow_up_run,
         trigger_question_answer_follow_up,
     )
 
@@ -2936,129 +2679,94 @@ async def process_artifact_goal_follow_up_job(
     )
     budget_context = require_runtime_budget_context(request_payload, owner="artifact or question follow-up job")
     runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="artifact or question follow-up job")
-    ownership = await mark_processing(job_id)
-    if ownership is None:
-        logger.info(
-            "Skipping artifact goal follow-up job because it is not queued",
-            data={"job_id": job_id, "tenant_id": tenant_id},
-        )
-        return
+    from framework.batch.internal_wake_jobs import run_internal_wake_job
 
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="artifact_goal", stop_event=heartbeat_stop
-    )
-    try:
-        resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
-        resolved_user_id = require_non_empty_str(user_id, "user_id")
-        set_full_context(
-            bearer_token=None,
-            auth_principal=build_internal_proxy_principal(
-                tenant_id=resolved_tenant_id,
-                user_id=resolved_user_id,
-                runtime_budget_context=budget_context,
-                runtime_scope_snapshot=runtime_scope_snapshot,
-            ),
-        )
-        operation = require_non_empty_str(request_payload.get("operation"), "operation")
-        if operation == ARTIFACT_ACTION_FOLLOW_UP_OPERATION:
-            summary = request_payload.get("summary")
-            if not isinstance(summary, dict):
-                raise ValueError("summary must be a JSON object")
-            raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
-            knowledge_base_scope = (
-                KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
-                if raw_knowledge_base_scope is not None
-                else None
-            )
-            with runtime_model_policy_overlay_scope(model_policy_overlay):
-                await trigger_artifact_action_follow_up(
-                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                    artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
-                    artifact_type=require_non_empty_str(request_payload.get("artifact_type"), "artifact_type"),
-                    label=require_non_empty_str(request_payload.get("label"), "label"),
-                    action_name=require_non_empty_str(request_payload.get("action_name"), "action_name"),
-                    event_id=require_non_empty_str(request_payload.get("event_id"), "event_id"),
-                    artifact_action_part_id=require_non_empty_str(
-                        request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-                    ),
-                    summary=summary,
-                    seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
-                    knowledge_base_scope=knowledge_base_scope,
-                )
-        elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
-            raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
-            knowledge_base_scope = (
-                KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
-                if raw_knowledge_base_scope is not None
-                else None
-            )
-            with runtime_model_policy_overlay_scope(model_policy_overlay):
-                await trigger_goal_progress_after_artifact_action(
-                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                    artifact_action_part_id=require_non_empty_str(
-                        request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-                    ),
-                    knowledge_base_scope=knowledge_base_scope,
-                )
-        elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
-            with runtime_model_policy_overlay_scope(model_policy_overlay):
-                await trigger_question_answer_follow_up(
-                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                    request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
-                )
-        else:
-            raise ValueError(f"Unsupported root follow-up operation {operation!r}")
+    resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
+    resolved_user_id = require_non_empty_str(user_id, "user_id")
 
-        completed = await mark_completed(ownership)
-        if not completed:
-            current = await get_status(job_id)
-            logger.warning(
-                "Artifact goal follow-up job completed work but terminal status did not advance",
-                data={
-                    "job_id": job_id,
-                    "tenant_id": tenant_id,
-                    "current_status": current.get("status") if current else None,
-                },
-            )
-    except GoalBackgroundRunInFlightError as exc:
-        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
-        if retry_outcome is RetryProcessingOutcome.REQUEUED:
-            return
-        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
-            return
-        if operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
-            from framework.artifacts.follow_up import record_artifact_goal_progress_busy_failure
-
-            busy_snapshot = await record_artifact_goal_progress_busy_failure(
-                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                artifact_action_part_id=require_non_empty_str(
-                    request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
-                    ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+    async def work(_ownership: BatchJobOwnership) -> str:
+        try:
+            set_full_context(
+                bearer_token=None,
+                auth_principal=build_internal_proxy_principal(
+                    tenant_id=resolved_tenant_id,
+                    user_id=resolved_user_id,
+                    runtime_budget_context=budget_context,
+                    runtime_scope_snapshot=runtime_scope_snapshot,
                 ),
             )
-            if busy_snapshot is None:
-                raise RuntimeError("Artifact goal progress busy checkpoint was not recorded") from exc
-        elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
-            await fail_question_answer_follow_up_run(
-                request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
-                error=str(exc),
-            )
-        await mark_failed(ownership, str(exc))
-    except BatchJobClaimLost:
-        return
-    except Exception as exc:
-        logger.error(
-            "Artifact goal follow-up job failed",
-            exc_info=True,
-            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
-        )
-        await mark_failed(ownership, str(exc))
-    finally:
-        heartbeat_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
-        clear_context()
+            operation = require_non_empty_str(request_payload.get("operation"), "operation")
+            if operation == ARTIFACT_ACTION_FOLLOW_UP_OPERATION:
+                summary = request_payload.get("summary")
+                if not isinstance(summary, dict):
+                    raise ValueError("summary must be a JSON object")
+                raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+                knowledge_base_scope = (
+                    KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+                    if raw_knowledge_base_scope is not None
+                    else None
+                )
+                with runtime_model_policy_overlay_scope(model_policy_overlay):
+                    await trigger_artifact_action_follow_up(
+                        conversation_id=require_non_empty_str(
+                            request_payload.get("conversation_id"), "conversation_id"
+                        ),
+                        artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
+                        artifact_type=require_non_empty_str(request_payload.get("artifact_type"), "artifact_type"),
+                        label=require_non_empty_str(request_payload.get("label"), "label"),
+                        action_name=require_non_empty_str(request_payload.get("action_name"), "action_name"),
+                        event_id=require_non_empty_str(request_payload.get("event_id"), "event_id"),
+                        artifact_action_part_id=require_non_empty_str(
+                            request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
+                            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+                        ),
+                        summary=summary,
+                        seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
+                        knowledge_base_scope=knowledge_base_scope,
+                    )
+            elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
+                raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+                knowledge_base_scope = (
+                    KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+                    if raw_knowledge_base_scope is not None
+                    else None
+                )
+                with runtime_model_policy_overlay_scope(model_policy_overlay):
+                    await trigger_goal_progress_after_artifact_action(
+                        conversation_id=require_non_empty_str(
+                            request_payload.get("conversation_id"), "conversation_id"
+                        ),
+                        artifact_action_part_id=require_non_empty_str(
+                            request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
+                            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+                        ),
+                        knowledge_base_scope=knowledge_base_scope,
+                    )
+            elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
+                with runtime_model_policy_overlay_scope(model_policy_overlay):
+                    await trigger_question_answer_follow_up(
+                        conversation_id=require_non_empty_str(
+                            request_payload.get("conversation_id"), "conversation_id"
+                        ),
+                        request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+                    )
+            else:
+                raise ValueError(f"Unsupported root follow-up operation {operation!r}")
+            return "completed"
+        except GoalBackgroundRunInFlightError as exc:
+            raise BackgroundTurnDeferred(str(exc)) from exc
+        finally:
+            clear_context()
+
+    await run_internal_wake_job(
+        job_id=job_id,
+        tenant_id=resolved_tenant_id,
+        user_id=resolved_user_id,
+        role="artifact_goal",
+        work=work,
+        defer_seconds=30,
+        max_attempts=1,
+    )
 
 
 def _single_result(success: bool, result: Any, *, status: str | None = None) -> list[dict[str, Any]]:
@@ -3534,43 +3242,31 @@ async def _heartbeat_processing_lease(
     interval_seconds: float | None = None,
 ) -> None:
     """Keep a claim alive and stop its work as soon as ownership is lost."""
-    job_id = ownership.job_id
-    interval = interval_seconds or ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
-    while True:
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+    try:
+        lost = await monitor_job_lease(
+            ownership,
+            refresh_processing_lease,
+            label="Processing",
+            interval_seconds=ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS if interval_seconds is None else interval_seconds,
+            stop=stop_event,
+        )
+        if lost is None or stop_event.is_set():
             return
-        except asyncio.TimeoutError:
-            try:
-                refreshed = await refresh_processing_lease(ownership)
-            except Exception as exc:  # noqa: BLE001 - heartbeat failure should not kill the running job
-                logger.warning(
-                    f"Failed to refresh background {role} job processing lease",
-                    data={"job_id": job_id, "error": str(exc)},
-                )
-                if utc_now_aware() >= ownership.lease_expires_at:
-                    protected_task.cancel()
-                    return
-                continue
-            if not refreshed:
-                logger.warning(
-                    f"Background {role} job processing lease was not refreshed",
-                    data={"job_id": job_id},
-                )
-                # Only this attempt's own settlement may finish unwatched. A replacement attempt's result, a
-                # cancelled row (a stop request), a missing row, or an unreadable status stops the work.
-                try:
-                    finished = await processing_attempt_finished(ownership)
-                except Exception as exc:  # noqa: BLE001 - an unconfirmed finish must stop the stale work
-                    logger.warning(
-                        "Cannot confirm completion after processing lease loss",
-                        data={"job_id": job_id, "error_type": type(exc).__name__},
-                    )
-                    finished = False
-                if not stop_event.is_set() and not finished:
-                    protected_task.cancel()
-                return
-            ownership = refreshed
+        # A terminal write can retire our claim just before the producer finishes its own cleanup.
+        async with asyncio.timeout(max(0, lost.monotonic_deadline - time.monotonic())):
+            finished = await processing_attempt_finished(lost)
+        if finished:
+            return
+    except BatchJobClaimLost:
+        pass
+    except Exception as exc:  # noqa: BLE001 - diagnosis cannot extend an expired claim
+        logger.warning(
+            f"Could not verify terminal status after background {role} claim loss",
+            event="batch_job_processing_claim_status_unavailable",
+            data={"job_id": ownership.job_id, "error_type": type(exc).__name__},
+        )
+    if not stop_event.is_set():
+        protected_task.cancel()
 
 
 def _start_processing_lease_heartbeat(
@@ -3842,6 +3538,7 @@ async def _execute_background_job(
     background_terminal_status: str | None = None
     scheduler_cancelled = False
     delegation_parked = False
+    approval_parked = False
     delegation_resume_unavailable = False
     normal_producer_phase = True
     heartbeat_stop = asyncio.Event()
@@ -3854,7 +3551,7 @@ async def _execute_background_job(
             if hasattr(runner, "aclose"):
                 await runner.aclose()
         await deregister_call(job_id)
-        return
+        raise
     if ownership is None:
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
@@ -3898,6 +3595,10 @@ async def _execute_background_job(
                     from framework.services.delegation_events import prepare_delegation_event_resume
 
                     resume_state = await prepare_delegation_event_resume(ownership)
+                elif role == "sub-agent" and ownership.operation == "sub_agent_async" and ownership.generation > 1:
+                    from framework.services.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
+
+                    resume_state = await prepare_delegated_turn_resume(ownership)
                 async with (
                     asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
                 ):
@@ -3938,6 +3639,11 @@ async def _execute_background_job(
                         },
                     )
                 result_records = _single_result(success, background_result, status=result_status)
+            except ApprovalDispatchParked as exc:
+                if exc.job_id != job_id:
+                    raise ValueError("Approval park does not match the processing job") from exc
+                scheduler_cancelled = True
+                approval_parked = True
             except DelegationParked as exc:
                 if exc.task_id != job_id:
                     raise ValueError("Native delegation park does not match the processing job") from exc
@@ -4033,6 +3739,10 @@ async def _execute_background_job(
                     knowledge_base_scope=knowledge_base_scope,
                 )
 
+            elif approval_parked:
+                from framework.services.approval_dispatch_waits import queue_drained_approval_wait
+
+                await queue_drained_approval_wait(ownership)
             elif delegation_parked:
                 from framework.services.delegation_events import queue_drained_delegation_wait
 
@@ -4105,6 +3815,7 @@ async def process_sub_agent_job(
     persist_trace_phases: bool = False,
     request_context: RuntimeContext | None = None,
     approval_config: ApprovalConfig | None = None,
+    approval_wait_id: str | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     locked_arguments: Mapping[str, Any],
     requested_arguments: Mapping[str, str] | None,
@@ -4164,6 +3875,10 @@ async def process_sub_agent_job(
             else json.dumps({"message": continuation_message}, ensure_ascii=False)
         )
         _apply_sub_agent_controls(sub_agent=sub_agent, tool_args=tool_args, runner_kwargs=runner_kwargs)
+        if approval_wait_id is not None:
+            from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
+
+            approval_config = await approval_policy_for_dispatch(job_id, approval_wait_id, tool_call_id)
         if approval_config and approval_config.enabled:
             runner = _approved_sub_agent_runner(
                 sub_agent=sub_agent,

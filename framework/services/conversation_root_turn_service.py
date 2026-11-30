@@ -139,7 +139,12 @@ _FENCE_SQL = sa.text(
 
 
 async def acquire_root_turn(
-    conversation_id: str, attempt_id: str, *, run_id: str | None = None
+    conversation_id: str,
+    attempt_id: str,
+    *,
+    run_id: str | None = None,
+    approval_resume_job_id: str | None = None,
+    continuation_job_id: str | None = None,
 ) -> RootTurnGrant | None:
     """Acquire once; return None when an unexpired owner already holds the turn.
 
@@ -149,6 +154,14 @@ async def acquire_root_turn(
     _require_identity(attempt_id)
     if run_id is not None:
         _require_identity(run_id)
+    if approval_resume_job_id is not None:
+        _require_identity(approval_resume_job_id)
+        if run_id is None:
+            raise ValueError("Approval resume requires its exact root run")
+    if continuation_job_id is not None:
+        _require_identity(continuation_job_id)
+        if run_id is None or approval_resume_job_id is not None:
+            raise ValueError("Continuation requires one exact root recovery operation")
     tenant = resolved_tenant_name()
     if tenant is None:
         raise ValueError("Root-turn acquisition requires a tenant")
@@ -200,7 +213,27 @@ async def acquire_root_turn(
             generation = await session.scalar(statement)
             if generation is None:
                 return None
-            if run_id is not None:
+            if approval_resume_job_id is not None:
+                from framework.services.response_write_fences import resume_root_writer_for_approval_in_session
+
+                run_root_call_id = await resume_root_writer_for_approval_in_session(
+                    session,
+                    RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
+                    run_id,
+                    approval_resume_job_id,
+                )
+            elif continuation_job_id is not None:
+                from framework.services.response_write_fences import resume_root_writer_for_continuation_in_session
+
+                if current is None or not current[0]:
+                    raise RootTurnAuthorityLost("Foreground continuation requires an expired actual owner")
+                run_root_call_id = await resume_root_writer_for_continuation_in_session(
+                    session,
+                    RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
+                    run_id,
+                    continuation_job_id,
+                )
+            elif run_id is not None:
                 bound = (
                     (
                         await session.execute(
@@ -306,8 +339,11 @@ class RootTurnLease:
     response_root_call_ids: tuple[str, ...] = ()
     response_outcomes: dict[str, tuple[str, dict[str, Any] | None]] = dataclass_field(default_factory=dict)
     response_stream_finished: bool = False
+    preserved_for_recovery: bool = False
 
     def check(self) -> None:
+        if self.preserved_for_recovery:
+            raise RootTurnAuthorityLost("Interrupted root was retained for its recovery successor")
         if self.released:
             raise RootTurnAuthorityLost("Root-turn producer has already released its owner")
         if self.lost is not None:

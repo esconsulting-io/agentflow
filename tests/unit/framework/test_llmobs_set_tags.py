@@ -24,8 +24,6 @@ import pytest
 from framework.observability import llmobs
 from framework.observability._noop import NoOpSpan
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _RecordingSpan:
     """Minimal stand-in that records ``set_tag``/``set_tags``/``set_metric`` calls."""
@@ -60,6 +58,32 @@ def disabled_llmobs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llmobs, "_LLMOBS", None)
     monkeypatch.setattr(llmobs, "_LLMOBS_LOAD_ERROR", RuntimeError("disabled-for-test"))
     monkeypatch.setattr(llmobs, "_load_llmobs", lambda: None)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_span_capture_policy_covers_creation_and_later_annotations(monkeypatch, capture):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from config.settings import settings
+
+    exporter = Mock()
+    span = _RecordingSpan()
+    exporter.tool.return_value = nullcontext(span)
+    monkeypatch.setattr(llmobs, "_load_llmobs", lambda: exporter)
+    monkeypatch.setattr(settings, "DD_LLMOBS_CAPTURE_CONTENT", capture)
+
+    handle = llmobs.start_llmobs_span("tool", name="example", input_data={"query": "private input"})
+    handle.annotate(output_data={"token": "credential", "input_tokens": 9}, metrics={"duration_ms": 17})
+    handle.close()
+
+    exporter.tool.assert_called_once_with(name="example")
+    start, end = [call.kwargs for call in exporter.annotate.call_args_list]
+    assert start == ({"span": span, "input_data": {"query": "private input"}} if capture else {"span": span})
+    expected = {"span": span, "metrics": {"duration_ms": 17}}
+    if capture:
+        expected["output_data"] = {"token": "[REDACTED]", "input_tokens": 9}
+    assert end == expected
 
 
 def test_annotate_merges_metadata_and_tags_into_single_set_tags_call(

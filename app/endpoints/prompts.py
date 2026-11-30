@@ -16,7 +16,6 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
-import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
@@ -88,14 +87,19 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
-from framework.knowledge_bases import list_knowledge_bases
+from framework.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
+from framework.llm.providers.chat import InputTokenCounter, chat_adapter_for_model
+from framework.llm.providers.errors import ProviderRequestNotSent, ProviderTransportError
+from framework.llm.usage_helpers import count_local_tokens
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
+from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import resolve_agent_retrieval_options
@@ -129,7 +133,6 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import (
     AgentCatalogEntry,
     agent_catalog_entry,
@@ -142,13 +145,12 @@ from framework.services.prompt_config_service import (
     get_prompt_config_service,
 )
 from framework.services.settings_service import get_settings_service
-from framework.services.tenant_llm_service import resolve_vision_model
+from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model, resolve_vision_model
 from framework.services.tool_service import ToolService
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.message_formatter import is_ready_vision_file
-from tools.conversations._render import format_conversation_recall_best_effort
 
 router = APIRouter(tags=["prompt-blocks"])
 _RESOURCE_CATALOG_BLOCK_NAMES = ("available_skills", "available_artifacts", "available_knowledge_bases")
@@ -279,7 +281,7 @@ async def _load_agent_prompt_blocks(agent_id: str, principal: AuthenticatedPrinc
         )
     prompt_config_service = await get_prompt_config_service()
     saved = prompt_config_service.to_runtime_config(saved_row)
-    if saved["custom_instructions"] is not None:
+    if saved_row.custom_instructions is not None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "prompt_builder_virtual_custom_instructions_unsupported",
@@ -325,7 +327,6 @@ async def _publish_prompt_blocks(
             agent_name=agent_name,
             role=role,
             block_ids=request.prompt_block_ids,
-            custom_instructions=None,
             block_mutations=block_mutations,
         )
     except (ValueError, PromptBlockContractError) as exc:
@@ -337,15 +338,14 @@ async def _publish_prompt_blocks(
         # E.g. a queued reset removed a baseline-less agent-owned block that
         # prompt_block_ids still selects: a client-composition error, not a server fault.
         raise _composition_invalid("Invalid prompt composition.", exc) from exc
-    before_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
     try:
         persisted_row = await prompt_config_service.publish_tenant_prompt_config(
             agent_id=config_key,
             agent_name=agent_name,
             role=role,
             block_ids=request.prompt_block_ids,
-            custom_instructions=None,
             actor_user_id=current_user.user_id,
+            audit_principal=current_user,
             expected_revision=request.expected_revision,
             block_mutations=block_mutations,
         )
@@ -358,7 +358,7 @@ async def _publish_prompt_blocks(
         raise _prompt_config_revision_conflict(exc, config_key) from exc
     except PluginProviderUnavailableError:
         raise prompt_block_scope_unavailable() from None
-    if before_row is not None and before_row.revision == persisted["revision"]:
+    if request.expected_revision == persisted["revision"]:
         return
     mutated_block_ids = [mutation.block_id for mutation in request.block_mutations]
     logger.info(
@@ -372,16 +372,6 @@ async def _publish_prompt_blocks(
             "revision": persisted["revision"],
             "mutated_block_ids": mutated_block_ids,
         },
-    )
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
-        action="agent.prompt_configuration.publish",
-        resource_type="agent",
-        resource_id=config_key,
-        before=prompt_config_service.to_runtime_config(before_row) if before_row is not None else None,
-        after={**persisted, "mutated_block_ids": mutated_block_ids},
     )
 
 
@@ -440,7 +430,7 @@ async def put_agent_prompt_blocks(
     "/agents/{agent_id}/prompt-blocks/preview",
     summary="Preview an agent's prompt",
     response_model=SystemPromptPreviewResponse,
-    responses=api_error_responses(403, 404, 409, 422),
+    responses=api_error_responses(403, 404, 409, 422, 429, 503),
 )
 async def preview_agent_prompt(
     agent_id: AgentIdPath,
@@ -467,7 +457,7 @@ async def preview_agent_prompt(
     "/agents/preview",
     summary="Preview a new agent's prompt",
     response_model=SystemPromptPreviewResponse,
-    responses=api_error_responses(403, 422),
+    responses=api_error_responses(403, 422, 429, 503),
 )
 async def preview_prospective_agent_prompt(
     request: ProspectiveSystemPromptPreviewRequest,
@@ -490,6 +480,7 @@ async def preview_prospective_agent_prompt(
         prompt_config=request.prompt_config,
         message=request.message,
         client_timezone=request.client_timezone,
+        token_count_mode=request.token_count_mode,
     )
     return await _preview_system_prompt_for_agent(
         preview_request,
@@ -584,7 +575,9 @@ async def _build_draft_preview_agent(
         voice=definition.voice,
         style=definition.style,
         verbosity=definition.verbosity,
-        retrieval_mode=definition.retrieval_mode,
+        retrieval_mode=definition.retrieval_mode
+        if saved_agent is None or "retrieval_mode" in definition.model_fields_set
+        else saved_agent.config.retrieval_mode,
         kb_retrieval_options=definition.kb_retrieval_options,
         memory_policy=definition.memory_policy,
     )
@@ -753,7 +746,7 @@ async def _preview_system_prompt_for_agent(
                 return ContextRefResolution([], [])
             try:
                 return await resolve_entities(request.context_refs, db=await get_database())
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - optional preview hydration may fail independently of prompt authoring
                 logger.warning(f"Context reference resolution failed for preview: {exc}")
                 return ContextRefResolution([], [])
 
@@ -785,7 +778,6 @@ async def _preview_system_prompt_for_agent(
                     agent_name=agent.name,
                     role=_role(agent),
                     block_ids=request.prompt_config.prompt_block_ids,
-                    custom_instructions=None,
                     block_mutations=[
                         mutation.model_dump(exclude_unset=True) for mutation in request.prompt_config.block_mutations
                     ],
@@ -906,7 +898,7 @@ async def _preview_system_prompt_for_agent(
             raise _preview_invalid("No valid attachments found.")
 
         message_text = request.message or ""
-        model = request.model
+        model = request.model if request.model is not None else agent.config.llm_config.get("model")
 
         if any(is_ready_vision_file(content) for content in file_contents):
             model = await resolve_vision_model(current_user.tenant_name, model)
@@ -915,6 +907,7 @@ async def _preview_system_prompt_for_agent(
         if kb_results or file_contents or all_entities or context_resolution.unavailable:
             packed = build_llm_input_with_context_tags(
                 message=llm_input,
+                model=model,
                 kb_results=kb_results,
                 max_kb_results_per_kb=retrieval_options.context_chunk_limit,
                 attachments=[attached_document(content) for content in file_contents],
@@ -1026,16 +1019,54 @@ async def _preview_system_prompt_for_agent(
             messages=messages,
             request_context=request_context,
         )
-        messages = await resolve_attachment_images(messages, model=model)
-
         system_prompt = "\n\n".join(
             message.get("content", "")
             for message in messages
             if isinstance(message, dict)
             and (message.get("role") == "system" or getattr(message.get("role"), "value", None) == "system")
         ).strip()
-        # LiteLLM's default tokenizer: the preview is an estimate independent of the run's model.
-        estimated_tokens = await asyncio.to_thread(litellm.token_counter, messages=messages)
+        tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
+        try:
+            resolved_model = await resolve_tenant_model(
+                current_user.tenant_name,
+                model,
+                task=f"agent '{agent.name}' prompt preview",
+                principal=current_user,
+                allow_fallback=False,
+                require_vision=any(is_ready_vision_file(content) for content in file_contents),
+                require_tools=bool(tools),
+            )
+        except TenantModelPolicyError as exc:
+            raise _preview_invalid("The selected preview model is unavailable. Choose an enabled model.") from exc
+        count_model = resolved_model.model
+        messages = await resolve_attachment_images(messages, model=count_model)
+        provider_count_available = isinstance(chat_adapter_for_model(count_model), InputTokenCounter)
+        if request.token_count_mode == "provider":
+            if not provider_count_available:
+                raise _preview_invalid("The selected preview model does not support provider token counting.")
+            try:
+                estimated_tokens = await get_llm_service().count_preview_input_tokens(
+                    model=count_model, messages=messages, tools=tools, tenant_id=current_user.tenant_name
+                )
+            except ProviderRequestNotSent as exc:
+                raise _preview_invalid(
+                    "The provider cannot count this preview with the current configuration."
+                ) from exc
+            except LLMRateLimitExceeded as exc:
+                raise ApiError(
+                    429,
+                    "provider_token_count_rate_limited",
+                    "Token counting request limit reached. Try again later.",
+                    {"retry_after_seconds": exc.retry_after_seconds},
+                ) from exc
+            except (ProviderTransportError, TimeoutError) as exc:
+                raise ApiError(
+                    503, "provider_token_count_unavailable", "Provider token counting is unavailable. Try again."
+                ) from exc
+        else:
+            estimated_tokens = await asyncio.to_thread(
+                count_local_tokens, model=count_model, messages=messages, tools=tools, default_image_estimate=True
+            )
 
         db_rows_by_name = {block.name: block for block in db_prompt_blocks}
         rendered_blocks: list[dict[str, str]] = []
@@ -1062,6 +1093,9 @@ async def _preview_system_prompt_for_agent(
             system_prompt=system_prompt,
             messages=messages,
             tokens_estimated=estimated_tokens,
+            token_count_method="provider_estimate" if request.token_count_mode == "provider" else "local_estimate",
+            token_count_model=count_model,
+            provider_token_count_available=provider_count_available,
             assigned_blocks=[
                 {"block_id": block_id, "label": preview_catalog_by_id[block_id].label}
                 for block_id in effective_block_ids

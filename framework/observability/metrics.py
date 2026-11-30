@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import contextlib
 from functools import cache
+from itertools import count
 import os
 from typing import Any
 
@@ -66,6 +68,28 @@ class MetricsClient:
         return [*tags, tenant_tag]
 
 
+_TELEMETRY_FAILURE_COUNT = count(1)
+
+
+@contextlib.contextmanager
+def suppress_telemetry_errors(*, operation: str) -> Iterator[None]:
+    """Count and sample failed optional instrumentation without recording payloads."""
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 — optional telemetry cannot interrupt the operation being measured.
+        failures = next(_TELEMETRY_FAILURE_COUNT)
+        if failures & (failures - 1) == 0:
+            # An unavailable sink can affect every request. Log cumulative powers of two, without tags or payloads.
+            with contextlib.suppress(Exception):
+                from framework.logging.enhanced_logger import get_logger
+
+                get_logger().warning(
+                    "Optional telemetry operation failed",
+                    event="telemetry.operation_failed",
+                    data={"operation": operation, "failure_count": failures, "error_type": type(exc).__name__},
+                )
+
+
 def safe_increment(metric: str, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
     """Fire-and-forget counter increment.
 
@@ -78,7 +102,7 @@ def safe_increment(metric: str, tags: list[str] | None = None, *, include_tenant
     loop, import ``MetricsClient`` directly and amortize the singleton
     lookup.
     """
-    with contextlib.suppress(Exception):
+    with suppress_telemetry_errors(operation="metric.increment"):
         if include_tenant:
             MetricsClient.get().increment(metric, tags=tags)
         else:
@@ -87,7 +111,7 @@ def safe_increment(metric: str, tags: list[str] | None = None, *, include_tenant
 
 def safe_histogram(metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
     """Fire-and-forget histogram emission for hot-path latency timings."""
-    with contextlib.suppress(Exception):
+    with suppress_telemetry_errors(operation="metric.histogram"):
         if include_tenant:
             MetricsClient.get().histogram(metric, value, tags=tags)
         else:
@@ -96,7 +120,7 @@ def safe_histogram(metric: str, value: float, tags: list[str] | None = None, *, 
 
 def safe_gauge(metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
     """Fire-and-forget gauge emission for bounded process-level state."""
-    with contextlib.suppress(Exception):
+    with suppress_telemetry_errors(operation="metric.gauge"):
         if include_tenant:
             MetricsClient.get().gauge(metric, value, tags=tags)
         else:

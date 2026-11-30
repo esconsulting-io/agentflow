@@ -11,8 +11,6 @@ import pytest
 import framework.tools.sandbox.worker_pool as worker_pool
 from framework.tools.sandbox.worker_pool import SandboxWorker, SandboxWorkerPool, WorkerPoolKey
 
-pytestmark = pytest.mark.unit
-
 
 class _FakeWorker:
     def __init__(self, *, idle_seconds: float) -> None:

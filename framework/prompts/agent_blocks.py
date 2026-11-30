@@ -1,11 +1,10 @@
 """
 Agent prompt block lookup — registry-driven.
 
-Each block declares its own ``agents=[...]`` targeting at registration time
-(via ``static_block``, ``@prompt_block``, or ``artifact(prompt=...)``).
+Each prompt block declares its agent or role targeting at registration time.
 ``get_agent_blocks(name)`` computes that agent's base prompt block list from
 the registry rather than from a centralized literal. Block order follows each
-block's explicit ``order=`` value (or registration order when unspecified).
+block's explicit ``order=`` value, with ties broken by block name.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.metadata_overrides import (
     UNORDERED_PROMPT_BLOCK_ORDER,
@@ -27,11 +27,12 @@ if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
 
 
-def get_agent_blocks(agent_name: str, *, role: Any = None) -> list[str]:
+def get_agent_blocks(agent_name: str | None, *, role: Any = None) -> list[str]:
     """Return the ordered list of static block names for ``agent_name``.
 
     Blocks are included when their targeting matches the agent (omitted
     targeting means all agents, or the name must be in the target set).
+    An unnamed builder includes global blocks and any explicitly matching role.
     Blocks registered with ``default_enabled=False`` are excluded.
 
     Blocks are sorted by ``(order, name)``. The ``name`` tiebreaker makes the
@@ -41,12 +42,13 @@ def get_agent_blocks(agent_name: str, *, role: Any = None) -> list[str]:
     block shares the same ``order`` value (so only the tiebreaker distinguishes
     them), and LLM prompt caches depend on byte-identical ordering.
     """
+    role = validate_agent_execution_role(role)
     regs = [
         reg
         for reg in prompt_block_registry.list(agent_name, role=role, block_type="static")
         # ``default_enabled: false`` blocks stay registered and enableable via
         # an explicit prompt config but never join a default composition.
-        if reg.default_enabled
+        if reg.default_enabled and (agent_name is not None or (not reg.agents and (not reg.roles or role in reg.roles)))
     ]
     regs.sort(key=lambda r: (r.order if r.order is not None else UNORDERED_PROMPT_BLOCK_ORDER, r.name))
     return [r.name for r in regs]

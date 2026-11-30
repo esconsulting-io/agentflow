@@ -298,7 +298,7 @@ services:
       - DD_APM_ENABLED=true
       - DD_DOGSTATSD_NON_LOCAL_TRAFFIC=true
       - DD_APM_NON_LOCAL_TRAFFIC=true
-      - DD_SITE=datadoghq.com
+      - DD_SITE=${DD_SITE:-datadoghq.com}
       - DD_LOG_LEVEL=warn
       - DD_ENV=local
     ports:

@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
-from scripts.build_alpha import alpha_version, write_release_manifest
+from scripts.build_alpha import alpha_version, verify_shared_head, write_release_manifest
 
 
 class AlphaArtifactsTest(unittest.TestCase):
@@ -29,10 +30,12 @@ class AlphaArtifactsTest(unittest.TestCase):
                 archive.writestr("agentflow_backend-0.3.0a12.dist-info/METADATA", metadata.as_bytes())
             requirements = output / "core-requirements.txt"
             requirements.write_text("httpx==0.28.1\n")
-            write_release_manifest(output, tag="v0.3.0a12", source_sha="a" * 40)
+            write_release_manifest(output, tag="v0.3.0a12", source_sha="a" * 40, shared_head_sha="a" * 40)
             manifest = json.loads((output / "core-release.json").read_text())
             self.assertEqual(manifest["version"], "0.3.0a12")
             self.assertEqual(manifest["source_sha"], "a" * 40)
+            self.assertEqual(manifest["source_ref"], "refs/heads/alpha/shared")
+            self.assertEqual(manifest["shared_head_sha"], "a" * 40)
             self.assertEqual(
                 manifest["files"],
                 {
@@ -42,3 +45,13 @@ class AlphaArtifactsTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "Wheel identity"):
                 write_release_manifest(output, tag="v0.3.0a13", source_sha="a" * 40)
+            with self.assertRaisesRegex(ValueError, "exact source commit"):
+                write_release_manifest(output, tag="v0.3.0a12", source_sha="a" * 40, shared_head_sha="b" * 40)
+
+    def test_a_superseded_or_legacy_source_cannot_be_published_as_shared(self):
+        with patch(
+            "scripts.build_alpha.subprocess.check_output", return_value=json.dumps({"object": {"sha": "a" * 40}})
+        ):
+            verify_shared_head("a" * 40)
+            with self.assertRaisesRegex(ValueError, "current alpha/shared head"):
+                verify_shared_head("b" * 40)

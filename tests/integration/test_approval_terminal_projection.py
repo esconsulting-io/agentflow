@@ -27,7 +27,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
         ApprovalStatus.ORPHANED,
     ],
 )
-@pytest.mark.asyncio
 @pytest.mark.parametrize("repair_existing", [False, True])
 async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_time(
     processing_tenant, monkeypatch, status, repair_existing

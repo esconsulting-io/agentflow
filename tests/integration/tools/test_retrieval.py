@@ -70,6 +70,8 @@ from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_persistence import kb_cache_fingerprint
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.search_models import SearchParams
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.services.agent_chat_runtime import settle_conversation_run
@@ -77,6 +79,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.s3_service import get_s3_service
 from framework.services.service_registry import ServiceRegistry
+from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
     fit_tool_messages_to_model,
@@ -89,17 +92,12 @@ from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.retrieval_metrics import labelled_relevance_metrics
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.cached_result import get_cached_result
 from tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, retrieval
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.database,
-    pytest.mark.knowledge,
-    pytest.mark.asyncio(loop_scope="function"),
-]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="function")]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "knowledge"
 _HANDBOOK = (_FIXTURES / "heronfield_widget_handbook.md").read_text()
@@ -272,10 +270,13 @@ async def budget_runtime(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]
 
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
+async def provider(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DeterministicEmbeddingProvider]:
+    from framework.llm import http_client as provider_http
+
     embedding_provider = DeterministicEmbeddingProvider()
     previous = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(embedding_provider.handle))
+    monkeypatch.setattr(provider_http, "get_shared_http_client", lambda: client)
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     try:
@@ -600,6 +601,7 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
         index: f"{seeded.kb_a.id}:{chunk_id}:{index}"
         for chunk_id, index, _content in await _stored_chunks(seeded, seeded.kb_a.id)
     }
+
     hit_chunk = result["results"][0]["chunk"]
     cites = {chunk["citation_id"]: chunk["cite"] for chunk in [hit_chunk, *hit_chunk["context_chunks"]]}
     assert set(cites) == {stored_ids[index] for index in (0, 1, 2)}
@@ -634,6 +636,113 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
         "truncated": False,
         "documents": {source: await _document_description(seeded, seeded.kb_a)},
     }
+
+
+async def test_labelled_multi_evidence_retrieval_through_ingestion_and_tool_view(seeded: Seeded, tmp_path) -> None:
+    """Measure missing secondary evidence after real ingestion, ranking and the citation-bearing tool view.
+
+    Judgments name authored facts, never embedder scores. The larger-chunk profile indexes the identical source;
+    its labels are independently resolved from the actual persisted chunks, not assumed chunk offsets.
+    """
+    questions = [
+        ("warranty firmware", {"37-month limited warranty": 3, "Firmware updates ship quarterly": 2}),
+        ("calibration conveyor", {"blue calibration key": 3, "every 250 milliseconds": 1}),
+        ("support firmware", {"four-hour response": 3, "Firmware updates ship quarterly": 2}),
+    ]
+
+    def judgments_for(kb_id, stored, facts):
+        assert all(any(anchor in content for _, _, content in stored) for anchor in facts)
+        gold = {
+            f"{kb_id}:{chunk_id}:{index}": max(grade for anchor, grade in facts.items() if anchor in content)
+            for chunk_id, index, content in stored
+            if any(anchor in content for anchor in facts)
+        }
+        assert len(gold) >= 2, "The corpus must require more than one relevant chunk per query"
+        return gold
+
+    report = {}
+    filler = " ".join(["The equipment record includes ordinary storage and handling instructions."] * 12)
+    corpus = _HANDBOOK.replace("\n\n##", f" {filler}\n\n##") + f" {filler}"
+    async with tenant_context(seeded.tenant):
+        set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=_U1)
+        smaller = await _create_kb(
+            seeded.tenant, tmp_path, name="Quality Smaller Chunks", owner=_U1, text=corpus, chunk_size=40
+        )
+        larger = await _create_kb(
+            seeded.tenant, tmp_path, name="Quality Larger Chunks", owner=_U1, text=corpus, chunk_size=120
+        )
+        chunk_counts = {}
+        for kb in (smaller, larger):
+            stored = await _stored_chunks(seeded, kb.id)
+            chunk_counts[kb.chunk_size] = len(stored)
+            judgments = []
+            for _query, facts in questions:
+                judgments.append(judgments_for(kb.id, stored, facts))
+            profiles = {
+                "semantic": {"search_type": "semantic"},
+                "hybrid_default": {"search_type": "hybrid", "alpha": 0.5, "rrf_k": 60},
+                "hybrid_keyword_weighted": {"search_type": "hybrid", "alpha": 0.2, "rrf_k": 10},
+            }
+            for profile, tuning in profiles.items():
+                rankings = []
+                evidence_coverage = []
+                for query, facts in questions:
+                    result = await search_multiple_kbs(
+                        knowledge_bases=[kb],
+                        params=SearchParams(query=query, top_k=10, similarity_threshold=0, enable_mmr=False, **tuning),
+                        limit=10,
+                    )
+                    rankings.append([hit["chunk"]["citation_id"] for hit in result["results"]])
+                    content = "\n".join(hit["chunk"]["content"] for hit in result["results"])
+                    evidence_coverage.append(sum(anchor in content for anchor in facts) / len(facts))
+                metrics = labelled_relevance_metrics(rankings, judgments)
+                report[f"chunk{kb.chunk_size}/{profile}"] = {
+                    "metrics": metrics,
+                    "fact_coverage": evidence_coverage,
+                    "ranks": rankings,
+                    "judgments": judgments,
+                    "parameters": {"top_k": 10, "similarity_threshold": 0, "enable_mmr": False, **tuning},
+                }
+                assert metrics["recall@5"] == 1.0, report
+                assert metrics["recall@10"] == 1.0, report
+                assert metrics["ndcg@5"] >= 0.6, report
+                assert evidence_coverage == [1.0] * len(questions)
+        assert chunk_counts[40] > chunk_counts[120], chunk_counts
+
+    # Exercise the public tool and durable citations on the same indexed source, including its real snippet window.
+    for limit in (1, 5):
+        rankings, judgments, coverage = [], [], []
+        stored = await _stored_chunks(seeded, smaller.id)
+        for query, facts in questions:
+            result = _result(
+                await _run(seeded, {"query": query, "limit": limit}, agent_id=None, knowledge_base_scope=[smaller.id])
+            )
+            rankings.append([hit["chunk"]["citation_id"] for hit in result["results"]])
+            judgments.append(judgments_for(smaller.id, stored, facts))
+            view = build_kb_search_model_view(result)
+            visible = "\n".join(chunk["content"] for item in view["results"] for chunk in item["chunks"])
+            coverage.append(sum(anchor in visible for anchor in facts) / len(facts))
+        report[f"tool/limit{limit}"] = {
+            "metrics": labelled_relevance_metrics(rankings, judgments),
+            "visible_fact_coverage": coverage,
+        }
+    assert report["tool/limit1"]["metrics"]["recall@5"] < report["tool/limit5"]["metrics"]["recall@5"]
+    assert report["tool/limit5"]["visible_fact_coverage"] == [1.0] * len(questions)
+    assert report["tool/limit1"]["visible_fact_coverage"] == [0.5] * len(questions)
+    print(
+        "[retrieval_eval]",
+        json.dumps(
+            {
+                "case": "ingested-multi-evidence",
+                "corpus_sha256": hashlib.sha256(corpus.encode()).hexdigest(),
+                "questions": questions,
+                "embedder": "offline-topic-bag-of-words",
+                "chunk_counts": chunk_counts,
+                "profiles": report,
+            },
+            sort_keys=True,
+        ),
+    )
 
 
 async def test_a_requested_kb_that_is_not_available_is_reported_without_revealing_why(seeded: Seeded) -> None:
@@ -1307,9 +1416,17 @@ async def test_delegated_search_warns_when_an_authorized_kb_cannot_be_loaded(
             clear_context()
 
 
-async def test_delegated_resolution_uses_child_assignments_and_preserves_explicit_empty_scope(seeded: Seeded) -> None:
+async def test_delegated_resolution_uses_child_assignments_and_preserves_explicit_empty_scope(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
     from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
 
+    monkeypatch.setattr(
+        "framework.knowledge.delegated_retrieval.resolve_knowledge_base_records",
+        AsyncMock(side_effect=AssertionError("Tool-only delegation must not initialize an unused search runtime")),
+    )
     async with tenant_context(seeded.tenant):
         # The ambient parent has no KB assignments. The child owns A, while B is readable but unassigned.
         set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)

@@ -96,11 +96,9 @@ def main() -> int:
     import framework.skills  # noqa: F401
 
     discover_extension_prompts()
-    from framework.toolkits.discovery import import_toolkit_modules
     from framework.tools.discovery import import_tool_modules
 
-    import_tool_modules("tools")
-    import_toolkit_modules()
+    import_tool_modules()
 
     data = asyncio.run(_gather(args.agent))
 

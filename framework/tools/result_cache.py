@@ -91,9 +91,9 @@ class CachedResultRef:
 def _scoped_predicate(conversation_id: str, cache_id: str | Sequence[str]) -> sa.ColumnElement[bool] | None:
     """Build the tenant + conversation + freshness predicate for a read.
 
-    ``cached_results`` is a single table shared across every tenant, so a
-    cache_id resolution must be pinned to the caller's tenant — conversation
-    scoping alone is insufficient for the CRM/email/Slack payloads it holds.
+    Rows live in the selected tenant database. The retained tenant label also
+    binds each row to its execution owner; canonical database routing checks
+    that this caller identity agrees with the selected database before SQL.
 
     Returns ``None`` (caller treats as a miss) when no tenant is bound to the
     execution context: a read with no provable owner must never fall back to
@@ -140,8 +140,8 @@ class ResultCache:
         ``json.dumps`` at bind time.
 
         Returns ``None`` (caller skips caching) when no tenant is bound to the
-        execution context: ``cached_results`` is shared across tenants, so a
-        row written without a tenant could later be served cross-tenant.
+        execution context: cache references require an attributable execution
+        owner as well as the selected tenant database.
 
         ``ttl_seconds`` is required: callers (``register_cached_tool`` /
         ``_REGISTRY``) all pick a deliberate TTL bucket (``TTL_CRM`` /

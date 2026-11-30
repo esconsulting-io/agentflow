@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import importlib.util
@@ -7,11 +8,13 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from framework.content_paths import base_content_roots, bundled_pack_content_roots, extension_content_roots
+from framework.content_paths import content_sources
+from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.models import MentionDefinition, MentionTrigger
 
 logger = get_logger()
+_current_definition_source: ContextVar[ContentSource | None] = ContextVar("mention_definition_source", default=None)
 
 
 @dataclass(slots=True)
@@ -136,6 +139,9 @@ def register_mention_definition(
     """Register one system mention definition using first-wins content semantics."""
     existing = _DEFINITIONS.get(definition.key)
     if existing is not None:
+        incoming_source = _current_definition_source.get()
+        if incoming_source is not None:
+            validate_extension_collision("mention", definition.key, existing._content_source, incoming_source)
         previous_layer, previous_source = _DEFINITION_SOURCES[definition.key]
         logger.warning(
             f"Mention definition {definition.key!r} from {source or layer} shadows "
@@ -150,6 +156,7 @@ def register_mention_definition(
             },
         )
         return False
+    definition._content_source = _current_definition_source.get()
     _DEFINITIONS[definition.key] = definition
     _DEFINITION_SOURCES[definition.key] = (layer, source)
     _refresh_caches()
@@ -173,13 +180,13 @@ def load_mention_definitions() -> MentionDiscoveryResult:
         return _LAST_DISCOVERY_RESULT
 
     result = MentionDiscoveryResult()
-    for root in base_content_roots("mentions"):
-        _scan_mention_root(root, result)
-    register_mention_definitions(CORE_MENTION_DEFINITIONS, layer="framework", source="framework.mentions.defaults")
-    for root in bundled_pack_content_roots("mentions"):
-        _scan_mention_root(root, result)
-    for root in extension_content_roots("mentions"):
-        _scan_mention_root(root, result)
+    for source in content_sources("mentions", framework_root=None):
+        if source.layer == "framework":
+            register_mention_definitions(
+                CORE_MENTION_DEFINITIONS, layer="framework", source="framework.mentions.defaults"
+            )
+        elif source.root is not None:
+            _scan_mention_root(source.root, result, layer=source.layer)
     _validate_registered_provider_references()
     _DISCOVERED = True
     _LAST_DISCOVERY_RESULT = result
@@ -221,15 +228,17 @@ def get_builtin_mention_by_id() -> dict[str, MentionDefinition]:
     return BUILTIN_MENTION_BY_ID
 
 
-def _scan_mention_root(root: Path, result: MentionDiscoveryResult) -> None:
+def _scan_mention_root(root: Path, result: MentionDiscoveryResult, *, layer: ContentLayer = "framework") -> None:
     if not root.is_dir():
         return
     paths = sorted(path for path in root.glob("*.py") if not path.name.startswith("_"))
     for path in paths:
-        _import_mention_module(path, result)
+        _import_mention_module(path, result, source_layer=layer)
 
 
-def _import_mention_module(path: Path, result: MentionDiscoveryResult) -> None:
+def _import_mention_module(
+    path: Path, result: MentionDiscoveryResult, *, source_layer: ContentLayer = "framework"
+) -> None:
     loaded_module = _loaded_module_for_path(path)
     if loaded_module is not None:
         result.loaded_modules.append(loaded_module)
@@ -238,6 +247,12 @@ def _import_mention_module(path: Path, result: MentionDiscoveryResult) -> None:
     if module_name in sys.modules:
         result.loaded_modules.append(str(path))
         return
+    from framework.mentions import providers
+
+    definitions_before = dict(_DEFINITIONS)
+    sources_before = dict(_DEFINITION_SOURCES)
+    providers_before = dict(providers._PROVIDERS)
+    token = _current_definition_source.set(ContentSource(source_layer, path))
     try:
         spec = importlib.util.spec_from_file_location(module_name, path)
         if spec is None or spec.loader is None:
@@ -248,7 +263,16 @@ def _import_mention_module(path: Path, result: MentionDiscoveryResult) -> None:
         result.loaded_modules.append(str(path))
     except BaseException:
         sys.modules.pop(module_name, None)
+        _DEFINITIONS.clear()
+        _DEFINITIONS.update(definitions_before)
+        _DEFINITION_SOURCES.clear()
+        _DEFINITION_SOURCES.update(sources_before)
+        providers._PROVIDERS.clear()
+        providers._PROVIDERS.update(providers_before)
+        _refresh_caches()
         raise
+    finally:
+        _current_definition_source.reset(token)
 
 
 def _external_mention_module_name(path: Path) -> str:

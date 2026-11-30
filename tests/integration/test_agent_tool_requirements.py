@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event, text
 
 from app.endpoints.tools import _assignment
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel
 from framework.database.postgresql import PostgreSQLDatabase
@@ -18,9 +19,9 @@ from framework.services.agent_tool_requirements import (
     RequiredResourceError,
     RequiredToolError,
     get_agent_tool_requirements,
+    preview_skill_tool_grants,
     sync_agent_tool_requirements,
 )
-from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -81,13 +82,15 @@ async def state(monkeypatch):
             """),
                 {"id": uuid4(), "name": name},
             )
-        session.add_all([Agent(id=root, name=root), Agent(id=child, name=child)])
+        session.add_all(
+            [Agent(id=root, name=root, is_system_agent=False), Agent(id=child, name=child, is_system_agent=False)]
+        )
         await session.commit()
 
     async def database():
         return db
 
-    monkeypatch.setattr("framework.services.subagent_service.get_database", database)
+    monkeypatch.setattr("framework.agents.configuration_service.get_database", database)
     monkeypatch.setattr("framework.services.tool_service.get_database", database)
     try:
         yield db, root, child
@@ -149,7 +152,7 @@ async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt
     db, root, child = state
     await db.assign_tool_to_agent(root, await tool_id(db, "stop_agent"))
     await db.unassign_tool_from_agent(root, await tool_id(db, "message_agent"))
-    await SubAgentService.assign_sub_agent(root, child)
+    await AgentConfigurationService.assign_sub_agent(root, child)
     rows = await assignments(db, root)
     assert rows["message_agent"].is_active is True
     assert rows["message_agent"].config[USER_DISABLED_CONFIG_KEY] is True
@@ -157,7 +160,7 @@ async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt
     assert (await assignments(db, child))["message_parent"].is_active is True
     with pytest.raises(RequiredToolError, match="required by an agent"):
         await ToolService.set_tool_available(await tool_id(db, "get_agent_progress"), False)
-    await SubAgentService.unassign_sub_agent(root, child)
+    await AgentConfigurationService.unassign_sub_agent(root, child)
     rows = await assignments(db, root)
     assert rows["stop_agent"].is_active is True
     assert rows["stop_agent"].config == {}
@@ -166,7 +169,7 @@ async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt
     assert rows["message_agent"].config == {}
     assert "get_agent_progress" not in rows
     assert "message_parent" not in await assignments(db, child)
-    await SubAgentService.assign_sub_agent(root, child)
+    await AgentConfigurationService.assign_sub_agent(root, child)
     await require_active_agent_tools(db, root, ["message_agent", "get_agent_progress", "stop_agent"])
 
 
@@ -688,6 +691,8 @@ async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_ow
 async def test_skill_requirement_edits_reconcile_all_consumers_atomically_with_flat_query_count(state, writer):
     db, root, _ = state
     counts = []
+    assignment_counts = []
+    preview_counts = []
     for count in (1, 20):
         skill_id = str(uuid4())
         name = f"{root}-edit-{count}"
@@ -697,8 +702,6 @@ async def test_skill_requirement_edits_reconcile_all_consumers_atomically_with_f
                 session.add_all(Agent(id=key, name=f"{name}-{key}") for key in agents)
                 session.add(SkillModel(id=skill_id, name=name, description="atomic", body="old"))
                 await session.commit()
-            for agent in agents:
-                await db.assign_skill(agent, skill_id)
             statements = []
 
             def record(_conn, _cursor, statement, _parameters, _context, _many, statements=statements):
@@ -706,7 +709,16 @@ async def test_skill_requirement_edits_reconcile_all_consumers_atomically_with_f
 
             event.listen(db.engine.sync_engine, "before_cursor_execute", record)
             try:
+                async with db.async_session_factory() as session, session.begin():
+                    await db.assign_skill_to_agents(agents, skill_id, session=session)
+                assignment_counts.append(len(statements))
+                statements.clear()
                 if writer == "update":
+                    async with db.async_session_factory() as session:
+                        preview = await preview_skill_tool_grants(session, name, ["search_web"])
+                    assert {key: tools for key, _, tools in preview} == {key: ["search_web"] for key in agents}
+                    preview_counts.append(len(statements))
+                    statements.clear()
                     await db.update_db_skill(skill_id, body="new", required_tools=["search_web"])
                 else:
                     await db.upsert_db_skill(
@@ -725,7 +737,10 @@ async def test_skill_requirement_edits_reconcile_all_consumers_atomically_with_f
                 await session.execute(text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": agents})
                 await session.execute(text("DELETE FROM skills WHERE id=CAST(:id AS uuid)"), {"id": skill_id})
                 await session.commit()
+    if writer == "update":
+        assert preview_counts[0] == preview_counts[1]
     assert counts[0] == counts[1]
+    assert assignment_counts[0] == assignment_counts[1]
 
 
 async def test_requirement_edit_waits_for_new_creator_and_reconciles_its_committed_owner(state):
@@ -738,7 +753,7 @@ async def test_requirement_edit_waits_for_new_creator_and_reconciles_its_committ
     requested, pids = asyncio.Event(), []
 
     def observe(connection, _cursor, statement, _parameters, _context, _many):
-        if statement.startswith("SELECT name, revision FROM skills") and "FOR UPDATE" in statement:
+        if "FROM skills" in statement and "FOR UPDATE" in statement:
             pids.append(connection.connection.driver_connection.get_server_pid())
             requested.set()
 
@@ -1074,7 +1089,7 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
         assert "search_web" not in await assignments(db, root)
 
 
-async def test_single_removal_of_an_included_playbook_conflicts_and_full_saves_keep_artifact_provenance(state):
+async def test_single_removal_of_an_included_playbook_conflicts_and_explicit_saves_claim_artifact_intent(state):
     db, root, _ = state
     async with db.async_session_factory() as session:
         planning_skill_id = await session.scalar(text("SELECT id::text FROM skills WHERE name = 'planning'"))
@@ -1128,7 +1143,7 @@ async def test_single_removal_of_an_included_playbook_conflicts_and_full_saves_k
                     )
                 ).all()
             )
-        assert sources == {str(retained_id): "system_default", str(added_id): "user"}
+        assert sources == {str(retained_id): "user", str(added_id): "user"}
     finally:
         async with db.async_session_factory() as session:
             await session.execute(

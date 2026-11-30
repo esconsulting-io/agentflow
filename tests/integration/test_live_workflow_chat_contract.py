@@ -42,7 +42,7 @@ import httpx
 import pytest
 import uvicorn
 
-from app.endpoints import conversations as conversations_endpoint
+from app.endpoints import conversations as conversations_endpoint, execution as execution_routes
 from app.endpoints.shared import (
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -553,7 +553,7 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     work starts. The owner-allowed path is asserted at the access-check seam
     (an allowed POST would execute a full LLM run).
     """
-    from app.endpoints import execution as execution_endpoint, shared as shared_endpoint
+    from app.endpoints import shared as shared_endpoint
     from framework.agents.database_registry import DatabaseBackedRegistry
 
     db = await get_database()
@@ -566,7 +566,7 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     conversation_id = seeded["conversation_id"]
 
     app = FastAPI()
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
 
     # get_agent_by_id resolves through the registry the app lifespan installs;
     # this test app has no lifespan, so install one for its duration.

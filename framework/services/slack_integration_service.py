@@ -47,7 +47,9 @@ from framework.integrations.shared_grants import (
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import redact_text, redact_value
+from framework.slack import event_receipts
 from framework.slack.provisioning_models import PROVISIONING_KEY, SlackProvisioningStatus
+from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
@@ -1130,50 +1132,22 @@ class SlackIntegrationService:
         normalized_email = _normalize_email(email)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(SlackUserLink)
-                .where(
-                    SlackUserLink.slack_team_id == team_id,
-                    SlackUserLink.is_active,
-                    sa.or_(
-                        SlackUserLink.slack_user_id == user_id,
-                        SlackUserLink.principal_id == normalized_principal_id,
-                    ),
-                )
-                .with_for_update()
-            )
-            existing = [cast(Any, link) for link in result.scalars().all()]
-            link = next(
-                (
-                    row
-                    for row in existing
-                    if row.slack_user_id == user_id and row.principal_id == normalized_principal_id
-                ),
-                None,
-            )
-            if existing and link is None:
-                raise SlackUserLinkAssignmentConflictError(
-                    "The Slack user or principal is already linked to another identity in this workspace."
-                )
-            if link is None:
-                link = SlackUserLink(slack_team_id=team_id, slack_user_id=user_id)
-                session.add(link)
-
-            link.principal_id = normalized_principal_id
-            link.email = normalized_email
-            link.display_name = _normalize_optional(display_name, max_length=255)
-            link.linked_by_user_id = _normalize_optional(linked_by_user_id, max_length=255)
-            link.is_active = True
-            link.updated_at = utc_now_aware()
-
             try:
-                await session.commit()
-            except IntegrityError as exc:
-                await session.rollback()
+                link = await bind_workspace_identity(
+                    session,
+                    team_id=team_id,
+                    slack_user_id=user_id,
+                    principal_id=normalized_principal_id,
+                    linked_by=_normalize_optional(linked_by_user_id, max_length=255),
+                    refresh_profile=True,
+                    email=normalized_email,
+                    display_name=_normalize_optional(display_name, max_length=255),
+                )
+            except WorkspaceIdentityConflict as exc:
                 raise SlackUserLinkAssignmentConflictError(
                     "The Slack user or principal is already linked to another identity in this workspace."
                 ) from exc
-            await session.refresh(link)
+            await session.commit()
             return link
 
     async def deactivate_user_link(
@@ -1259,30 +1233,16 @@ class SlackIntegrationService:
         event_type = _normalize_optional(slack_event_type, max_length=128)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            receipt = SlackEventReceipt(
+            result = await event_receipts.claim_receipt(
+                session,
                 bot_id=self.bot_id,
-                slack_team_id=team_id,
-                slack_event_id=event_id,
-                slack_event_type=event_type,
-                payload=payload or {},
+                team_id=team_id,
+                event_id=event_id,
+                event_type=event_type,
+                payload=payload if payload is not None else {},
             )
-            session.add(receipt)
-            try:
-                await session.commit()
-                await session.refresh(receipt)
-                return receipt, True
-            except IntegrityError:
-                await session.rollback()
-                result = await session.execute(
-                    sa.select(SlackEventReceipt)
-                    .where(SlackEventReceipt.bot_id == self.bot_id)
-                    .where(
-                        SlackEventReceipt.slack_team_id == team_id,
-                        SlackEventReceipt.slack_event_id == event_id,
-                    )
-                )
-                existing = result.scalar_one()
-                return existing, False
+            await session.commit()
+            return result
 
     async def mark_event_receipt(
         self,
@@ -1293,29 +1253,19 @@ class SlackIntegrationService:
         processing_status: str,
         error_info: dict[str, Any] | None = None,
     ) -> SlackEventReceipt | None:
-        if processing_status not in {"received", "processing", "processed", "failed", "ignored"}:
-            raise ValueError(f"Unsupported Slack event processing_status: {processing_status}")
+        event_receipts.validate_processing_status(processing_status)
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         event_id = _normalize_non_empty(slack_event_id, field_name="slack_event_id", max_length=255)
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(SlackEventReceipt)
-                .where(SlackEventReceipt.bot_id == self.bot_id)
-                .where(
-                    SlackEventReceipt.slack_team_id == team_id,
-                    SlackEventReceipt.slack_event_id == event_id,
-                )
+            receipt = await event_receipts.mark_receipt(
+                session,
+                bot_id=self.bot_id,
+                team_id=team_id,
+                event_id=event_id,
+                status=processing_status,
+                error_info=error_info,
             )
-            receipt = result.scalar_one_or_none()
-            if receipt is None:
-                return None
-            receipt.processing_status = processing_status
-            receipt.error_info = error_info
-            receipt.updated_at = utc_now_aware()
-            if processing_status in {"processed", "failed", "ignored"}:
-                receipt.processed_at = utc_now_aware()
             await session.commit()
-            await session.refresh(receipt)
             return receipt
 
     async def get_latest_event_receipt(
@@ -1325,14 +1275,8 @@ class SlackIntegrationService:
         slack_team_id: str | None = None,
         processing_status: str | None = None,
     ) -> SlackEventReceipt | None:
-        if processing_status is not None and processing_status not in {
-            "received",
-            "processing",
-            "processed",
-            "failed",
-            "ignored",
-        }:
-            raise ValueError(f"Unsupported Slack event processing_status: {processing_status}")
+        if processing_status is not None:
+            event_receipts.validate_processing_status(processing_status)
         team_id = None
         if slack_team_id is not None:
             team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
@@ -1340,17 +1284,9 @@ class SlackIntegrationService:
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with db.async_session_factory() as session:
-                    query = sa.select(SlackEventReceipt).where(SlackEventReceipt.bot_id == self.bot_id)
-                    if team_id is not None:
-                        query = query.where(SlackEventReceipt.slack_team_id == team_id)
-                    if processing_status is not None:
-                        query = query.where(SlackEventReceipt.processing_status == processing_status)
-                    query = query.order_by(
-                        SlackEventReceipt.received_at.desc(),
-                        SlackEventReceipt.updated_at.desc(),
-                    ).limit(1)
-                    result = await session.execute(query)
-                    return result.scalar_one_or_none()
+                    return await event_receipts.latest_receipt(
+                        session, bot_id=self.bot_id, team_id=team_id, status=processing_status
+                    )
             except ProgrammingError as exc:
                 if sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return None

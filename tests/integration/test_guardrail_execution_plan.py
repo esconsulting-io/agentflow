@@ -7,13 +7,12 @@ runtime resource decisions come from the authenticated principal, as a scoped SD
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from types import SimpleNamespace
 import uuid
 
 import pytest
 
 from framework.context.tool_context import set_auth_principal
-from framework.database.connection import get_database
+from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.guardrails.catalog import assign_agent_guardrail, set_guardrail_setting
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -24,8 +23,9 @@ from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_conversations import bound_session_tenant
+from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
@@ -38,7 +38,6 @@ def _slugs(group: tuple) -> list[str]:
     return [item.slug for item in group]
 
 
-@pytest.mark.asyncio
 async def test_every_built_in_lands_in_its_stage_and_mode_and_first_message_checks_stop_after_the_first(
     session_tenant: str,  # noqa: ARG001 - binds the session tenant
 ) -> None:
@@ -63,8 +62,10 @@ async def test_every_built_in_lands_in_its_stage_and_mode_and_first_message_chec
     }
 
 
-def _scoped_principal(*, slug: str, enabled: bool) -> SimpleNamespace:
-    return SimpleNamespace(
+def _scoped_principal(*, slug: str, enabled: bool):
+    return authenticated_principal_fixture(
+        user_id="guardrail-scope-user",
+        tenant_name=require_resolved_tenant_name(),
         runtime_provider="external",
         runtime_scope_path=[{"scopeType": "hq", "scopeId": "hq-1"}],
         runtime_context={
@@ -87,7 +88,6 @@ def _scoped_principal(*, slug: str, enabled: bool) -> SimpleNamespace:
     )
 
 
-@pytest.mark.asyncio
 async def test_a_scoped_caller_can_remove_a_guardrail_but_never_restore_an_unavailable_one() -> None:
     """Fails when a scope's removal decision does not stop an assigned guardrail for that caller, or a scope's
     enablement runs a guardrail the workspace made unavailable."""

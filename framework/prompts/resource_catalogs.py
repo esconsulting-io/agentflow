@@ -6,55 +6,23 @@ from collections.abc import Sequence
 from html import escape
 
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
-from framework.knowledge_bases import KnowledgeBase
+from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.prompts.block_registry import PromptBlockEmpty
+from framework.prompts.discovery import builtin_prompt_root
 from framework.skills import Skill
 
-_SKILL_INSTRUCTION = (
-    "The following skills provide specialized instructions for specific tasks. "
-    "When a task matches a skill's description, call load_skill with that skill's exact <name> "
-    "to load its full instructions. "
-    "Use only names listed below; do not invent names from the agent title, account names, "
-    "topics, or tools. If nothing matches, skip load_skill and continue with tools or knowledge bases."
-)
 
-_ARTIFACT_INSTRUCTION = (
-    "These are the artifact types you can emit; each entry is a one-line summary. "
-    "Before authoring a type whose spec is not in your current context, call "
-    'load_artifact_spec(name="<name>") with the exact catalog name and follow the returned contract; '
-    "this applies to every type, including charts bound to a cached-result ref, and is not needed to present "
-    'an existing artifact with <artifact ref="art_..." />. '
-    "A summary, search result or historical chart is data or a locator, not the authoring schema. "
-    "When the user names a saved artifact type, match its <label> to the corresponding <name> "
-    "and emit its required runtime data in that exact tag. "
-    "For revisions, read the saved content with read_artifact, then call update_artifact; "
-    "pass its returned content_hash and wait for saved=true before claiming an edit. "
-    "An artifact reference only presents existing content and cannot save changes. "
-    "If the requested type is unavailable, explain that instead of substituting another type. "
-    "Tool-produced types follow their producer tool's contract. "
-    "Skills teach procedures and composition; the spec is the artifact's exact schema."
-)
+def _guidance(block: str, filename: str) -> str:
+    return (builtin_prompt_root() / "dynamic" / block / filename).read_text(encoding="utf-8").strip()
 
-_KNOWLEDGE_BASE_INSTRUCTION = (
-    "Search relevant assigned KBs for information, data, policies, procedures, and documentation. "
-    "Retry keyword search when evidence is incomplete. "
-    "Ground claims and citations in returned evidence; state gaps. "
-    "Label advice separately without implying the source prescribes it."
-)
 
-_KNOWLEDGE_BASE_CHUNK_CITATION = (
-    'For <cite type="kb" ... />, copy id=citation_id, url=passage.source, '
-    "file=documents[source].file_name, and chunk_index from the same returned chunk. "
-    "Never mix identities across chunks or sources."
-)
+_SKILL_INSTRUCTION = _guidance("available_skills", "instructions.md")
 
-_KNOWLEDGE_BASE_DOCUMENT_ACCESS = (
-    "Search the assigned KB with retrieval to obtain matching passages and source references. "
-    "Pass a returned source unchanged to read_kb_document. "
-    "Verify the requested file; a matching title does not prove originality. "
-    "Copy its Citation unchanged into <cite> (type=kb_document; no id/chunk_index); never guess line ranges. "
-    "Read further for missing facts; partial reads cannot prove absence."
-)
+_ARTIFACT_INSTRUCTION = _guidance("available_artifacts", "instructions.md")
+
+_KNOWLEDGE_BASE_INSTRUCTION = _guidance("available_knowledge_bases", "instructions.md")
+
+_KNOWLEDGE_BASE_DOCUMENT_ACCESS = _guidance("available_knowledge_bases", "document_access.md")
 
 
 def render_skill_catalog(skills: Sequence[Skill]) -> str:
@@ -91,12 +59,11 @@ def render_artifact_catalog(artifacts: Sequence[Artifact]) -> str:
     return "\n".join(lines)
 
 
-def render_knowledge_base_catalog(catalog: Sequence[KnowledgeBase], *, include_doc_access: bool) -> str:
+def render_knowledge_base_catalog(catalog: Sequence[KnowledgeBaseCatalogEntry], *, include_doc_access: bool) -> str:
     if not catalog:
         raise PromptBlockEmpty()
     lines = [
         f"  <instructions>{escape(_KNOWLEDGE_BASE_INSTRUCTION)}</instructions>",
-        f"  <chunk_citations>{escape(_KNOWLEDGE_BASE_CHUNK_CITATION)}</chunk_citations>",
     ]
     for knowledge_base in catalog:
         lines.extend(

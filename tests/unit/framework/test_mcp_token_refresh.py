@@ -20,6 +20,8 @@ import uuid
 import httpx
 import pytest
 
+from framework.context import tool_context
+from framework.database import connection
 from framework.mcp import token_refresh
 from framework.mcp.credentials import (
     McpCredentialRecord,
@@ -37,12 +39,11 @@ from framework.mcp.token_refresh import (
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
-pytestmark = pytest.mark.unit
-
 TOKEN_ENDPOINT = "https://auth.example.com/token"
 ENDPOINT_URL = "https://mcpdemo.tools/mcp"
 
 
+@pytest.mark.protected_behavior("security-0440")
 @pytest.mark.parametrize(
     ("body", "expected_code"),
     [
@@ -94,12 +95,18 @@ async def test_refresh_rejection_exposes_only_allowlisted_provider_error(
 
 @pytest.fixture(autouse=True)
 def _encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    tenant_token = connection.set_current_tenant("mcp-refresh-test")
+    execution = tool_context.current_tenant_id.set(None)
+    principal = tool_context.current_auth_principal.set(None)
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     token_refresh._reset_local_locks_for_testing()
     yield
     get_encryption_service.cache_clear()
     token_refresh._reset_local_locks_for_testing()
+    connection._current_tenant.reset(tenant_token)
+    tool_context.current_tenant_id.reset(execution)
+    tool_context.current_auth_principal.reset(principal)
 
 
 @pytest.fixture(autouse=True)
@@ -290,22 +297,26 @@ def _token_response(payload: dict[str, Any], status_code: int = 200) -> httpx.Re
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0433")
 def test_oauth_token_needs_refresh_no_expiry_is_false() -> None:
     credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=None)
     assert credential.token_expires_at is None
     assert oauth_token_needs_refresh(credential) is False
 
 
+@pytest.mark.protected_behavior("security-0434")
 def test_oauth_token_needs_refresh_within_skew_is_true() -> None:
     credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=30)
     assert oauth_token_needs_refresh(credential, skew_seconds=60) is True
 
 
+@pytest.mark.protected_behavior("security-0432")
 def test_oauth_token_needs_refresh_beyond_skew_is_false() -> None:
     credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=3600)
     assert oauth_token_needs_refresh(credential, skew_seconds=60) is False
 
 
+@pytest.mark.protected_behavior("security-0431")
 def test_oauth_token_needs_refresh_already_expired_is_true() -> None:
     credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=-5)
     assert oauth_token_needs_refresh(credential) is True
@@ -316,6 +327,7 @@ def test_oauth_token_needs_refresh_already_expired_is_true() -> None:
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0441")
 @pytest.mark.parametrize("resource", [ENDPOINT_URL, "https://api.example.com"])
 async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.MonkeyPatch, resource: str) -> None:
     server = _server()
@@ -354,6 +366,7 @@ async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.Mo
     assert refreshed.oauth_grant_id == credential.oauth_grant_id
 
 
+@pytest.mark.protected_behavior("security-0439")
 async def test_refresh_preserves_old_refresh_token_when_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()
@@ -373,6 +386,7 @@ async def test_refresh_preserves_old_refresh_token_when_omitted(monkeypatch: pyt
     assert payload["tokens"]["refresh_token"] == "old-refresh"
 
 
+@pytest.mark.protected_behavior("security-0438")
 async def test_refresh_cannot_overwrite_a_concurrent_reconnect_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -398,6 +412,7 @@ async def test_refresh_cannot_overwrite_a_concurrent_reconnect_grant(
     assert current.id == new_grant.id
 
 
+@pytest.mark.protected_behavior("security-0444")
 async def test_stale_invalid_grant_cannot_disable_a_concurrent_reconnect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -421,6 +436,7 @@ async def test_stale_invalid_grant_cannot_disable_a_concurrent_reconnect(
     assert current.oauth_grant_id == new_grant.oauth_grant_id
 
 
+@pytest.mark.protected_behavior("security-0442")
 async def test_refresh_short_circuits_when_reread_is_already_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()
@@ -445,6 +461,7 @@ async def test_refresh_short_circuits_when_reread_is_already_fresh(monkeypatch: 
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0430")
 @pytest.mark.parametrize("seconds,should_reauth", [(30, False), (-1, True)])
 async def test_nonrefreshable_grant_expires_without_post_or_early_reauth(monkeypatch, seconds, should_reauth):
     server = _server()
@@ -469,6 +486,7 @@ async def test_nonrefreshable_grant_expires_without_post_or_early_reauth(monkeyp
             assert store.needs_reauth_calls == []
 
 
+@pytest.mark.protected_behavior("security-0429")
 @pytest.mark.parametrize(
     "grants", [["authorization_code"], ["authorization_code", "refresh_token"], None, "unavailable"]
 )
@@ -523,6 +541,7 @@ async def test_legacy_grant_resolves_metadata_once_before_refresh(monkeypatch, g
         assert persisted.plaintext_payload()["grant_types_supported"] == grants
 
 
+@pytest.mark.protected_behavior("security-0427")
 async def test_distributed_refresh_waiter_accepts_unexpired_nonrefreshable_grant(monkeypatch):
     server = _server()
     credential = _credential(server_id=server.id, refreshable=False, expires_in_seconds=30)
@@ -537,6 +556,7 @@ async def test_distributed_refresh_waiter_accepts_unexpired_nonrefreshable_grant
     assert await token_refresh._await_other_refresh(server=server, credential=credential, session=None) == credential
 
 
+@pytest.mark.protected_behavior("security-0443")
 async def test_single_flight_second_caller_skips_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()
@@ -581,6 +601,7 @@ async def test_single_flight_second_caller_skips_refresh(monkeypatch: pytest.Mon
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0428")
 async def test_invalid_grant_marks_needs_reauth_and_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()
@@ -601,6 +622,7 @@ async def test_invalid_grant_marks_needs_reauth_and_raises(monkeypatch: pytest.M
     assert store.upserts == []
 
 
+@pytest.mark.protected_behavior("security-0426")
 async def test_401_from_token_endpoint_marks_needs_reauth(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()
@@ -620,6 +642,7 @@ async def test_401_from_token_endpoint_marks_needs_reauth(monkeypatch: pytest.Mo
     assert store.needs_reauth_calls == [credential.id]
 
 
+@pytest.mark.protected_behavior("security-0445")
 async def test_transient_5xx_raises_without_status_change(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()
@@ -645,6 +668,7 @@ async def test_transient_5xx_raises_without_status_change(monkeypatch: pytest.Mo
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0435")
 async def test_redis_absent_uses_per_process_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     # _no_redis autouse already forces get_shared_redis -> None; assert the
     # refresh still completes through the per-process fallback lock.
@@ -653,6 +677,18 @@ async def test_redis_absent_uses_per_process_lock(monkeypatch: pytest.MonkeyPatc
     credential = _credential(server_id=server.id)
     store.put(credential)
     store.install(monkeypatch)
+    bound_key = token_refresh._refresh_lock_key(credential)
+    tenant_token = connection.set_current_tenant(None)
+    try:
+        from config.settings import settings
+
+        monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "configured")
+        monkeypatch.setenv("TENANT", "standalone-mcp")
+        standalone_key = token_refresh._refresh_lock_key(credential)
+        assert standalone_key != bound_key
+        assert standalone_key == f"agentflow_mcp_token_refresh:standalone-mcp:{credential.id}"
+    finally:
+        connection._current_tenant.reset(tenant_token)
 
     def handler(request: httpx.Request) -> httpx.Response:
         return _token_response(
@@ -665,8 +701,8 @@ async def test_redis_absent_uses_per_process_lock(monkeypatch: pytest.MonkeyPatc
     payload = decrypt_mcp_credential_payload(refreshed.encrypted_payload)
     assert payload is not None
     assert payload["tokens"]["access_token"] == "new-access"
-    # The fallback lock was created under the tenant-scoped key.
-    assert any(key.startswith("agentflow_mcp_token_refresh:") for key in token_refresh._local_locks)
+    # Idle locks must not retain tenant identities or their event loops.
+    assert dict(token_refresh._local_locks) == {}
 
 
 class _FakeRedis:
@@ -688,6 +724,7 @@ class _FakeRedis:
         return 0
 
 
+@pytest.mark.protected_behavior("security-0437")
 async def test_redis_lock_held_short_circuits_to_other_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()
@@ -716,6 +753,7 @@ async def test_redis_lock_held_short_circuits_to_other_refresh(monkeypatch: pyte
     assert result.token_expires_at == fresh.token_expires_at
 
 
+@pytest.mark.protected_behavior("security-0436")
 async def test_redis_lock_acquired_releases_after_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store = _FakeStore()

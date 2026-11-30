@@ -4,8 +4,6 @@ import pytest
 
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.timeout(2, func_only=True)
 @pytest.mark.parametrize("depth", [127, 32_000])

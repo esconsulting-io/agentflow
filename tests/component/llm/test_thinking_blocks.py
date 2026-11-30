@@ -10,7 +10,7 @@ signature silently downgrades extended thinking.
 
 from types import SimpleNamespace
 
-from framework.llm.litellm_service import fold_thinking_delta
+from framework.llm.providers.reasoning import fold_thinking_delta
 
 
 def _fold(deltas):

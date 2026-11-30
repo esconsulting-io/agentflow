@@ -9,7 +9,7 @@ from framework.services import brand_profile_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_artifact_spec
 
-pytestmark = [pytest.mark.component, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.fixture

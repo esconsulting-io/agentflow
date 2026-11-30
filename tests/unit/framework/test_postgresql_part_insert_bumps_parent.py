@@ -295,7 +295,6 @@ def _seq_reservation_executes(captured: list[dict[str, Any]]) -> list[dict[str, 
     return reservations
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_part_bumps_parent_updated_at(monkeypatch: pytest.MonkeyPatch):
     captured: list[dict[str, Any]] = []
     notifications: list[tuple[str, bool]] = []
@@ -342,7 +341,6 @@ async def test_create_conversation_part_bumps_parent_updated_at(monkeypatch: pyt
     assert notifications == [("conv_target", True)]
 
 
-@pytest.mark.asyncio
 async def test_create_user_message_part_bumps_last_message_at():
     """User-message parts must bump ``last_message_at`` so the unread blue-dot fires."""
     captured: list[dict[str, Any]] = []
@@ -365,7 +363,6 @@ async def test_create_user_message_part_bumps_last_message_at():
     assert bumps[0]["params"]["conversation_id"] == "conv_user_msg"
 
 
-@pytest.mark.asyncio
 async def test_create_history_compaction_part_bumps_structural_version():
     captured: list[dict[str, Any]] = []
     db = make_postgresql_db()
@@ -386,7 +383,6 @@ async def test_create_history_compaction_part_bumps_structural_version():
     assert len(_structural_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_part_with_attachments_flushes_part_before_linking():
     captured: list[dict[str, Any]] = []
     attachment = _TrackedAttachment(captured, attachment_id="file_1")
@@ -412,7 +408,6 @@ async def test_create_conversation_part_with_attachments_flushes_part_before_lin
     assert attachment.part_id == "up_user_with_attachment"
 
 
-@pytest.mark.asyncio
 async def test_create_agent_text_part_bumps_last_message_at():
     """Top-level ``agent_text`` parts are the assistant's visible reply — bump."""
     captured: list[dict[str, Any]] = []
@@ -435,7 +430,6 @@ async def test_create_agent_text_part_bumps_last_message_at():
     assert bumps[0]["params"]["is_visible"] is True
 
 
-@pytest.mark.asyncio
 async def test_create_agent_reasoning_part_does_not_bump_last_message_at():
     """Reasoning/thinking parts are not user-visible content."""
     captured: list[dict[str, Any]] = []
@@ -456,7 +450,6 @@ async def test_create_agent_reasoning_part_does_not_bump_last_message_at():
     assert bumps[0]["params"]["is_visible"] is False
 
 
-@pytest.mark.asyncio
 async def test_create_system_event_part_does_not_bump_last_message_at():
     """System events bump ``updated_at`` (background activity) but not the unread comparator."""
     captured: list[dict[str, Any]] = []
@@ -477,7 +470,6 @@ async def test_create_system_event_part_does_not_bump_last_message_at():
     assert bumps[0]["params"]["is_visible"] is False
 
 
-@pytest.mark.asyncio
 async def test_create_agent_text_in_sub_agent_scope_does_not_bump_last_message_at():
     """Agent-text inside a sub-agent scope (parent_call_id != None) is not top-level."""
     captured: list[dict[str, Any]] = []
@@ -500,7 +492,6 @@ async def test_create_agent_text_in_sub_agent_scope_does_not_bump_last_message_a
     assert bumps[0]["params"]["is_visible"] is False
 
 
-@pytest.mark.asyncio
 async def test_create_hidden_user_part_does_not_bump_last_message_at():
     """Injected / ui_hidden parts (e.g. parent-agent message injection) are not user-facing."""
     captured: list[dict[str, Any]] = []
@@ -522,7 +513,6 @@ async def test_create_hidden_user_part_does_not_bump_last_message_at():
     assert bumps[0]["params"]["is_visible"] is False
 
 
-@pytest.mark.asyncio
 async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_1", conversation_id="conv_atomic")
@@ -568,7 +558,6 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     assert "GREATEST(" in reservation_sql
 
 
-@pytest.mark.asyncio
 async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_replaced", conversation_id="conv_atomic")
@@ -594,7 +583,6 @@ async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response
     assert len(_seq_reservation_executes(captured)) == 0
 
 
-@pytest.mark.asyncio
 async def test_complete_execution_part_atomic_preserves_existing_response_seq_on_retry():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_retry", conversation_id="conv_atomic")
@@ -628,7 +616,6 @@ async def test_complete_execution_part_atomic_preserves_existing_response_seq_on
     assert _structural_version_executes(captured) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "before", "after"),
     [
@@ -664,7 +651,6 @@ async def test_complete_execution_part_atomic_bumps_structure_for_changed_replay
     assert len(_structural_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_complete_execution_part_atomic_does_not_rewrite_after_terminal_request():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_terminal", conversation_id="conv_atomic")
@@ -707,7 +693,6 @@ async def test_complete_execution_part_atomic_does_not_rewrite_after_terminal_re
     assert len(_seq_reservation_executes(captured)) == 0
 
 
-@pytest.mark.asyncio
 async def test_complete_execution_part_atomic_rejects_bad_response_seq_on_retry():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_bad_seq", conversation_id="conv_atomic")
@@ -733,7 +718,6 @@ async def test_complete_execution_part_atomic_rejects_bad_response_seq_on_retry(
         )
 
 
-@pytest.mark.asyncio
 async def test_complete_execution_part_atomic_rejects_string_completed_at():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_bad_timestamp", conversation_id="conv_atomic")
@@ -751,7 +735,6 @@ async def test_complete_execution_part_atomic_rejects_string_completed_at():
         )
 
 
-@pytest.mark.asyncio
 async def test_reserve_conversation_part_seq_block_rejects_non_integer_block_size():
     db = make_postgresql_db()
 
@@ -759,7 +742,6 @@ async def test_reserve_conversation_part_seq_block_rejects_non_integer_block_siz
         await db.reserve_conversation_part_seq_block("conv_atomic", block_size=True)
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_part_can_bump_parent_updated_at():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
@@ -790,7 +772,6 @@ async def test_update_conversation_part_can_bump_parent_updated_at():
     assert len(_replay_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_part_rejects_unknown_update_key():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
@@ -827,7 +808,6 @@ def test_apply_updates_can_clear_allowlisted_none_keys_while_skipping_other_none
     assert row.custom_instructions == "keep me"
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_part_visible_part_bumps_last_message_at():
     """Updating a top-level ``agent_text`` part (e.g. streaming-finalize checkpoint)
     must bump ``last_message_at`` — the assistant's final reply is the visible
@@ -852,7 +832,6 @@ async def test_update_conversation_part_visible_part_bumps_last_message_at():
     assert bumps[0]["params"]["is_visible"] is True
 
 
-@pytest.mark.asyncio
 async def test_update_tool_request_part_does_not_bump_last_message_at():
     """Updating a tool-request row (progress output) bumps ``updated_at`` but not the unread comparator."""
     captured: list[dict[str, Any]] = []
@@ -872,7 +851,6 @@ async def test_update_tool_request_part_does_not_bump_last_message_at():
     assert bumps[0]["params"]["is_visible"] is False
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_part_without_touch_still_bumps_replay_version():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
@@ -893,7 +871,6 @@ async def test_update_conversation_part_without_touch_still_bumps_replay_version
     assert len(_structural_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_part_can_skip_replay_version_bump_for_stream_checkpoint():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_stream", conversation_id="conv_stream")
@@ -924,7 +901,6 @@ async def test_update_conversation_part_can_skip_replay_version_bump_for_stream_
     assert len(_structural_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_terminal_stream_checkpoint_keeps_structural_version_when_content_is_unchanged():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_terminal", conversation_id="conv_terminal")
@@ -948,7 +924,6 @@ async def test_terminal_stream_checkpoint_keeps_structural_version_when_content_
     assert _structural_version_executes(captured) == []
 
 
-@pytest.mark.asyncio
 async def test_unknown_extra_metadata_key_bumps_structural_version():
     """An unrecognised metadata key must be assumed replay-visible.
 
@@ -978,7 +953,6 @@ async def test_unknown_extra_metadata_key_bumps_structural_version():
     assert len(_structural_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_operational_extra_metadata_keys_keep_the_structural_snapshot():
     """The known bookkeeping keys stay invisible so streaming stays cheap."""
     captured: list[dict[str, Any]] = []
@@ -1009,7 +983,6 @@ async def test_operational_extra_metadata_keys_keep_the_structural_snapshot():
     assert _structural_version_executes(captured) == []
 
 
-@pytest.mark.asyncio
 async def test_terminal_stream_checkpoint_replacement_still_bumps_structural_version():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_terminal_replace", conversation_id="conv_terminal_replace")
@@ -1029,7 +1002,6 @@ async def test_terminal_stream_checkpoint_replacement_still_bumps_structural_ver
     assert len(_structural_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_stream_checkpoint_then_worker_restart_completion_does_not_rebump_structure():
     """A restart can replay the terminal checkpoint after a durable partial."""
     captured: list[dict[str, Any]] = []
@@ -1057,7 +1029,6 @@ async def test_stream_checkpoint_then_worker_restart_completion_does_not_rebump_
     assert len(_structural_version_executes(captured)) == 1
 
 
-@pytest.mark.asyncio
 async def test_get_sub_agent_history_filters_children_by_conversation_id():
     session = _SubAgentHistorySession()
     db = make_postgresql_db()
@@ -1072,7 +1043,6 @@ async def test_get_sub_agent_history_filters_children_by_conversation_id():
     assert "IN (SELECT conversation_parts.call_id" in child_query
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_part_uses_greatest_monotonic_clamp():
     """The bump UPDATE must wrap both timestamps in
     ``GREATEST(COALESCE(..., epoch), :now)``. Two visible-part inserts
@@ -1115,7 +1085,6 @@ async def test_create_conversation_part_uses_greatest_monotonic_clamp():
     assert "WHERE id = %(conversation_id)s" in compiled
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_part_hide_post_bump_does_not_rollback_last_message_at():
     """Moderation case: a part that WAS visible got its ``ui_hidden`` flag
     set to True. ``update_conversation_part`` reads ``is_visible`` from
@@ -1162,7 +1131,6 @@ async def test_update_conversation_part_hide_post_bump_does_not_rollback_last_me
         pytest.param({"extra_metadata": {}}, id="extra_metadata_emptied"),
     ],
 )
-@pytest.mark.asyncio
 async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
     unhide_update: dict[str, Any],
 ) -> None:
@@ -1199,7 +1167,6 @@ async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
     assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)" in sql
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_part_rejects_none_extra_metadata():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="seg_none_meta", conversation_id="conv_none_meta")
@@ -1217,7 +1184,6 @@ async def test_update_conversation_part_rejects_none_extra_metadata():
         )
 
 
-@pytest.mark.asyncio
 async def test_part_write_wakes_streams_after_releasing_the_db_session(monkeypatch: pytest.MonkeyPatch):
     """The Redis wake must not run while the pooled DB connection is held.
 
@@ -1257,7 +1223,6 @@ async def test_part_write_wakes_streams_after_releasing_the_db_session(monkeypat
     assert ops == ["commit", "session_exit", "notify"]
 
 
-@pytest.mark.asyncio
 async def test_part_update_wakes_streams_after_releasing_the_db_session(monkeypatch: pytest.MonkeyPatch):
     """Same ordering contract on the update path."""
     captured: list[dict[str, Any]] = []
@@ -1280,7 +1245,6 @@ async def test_part_update_wakes_streams_after_releasing_the_db_session(monkeypa
     assert [e["conversation_id"] for e in captured if e["op"] == "notify"] == ["conv_update"]
 
 
-@pytest.mark.asyncio
 async def test_execution_completion_wakes_streams_after_releasing_the_db_session(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1317,7 +1281,6 @@ async def test_execution_completion_wakes_streams_after_releasing_the_db_session
     assert [e["conversation_id"] for e in captured if e["op"] == "notify"] == ["conv_complete"]
 
 
-@pytest.mark.asyncio
 async def test_execution_completion_does_not_wake_streams_when_nothing_was_updated(
     monkeypatch: pytest.MonkeyPatch,
 ):

@@ -6,9 +6,11 @@ from typing import Any, Literal
 
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import (
+    DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
     DelegatedActor,
     PrincipalRef,
+    local_dev_principal_ref,
     parse_canonical_principal_id,
 )
 
@@ -20,6 +22,8 @@ def canonical_test_user_id(subject: str, *, kind: Literal["human", "service"] | 
     """Return the deterministic canonical ID for a test identity subject."""
     if subject.startswith("afp:v1:"):
         return parse_canonical_principal_id(subject).user_id
+    if subject == DEFAULT_LOCAL_DEV_SUBJECT and kind != "service":
+        return local_dev_principal_ref().user_id
     resolved_kind = kind or ("service" if subject.startswith("svc|") else "human")
     return PrincipalRef(
         provider=_TEST_PROVIDER,
@@ -42,15 +46,9 @@ def authenticated_principal_fixture(
     if identity is None:
         if user_id is None:
             raise ValueError("user_id or identity is required")
-        if user_id.startswith("afp:v1:"):
-            identity = parse_canonical_principal_id(user_id)
-        else:
-            identity = PrincipalRef(
-                provider=_TEST_PROVIDER,
-                issuer=_TEST_ISSUER,
-                subject=user_id,
-                kind="service" if principal_type == "machine" else "human",
-            )
+        identity = parse_canonical_principal_id(
+            canonical_test_user_id(user_id, kind="service" if principal_type == "machine" else "human")
+        )
     # The middleware attaches a budget context to every credential it admits,
     # and endpoints that spend refuse a principal without one. A fixture that
     # omits it is not a shape production can produce, so default it here and

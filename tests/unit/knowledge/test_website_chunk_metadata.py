@@ -5,8 +5,6 @@ import pytest
 from framework.knowledge.chunking import get_document_type_config
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
-pytestmark = pytest.mark.unit
-
 PAGE_URL = "https://example.test/docs"
 
 
@@ -18,7 +16,6 @@ class _StubEnrichmentProcessor:
         return [{"success": True, "metadata": {"enriched_topic": "documentation"}} for _ in batch_items]
 
 
-@pytest.mark.asyncio
 async def test_chunk_metadata_excludes_fetch_bookkeeping_and_keeps_content_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

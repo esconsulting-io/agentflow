@@ -64,18 +64,22 @@ Connection failure or a lost reply is uncertain: retry the same durable identity
 not a new reservation. Proven capacity exhaustion is a distinct denial.
 
 Keys never expire automatically. Receipts and uncertain reservations require a
-durable replay cutoff before retirement. Consequently total receipt storage
-grows with attempts until generations are retired (see
-[funder recovery](operations/funder-recovery.md)). Do not activate
-this engine indefinitely without that lifecycle and a capacity plan.
+durable replay cutoff before retirement. The recovery worker now retires funder receipt keys in bounded pages after a
+closed month has a fresh ledger reconstruction and no unresolved attempts.
+Aggregate state and recovery guards remain persistent. See
+[funder recovery](operations/funder-recovery.md#closed-month-receipt-retention).
+User-month and run projection attempt fields are compacted by existing baseline
+publication after certified closed-month retirement. Persistent member/run
+aggregates and immutable SQL evidence retain their existing lifecycle and capacity
+plan.
 
-## Activation dependencies (not implemented here)
+## Recovery and dispatch
 
-Privileged audited initialization/rebuild, fencing, durable outcome and
-adjustment delivery, retries, generation retirement, and crash recovery are
-described in [funder recovery](operations/funder-recovery.md). Paid-surface
-dispatch integration owns the reviewed historical cutover and stopping legacy
-admission writers for activated surfaces.
+Privileged enrollment/rebuild, fencing, durable outcome and adjustment delivery,
+retries, receipt retirement and crash recovery are described in
+[funder recovery](operations/funder-recovery.md). Paid dispatch requires the
+modern binding and retained opening-ledger contract; missing financial state
+never initializes new headroom.
 Application readiness must incorporate authority checks before activation. The
 managed-Redis compatibility change does not activate chat, drain outboxes, sweep
 legacy keys, change deployment infrastructure or rewrite historical accounting.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -12,10 +13,7 @@ from framework.mcp.projection_refresh import refresh_projection_candidates
 from framework.mcp.service import McpService
 from framework.workers import mcp_projection_refresh_worker
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_user_projection_refresh_merges_catalog_and_projection_in_one_transaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -29,6 +27,7 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
         oauth_grant_id="grant-a",
         refreshable=False,
         token_expires_at=None,
+        updated_at=datetime(2026, 11, 30, tzinfo=timezone.utc),
     )
     server = SimpleNamespace(
         id="server-a",
@@ -76,6 +75,7 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
         assert kwargs["session"] is session
         assert kwargs["user_id"] == "user-a"
         assert kwargs["credential_grant_id"] == "grant-a"
+        assert kwargs["expected_credential_updated_at"] == credential.updated_at
         calls.append("replace")
 
     async def _provision(**_kwargs):  # noqa: ANN003, ANN202
@@ -104,7 +104,6 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
     assert calls == ["discover", "merge", "replace", "commit", "provision"]
 
 
-@pytest.mark.asyncio
 async def test_user_projection_refresh_fences_provider_401_to_the_exact_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -150,7 +149,6 @@ async def test_user_projection_refresh_fences_provider_401_to_the_exact_grant(
     assert marked == [{"server_id": "server-a", "credential_id": "credential-a", "oauth_grant_id": "grant-a"}]
 
 
-@pytest.mark.asyncio
 async def test_projection_refresh_batch_uses_one_server_query_and_bounded_concurrency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -188,7 +186,6 @@ async def test_projection_refresh_batch_uses_one_server_query_and_bounded_concur
     assert peak == 2
 
 
-@pytest.mark.asyncio
 async def test_projection_refresh_batch_isolates_one_grant_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     candidates = [SimpleNamespace(id=f"credential-{index}", server_id=f"server-{index}") for index in range(3)]
     servers = [SimpleNamespace(id=candidate.server_id) for candidate in candidates]
@@ -213,7 +210,6 @@ async def test_projection_refresh_batch_isolates_one_grant_failure(monkeypatch: 
     assert refreshed == 2
 
 
-@pytest.mark.asyncio
 async def test_projection_worker_fetches_one_bounded_candidate_page(monkeypatch: pytest.MonkeyPatch) -> None:
     candidate = SimpleNamespace(id="credential-a", server_id="server-a")
     seen: dict[str, Any] = {}
@@ -247,7 +243,6 @@ async def test_projection_worker_fetches_one_bounded_candidate_page(monkeypatch:
     }
 
 
-@pytest.mark.asyncio
 async def test_projection_worker_skips_a_tenant_already_claimed_by_another_replica(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -267,7 +262,6 @@ async def test_projection_worker_skips_a_tenant_already_claimed_by_another_repli
     assert await mcp_projection_refresh_worker.poll_tenant("tenant-a") == 0
 
 
-@pytest.mark.asyncio
 async def test_projection_worker_does_not_stampede_when_redis_lease_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

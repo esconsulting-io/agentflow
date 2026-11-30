@@ -13,8 +13,6 @@ from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.services.agent_tool_requirements import RequiredToolError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = pytest.mark.unit
-
 KB_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
@@ -52,7 +50,6 @@ def test_available_must_not_be_null() -> None:
         update.UpdateKnowledgeBaseRequest.model_validate({"available": None})
 
 
-@pytest.mark.asyncio
 async def test_enablement_reports_conflict_when_required_tool_is_disabled(monkeypatch):
     database = SimpleNamespace(
         set_db_knowledge_base_available=AsyncMock(
@@ -67,7 +64,6 @@ async def test_enablement_reports_conflict_when_required_tool_is_disabled(monkey
     assert error.value.body.message == "Required tools are missing or unavailable: read_kb_document"
 
 
-@pytest.mark.asyncio
 async def test_availability_update_preserves_assignments_and_invalidates_runtime(monkeypatch):
     class _Db:
         async def set_db_knowledge_base_available(self, knowledge_base_id: str, available_value: bool):
@@ -92,7 +88,6 @@ async def test_availability_update_preserves_assignments_and_invalidates_runtime
     runtime_invalidation.assert_awaited_once_with(tools=True, operation="knowledge base availability update")
 
 
-@pytest.mark.asyncio
 async def test_idempotent_availability_retry_repairs_cache_invalidation(monkeypatch):
     class _Db:
         async def set_db_knowledge_base_available(self, knowledge_base_id: str, available_value: bool):
@@ -114,7 +109,6 @@ async def test_idempotent_availability_retry_repairs_cache_invalidation(monkeypa
     runtime_invalidation.assert_awaited_once_with(tools=True, operation="knowledge base availability update")
 
 
-@pytest.mark.asyncio
 async def test_availability_update_returns_not_found_for_missing_knowledge_base(monkeypatch):
     database = MagicMock()
     database.set_db_knowledge_base_available = AsyncMock(return_value=None)
@@ -127,7 +121,6 @@ async def test_availability_update_returns_not_found_for_missing_knowledge_base(
     assert exc_info.value.body.code == "knowledge_base_not_found"
 
 
-@pytest.mark.asyncio
 async def test_availability_update_returns_conflict_for_quarantined_knowledge_base(monkeypatch):
     database = MagicMock()
     database.set_db_knowledge_base_available = AsyncMock(
@@ -142,7 +135,6 @@ async def test_availability_update_returns_conflict_for_quarantined_knowledge_ba
     assert exc_info.value.body.code == "knowledge_base_quarantined"
 
 
-@pytest.mark.asyncio
 async def test_availability_update_rejects_non_admin_before_loading_the_knowledge_base(monkeypatch, authorize_kb):
     monkeypatch.setattr(
         update,
@@ -161,7 +153,6 @@ async def test_availability_update_rejects_non_admin_before_loading_the_knowledg
     get_database.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_availability_update_rejects_signed_scope_denial_before_database_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

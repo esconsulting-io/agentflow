@@ -41,7 +41,6 @@ async def _fresh_db_instance(requires_database):
     yield
 
 
-@pytest.mark.asyncio
 async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(owned_agent_runtime):
     """End-to-end: visible inserts advance ``last_message_at``; non-visible
     inserts leave it alone; the GREATEST clamp keeps the column monotonic

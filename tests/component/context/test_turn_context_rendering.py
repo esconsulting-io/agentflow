@@ -190,7 +190,6 @@ def resolvers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entity_resolvers, "RESOLVER_TIMEOUT_SEC", 0.2)
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("resolvers")
 async def test_turn_context_renders_producer_output_exactly(tmp_path: Path) -> None:
     resolution = await entity_resolvers.resolve_entities(_REFS, db=_AvailabilityDb())
@@ -208,7 +207,6 @@ async def test_turn_context_renders_producer_output_exactly(tmp_path: Path) -> N
     assert (packed.kb_results_total, packed.kb_results_included, packed.file_count, packed.entity_count) == (3, 3, 7, 4)
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("resolvers")
 async def test_mentions_past_the_entity_budget_render_as_budget_refs() -> None:
     resolution = await entity_resolvers.resolve_entities(_REFS[:4], db=_AvailabilityDb())
@@ -244,7 +242,7 @@ EXPECTED_FULL_TURN = "\n".join(
             'me="Acme &lt;Corp&gt;">'
         ),
         "Account: Acme",
-        "Owner: Pat & Co",
+        "Owner: Pat &amp; Co",
         "</resolved_mention>",
         "",
         '<resolved_mention system="slack" type="user" id="U1">',
@@ -263,7 +261,7 @@ EXPECTED_FULL_TURN = "\n".join(
         "",
         '<retrieved_knowledge name="Handbook" uuid="kb-1">',
         ('<result index="1" file="policy.pdf" type="kb" id="kb-1:chunk-a:3" chunk_index="3" source="kb://kb-1/doc-1">'),
-        "Vacation policy: 20 days <PTO>.",
+        "Vacation policy: 20 days &lt;PTO&gt;.",
         "</result>",
         ('<result index="2" file="policy.pdf" type="kb" id="kb-1:chunk-c:4" chunk_index="4" source="kb://kb-1/doc-1">'),
         "Holidays follow the regional calendar.",
@@ -277,8 +275,8 @@ EXPECTED_FULL_TURN = "\n".join(
         "</retrieved_knowledge>",
         "",
         '<attached_document id="f-txt" file="notes.txt" type="file">',
-        "Quarterly notes <draft>",
-        "Revenue grew & margins held.",
+        "Quarterly notes &lt;draft&gt;",
+        "Revenue grew &amp; margins held.",
         "</attached_document>",
         "",
         '<attached_document id="f-pdf" file="deck.pdf" type="file" page_count="2">',
@@ -317,8 +315,10 @@ EXPECTED_FULL_TURN = "\n".join(
         "",
         (
             "[Inline attachment content is limited to 50,000 tokens for this turn. Read the complete original with "
-            "read_attachment(file_id=<this UUID>), continuing from each page's Next start_line, or find a passage "
-            "with search_attachment_text(pattern, file_id=<this UUID>).]"
+            "read_attachment(file_id=&lt;this UUID&gt;), continuing from each page's Next start_line, "
+            "or find a passage "
+            "with search_attachment_text(pattern, "
+            "file_id=&lt;this UUID&gt;).]"
         ),
         "</attached_document>",
         "",

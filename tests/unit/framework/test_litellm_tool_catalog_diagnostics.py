@@ -13,8 +13,6 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.model_registry import ModelSpec
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_tool_catalog_diagnostics_capture_safe_stable_identity() -> None:
     tools = [
@@ -52,7 +50,6 @@ async def test_tool_schema_validation_precedes_capacity_reservation(method_name:
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.5"
     service.request_timeout = 60
-    service.enable_cost_tracking = False
     tools = [{"type": "function", "name": "local_tool", "parameters": {"bad": object()}}]
     require_tools_values: list[object] = []
 

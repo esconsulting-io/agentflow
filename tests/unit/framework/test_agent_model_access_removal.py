@@ -11,7 +11,6 @@ from framework.database.migration_models import TenantConfigModel
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService, _TenantModelPolicyState
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("removal", ["model", "provider"])
 @pytest.mark.parametrize("agent_count", [1, 50])
 async def test_availability_removal_rejects_selected_models_without_writing(removal, agent_count):
@@ -114,7 +113,6 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
         engine.dispose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["replace_key", "update_models", "delete_key"])
 async def test_byo_access_removal_keeps_referenced_configuration_intact(operation):
     model = "openai/gpt-5.4"

@@ -5,8 +5,6 @@ import pytest
 
 from framework.decisions.models import DecisionRequest, validate_answers
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def request():
     return DecisionRequest(

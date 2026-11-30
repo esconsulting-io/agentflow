@@ -882,6 +882,7 @@ async def test_inspection_upload_rejects_oversize_and_cleans_temporary_file(
         data={"source": "artifact_image", "conversation_id": "conv-1"},
     )
     assert response.status_code == 413
-    assert response.json() == {"detail": "Inspection images must not exceed 5 MB."}
+    assert response.json()["code"] == "request_too_large"
+    assert response.json()["detail"] == "Inspection images must not exceed 5 MB."
     assert universal_attachments_harness["ingest_calls"] == []
     assert not temporary.exists()

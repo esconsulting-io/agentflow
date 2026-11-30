@@ -541,12 +541,6 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
             "im_write",
         ),
         fields=(),
-        agent_bindings=(
-            IntegrationAgentBinding(
-                agent_name="SlackAgent",
-                binding_type="sub_agent",
-            ),
-        ),
         tool_bindings=(),
     ),
     "technologychecker": IntegrationManifest(

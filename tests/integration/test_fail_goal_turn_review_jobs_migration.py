@@ -16,7 +16,6 @@ from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tena
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.regression,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 

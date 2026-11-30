@@ -43,6 +43,12 @@ def next_month_start(value: date) -> date:
     return date(start.year, start.month + 1, 1)
 
 
+def next_month_reset_utc(now: datetime | None = None) -> datetime:
+    """First UTC instant of the next calendar month."""
+    reference = now or datetime.now(timezone.utc)
+    return datetime.combine(next_month_start(reference.date()), datetime.min.time(), tzinfo=timezone.utc)
+
+
 async def ensure_budget_period_partitions_in_session(
     session: Any,
     *,
@@ -89,4 +95,5 @@ __all__ = [
     "ensure_current_budget_period_partitions_in_session",
     "month_start",
     "next_month_start",
+    "next_month_reset_utc",
 ]

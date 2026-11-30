@@ -28,8 +28,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 
-pytestmark = pytest.mark.unit
-
 
 class _MixinHost(PromptMixin):
     """Minimal stub surfacing PromptMixin methods without pulling in Agent."""

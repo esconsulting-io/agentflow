@@ -62,7 +62,7 @@ async def user_caps_in_session(
             from config.settings import LLM_BUDGET_PER_USER
 
             cap = Decimal(str(LLM_BUDGET_PER_USER))
-        if cap is None or not cap.is_finite() or cap <= 0:
-            raise AuthorityUnavailable("Enabled individual admission requires a finite positive cap")
+        if cap is None or not cap.is_finite() or cap < 0:
+            raise AuthorityUnavailable("Enabled individual admission requires a finite nonnegative cap")
         result[user_id] = cap
     return result

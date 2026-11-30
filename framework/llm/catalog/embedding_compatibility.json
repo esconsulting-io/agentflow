@@ -1,0 +1,897 @@
+{
+  "schema": "agentflow.embedding-compatibility.v1",
+  "source": {
+    "distribution": "litellm==1.111.0",
+    "file": "model_prices_and_context_window_backup.json",
+    "sha256": "3b5829b9df6a8d32f5ad44f8ec09001b0c31ac8553734a160d0fb0ba95573889",
+    "width_entries": 78,
+    "request_behavior": "Frozen prior AgentFlow dimensions/input_type behavior on attributable routes; not new provider capability discovery."
+  },
+  "models": {
+    "azure/text-embedding-3-large": {
+      "capabilities": {
+        "native_dimension": 3072,
+        "accepts_dimensions": true
+      },
+      "source_key": "text-embedding-3-large",
+      "source_provider": "openai",
+      "qualification": "documented Azure OpenAI model",
+      "source": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai"
+    },
+    "azure/text-embedding-3-small": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true
+      },
+      "source_key": "text-embedding-3-small",
+      "source_provider": "openai",
+      "qualification": "documented Azure OpenAI model",
+      "source": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai"
+    },
+    "azure/text-embedding-ada-002": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "text-embedding-ada-002",
+      "source_provider": "openai",
+      "qualification": "documented Azure OpenAI model",
+      "source": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai"
+    },
+    "azure_ai/Cohere-embed-v3-english": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "azure_ai/Cohere-embed-v3-english",
+      "source_provider": "azure_ai",
+      "qualification": "qualified wheel key"
+    },
+    "azure_ai/Cohere-embed-v3-multilingual": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "azure_ai/Cohere-embed-v3-multilingual",
+      "source_provider": "azure_ai",
+      "qualification": "qualified wheel key"
+    },
+    "azure_ai/embed-v-4-0": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "azure_ai/embed-v-4-0",
+      "source_provider": "azure_ai",
+      "qualification": "qualified wheel key"
+    },
+    "bedrock/amazon.nova-2-multimodal-embeddings-v1:0": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "amazon.nova-2-multimodal-embeddings-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/amazon.titan-embed-g1-text-02": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "amazon.titan-embed-g1-text-02",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/amazon.titan-embed-image-v1": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "amazon.titan-embed-image-v1",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/amazon.titan-embed-text-v1": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "amazon.titan-embed-text-v1",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/amazon.titan-embed-text-v2:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "amazon.titan-embed-text-v2:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/cohere.embed-v4:0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "cohere.embed-v4:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/converse/amazon.nova-2-multimodal-embeddings-v1:0": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "amazon.nova-2-multimodal-embeddings-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/amazon.titan-embed-g1-text-02": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "amazon.titan-embed-g1-text-02",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/amazon.titan-embed-image-v1": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "amazon.titan-embed-image-v1",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/amazon.titan-embed-text-v1": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "amazon.titan-embed-text-v1",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/amazon.titan-embed-text-v2:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "amazon.titan-embed-text-v2:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/cohere.embed-v4:0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "cohere.embed-v4:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/eu.twelvelabs.marengo-embed-2-7-v1:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "eu.twelvelabs.marengo-embed-2-7-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/eu.twelvelabs.marengo-embed-3-0-v1:0": {
+      "capabilities": {
+        "native_dimension": 512
+      },
+      "source_key": "eu.twelvelabs.marengo-embed-3-0-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/global.cohere.embed-v4:0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "global.cohere.embed-v4:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/twelvelabs.marengo-embed-2-7-v1:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "twelvelabs.marengo-embed-2-7-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/twelvelabs.marengo-embed-3-0-v1:0": {
+      "capabilities": {
+        "native_dimension": 512
+      },
+      "source_key": "twelvelabs.marengo-embed-3-0-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us-gov-east-1/amazon.titan-embed-text-v1": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "bedrock/us-gov-east-1/amazon.titan-embed-text-v1",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us-gov-east-1/amazon.titan-embed-text-v2:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "bedrock/us-gov-east-1/amazon.titan-embed-text-v2:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us-gov-west-1/amazon.nova-2-multimodal-embeddings-v1:0": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "bedrock/us-gov-west-1/amazon.nova-2-multimodal-embeddings-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us-gov-west-1/amazon.titan-embed-text-v1": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "bedrock/us-gov-west-1/amazon.titan-embed-text-v1",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us-gov-west-1/amazon.titan-embed-text-v2:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "bedrock/us-gov-west-1/amazon.titan-embed-text-v2:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us.cohere.embed-v4:0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "us.cohere.embed-v4:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us.twelvelabs.marengo-embed-2-7-v1:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "us.twelvelabs.marengo-embed-2-7-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/converse/us.twelvelabs.marengo-embed-3-0-v1:0": {
+      "capabilities": {
+        "native_dimension": 512
+      },
+      "source_key": "us.twelvelabs.marengo-embed-3-0-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "legacy Bedrock Converse route"
+    },
+    "bedrock/eu.twelvelabs.marengo-embed-2-7-v1:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "eu.twelvelabs.marengo-embed-2-7-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/eu.twelvelabs.marengo-embed-3-0-v1:0": {
+      "capabilities": {
+        "native_dimension": 512
+      },
+      "source_key": "eu.twelvelabs.marengo-embed-3-0-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/global.cohere.embed-v4:0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "global.cohere.embed-v4:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/twelvelabs.marengo-embed-2-7-v1:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "twelvelabs.marengo-embed-2-7-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/twelvelabs.marengo-embed-3-0-v1:0": {
+      "capabilities": {
+        "native_dimension": 512
+      },
+      "source_key": "twelvelabs.marengo-embed-3-0-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/us-gov-east-1/amazon.titan-embed-text-v1": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "bedrock/us-gov-east-1/amazon.titan-embed-text-v1",
+      "source_provider": "bedrock",
+      "qualification": "qualified wheel key"
+    },
+    "bedrock/us-gov-east-1/amazon.titan-embed-text-v2:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "bedrock/us-gov-east-1/amazon.titan-embed-text-v2:0",
+      "source_provider": "bedrock",
+      "qualification": "qualified wheel key"
+    },
+    "bedrock/us-gov-west-1/amazon.nova-2-multimodal-embeddings-v1:0": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "bedrock/us-gov-west-1/amazon.nova-2-multimodal-embeddings-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "qualified wheel key"
+    },
+    "bedrock/us-gov-west-1/amazon.titan-embed-text-v1": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "bedrock/us-gov-west-1/amazon.titan-embed-text-v1",
+      "source_provider": "bedrock",
+      "qualification": "qualified wheel key"
+    },
+    "bedrock/us-gov-west-1/amazon.titan-embed-text-v2:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "bedrock/us-gov-west-1/amazon.titan-embed-text-v2:0",
+      "source_provider": "bedrock",
+      "qualification": "qualified wheel key"
+    },
+    "bedrock/us.cohere.embed-v4:0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "us.cohere.embed-v4:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/us.twelvelabs.marengo-embed-2-7-v1:0": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "us.twelvelabs.marengo-embed-2-7-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "bedrock/us.twelvelabs.marengo-embed-3-0-v1:0": {
+      "capabilities": {
+        "native_dimension": 512
+      },
+      "source_key": "us.twelvelabs.marengo-embed-3-0-v1:0",
+      "source_provider": "bedrock",
+      "qualification": "wheel-declared provider"
+    },
+    "cohere/embed-v4.0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "cohere/embed-v4.0",
+      "source_provider": "cohere",
+      "qualification": "qualified wheel key"
+    },
+    "cohere/embed-v5.0-fast": {
+      "capabilities": {
+        "native_dimension": 2048,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "cohere/embed-v5.0-fast",
+      "source_provider": "cohere",
+      "qualification": "qualified wheel key"
+    },
+    "cohere/embed-v5.0-pro": {
+      "capabilities": {
+        "native_dimension": 2048,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "cohere/embed-v5.0-pro",
+      "source_provider": "cohere",
+      "qualification": "qualified wheel key"
+    },
+    "databricks/databricks-bge-large-en": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "databricks/databricks-bge-large-en",
+      "source_provider": "databricks",
+      "qualification": "qualified wheel key"
+    },
+    "databricks/databricks-gte-large-en": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "databricks/databricks-gte-large-en",
+      "source_provider": "databricks",
+      "qualification": "qualified wheel key"
+    },
+    "databricks/databricks-qwen3-embedding-0-6b": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "databricks/databricks-qwen3-embedding-0-6b",
+      "source_provider": "databricks",
+      "qualification": "qualified wheel key"
+    },
+    "gemini/gemini-embedding-001": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini/gemini-embedding-001",
+      "source_provider": "gemini",
+      "qualification": "qualified wheel key"
+    },
+    "gemini/gemini-embedding-2": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini/gemini-embedding-2",
+      "source_provider": "gemini",
+      "qualification": "qualified wheel key"
+    },
+    "gemini/gemini-embedding-2-preview": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini/gemini-embedding-2-preview",
+      "source_provider": "gemini",
+      "qualification": "qualified wheel key"
+    },
+    "gigachat/Embeddings": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "gigachat/Embeddings",
+      "source_provider": "gigachat",
+      "qualification": "qualified wheel key"
+    },
+    "gigachat/Embeddings-2": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "gigachat/Embeddings-2",
+      "source_provider": "gigachat",
+      "qualification": "qualified wheel key"
+    },
+    "gigachat/EmbeddingsGigaR": {
+      "capabilities": {
+        "native_dimension": 2560
+      },
+      "source_key": "gigachat/EmbeddingsGigaR",
+      "source_provider": "gigachat",
+      "qualification": "qualified wheel key"
+    },
+    "gigachat/GigaEmbeddings-3B-2025-09": {
+      "capabilities": {
+        "native_dimension": 2048
+      },
+      "source_key": "gigachat/GigaEmbeddings-3B-2025-09",
+      "source_provider": "gigachat",
+      "qualification": "qualified wheel key"
+    },
+    "google/gemini-embedding-001": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini/gemini-embedding-001",
+      "source_provider": "gemini",
+      "qualification": "Core Google/Gemini provider alias"
+    },
+    "google/gemini-embedding-2": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini/gemini-embedding-2",
+      "source_provider": "gemini",
+      "qualification": "Core Google/Gemini provider alias"
+    },
+    "google/gemini-embedding-2-preview": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini/gemini-embedding-2-preview",
+      "source_provider": "gemini",
+      "qualification": "Core Google/Gemini provider alias"
+    },
+    "oci/cohere.embed-english-image-v3.0": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-english-image-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-english-light-image-v3.0": {
+      "capabilities": {
+        "native_dimension": 384,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-english-light-image-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-english-light-v3.0": {
+      "capabilities": {
+        "native_dimension": 384,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-english-light-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-english-v3.0": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-english-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-multilingual-image-v3.0": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-multilingual-image-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-multilingual-light-image-v3.0": {
+      "capabilities": {
+        "native_dimension": 384,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-multilingual-light-image-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-multilingual-light-v3.0": {
+      "capabilities": {
+        "native_dimension": 384,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-multilingual-light-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-multilingual-v3.0": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-multilingual-v3.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "oci/cohere.embed-v4.0": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true,
+        "document_input_type": "search_document",
+        "query_input_type": "search_query"
+      },
+      "source_key": "oci/cohere.embed-v4.0",
+      "source_provider": "oci",
+      "qualification": "qualified wheel key"
+    },
+    "openai/text-embedding-3-large": {
+      "capabilities": {
+        "native_dimension": 3072,
+        "accepts_dimensions": true
+      },
+      "source_key": "text-embedding-3-large",
+      "source_provider": "openai",
+      "qualification": "wheel-declared provider"
+    },
+    "openai/text-embedding-3-small": {
+      "capabilities": {
+        "native_dimension": 1536,
+        "accepts_dimensions": true
+      },
+      "source_key": "text-embedding-3-small",
+      "source_provider": "openai",
+      "qualification": "wheel-declared provider"
+    },
+    "openai/text-embedding-ada-002": {
+      "capabilities": {
+        "native_dimension": 1536
+      },
+      "source_key": "text-embedding-ada-002",
+      "source_provider": "openai",
+      "qualification": "wheel-declared provider"
+    },
+    "perplexity/pplx-embed-context-v1-0.6b": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "perplexity/pplx-embed-context-v1-0.6b",
+      "source_provider": "perplexity",
+      "qualification": "qualified wheel key"
+    },
+    "perplexity/pplx-embed-context-v1-4b": {
+      "capabilities": {
+        "native_dimension": 2560
+      },
+      "source_key": "perplexity/pplx-embed-context-v1-4b",
+      "source_provider": "perplexity",
+      "qualification": "qualified wheel key"
+    },
+    "perplexity/pplx-embed-v1-0.6b": {
+      "capabilities": {
+        "native_dimension": 1024
+      },
+      "source_key": "perplexity/pplx-embed-v1-0.6b",
+      "source_provider": "perplexity",
+      "qualification": "qualified wheel key"
+    },
+    "perplexity/pplx-embed-v1-4b": {
+      "capabilities": {
+        "native_dimension": 2560
+      },
+      "source_key": "perplexity/pplx-embed-v1-4b",
+      "source_provider": "perplexity",
+      "qualification": "qualified wheel key"
+    },
+    "together_ai/BAAI/bge-base-en-v1.5": {
+      "capabilities": {
+        "native_dimension": 768
+      },
+      "source_key": "together_ai/BAAI/bge-base-en-v1.5",
+      "source_provider": "together_ai",
+      "qualification": "qualified wheel key"
+    },
+    "vertex_ai/gemini-embedding-001": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini-embedding-001",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/gemini-embedding-2": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "vertex_ai/gemini-embedding-2",
+      "source_provider": "vertex_ai",
+      "qualification": "qualified wheel key",
+      "equivalent_source_keys": [
+        "gemini-embedding-2"
+      ]
+    },
+    "vertex_ai/gemini-embedding-2-preview": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "vertex_ai/gemini-embedding-2-preview",
+      "source_provider": "vertex_ai",
+      "qualification": "qualified wheel key",
+      "equivalent_source_keys": [
+        "gemini-embedding-2-preview"
+      ]
+    },
+    "vertex_ai/gemini-flash-experimental": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "gemini-flash-experimental",
+      "source_provider": "vertex_ai-language-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/multimodalembedding": {
+      "capabilities": {
+        "native_dimension": 768
+      },
+      "source_key": "multimodalembedding",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/multimodalembedding@001": {
+      "capabilities": {
+        "native_dimension": 768
+      },
+      "source_key": "multimodalembedding@001",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/text-embedding-004": {
+      "capabilities": {
+        "native_dimension": 768
+      },
+      "source_key": "text-embedding-004",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/text-embedding-005": {
+      "capabilities": {
+        "native_dimension": 768
+      },
+      "source_key": "text-embedding-005",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/text-embedding-large-exp-03-07": {
+      "capabilities": {
+        "native_dimension": 3072
+      },
+      "source_key": "text-embedding-large-exp-03-07",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/text-embedding-preview-0409": {
+      "capabilities": {
+        "native_dimension": 768
+      },
+      "source_key": "text-embedding-preview-0409",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "vertex_ai/text-multilingual-embedding-002": {
+      "capabilities": {
+        "native_dimension": 768
+      },
+      "source_key": "text-multilingual-embedding-002",
+      "source_provider": "vertex_ai-embedding-models",
+      "qualification": "wheel-declared provider"
+    },
+    "volcengine/doubao-embedding": {
+      "capabilities": {
+        "native_dimension": 2560
+      },
+      "source_key": "doubao-embedding",
+      "source_provider": "volcengine",
+      "qualification": "wheel-declared provider"
+    },
+    "volcengine/doubao-embedding-large": {
+      "capabilities": {
+        "native_dimension": 2048
+      },
+      "source_key": "doubao-embedding-large",
+      "source_provider": "volcengine",
+      "qualification": "wheel-declared provider"
+    },
+    "volcengine/doubao-embedding-large-text-240915": {
+      "capabilities": {
+        "native_dimension": 4096
+      },
+      "source_key": "doubao-embedding-large-text-240915",
+      "source_provider": "volcengine",
+      "qualification": "wheel-declared provider"
+    },
+    "volcengine/doubao-embedding-large-text-250515": {
+      "capabilities": {
+        "native_dimension": 2048
+      },
+      "source_key": "doubao-embedding-large-text-250515",
+      "source_provider": "volcengine",
+      "qualification": "wheel-declared provider"
+    },
+    "volcengine/doubao-embedding-text-240715": {
+      "capabilities": {
+        "native_dimension": 2560
+      },
+      "source_key": "doubao-embedding-text-240715",
+      "source_provider": "volcengine",
+      "qualification": "wheel-declared provider"
+    },
+    "voyage/voyage-4": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-4",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    },
+    "voyage/voyage-4-large": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-4-large",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    },
+    "voyage/voyage-4-lite": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-4-lite",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    },
+    "voyage/voyage-code-4": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-code-4",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    },
+    "voyage/voyage-context-4": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-context-4",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    },
+    "voyage/voyage-large-2-instruct": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-large-2-instruct",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    },
+    "voyage/voyage-multilingual-2": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-multilingual-2",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    },
+    "voyage/voyage-multimodal-3.5": {
+      "capabilities": {
+        "native_dimension": 1024,
+        "document_input_type": "document",
+        "query_input_type": "query"
+      },
+      "source_key": "voyage/voyage-multimodal-3.5",
+      "source_provider": "voyage",
+      "qualification": "qualified wheel key"
+    }
+  }
+}

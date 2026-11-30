@@ -19,8 +19,8 @@ from framework.database.migration_models import (
     ConversationRun,
     ExecutionMetric,
 )
+from framework.observability.trace_payloads import encode_trace_phase_payload
 from framework.services.timeline_service import TimelineBuilder
-from framework.services.trace_phase_payloads import encode_trace_phase_payload
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -581,7 +581,7 @@ async def test_timeline_returns_lease_on_query_failure_or_cancellation(processin
             await session.commit()
 
 
-async def test_timeline_keeps_lightweight_parts_when_diagnostic_payload_lookup_fails(processing_tenant):
+async def test_timeline_propagates_diagnostic_payload_database_failure_and_releases_lease(processing_tenant):
     db = await get_database()
     conversation_id, part_id = uuid4().hex, uuid4().hex
     async with db.async_session_factory() as session:
@@ -609,10 +609,8 @@ async def test_timeline_keeps_lightweight_parts_when_diagnostic_payload_lookup_f
         await session.execute(text("ALTER TABLE agent_lab_trace_phase_payloads RENAME TO timeline_test_payloads"))
         await session.commit()
     try:
-        actual = await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=3)
-        assert actual is not None
-        assert [part.id for part in actual.parts] == [part_id]
-        assert actual.parts[0].input_data == {"stub": True}
+        with pytest.raises(SQLAlchemyError):
+            await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=3)
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:
@@ -711,3 +709,60 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
         async with db.async_session_factory() as session:
             await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
             await session.commit()
+
+
+async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocation(processing_tenant, monkeypatch):
+    from app.endpoints import conversations
+    from framework.services.conversation_service import ConversationService
+    from tests.fixtures.principals import canonical_test_user_id
+
+    owner, viewer = (canonical_test_user_id(name) for name in ("stream-owner", "stream-viewer"))
+    row = await ConversationService.create_conversation(owner_user_id=owner)
+    grant = await ConversationService.upsert_grant(
+        conversation_id=row.id, grantee_type="user", grantee_id=viewer, access_level="viewer"
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        session.add(
+            ConversationPart(
+                id=uuid4().hex,
+                conversation_id=row.id,
+                part_type="tool_request",
+                seq=1,
+                call_id=uuid4().hex,
+                tool_name="read",
+                status="running",
+            )
+        )
+    from unittest.mock import AsyncMock
+
+    build = AsyncMock(wraps=conversations._build_conversation_stream_snapshot)
+    monkeypatch.setattr(conversations, "_build_conversation_stream_snapshot", build)
+    snapshot = await build(row.id, viewer)
+    polls = 0
+
+    async def wait_for_update(*_args, **_kwargs):
+        nonlocal polls
+        polls += 1
+        if polls == 2:
+            assert await ConversationService.revoke_grant(row.id, grant.id)
+            await ConversationService.add_system_event_part(row.id, "Next change", uuid4().hex)
+        elif polls > 2:
+            pytest.fail("The stream kept polling after revocation")
+
+    monkeypatch.setattr(conversations, "_wait_for_conversation_stream_change", wait_for_update)
+    stream = conversations._conversation_stream_events(
+        row.id, viewer, tenant_id=processing_tenant, poll_interval=0.01, initial_snapshot=snapshot
+    )
+    try:
+        async with asyncio.timeout(5):
+            first = await anext(stream)
+            assert first["type"] == "conversation_snapshot" and first["content"]["is_active"]
+            with pytest.raises(StopAsyncIteration):
+                await anext(stream)
+        assert polls == 2
+        assert build.await_count == 1
+    finally:
+        await stream.aclose()
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(delete(Conversation).where(Conversation.id == row.id))

@@ -14,6 +14,7 @@ from config.settings import (
     GOAL_CONTINUATION_RECONCILE_LIMIT,
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
 )
+from framework.database import clock as database_clock
 from framework.database.connection import get_database
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
@@ -27,12 +28,13 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
     GoalAttentionEpisodeConflictError,
+    GoalNotFoundError,
     GoalService,
     GoalServiceError,
     GoalVersionConflictError,
 )
 from framework.services.goal_wake import WakeReason, wake_goal
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
 _MAX_ATTENTION_REMINDERS = 3
@@ -205,9 +207,9 @@ async def _run_wake(
             payload=payload,
             continuation_id=continuation_id,
         )
-    except (ConnectionError, GoalServiceError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
+    except (GoalNotFoundError, GoalVersionConflictError, GoalAttentionEpisodeConflictError) as exc:
         logger.warning(
-            "Skipped goal reassessment after progress follow-up failed",
+            "Skipped goal reassessment after its goal changed",
             event=event,
             data={**log_data, "reason": type(exc).__name__},
         )
@@ -216,10 +218,10 @@ async def _run_wake(
 
 
 async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: int) -> list[GoalContinuationData]:
-    now = utc_now_naive()
-    legacy_cutoff = now - timedelta(seconds=stale_after_seconds)
     db = await get_database()
     async with db.async_session_factory() as session:
+        now = await database_clock.utc_now_naive(session)
+        legacy_cutoff = now - timedelta(seconds=stale_after_seconds)
         result = await session.execute(
             sa.text(
                 f"""
@@ -248,9 +250,9 @@ async def _list_overdue_goal_ids(*, limit: int) -> list[str]:
     """Find active goals whose deadline passed without a later goal update."""
     if limit <= 0:
         return []
-    now = utc_now_naive()
     db = await get_database()
     async with db.async_session_factory() as session:
+        now = await database_clock.utc_now_naive(session)
         result = await session.execute(
             sa.text(
                 f"""
@@ -280,9 +282,9 @@ async def _list_waiting_goals_without_active_continuations(
     """Find user-attention waits due for a nudge. Artifact waits are intentionally excluded for now."""
     if limit <= 0:
         return []
-    cutoff = utc_now_naive() - timedelta(seconds=attention_nudge_after_seconds)
     db = await get_database()
     async with db.async_session_factory() as session:
+        cutoff = await database_clock.utc_now_naive(session) - timedelta(seconds=attention_nudge_after_seconds)
         result = await session.execute(
             sa.text(
                 """
@@ -330,9 +332,9 @@ async def _list_attention_reminder_goal_ids(
 ) -> list[str]:
     if limit <= 0:
         return []
-    cutoff = utc_now_naive() - timedelta(seconds=attention_reminder_after_seconds)
     db = await get_database()
     async with db.async_session_factory() as session:
+        cutoff = await database_clock.utc_now_naive(session) - timedelta(seconds=attention_reminder_after_seconds)
         result = await session.execute(
             sa.text(
                 f"""
@@ -349,7 +351,12 @@ async def _list_attention_reminder_goal_ids(
                         (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'count')::integer, 0
                       ) < :max_reminders
                   AND COALESCE(
-                        (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at')::timestamp,
+                        CASE WHEN substring(
+                            g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at' from 11
+                        ) ~ '[+-]|[zZ]$'
+                        THEN (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at')::timestamptz
+                             AT TIME ZONE 'UTC'
+                        ELSE (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at')::timestamp END,
                         m.created_at
                       ) <= :cutoff
                 ORDER BY m.created_at ASC
@@ -373,7 +380,7 @@ async def _record_attention_reminder(
     *,
     attention_reminder_after_seconds: int,
 ) -> None:
-    now = utc_now_naive()
+    now = await database_clock.utc_now_naive()
     snapshot = await GoalService.get_goal(goal_id)
     if snapshot is None or snapshot.goal.status != "waiting" or snapshot.goal.archived_at is not None:
         return
@@ -453,7 +460,7 @@ def _attention_reminder_state(snapshot: GoalSnapshot) -> _AttentionReminderState
         raise GoalServiceError(f"Goal {snapshot.goal.id} has invalid attention reminder state") from exc
     return _AttentionReminderState(
         count=count,
-        last_sent_at=parsed_last_sent_at,
+        last_sent_at=as_utc_naive(parsed_last_sent_at),
         original_status_message=original_status_message,
     )
 

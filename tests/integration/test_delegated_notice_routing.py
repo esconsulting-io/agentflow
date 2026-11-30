@@ -29,7 +29,7 @@ from tests.integration.test_background_completion_coalescing import queue_follow
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 from tests.integration.test_root_background_cancellation import background_child, statuses
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def _settle(job_id: str, status: str) -> None:

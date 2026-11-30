@@ -8,7 +8,7 @@ one is missing, which keeps requests legal but discards reasoning context).
 
 LiteLLM (1.84.0) surfaces signatures by embedding them into chat-completion
 tool call ids (``call_<uuid>__thought__<base64>``) on both streamed deltas
-and non-stream messages. The harness splits the signature out at capture —
+and non-stream messages. The Gemini transport adapter splits it at capture —
 the raw id would overflow the 255-char ``conversation_parts.call_id`` column
 — and carries it on the tool call's
 ``provider_specific_fields.thought_signature``, the input field LiteLLM
@@ -17,200 +17,129 @@ reads first when folding signatures back into Gemini ``functionCall`` parts.
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from framework.agents.agent import Agent
+from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import (
     LiteLLMService,
-    _fold_encoded_thought_signatures,
-    _tool_calls_without_thought_signatures,
-    split_gemini_thought_signature,
 )
-
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.unit,
-]
+from framework.llm.providers.chat import ChatRequest, FunctionCall, ToolCall
+from framework.llm.providers.gemini import tool_calls_without_thought_signatures
+from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
 
 SIGNATURE = "EsoBCkgIDhABGAIiP2J"
 ENCODED_ID = f"call_abc123__thought__{SIGNATURE}"
 
 
-# ---------------------------------------------------------------------------
-# split_gemini_thought_signature
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+@pytest.mark.parametrize(
+    "model,google",
+    [
+        ("gemini/gemini-3.5-flash", True),
+        ("vertex_ai/gemini-3.5-flash", True),
+        ("openai/gpt-5.4", False),
+        ("vertex_ai/meta/llama", False),
+    ],
+)
+async def test_adapter_decodes_only_google_signatures_and_agent_preserves_tool_identity(
+    model, google, stream, monkeypatch
+):
+    from litellm.types.utils import ChatCompletionMessageToolCall, Choices, Message, ModelResponse
 
-
-class TestSplitGeminiThoughtSignature:
-    def test_splits_encoded_id(self):
-        assert split_gemini_thought_signature(ENCODED_ID) == ("call_abc123", SIGNATURE)
-
-    def test_plain_id_passes_through(self):
-        assert split_gemini_thought_signature("call_abc123") == ("call_abc123", None)
-
-    def test_separator_with_empty_signature_yields_none(self):
-        assert split_gemini_thought_signature("call_abc123__thought__") == ("call_abc123", None)
-
-
-# ---------------------------------------------------------------------------
-# Stream capture: encoded delta id → clean id + provider_specific_fields
-# ---------------------------------------------------------------------------
-
-
-class TestStreamCapture:
-    def test_encoded_delta_id_is_split_into_provider_specific_fields(self):
-        agent = Agent.__new__(Agent)
-        tool_calls_buffer: dict[str, dict] = {}
-
-        agent._process_tool_call_deltas(
-            [
-                SimpleNamespace(
-                    index=0,
-                    id=ENCODED_ID,
-                    function=SimpleNamespace(name="get_weather", arguments='{"city": "Boston"}'),
-                )
-            ],
-            tool_calls_buffer,
-        )
-
-        (tool_call,) = tool_calls_buffer.values()
-        assert tool_call["id"] == "call_abc123"
-        assert tool_call["provider_specific_fields"] == {"thought_signature": SIGNATURE}
-        assert tool_call["function"] == {"name": "get_weather", "arguments": '{"city": "Boston"}'}
-
-    def test_parallel_calls_keep_their_own_signatures(self):
-        agent = Agent.__new__(Agent)
-        tool_calls_buffer: dict[str, dict] = {}
-
-        agent._process_tool_call_deltas(
-            [
-                SimpleNamespace(
-                    index=0,
-                    id="call_a__thought__sig_a",
-                    function=SimpleNamespace(name="tool_a", arguments="{}"),
-                ),
-                SimpleNamespace(
-                    index=1,
-                    id="call_b__thought__sig_b",
-                    function=SimpleNamespace(name="tool_b", arguments="{}"),
-                ),
-            ],
-            tool_calls_buffer,
-        )
-
-        by_id = {tc["id"]: tc for tc in tool_calls_buffer.values()}
-        assert by_id["call_a"]["provider_specific_fields"] == {"thought_signature": "sig_a"}
-        assert by_id["call_b"]["provider_specific_fields"] == {"thought_signature": "sig_b"}
-
-    def test_plain_delta_id_carries_no_provider_specific_fields(self):
-        agent = Agent.__new__(Agent)
-        tool_calls_buffer: dict[str, dict] = {}
-
-        agent._process_tool_call_deltas(
-            [
-                SimpleNamespace(
-                    index=0,
-                    id="call_plain",
-                    function=SimpleNamespace(name="tool_a", arguments="{}"),
-                )
-            ],
-            tool_calls_buffer,
-        )
-
-        (tool_call,) = tool_calls_buffer.values()
-        assert tool_call["id"] == "call_plain"
-        assert "provider_specific_fields" not in tool_call
-
-
-# ---------------------------------------------------------------------------
-# Non-stream capture: _fold_encoded_thought_signatures
-# ---------------------------------------------------------------------------
-
-
-class TestNonStreamFold:
-    def test_moves_signature_from_id_to_provider_specific_fields(self):
-        tool_call = SimpleNamespace(
-            id=ENCODED_ID,
-            type="function",
-            function=SimpleNamespace(name="get_weather", arguments="{}"),
-            provider_specific_fields=None,
-        )
-        result = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[tool_call]))])
-
-        folded = _fold_encoded_thought_signatures(result)
-        folded_tool_call = folded.choices[0].message.tool_calls[0]
-
-        assert folded is not result
-        assert folded_tool_call is not tool_call
-        assert folded_tool_call.id == "call_abc123"
-        assert folded_tool_call.provider_specific_fields == {"thought_signature": SIGNATURE}
-        assert tool_call.id == ENCODED_ID
-        assert tool_call.provider_specific_fields is None
-
-    def test_existing_provider_specific_fields_signature_wins(self):
-        tool_call = SimpleNamespace(
-            id=ENCODED_ID,
-            provider_specific_fields={"thought_signature": "existing"},
-        )
-        result = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[tool_call]))])
-
-        folded = _fold_encoded_thought_signatures(result)
-        folded_tool_call = folded.choices[0].message.tool_calls[0]
-
-        assert folded_tool_call.id == "call_abc123"
-        assert folded_tool_call.provider_specific_fields == {"thought_signature": "existing"}
-        assert tool_call.id == ENCODED_ID
-        assert tool_call.provider_specific_fields == {"thought_signature": "existing"}
-
-    def test_noop_for_plain_ids_and_responses_without_tool_calls(self):
-        tool_call = SimpleNamespace(id="call_plain", provider_specific_fields=None)
-        result = SimpleNamespace(
+    original = ChatCompletionMessageToolCall(
+        id=ENCODED_ID,
+        type="function",
+        function={"name": "get_weather", "arguments": '{"city":"Boston"}'},
+    )
+    response = ModelResponse(choices=[Choices(message=Message(content="", tool_calls=[original]))])
+    if stream:
+        response = SimpleNamespace(
             choices=[
-                SimpleNamespace(message=SimpleNamespace(tool_calls=[tool_call])),
-                SimpleNamespace(message=SimpleNamespace(tool_calls=None)),
-                SimpleNamespace(message=None),
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        tool_calls=[
+                            SimpleNamespace(id=ENCODED_ID, index=0, type="function", function=original.function),
+                            SimpleNamespace(
+                                id="call_second__thought__second_sig",
+                                index=1,
+                                type="function",
+                                function=original.function,
+                                provider_specific_fields={"thought_signature": "explicit", "other": "keep"},
+                            ),
+                        ]
+                    )
+                )
             ]
         )
 
-        folded = _fold_encoded_thought_signatures(result)
+        async def chunks():
+            yield response
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            tool_calls=[
+                                SimpleNamespace(index=0, function=SimpleNamespace(name=None, arguments=" ")),
+                            ]
+                        )
+                    )
+                ]
+            )
 
-        assert folded is result
-        assert tool_call.id == "call_plain"
-        assert tool_call.provider_specific_fields is None
-
-    def test_copies_litellm_models_and_preserves_serialized_provider_fields(self):
-        from litellm.types.utils import ChatCompletionMessageToolCall, Choices, Message, ModelResponse
-
-        tool_call = ChatCompletionMessageToolCall(
-            id=ENCODED_ID,
-            type="function",
-            function={"name": "get_weather", "arguments": "{}"},
+        completion = AsyncMock(return_value=chunks())
+    else:
+        completion = AsyncMock(return_value=response)
+    monkeypatch.setattr("litellm.acompletion", completion)
+    adapter = LiteLLMChatAdapter()
+    request = ChatRequest(model=model, parameters={"model": model, "messages": []})
+    agent = Agent.__new__(Agent)
+    buffer = {}
+    if stream:
+        output = await adapter.open_stream(request)
+        try:
+            async for chunk in output:
+                agent._process_tool_call_deltas(chunk.choices[0].delta.tool_calls, buffer)
+        finally:
+            await output.aclose()
+        by_id = {call["id"]: call for call in buffer.values()}
+        call = by_id["call_abc123" if google else ENCODED_ID]
+        assert (
+            by_id["call_second" if google else "call_second__thought__second_sig"]["function"]["name"] == "get_weather"
         )
-        result = ModelResponse(choices=[Choices(message=Message(content="", tool_calls=[tool_call]))])
-
-        folded = _fold_encoded_thought_signatures(result)
-        folded_tool_call = folded.choices[0].message.tool_calls[0]
-
-        assert folded is not result
-        assert folded.choices[0] is not result.choices[0]
-        assert folded.choices[0].message is not result.choices[0].message
-        assert folded_tool_call is not tool_call
-        assert folded_tool_call.id == "call_abc123"
-        assert folded_tool_call.provider_specific_fields == {"thought_signature": SIGNATURE}
-        assert folded.model_dump()["choices"][0]["message"]["tool_calls"][0]["provider_specific_fields"] == {
-            "thought_signature": SIGNATURE
-        }
-        assert result.choices[0].message.tool_calls[0].id == ENCODED_ID
-        assert "provider_specific_fields" not in result.model_dump()["choices"][0]["message"]["tool_calls"][0]
+        second = by_id["call_second" if google else "call_second__thought__second_sig"]
+        assert second["provider_specific_fields"] == {"thought_signature": "explicit", "other": "keep"}
+        assert call["function"]["arguments"] == '{"city":"Boston"} '
+    else:
+        output = await adapter.complete(request)
+        call = output.model_dump()["choices"][0]["message"]["tool_calls"][0]
+        assert "arguments_complete" not in call
+        assert call["id"] == ("call_abc123" if google else ENCODED_ID)
+    assert call.get("provider_specific_fields") == ({"thought_signature": SIGNATURE} if google else None)
+    assert original.id == ENCODED_ID
+    assert getattr(original, "provider_specific_fields", None) is None
 
 
-# ---------------------------------------------------------------------------
-# Outgoing requests: Gemini replays the field, everyone else never sees it
-# ---------------------------------------------------------------------------
+def test_collector_keeps_opaque_native_ids_and_existing_explicit_signature():
+    agent = Agent.__new__(Agent)
+    buffer = {}
+    agent._process_tool_call_deltas(
+        [
+            ToolCall(
+                id=ENCODED_ID,
+                index=0,
+                function=FunctionCall(name="get_weather", arguments="{}"),
+                provider_specific_fields={"thought_signature": "already-decoded", "other": "keep"},
+            ),
+        ],
+        buffer,
+    )
+    (call,) = buffer.values()
+    assert call["id"] == ENCODED_ID
+    assert call["provider_specific_fields"] == {"thought_signature": "already-decoded", "other": "keep"}
 
 
 def _history_with_signature() -> list[dict]:
@@ -234,26 +163,37 @@ def _history_with_signature() -> list[dict]:
 
 
 @pytest.fixture()
-def service():
-    with patch("framework.llm.litellm_service.litellm"):
+def service(admitted_budget_context):
+    with patch("framework.llm.providers.litellm_transport.litellm"):
         svc = LiteLLMService.__new__(LiteLLMService)
         svc.default_model = "openai/gpt-5.4"
         svc.request_timeout = 60
-        svc.enable_token_counting = True
-        svc.enable_cost_tracking = True
         svc._tenant_llm_service = None
-        svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+        svc._provider_capacity = ProviderCapacity(1)
         return svc
 
 
 async def _run_chat_completion(service: LiteLLMService, messages: list[dict], model: str) -> dict:
     """Drive a non-stream create_chat_completion and return acompletion kwargs."""
     fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="done", tool_calls=None))],
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content="done",
+                    tool_calls=[
+                        SimpleNamespace(
+                            id=ENCODED_ID,
+                            type="function",
+                            function=SimpleNamespace(name="get_weather", arguments="{}"),
+                        )
+                    ],
+                )
+            )
+        ],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
     with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -263,29 +203,38 @@ async def _run_chat_completion(service: LiteLLMService, messages: list[dict], mo
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
-        await service.create_chat_completion(
+        output = await service.create_chat_completion(
             messages=messages,
+            tools=[
+                {
+                    "type": "function",
+                    "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}},
+                }
+            ],
+            tool_choice="none",
             model=model,
             temperature=0.7,
             stream=False,
+        )
+        assert output.choices[0].message.tool_calls[0].id == (
+            "call_abc123" if model.startswith("gemini/") else ENCODED_ID
         )
         return mock_litellm.acompletion.call_args.kwargs
 
 
 class TestOutgoingRequests:
-    @pytest.mark.asyncio
     async def test_gemini_request_keeps_thought_signature(self, service):
         kwargs = await _run_chat_completion(service, _history_with_signature(), "gemini/gemini-3.5-flash")
         sent_tool_call = kwargs["messages"][1]["tool_calls"][0]
         assert sent_tool_call["provider_specific_fields"] == {"thought_signature": SIGNATURE}
         assert sent_tool_call["id"] == "call_abc123"
 
-    @pytest.mark.asyncio
     async def test_non_gemini_request_never_receives_thought_signature(self, service):
         history = _history_with_signature()
-        kwargs = await _run_chat_completion(service, history, "anthropic/claude-sonnet-4-6")
+        kwargs = await _run_chat_completion(service, history, "openai/gpt-5.4")
         sent_tool_call = kwargs["messages"][1]["tool_calls"][0]
         assert "provider_specific_fields" not in sent_tool_call
         assert sent_tool_call["id"] == "call_abc123"
@@ -293,7 +242,21 @@ class TestOutgoingRequests:
         # signature — the strip copies entries instead of mutating them.
         assert history[1]["tool_calls"][0]["provider_specific_fields"] == {"thought_signature": SIGNATURE}
 
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize("target", ["gemini/gemini-3.5-flash", "openai/gpt-5.4"])
+    async def test_legacy_call_and_output_ids_follow_producer_scope(self, service, target):
+        history = _history_with_signature()
+        call = history[1]["tool_calls"][0]
+        del call["provider_specific_fields"]
+        call["id"] = history[2]["tool_call_id"] = ENCODED_ID
+        dispatched = (await _run_chat_completion(service, history, target))["messages"]
+        sent = dispatched[1]["tool_calls"][0]
+        assert sent["id"] == dispatched[2]["tool_call_id"] == "call_abc123"
+        if target.startswith("gemini/"):
+            assert sent["provider_specific_fields"] == {"thought_signature": SIGNATURE}
+        else:
+            assert SIGNATURE not in str(dispatched)
+        assert call["id"] == history[2]["tool_call_id"] == ENCODED_ID
+
     async def test_gemini_request_without_signatures_is_unchanged(self, service):
         history = _history_with_signature()
         del history[1]["tool_calls"][0]["provider_specific_fields"]
@@ -312,7 +275,7 @@ class TestToolCallsWithoutThoughtSignatures:
                 "provider_specific_fields": {"thought_signature": SIGNATURE},
             }
         ]
-        stripped = _tool_calls_without_thought_signatures(original)
+        stripped = tool_calls_without_thought_signatures(original)
         assert "provider_specific_fields" not in stripped[0]
         assert original[0]["provider_specific_fields"] == {"thought_signature": SIGNATURE}
 
@@ -325,9 +288,9 @@ class TestToolCallsWithoutThoughtSignatures:
                 "provider_specific_fields": {"thought_signature": SIGNATURE, "other": "keep"},
             }
         ]
-        stripped = _tool_calls_without_thought_signatures(original)
+        stripped = tool_calls_without_thought_signatures(original)
         assert stripped[0]["provider_specific_fields"] == {"other": "keep"}
 
     def test_returns_same_list_when_nothing_to_strip(self):
         original = [{"id": "call_1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]
-        assert _tool_calls_without_thought_signatures(original) is original
+        assert tool_calls_without_thought_signatures(original) is original

@@ -39,7 +39,7 @@ from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import make_runnable
 from tests.integration.test_root_background_cancellation import background_child, live_call, statuses
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def run_job(state: CompletionIntent, job_id: str) -> None:

@@ -19,6 +19,8 @@ import sqlalchemy as sa
 
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from framework.budget.providers import tenant_budget_context
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database
 from framework.memory import maintenance_progress as progress
@@ -181,6 +183,36 @@ async def _record_terminal_attempt(db, *, tenant: str, phase: str, payload: dict
                 "evidence": encoded,
                 "digest": hashlib.sha256(encoded.encode()).hexdigest(),
             },
+        )
+        # This fixture owns correlated evidence, including the real binding
+        # required before any post-cutover provider attempt becomes dispatchable.
+        binding = {
+            "id": attempt_id,
+            "tenant": tenant,
+            "subject": canonical_budget_subject_key(tenant_budget_context(tenant)),
+            "period": datetime.now(timezone.utc).date().replace(day=1),
+            "digest": hashlib.sha256(encoded.encode()).hexdigest(),
+            "shard": TenantShardIdentity.from_tenant_database(
+                environment="test", tenant_database=tenant
+            ).tenant_shard_key,
+        }
+        await session.execute(
+            sa.text("""
+            INSERT INTO funder_authorities (subject_key,period_start,tenant_name,environment,shard_key,generation,
+                policy_digest,cap_usd,status)
+            VALUES (:subject,:period,:tenant,'test',:shard,gen_random_uuid(),:digest,100000,'active')
+            ON CONFLICT (subject_key,period_start) DO NOTHING
+        """),
+            binding,
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO funder_attempt_bindings
+                (attempt_id,subject_key,period_start,generation,evidence_digest,ceiling_usd)
+            SELECT :id,subject_key,period_start,generation,:digest,1 FROM funder_authorities
+            WHERE subject_key=:subject AND period_start=:period
+        """),
+            binding,
         )
         for next_phase, next_payload in (("dispatchable", {}), (phase, payload)):
             await session.execute(

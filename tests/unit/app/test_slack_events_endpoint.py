@@ -13,8 +13,6 @@ from app.endpoints import slack_events
 from app.endpoints.slack_events import router
 from config.settings import settings
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _client() -> TestClient:
     app = FastAPI()

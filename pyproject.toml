@@ -20,7 +20,7 @@ classifiers = [
 ]
 dependencies = [
     "aiohttp>=3.14.4",
-    "alembic>=1.13.0,<1.20",
+    "alembic>=1.18.0,<1.20",
     "asyncpg>=0.29.0",
     "Babel>=2.18.0,<3",
     "beautifulsoup4>=4.0.0",
@@ -33,12 +33,12 @@ dependencies = [
     # CVE-2026-116588 and CVE-2026-116589: query obfuscation and IAST denial of service.
     "ddtrace>=4.15.6",
     "docstring-parser>=0.15",
-    "extruct>=0.18.0",
     "fastapi>=0.109.0",
     "greenlet>=3.0.0",
     "h2>=4.4.1",
     "html5lib>=1.1",
     "httpx>=0.27",
+    "httpx-sse>=0.4.3,<0.5",
     "huggingface-hub>=1.0",
     "imageio-ffmpeg>=0.6.0",
     "jinja2>=3.1",
@@ -64,8 +64,6 @@ dependencies = [
     "pyjwt>=2.15.0",
     # PDFium (BSD-3-Clause / Apache-2.0) renders PDF pages and extracts their text and image geometry.
     "pypdfium2==5.14.0",
-    # CVE-2026-119203 through CVE-2026-119209: crafted PDFs cause unbounded runtime or memory use.
-    "pypdf>=6.21.4",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -86,7 +84,6 @@ dependencies = [
     "tenacity>=8.2.3",
     "tiktoken",
     "tinycss2>=1.5.1",
-    "tldextract>=5.3.1",
     "trafilatura>=2.0.0",
     "typing-extensions>=4.0.0",
     "uvicorn[standard]>=0.27.0",
@@ -103,6 +100,9 @@ dependencies = [
 [project.urls]
 Documentation = "https://docs.useagentflow.co"
 Source = "https://github.com/esconsulting-io/agentflow"
+
+[project.optional-dependencies]
+brand = ["extruct>=0.18.0", "tldextract>=5.3.1"]
 
 [project.scripts]
 agentflow-serve = "framework.cli:serve"
@@ -158,25 +158,40 @@ py-modules = ["main"]
 [tool.setuptools.packages.find]
 namespaces = true
 include = [
-    "agents*",
-    "app*",
-    "artifacts*",
-    "config*",
-    "connection_providers*",
-    "content_packs*",
-    "eval_datasets*",
-    "eval_environments*",
-    "framework*",
-    "knowledge_bases*",
-    "migrations*",
-    "prompts*",
-    "sandbox*",
-    "scripts*",
-    "skills*",
-    "toolkits*",
-    "tools*",
+    "agents",
+    "agents.*",
+    "app",
+    "app.*",
+    "artifacts",
+    "artifacts.*",
+    "config",
+    "config.*",
+    "connection_providers",
+    "connection_providers.*",
+    "content_packs",
+    "content_packs.*",
+    "eval_datasets",
+    "eval_datasets.*",
+    "eval_environments",
+    "eval_environments.*",
+    "framework",
+    "framework.*",
+    "knowledge_bases",
+    "knowledge_bases.*",
+    "migrations",
+    "migrations.*",
+    "prompts",
+    "prompts.*",
+    "sandbox",
+    "sandbox.*",
+    "scripts",
+    "scripts.*",
+    "skills",
+    "skills.*",
+    "tools",
+    "tools.*",
 ]
-exclude = ["tests*"]
+exclude = ["tests*", "scripts.manual", "scripts.manual.*"]
 
 [tool.setuptools.package-data]
 config = ["*.json", "*.yaml"]
@@ -186,12 +201,13 @@ eval_datasets = [
     "local/goal_behavior.json",
     "local/goal_unattended_self_test.json",
     "local/harness_scorecard.json",
+    "local/bundled_tool_selection.json",
     "local/memory_shorthand.json",
 ]
 eval_environments = ["*/ENVIRONMENT.json"]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
-framework = ["**/*.yaml", "**/*.json", "**/*.md", "llm/catalog/PI_LICENSE", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
+framework = ["**/*.yaml", "**/*.json", "**/*.md", "**/*.j2", "llm/catalog/PI_LICENSE", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
 migrations = ["**/*.py", "shared_alpha_manifest.json", "historical-reconciliation.json", "historical_alpha175.zip"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz"]
@@ -199,6 +215,9 @@ sandbox = ["**/*.ts", "**/*.json"]
 
 [dependency-groups]
 dev = [
+    # Keep the default source/dev composition feature-complete; production selects [brand] explicitly.
+    "extruct>=0.18.0",
+    "tldextract>=5.3.1",
     { include-group = "lint" },
     { include-group = "security" },
     { include-group = "test" },
@@ -213,6 +232,8 @@ security = [
     "pip-audit>=2.10.1",
 ]
 test = [
+    # CVE-2026-119203 through CVE-2026-119209: crafted PDFs cause unbounded runtime or memory use.
+    "pypdf>=6.21.4",
     "psutil>=5.9.0",
     "pytest>=7.0.0",
     "pytest-asyncio>=1.2.0",
@@ -221,7 +242,6 @@ test = [
     "pytest-xdist>=3.0.0",
 ]
 typecheck = [
-    "mypy>=1.0.0",
     "pyright>=1.1.0",
 ]
 
@@ -253,7 +273,6 @@ exclude = [
     "dist",
     "node_modules",
     "venv",
-    "AIQToolkit",
 ]
 
 [tool.ruff.lint]
@@ -282,6 +301,7 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 [tool.ruff.lint.per-file-ignores]
 "app/endpoints/**/*.py" = ["ARG001"]
 "app/asgi.py" = ["ARG001"]
+"app/agent_start_service.py" = ["ARG001"]
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "framework/plugins/defaults.py" = ["ARG002"]
 "tests/**/*.py" = ["ARG001", "ARG002"]
@@ -301,34 +321,15 @@ testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short --strict-markers"
 markers = [
-    "unit: marks tests as unit tests (fast, isolated, single component)",
-    "component: marks tests as component tests (single subsystem with controlled dependencies)",
-    "core: marks tests as core framework functionality tests",
+    "protected_behavior(id): stable security behavior required by the protected-test gate",
     "integration: marks tests as integration tests (multiple components)",
     "api: marks tests as API endpoint tests (require HTTP server)",
-    "knowledge: marks tests as knowledge base and retrieval tests",
     "e2e: marks tests as end-to-end workflow tests",
-    "system: marks tests that validate a deployed or live AgentFlow system",
-    "evaluation: marks tests as evaluation and benchmark tests",
     "real_api: marks tests that require real API keys and external services",
     "database: marks tests that require database integration setup",
     "live: marks tests that require a running live server",
-    "llm_integration: marks tests focused on LLM provider integration behavior",
-    "fast: marks tests as fast (< 10 seconds, parallel-safe)",
-    "medium: marks tests as medium speed (10-60 seconds)",
-    "slow: marks tests as slow (60-300 seconds)",
-    "very_slow: marks tests as very slow (> 300 seconds)",
-    "streaming: marks streaming-related tests (events, SSE, real-time)",
-    "sub_agents: marks sub-agent delegation and coordination tests",
-    "smoke: marks smoke tests for quick validation",
-    "critical: marks tests that must pass for deployment",
-    "mock_only: marks tests that only use mocks/stubs (no external deps)",
-    "flaky: marks tests that are known to be flaky or timing-sensitive",
-    "requires_llm: marks tests that require a configured LLM service",
-    "security: marks security-focused tests (auth, permissions, vulnerabilities)",
     "performance: marks performance and benchmark tests",
     "regression: marks regression tests for specific bug fixes",
-    "experimental: marks experimental or research tests",
 ]
 
 [tool.coverage.run]

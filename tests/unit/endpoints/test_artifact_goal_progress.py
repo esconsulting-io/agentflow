@@ -19,8 +19,6 @@ from framework.services.outbox_handlers import (
 )
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _snapshot(status: str = "in_progress", *, extra_metadata: dict | None = None) -> GoalSnapshot:
     now = datetime(2026, 6, 22, 12, 0, 0)

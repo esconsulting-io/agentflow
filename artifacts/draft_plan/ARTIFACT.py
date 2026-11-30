@@ -1,7 +1,7 @@
 from typing import Any
 
 from framework.artifacts import ContentEditAction, artifact
-from tools.internal.plan_contract import DraftPlanContent, describe_user_plan_step_delta
+from framework.artifacts.plans import DraftPlanContent, describe_user_plan_step_delta
 
 
 def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> str | None:

@@ -21,7 +21,6 @@ from framework.prompts.agent_blocks import get_agent_blocks
 from framework.prompts.block_registry import prompt_block_is_wrapped, prompt_block_registry
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
-from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
@@ -33,11 +32,12 @@ class PromptResult:
 
     prompt: str
     blocks_used: tuple[str, ...]
+    rendered_blocks: tuple[tuple[str, str], ...] = ()
 
 
 def build_prompt(
     blocks: list[str] | None = None,
-    agent_name: str = "default",
+    agent_name: str | None = None,
     block_overrides: dict[str, dict[str, Any]] | None = None,
     *,
     role: Any = None,
@@ -65,14 +65,6 @@ def build_prompt(
     return builder.build()
 
 
-def _canonical_block_sort_key(block_id: str) -> tuple[int, str]:
-    """Sort by registry ``order`` (unordered blocks last), then by id, as ``get_agent_blocks`` does."""
-    reg = prompt_block_registry.get_block(block_id)
-    if reg is None or reg.order is None:
-        return (UNORDERED_PROMPT_BLOCK_ORDER, block_id)
-    return (reg.order, block_id)
-
-
 class PromptBuilder:
     """Assemble one agent's static system prompt.
 
@@ -83,11 +75,11 @@ class PromptBuilder:
     order a helper happened to return.
     """
 
-    def __init__(self, agent_name: str = "default", *, role: Any = None):
+    def __init__(self, agent_name: str | None = None, *, role: Any = None):
         self.agent_name = agent_name
         self.role = role
         self.blocks: dict[str, str] = {}
-        for block_id in sorted(get_agent_blocks(agent_name, role=role), key=_canonical_block_sort_key):
+        for block_id in get_agent_blocks(agent_name, role=role):
             self._add_registered_static_block(block_id)
 
     def _add_registered_static_block(self, block_id: str) -> None:
@@ -147,7 +139,11 @@ class PromptBuilder:
                 continue
             parts.append(text if prompt_block_is_wrapped(block_id, text) else f"<{block_id}>\n{text}\n</{block_id}>")
             blocks_used.append(block_id)
-        return PromptResult(prompt="\n\n".join(parts), blocks_used=tuple(blocks_used))
+        return PromptResult(
+            prompt="\n\n".join(parts),
+            blocks_used=tuple(blocks_used),
+            rendered_blocks=tuple(zip(blocks_used, parts, strict=True)),
+        )
 
 
 __all__ = [

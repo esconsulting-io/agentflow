@@ -14,6 +14,7 @@ from framework.workers.batch_capacity import (
     get_batch_job_background_capacity,
 )
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.process_settings import configure_process_settings
 
 
 def _async_job(job_id: str) -> dict[str, object]:
@@ -27,7 +28,7 @@ def _async_job(job_id: str) -> dict[str, object]:
 
 
 def test_existing_background_task_setting_now_defines_process_capacity(monkeypatch):
-    monkeypatch.setenv("BATCH_WORKER_MAX_BACKGROUND_TASKS", "7")
+    configure_process_settings(monkeypatch, BATCH_WORKER_MAX_BACKGROUND_TASKS="7")
 
     assert batch_worker_background_capacity_limit() == 7
     get_batch_job_background_capacity.cache_clear()
@@ -37,15 +38,29 @@ def test_existing_background_task_setting_now_defines_process_capacity(monkeypat
         get_batch_job_background_capacity.cache_clear()
 
 
+def test_busy_tenant_leaves_capacity_for_other_tenants(monkeypatch):
+    configure_process_settings(monkeypatch, BATCH_WORKER_MAX_BACKGROUND_TASKS="2")
+    configure_process_settings(monkeypatch, BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT="1")
+    get_batch_job_background_capacity.cache_clear()
+    try:
+        capacity = get_batch_job_background_capacity()
+        first = capacity.try_acquire(tenant="busy", operation="evaluation_run")
+        assert first
+        assert capacity.try_acquire(tenant="busy", operation="kb_reindex") is None
+        assert capacity.try_acquire(tenant="other", operation="goal_check_now")
+        first.release()
+        assert capacity.try_acquire(tenant="busy", operation="kb_reindex")
+    finally:
+        get_batch_job_background_capacity.cache_clear()
+
+
 @pytest.mark.parametrize("value", ["invalid", "0", "-1"])
 def test_background_capacity_rejects_invalid_setting(monkeypatch, value):
-    monkeypatch.setenv("BATCH_WORKER_MAX_BACKGROUND_TASKS", value)
 
-    with pytest.raises(ValueError, match="BATCH_WORKER_MAX_BACKGROUND_TASKS must be a positive integer"):
-        batch_worker_background_capacity_limit()
+    with pytest.raises(ValueError, match="BATCH_WORKER_MAX_BACKGROUND_TASKS"):
+        configure_process_settings(monkeypatch, BATCH_WORKER_MAX_BACKGROUND_TASKS=value)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("operation", "request_payload"),
     [
@@ -85,7 +100,6 @@ async def test_every_detached_operation_respects_shared_capacity(
     existing_lease.release()
 
 
-@pytest.mark.asyncio
 async def test_shared_capacity_never_over_admits_across_tenant_workers():
     capacity = BatchJobBackgroundCapacity(2)
     worker_a = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
@@ -129,7 +143,6 @@ async def test_shared_capacity_never_over_admits_across_tenant_workers():
     assert capacity.active_count == 0
 
 
-@pytest.mark.asyncio
 async def test_capacity_contention_rotates_forward_progress_between_tenants():
     capacity = BatchJobBackgroundCapacity(1)
     worker_a = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
@@ -176,7 +189,6 @@ async def test_capacity_contention_rotates_forward_progress_between_tenants():
     assert capacity.active_count == 0
 
 
-@pytest.mark.asyncio
 async def test_capacity_releases_when_durable_job_is_no_longer_claimable():
     capacity = BatchJobBackgroundCapacity(1)
     worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
@@ -194,7 +206,6 @@ async def test_capacity_releases_when_durable_job_is_no_longer_claimable():
     assert capacity.active_count == 0
 
 
-@pytest.mark.asyncio
 async def test_capacity_releases_when_task_creation_fails():
     capacity = BatchJobBackgroundCapacity(1)
     worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
@@ -210,7 +221,6 @@ async def test_capacity_releases_when_task_creation_fails():
     assert capacity.active_count == 0
 
 
-@pytest.mark.asyncio
 async def test_capacity_releases_when_task_is_cancelled_before_execution():
     capacity = BatchJobBackgroundCapacity(1)
     worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)

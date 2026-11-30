@@ -334,6 +334,7 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
             response = await client.post("/" + route, json=body)
         assert response.status_code == (409 if missing_state == "inactive" else 503)
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "catalog_ownership_activation_unavailable"
             if missing_state != "inactive"
             else "catalog_ownership_inactive",

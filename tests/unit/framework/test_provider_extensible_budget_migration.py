@@ -7,8 +7,6 @@ import importlib
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _FakeOp:
     def __init__(self) -> None:

@@ -9,8 +9,6 @@ from app.endpoints.principal_guards import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _machine(scopes: list[str]) -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(

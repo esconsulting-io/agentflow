@@ -10,6 +10,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType
@@ -21,8 +22,6 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.component, pytest.mark.regression]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -31,7 +30,6 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_agent_enforces_structured_tool_approval_when_description_denies_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -84,6 +82,8 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
     approver_id = canonical_test_user_id("structured-approval")
     events = []
     clear_context()
+    previous_tenant = get_current_tenant()
+    set_current_tenant("contoso")
     set_full_context_fixture(
         bearer_token=None,
         tenant_id="contoso",
@@ -109,6 +109,7 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
                 )
     finally:
         clear_context()
+        set_current_tenant(previous_tenant)
         get_approval_manager.cache_clear()
 
     assert EventType.APPROVAL_REQUIRED in [event.type for event in events], [

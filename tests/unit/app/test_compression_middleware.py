@@ -19,9 +19,6 @@ from starlette.types import Message, Receive, Scope, Send
 
 from app.middleware.compression_middleware import SelectiveGZipMiddleware, _is_compressible
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-
 _LARGE_PAYLOAD = {"items": [{"id": i, "name": f"item-{i}" * 20} for i in range(200)]}
 
 

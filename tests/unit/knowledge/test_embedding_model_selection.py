@@ -6,14 +6,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.knowledge.exceptions import SearchError
+from framework.knowledge.kb_config import parse_stored_config
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
 from framework.knowledge.multi_kb_search import search_knowledge_bases
 from framework.knowledge.search_models import SearchParams
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from tests.fixtures.knowledge_bases import make_knowledge_base
-
-pytestmark = pytest.mark.unit
 
 
 def test_kb_cache_fingerprint_names_the_stored_embedding_model_not_the_process_embedder() -> None:
@@ -54,7 +53,6 @@ def test_explicit_embedding_model_is_persisted_and_enforced() -> None:
     assert kb.embedder.enforce_tenant_model_policy is True
 
 
-@pytest.mark.asyncio
 async def test_search_fails_closed_while_the_tenant_disallows_the_stored_embedding_model() -> None:
     allowed = [False]
     kb = make_knowledge_base(embedding_model="openai/text-embedding-3-large")
@@ -76,7 +74,6 @@ async def test_search_fails_closed_while_the_tenant_disallows_the_stored_embeddi
     assert kb.embedding_model == "openai/text-embedding-3-large"
 
 
-@pytest.mark.asyncio
 async def test_search_fails_closed_when_the_stored_index_is_stale() -> None:
     kb = make_knowledge_base()
     kb._db_backed = True
@@ -93,3 +90,13 @@ async def test_search_fails_closed_when_the_stored_index_is_stale() -> None:
 
     with pytest.raises(SearchError, match="index is out of date or incomplete"):
         await search_knowledge_bases([kb], SearchParams(query="anything"), limit=5)
+
+
+@pytest.mark.parametrize("weights", [{}, {"context": 0.0}, {"context": 0.35, "description": 0.15}])
+def test_stored_context_weights_are_not_silently_replaced_by_new_creation_defaults(weights):
+    original = make_knowledge_base(contextual_model="test/context", multi_vector_fields=["context", "description"])
+    config = build_kb_config_dict(original)
+    config["default_field_alphas"] = weights
+    parsed, _ = parse_stored_config(config)
+    assert parsed.default_field_alphas == weights
+    assert parsed.config_dump()["default_field_alphas"] == weights

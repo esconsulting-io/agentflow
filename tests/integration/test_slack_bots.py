@@ -3,7 +3,9 @@
 import uuid
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
+from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, sqlstate
 from framework.database.connection import get_async_session
 from framework.database.migration_models import Agent, Conversation
 from framework.services.slack_integration_service import (
@@ -27,6 +29,12 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
         # Fresh tenants have no implicit bot: OAuth must fail clearly before inserting a state with a missing FK.
         with pytest.raises(SlackAppNotConfiguredError, match="Slack bot not found"):
             await bots[0].create_oauth_state(tenant_id=processing_tenant, admin_user_id="slack-owner")
+        # A missing bot is a storage failure, not a redelivery of an existing event.
+        with pytest.raises(IntegrityError) as missing_bot:
+            await bots[0].record_event_receipt(
+                tenant_id=processing_tenant, slack_team_id="T12345", slack_event_id="Ev12345"
+            )
+        assert sqlstate(missing_bot.value) == PG_FOREIGN_KEY_VIOLATION
         async with get_async_session() as session:
             session.add_all([Agent(id=id, name=f"Agent {index}") for index, id in enumerate(agent_ids)])
             await session.commit()
@@ -85,6 +93,17 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
                 tenant_id=processing_tenant, slack_team_id="T12345", slack_event_id="Ev12345"
             )
             assert claimed is False
+            processed = await service.mark_event_receipt(
+                tenant_id=processing_tenant,
+                slack_team_id="T12345",
+                slack_event_id="Ev12345",
+                processing_status="processed",
+            )
+            latest = await service.get_latest_event_receipt(
+                tenant_id=processing_tenant, slack_team_id="T12345", processing_status="processed"
+            )
+            assert latest.id == processed.id and latest.bot_id == service.bot_id
+            assert latest.processed_at is not None
             binding = await service.get_thread_binding(
                 tenant_id=processing_tenant,
                 slack_team_id="T12345",
@@ -319,8 +338,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         app_id="AOUTPUT",
         installed_by_user_id="test-admin",
     )
-    from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
     from framework.slack.identity import slack_member_identity
+    from framework.slack.workspace_access import SlackWorkspaceAccessService
 
     author_id = (
         slack_member_identity(team_id, "UAUTHOR").user_id if workspace_member else canonical_test_user_id("author")
@@ -559,8 +578,8 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
 
     import sqlalchemy as sa
 
+    from app.channel_runtime import AgentFlowChannelRuntimeService
     from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
-    from app.slack_runtime import AgentFlowSlackRuntimeService
     from config.settings import settings
     from framework.slack import http_dispatcher
     from framework.slack.commands import SlackCommand
@@ -600,8 +619,8 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        "app.slack_turn_handler.AgentFlowSlackRuntimeService",
-        lambda **kwargs: AgentFlowSlackRuntimeService(**kwargs, agent_chat_func=chat),
+        "app.slack_turn_handler.AgentFlowChannelRuntimeService",
+        lambda **kwargs: AgentFlowChannelRuntimeService(**kwargs, agent_chat_func=chat),
     )
     monkeypatch.setattr(http_dispatcher, "_slack_client_factory", client)
     monkeypatch.setattr(http_dispatcher, "_turn_handler_factory", None)
@@ -720,8 +739,8 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
     from framework.context.tool_context import current_auth_principal, get_effective_user_subject
     from framework.database.migration_models import SlackUserLink, UserBudgetConfig
     from framework.identity.principal import AuthenticatedPrincipal
-    from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
     from framework.slack.identity import slack_bot_identity, slack_member_identity
+    from framework.slack.workspace_access import SlackWorkspaceAccessService
     from framework.tools.auth import require_tool_runtime_policy
     from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -758,7 +777,7 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
     api.include_router(slack_admin.router)
     api.include_router(budget.router)
     api.dependency_overrides[slack_admin.get_current_principal] = lambda: admin
-    api.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: admin
+    api.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: admin
     policy = SlackWorkspaceAccessService()
     bot_ids = [slack_bot_identity(processing_tenant, service.bot_id).user_id for service in services]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:
@@ -792,7 +811,7 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
                 )
             }
         )
-        api.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: human_caps_off
+        api.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: human_caps_off
         saved = await client.put("/admin/budget/users", json={"user_id": bot_ids[0], "user_cap_usd": "7.50"})
         assert saved.status_code == 200, saved.text
         reloaded = await client.post("/admin/budget/users/query", json={"user_ids": bot_ids})

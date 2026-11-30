@@ -11,8 +11,6 @@ from framework.services.execution_guard import (
     tool_lock_keys,
 )
 
-pytestmark = pytest.mark.unit
-
 
 class _Session:
     def __init__(self) -> None:

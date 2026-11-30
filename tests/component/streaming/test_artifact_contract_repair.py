@@ -22,6 +22,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
+from framework.database.connection import tenant_context
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
@@ -34,12 +35,7 @@ from tests.fixtures.nonpersistent_agent import (
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [
-    pytest.mark.usefixtures("no_prompt_block_sources"),
-    pytest.mark.core,
-    pytest.mark.mock_only,
-    pytest.mark.streaming,
-]
+pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 @pytest.fixture(autouse=True)
@@ -201,35 +197,36 @@ _REPAIRED_REPLY = "Subject: Q2 review next week. Hi John, can we meet Tuesday to
 
 
 async def _run(llm: MockLLMService) -> list[Event]:
-    agent = _DraftAgent(llm_service=llm)
-    events: list[Event] = []
-    p1, p2, p3, p4 = _persistence_patches()
-    with (
-        nonpersistent_agent_admission(),
-        p1,
-        p2,
-        p3,
-        p4,
-        patch(
-            "framework.streaming.artifact_middleware.ArtifactService.present_artifact",
-            new=AsyncMock(side_effect=lambda artifact_id, **_kwargs: artifact_id),
-        ),
-        patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-            new=AsyncMock(return_value=None),
-        ),
-    ):
-        async for event in agent.run(
-            input="Draft an email to john.carter@example.com about the Q2 review meeting next week.",
-            stream=True,
-            verbose=True,
-            call_id="root_call",
-            conversation_id="conv_artifact_contract",
-            conversation_history=[],
-            history_preloaded=True,
+    async with tenant_context("tenant-a"):
+        agent = _DraftAgent(llm_service=llm)
+        events: list[Event] = []
+        p1, p2, p3, p4 = _persistence_patches()
+        with (
+            nonpersistent_agent_admission(),
+            p1,
+            p2,
+            p3,
+            p4,
+            patch(
+                "framework.streaming.artifact_middleware.ArtifactService.present_artifact",
+                new=AsyncMock(side_effect=lambda artifact_id, **_kwargs: artifact_id),
+            ),
+            patch(
+                "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+                new=AsyncMock(return_value=None),
+            ),
         ):
-            events.append(event)
-    return events
+            async for event in agent.run(
+                input="Draft an email to john.carter@example.com about the Q2 review meeting next week.",
+                stream=True,
+                verbose=True,
+                call_id="root_call",
+                conversation_id="conv_artifact_contract",
+                conversation_history=[],
+                history_preloaded=True,
+            ):
+                events.append(event)
+        return events
 
 
 def _root_terminal(events: list[Event]) -> Event:

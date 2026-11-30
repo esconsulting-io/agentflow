@@ -104,7 +104,7 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
             mock_litellm.aresponses = AsyncMock(side_effect=_crash_from_provider)
             mock_litellm.token_counter.return_value = 20
             with (
-                patch.object(litellm_service, "_litellm_any", mock_litellm),
+                patch("framework.llm.providers.litellm_transport.litellm", mock_litellm),
                 patch.object(
                     litellm_service,
                     "resolve_tenant_model",

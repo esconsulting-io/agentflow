@@ -34,7 +34,12 @@ async def probe_policy(monkeypatch, *, historical):
     with monkeypatch.context() as patch:
         if historical:
             namespace = dict(vars(artifact_service))
-            exec(compile((_SOURCE / "historical_scope.py.txt").read_text(), "historical_scope.py", "exec"), namespace)
+            exec(
+                compile(
+                    (_SOURCE / "conversation_only_scope.fixture").read_text(), "conversation_only_scope.fixture", "exec"
+                ),
+                namespace,
+            )
             patch.setattr(artifact_service, "_draft_write_scope", namespace["_delegated_scope"])
         for kind in ("new", "revision"):
             observations[kind] = {}

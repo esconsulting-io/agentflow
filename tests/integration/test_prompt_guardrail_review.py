@@ -45,11 +45,7 @@ from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.database,
-    pytest.mark.regression,
-]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _OWNER = canonical_test_user_id("prompt-guardrail-review-owner")
 _VERDICT = {
@@ -102,7 +98,6 @@ async def tenant() -> AsyncIterator[str]:
         set_current_tenant(None)
 
 
-@pytest.mark.asyncio
 async def test_review_reports_how_a_background_prompt_block_settled(
     tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -227,7 +222,6 @@ def _pending_record(status: GuardrailEvaluationStatus, activity_at: str) -> dict
     return {"guardrails": {"evaluations": {PROMPT_BACKGROUND_EVALUATION_KEY: record}}}
 
 
-@pytest.mark.asyncio
 async def test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot(tenant: str) -> None:
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER)
     stale_at = (utc_now_naive() - STALE_SETTLEMENT_AFTER - timedelta(minutes=1)).isoformat()
@@ -249,7 +243,6 @@ async def test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot(tenant:
     )
 
 
-@pytest.mark.asyncio
 async def test_stale_settlements_recover_and_live_ones_keep_the_conversation_active(tenant: str) -> None:
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER)
     stale_at = (utc_now_naive() - STALE_SETTLEMENT_AFTER - timedelta(minutes=1)).isoformat()

@@ -18,7 +18,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import tenant_context
+from framework.database.connection import get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalStatus
@@ -360,6 +360,36 @@ async def test_retention_caps_page_history_and_purges_expired_versions(tenant: T
         "UPDATE wiki_page_versions SET recorded_at = now() - interval '31 days' "
         "WHERE path = 'notes/old.md' OR content IN ('rev 2', 'rev 3')"
     )
+
+    # Before the physical reaper runs, expired private content must already be unavailable.
+    [expired] = await _versions(tenant, "notes/old.md")
+    trash = await _in_tenant(tenant, list_wiki_trash_page(tenant.user_id, limit=10, partition=_UNPARTITIONED))
+    history = await _in_tenant(
+        tenant, list_wiki_page_history_page(tenant.user_id, "notes/loop.md", limit=10, partition=_UNPARTITIONED)
+    )
+    assert trash.entries == []
+    assert [entry.id for entry in history.entries] == [
+        row["id"]
+        for row in reversed(await _versions(tenant, "notes/loop.md"))
+        if row["content"] not in {"rev 2", "rev 3"}
+    ]
+    with pytest.raises(WikiPageVersionNotFound):
+        await _in_tenant(tenant, get_wiki_page_version(tenant.user_id, expired["id"], partition=_UNPARTITIONED))
+    with pytest.raises(WikiPageVersionNotFound):
+        await _in_tenant(
+            tenant,
+            restore_wiki_page_version(
+                tenant.user_id, expired["id"], expected_updated_at=None, partition=_UNPARTITIONED
+            ),
+        )
+    # The locked DB boundary also refuses an expired version after an earlier successful service read.
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        assert await db.restore_wiki_page_version(
+            tenant.user_id, expired["id"], scope_partition_key=None, expected_updated_at=None
+        ) == ("version_not_found", None)
+    assert await tenant.page("notes/old.md") is None
+    assert len(await _versions(tenant)) == 6  # Reads/refused restore did not physically purge or resurrect content.
 
     assert await _in_tenant(tenant, handle_wiki_page_version_reaper(tenant.name, {})) == {
         "deleted_versions": 3,

@@ -14,8 +14,6 @@ from framework.registry import tool_registry
 from framework.tools.tool import Tool
 import tools.internal.ask_question  # noqa: F401
 
-pytestmark = pytest.mark.unit
-
 
 class _NestedSubAgent(SubAgent):
     def __init__(self):

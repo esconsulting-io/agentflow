@@ -6,7 +6,6 @@ from framework.models.executable import Event
 from framework.services import agent_chat_runtime
 
 
-@pytest.mark.asyncio
 async def test_completed_root_terminal_event_carries_budget_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     event = Event.end(call_id="root", root_call_id="root", result="answer")
 

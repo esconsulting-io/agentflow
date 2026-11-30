@@ -35,8 +35,6 @@ from framework.utils import shared_cache
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.shared_cache import SharedCache
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _isolate_history_cache(monkeypatch):
@@ -175,7 +173,6 @@ def test_system_event_inner_block_name_parses_only_exact_envelopes():
     assert history_rebuilder._system_event_inner_block_name("<system_events>\n</history_compacted>") is None
 
 
-@pytest.mark.asyncio
 async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
     monkeypatch.setattr(
         history_rebuilder,
@@ -202,7 +199,6 @@ async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
     assert len(cached["history"]) == 2
 
 
-@pytest.mark.asyncio
 async def test_invalidate_history_caches_removes_root_and_sub_agent_snapshots(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     history_rebuilder._history_cache.set_local("tenant-a:conv-1", {"history": ["root"]})
@@ -221,7 +217,6 @@ async def test_invalidate_history_caches_removes_root_and_sub_agent_snapshots(mo
     assert await history_rebuilder._history_cache.get("tenant-a:conv-2") == {"history": ["other"]}
 
 
-@pytest.mark.asyncio
 async def test_invalidate_history_caches_resolves_storage_tenant_without_contextvar(monkeypatch):
     """Deletion works wherever the delete itself works.
 
@@ -248,7 +243,6 @@ async def test_invalidate_history_caches_resolves_storage_tenant_without_context
     )
 
 
-@pytest.mark.asyncio
 async def test_invalidate_history_caches_without_any_tenant_identity_raises(monkeypatch):
     """Deletion has to be a guarantee, so a namespace it cannot reach is an error.
 
@@ -264,7 +258,6 @@ async def test_invalidate_history_caches_without_any_tenant_identity_raises(monk
         await history_rebuilder.invalidate_history_caches("conv-1")
 
 
-@pytest.mark.asyncio
 async def test_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(tool_registry, "is_evictable", lambda *_args: True)
@@ -303,7 +296,6 @@ async def test_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
     assert tool_message["content"] == original_content
 
 
-@pytest.mark.asyncio
 async def test_rebuild_does_not_skip_seq_zero_after_empty_cache_snapshot(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     history_rebuilder._history_cache.set_local(
@@ -327,7 +319,6 @@ async def test_rebuild_does_not_skip_seq_zero_after_empty_cache_snapshot(monkeyp
     assert get_parts.await_args.kwargs["min_seq"] is None
 
 
-@pytest.mark.asyncio
 async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
     monkeypatch.setattr(
         history_rebuilder,
@@ -352,7 +343,6 @@ async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
     assert get_parts.await_args.kwargs.get("min_seq") is None
 
 
-@pytest.mark.asyncio
 async def test_rebuild_invalidates_same_seq_cache_when_structural_version_changes(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -381,7 +371,6 @@ async def test_rebuild_invalidates_same_seq_cache_when_structural_version_change
     assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, None]
 
 
-@pytest.mark.asyncio
 async def test_none_structural_version_forces_full_requery_and_skips_stale_snapshot(monkeypatch):
     """A None structural_version (DB error swallowed in
     ``_get_conversation_structural_version`` or a missing column) must skip the
@@ -434,7 +423,6 @@ async def test_none_structural_version_forces_full_requery_and_skips_stale_snaps
     assert cached.get("structural_version") == 1
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -471,7 +459,6 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
     assert get_history.await_args.kwargs.get("min_seq") is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stale_schema_version", "stale_snapshot_extra", "what_it_predates"),
     [
@@ -537,7 +524,6 @@ async def test_a_stale_schema_sub_agent_snapshot_is_discarded_not_served(
     assert cached["schema_version"] == history_rebuilder._SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -577,7 +563,6 @@ async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(m
     assert [call.kwargs.get("min_seq") for call in get_history.await_args_list] == [None, 2]
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_cache_rebuilds_when_tool_response_arrives_after_request(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -633,7 +618,6 @@ async def test_sub_agent_cache_rebuilds_when_tool_response_arrives_after_request
     assert requested_min_seqs == [None, 2, None]
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_scoped_history_filters_cached_future_boundary(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -668,7 +652,6 @@ async def test_sub_agent_scoped_history_filters_cached_future_boundary(monkeypat
     assert get_history.await_args.kwargs.get("min_seq") is None
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -703,7 +686,6 @@ async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch)
     assert to_thread_targets == ["build_sub_agent_scoped_history"]
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_scoped_history_invalidates_on_structural_version_change(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -746,7 +728,6 @@ async def test_sub_agent_scoped_history_invalidates_on_structural_version_change
     assert get_history.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
     """New parts keep ``structural_version`` stable, so the next read extends
     the cached snapshot with a bounded ``seq > cached_max_seq`` query.
@@ -779,7 +760,6 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
     assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2]
 
 
-@pytest.mark.asyncio
 async def test_rebuild_full_replays_late_tool_response_instead_of_cached_placeholder(monkeypatch):
     """A response append cannot be rebuilt from the delta alone.
 
@@ -853,7 +833,6 @@ async def test_rebuild_full_replays_late_tool_response_instead_of_cached_placeho
     assert min_seqs == [None, 3, None]
 
 
-@pytest.mark.asyncio
 async def test_rebuild_full_replays_out_of_order_append_below_cached_max_seq(monkeypatch):
     """A late low-seq append cannot hide behind a normal high-seq delta."""
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
@@ -897,7 +876,6 @@ async def test_rebuild_full_replays_out_of_order_append_below_cached_max_seq(mon
     assert min_seqs == [None, 4, None]
 
 
-@pytest.mark.asyncio
 async def test_rebuild_without_tenant_skips_root_history_cache(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: None)
     parts = [_part(1, "user", "unscoped message")]
@@ -916,7 +894,6 @@ async def test_rebuild_without_tenant_skips_root_history_cache(monkeypatch):
     assert await history_rebuilder._history_cache.get(":conv-1") is None
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_history_without_tenant_skips_cache(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: None)
     parts = [
@@ -963,7 +940,6 @@ def _compare_variant_parts() -> tuple[SimpleNamespace, SimpleNamespace, SimpleNa
     return user_turn, variant_0, variant_1, variant_2
 
 
-@pytest.mark.asyncio
 async def test_delta_window_of_later_compare_variants_keeps_one_answer(monkeypatch):
     """A snapshot taken between variants must not grow a second answer.
 
@@ -1004,7 +980,6 @@ async def test_delta_window_of_later_compare_variants_keeps_one_answer(monkeypat
     assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2, None]
 
 
-@pytest.mark.asyncio
 async def test_delta_window_holding_a_whole_compare_group_stays_on_the_delta_path(monkeypatch):
     """A window that holds every variant resolves the group by itself.
 
@@ -1034,7 +1009,6 @@ async def test_delta_window_holding_a_whole_compare_group_stays_on_the_delta_pat
     assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 1]
 
 
-@pytest.mark.asyncio
 async def test_cache_keys_are_tenant_scoped(monkeypatch):
     tenant = {"current": "tenant-a"}
     monkeypatch.setattr(
@@ -1070,7 +1044,6 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
     assert hist_b[0]["content"] == "tenant-b message"
 
 
-@pytest.mark.asyncio
 async def test_background_cache_write_serializes_history_payload(monkeypatch, _isolate_history_cache):
     """The Redis payload written on a full rebuild must stay JSON-shaped and
     carry the rebuilt history + structural cursor (no raw parts)."""
@@ -1108,7 +1081,6 @@ async def test_background_cache_write_serializes_history_payload(monkeypatch, _i
     assert [msg["role"] for msg in payload["history"]] == ["user", "assistant"]
 
 
-@pytest.mark.asyncio
 async def test_root_rebuild_replays_tool_turn_without_agent_text_anchor(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -1152,7 +1124,6 @@ async def test_root_rebuild_replays_tool_turn_without_agent_text_anchor(monkeypa
     assert json.loads(history[2]["content"]) == {"answer": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_root_rebuild_empty_completed_result_serializes_value_not_no_output(monkeypatch):
     # An empty ``cached_tool_result`` falls through to ``output_data``, and an
     # empty-but-completed ``output_data={}`` is a valid result, not an absence.
@@ -1199,7 +1170,6 @@ async def test_root_rebuild_empty_completed_result_serializes_value_not_no_outpu
     assert json.loads(history[2]["content"]) == {}
 
 
-@pytest.mark.asyncio
 async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -1244,7 +1214,6 @@ async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(m
     assert json.loads(history[2]["content"]) == {"answer": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -1360,7 +1329,6 @@ def test_rebuild_pairs_tool_request_with_later_response():
     assert "running" not in tool_msgs[0]["content"]
 
 
-@pytest.mark.asyncio
 async def test_pre_sidecar_root_snapshot_is_invalidated(monkeypatch):
     """A pre-sidecar root snapshot cannot bypass current replay semantics."""
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
@@ -1419,7 +1387,6 @@ async def test_pre_sidecar_root_snapshot_is_invalidated(monkeypatch):
     assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
 
 
-@pytest.mark.asyncio
 async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
     """A conversation whose first rebuild returned no parts caches nothing
     (empty history is never cached). On the next call, parts have been written,
@@ -1460,7 +1427,6 @@ async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
     assert call_log == [None, None]
 
 
-@pytest.mark.asyncio
 async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monkeypatch):
     """Smoke test: a ``user_cancellation`` system_event written by the cancel
     endpoint must surface in rebuilt history so the agent's next turn sees it.
@@ -1511,7 +1477,6 @@ async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monke
     assert "call_root_1" in content
 
 
-@pytest.mark.asyncio
 async def test_rebuild_filters_hidden_compaction_context_marker(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     warnings: list[dict[str, Any]] = []
@@ -1602,7 +1567,6 @@ async def test_rebuild_filters_hidden_compaction_context_marker(monkeypatch):
     assert "<chat_configuration_changed>" not in rendered
 
 
-@pytest.mark.asyncio
 async def test_message_role_enum_roundtrips_through_json_as_string():
     """``MessageRole`` subclasses ``str``, so json.dumps emits the value
     directly. This guards against a future refactor that might break the
@@ -1626,7 +1590,6 @@ async def test_message_role_enum_roundtrips_through_json_as_string():
     assert roundtripped["structural_version"] == 2
 
 
-@pytest.mark.asyncio
 async def test_pre_stamp_root_snapshot_is_invalidated(monkeypatch):
     """A v7 root snapshot predates the ``<sent_at/>`` anchor on user turns.
 
@@ -1695,7 +1658,6 @@ async def test_pre_stamp_root_snapshot_is_invalidated(monkeypatch):
     assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
 
 
-@pytest.mark.asyncio
 async def test_pre_stamp_sub_agent_snapshot_is_invalidated(monkeypatch):
     """A v5 scoped snapshot predates the anchor on delegated user turns.
 

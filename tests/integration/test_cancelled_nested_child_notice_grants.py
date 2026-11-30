@@ -19,7 +19,7 @@ from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_root_background_cancellation import background_child
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def grant_editor(state: CompletionIntent) -> str:

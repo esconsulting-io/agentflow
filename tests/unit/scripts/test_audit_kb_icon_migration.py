@@ -18,8 +18,6 @@ assert SPEC is not None and SPEC.loader is not None
 audit_module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(audit_module)
 
-pytestmark = pytest.mark.unit
-
 
 class _Revision:
     def __init__(self, revision: str, down_revision: str | tuple[str, ...] | None) -> None:

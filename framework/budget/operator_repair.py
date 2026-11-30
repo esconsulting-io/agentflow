@@ -27,9 +27,9 @@ from framework.budget.contributed_context import (
     snapshot_budget_policy_defaults,
 )
 from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
-from framework.budget.funder_cutover import cutover_funder, legacy_snapshot_in_session
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row
-from framework.budget.funder_enrollment import resolve_tenant_budget_context
+from framework.budget.funder_enrollment import enroll_funder, resolve_tenant_budget_context
+from framework.budget.funder_opening import opening_settled_in_session
 from framework.budget.funder_rebuild import _operator_text, rebuild_funder, require_recovery_role
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key, require_sha256_digest
@@ -461,7 +461,6 @@ async def repair_budget(
     actor: str,
     reason: str,
     context: BudgetContext | None = None,
-    writers_quiesced: bool = False,
     resume_run_id: uuid.UUID | None = None,
     max_pages: int = 100,
 ) -> dict[str, Any]:
@@ -503,13 +502,11 @@ async def repair_budget(
         raise RepairRefused("resume_ownership_mismatch")
     if resume_run_id is not None and row["status"] is None:
         raise RepairRefused("resume_ownership_mismatch")
-    if row["status"] is None and writers_quiesced is not True:
-        raise RepairRefused("legacy_writers_not_quiesced")
-    # Check retained evidence before even initializing absent policies. The
-    # existing cutover repeats this check with legacy writers/table locks held.
+    # Validate retained opening evidence before initializing an absent policy.
+    # Enrollment rechecks the same ledger and owner under its transaction locks.
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)
-        await legacy_snapshot_in_session(
+        await opening_settled_in_session(
             session, tenant=target.tenant, subject=subject, period=target.period, include_unscoped=unscoped
         )
         pending = await session.scalar(
@@ -528,8 +525,7 @@ async def repair_budget(
             await require_recovery_role(session)
             await initialize_budget_policies_in_session(session, ((selected.policy_template_id, default),))
             await session.commit()
-    # A separate current-policy read closes the inspection-to-apply gap. Cutover
-    # additionally locks and revalidates the policy and scope document itself.
+    # Enrollment locks and revalidates the current policy and saved cap owner.
     async with bounded_session(sessions) as session:
         policy = await get_active_budget_policy_in_session(session, policy_id=selected.policy_template_id)
     if row["status"] is None:
@@ -539,19 +535,14 @@ async def repair_budget(
             else policy.document.monthly_cap_usd
         )
         fence = FunderFence(target.shard, subject, target.period, uuid.uuid4(), policy.digest, cap)
-        fence = await cutover_funder(
+        fence = await enroll_funder(
             sessions,
             authority,
             fence,
             actor=actor,
             reason=reason,
-            writers_quiesced=writers_quiesced,
             include_unscoped=unscoped,
-            unscoped_provider=selected.provider if unscoped else None,
-            policy_template_id=selected.policy_template_id,
-            has_cap_override=selected.allowance_override_usd is not None,
-            cap_scope=selected.allowance_override_scope
-            or (selected.override_path[-1] if selected.override_path else None),
+            context=selected,
             max_pages=max_pages,
             expected_cap_owner_digest=row["verified_owner_digest"],
         )
@@ -588,20 +579,3 @@ async def repair_budget(
         "reserved_usd": str(state.reserved_usd),
         "active_attempts": state.active_attempts,
     }
-
-
-async def historical_recovery_fence(
-    sessions: SessionFactory, target: InventoryTarget, *, subject: str, context: BudgetContext | None = None
-) -> FunderFence:
-    """Resolve an existing authority through the same trusted operator boundary."""
-    target.verify_binding()
-    require_sha256_digest(subject, field_name="subject")
-    selected, row = await _verified_context(sessions, target, subject, context)
-    if row["status"] is None or not row["track_legacy"] or row["status"] == "retired":
-        raise RepairRefused("historical_authority_unavailable")
-    if row["include_unscoped"] != (selected.funder_subject.subject_type == "tenant"):
-        raise RepairRefused("historical_scope_mismatch")
-    fence = fence_from_row(row)
-    if fence.shard != target.shard:
-        raise RepairRefused("target_binding_mismatch")
-    return fence

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 from typing import Literal
 from uuid import uuid4
@@ -44,6 +45,7 @@ async def persist_source_text(
     original_sha256: str,
     processing_fingerprint: str,
     content: str,
+    expected_kb_created_at: datetime | None = None,
 ) -> SourceTextReference:
     """Upload one immutable extraction before its reference can become searchable."""
     if not isinstance(content, str) or not content.strip():
@@ -67,6 +69,7 @@ async def persist_source_text(
         reference.object_key.rsplit("/", 1)[1],
         metadata={"kb_id": kb_id, "document_id": document_id, "source_text_version": reference.version},
         content_type="text/plain; charset=utf-8",
+        expected_kb_created_at=expected_kb_created_at,
     )
     validate_kb_source_object_key(returned_key, kb_id=kb_id)
     if returned_key != reference.object_key:

@@ -13,8 +13,10 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
+from types import SimpleNamespace
 import uuid
 
+import httpx
 import pytest
 import sqlalchemy as sa
 
@@ -29,8 +31,11 @@ from framework.agents.hydration_retention import (
     stale_tool_results,
 )
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
+from framework.billing import dispatch_admission, provider_dispatch_attempt, usage_recording
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+from framework.budget import BudgetContext
+from framework.budget.funder_delivery import fence_from_row
 from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database, set_current_tenant
@@ -41,19 +46,19 @@ from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, bui
 from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
+
+# These framework tools must be importable so their @tool registrations run
+# before parametrized cases below execute the eviction sweep.
+import framework.tools.builtins.attachment_reads  # noqa: F401
+import framework.tools.builtins.cached_result  # noqa: F401
+import framework.tools.builtins.read_conversation  # noqa: F401
+import framework.tools.builtins.search_current_conversation  # noqa: F401
+import framework.tools.builtins.search_past_conversations  # noqa: F401
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
-
-# These framework tools must be importable so their @tool registrations run
-# before parametrized cases below execute the eviction sweep.
-import tools.basic.attachment_tools  # noqa: F401
-import tools.conversations.read_conversation  # noqa: F401
-import tools.conversations.search_current_conversation  # noqa: F401
-import tools.conversations.search_past_conversations  # noqa: F401
-import tools.internal.cached_result  # noqa: F401
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
 import tools.knowledge.read_kb_document  # noqa: F401
@@ -414,7 +419,7 @@ async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_au
     _isolated_history_cache, owned_agent_runtime
 ):
     """Fails when a result under the scope's watermark replays in full, cannot be re-fetched, or is mutated."""
-    from tools.internal.cached_result import get_cached_result
+    from framework.tools.builtins.cached_result import get_cached_result
 
     base_ts = utc_now_naive()
     full_output = {
@@ -907,35 +912,49 @@ async def test_conversation_persisted_before_batching_replays_unchanged(_isolate
         await ConversationService.delete_conversation(conversation_id)
 
 
-async def _record_model_request(tenant: str, conversation_id: str, context: object) -> None:
-    """Settle one provider-receipt charge and land its ``llm_usage_events`` row."""
-    funding = AttemptFundingEvidence(
-        tenant_id=tenant,
-        captured_at=datetime.now(timezone.utc),
-        context=None,
-        user_id=None,
-        principal_type="system",
+@pytest.fixture
+async def _admitted_funding(processing_tenant, funded_processing_tenant):
+    funding, _fence, authority = funded_processing_tenant
+    yield funding
+    # Historical clocks may cross a month boundary. Remove only this disposable
+    # tenant's exact Redis projections, including any prior-period pool it opened.
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT environment,shard_key,subject_key,period_start,generation,policy_digest,cap_usd "
+                        "FROM funder_authorities WHERE tenant_name=:tenant"
+                    ),
+                    {"tenant": processing_tenant},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    for row in rows:
+        fence = fence_from_row(row)
+        keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+        if keys:
+            await authority.redis.delete(*keys)
+
+
+async def _record_model_request(
+    tenant: str, conversation_id: str, context: ExecutionContext, *, funding: BudgetContext, monkeypatch
+) -> None:
+    """Settle one admitted provider-receipt charge and land its usage row."""
+    attempt = await _arm_dispatch(
+        tenant,
+        conversation_id,
+        "openai/gpt-5.4-mini",
+        seconds_ago=0,
+        funding=funding,
+        monkeypatch=monkeypatch,
+        context=context,
     )
-    attempt = await llm.arm_provider_dispatch_attempt(
-        tenant_id=tenant,
-        usage_event_key=uuid.uuid4().hex,
-        dispatchable=True,
-        dispatch_evidence={
-            "funding": funding.model_dump(mode="json", by_alias=True),
-            "provider": "openai",
-            "model_name": "openai/gpt-5.4-mini",
-            "operation": "chat_completion",
-            "installation_id": None,
-            "billing_scope_id": "local-development",
-            "credential_version_id": "local-development",
-            "principal_type": "system",
-            "conversation_id": conversation_id,
-            "request_digest": "a" * 64,
-        },
-    )
-    assert attempt is not None
     total = Decimal("0.01")
-    assert await llm.record_llm_usage_event(
+    assert await usage_recording.record_llm_usage_event(
         tenant_id=tenant,
         context=context,
         model="openai/gpt-5.4-mini",
@@ -976,31 +995,92 @@ async def _record_model_request(tenant: str, conversation_id: str, context: obje
     raise AssertionError("usage outbox did not drain")
 
 
-async def _arm_dispatch(tenant: str, conversation_id: str, model: str, *, seconds_ago: int) -> None:
-    """Record one provider dispatch for ``model`` in the attempt ledger, ``seconds_ago`` in the past."""
+async def _arm_dispatch(
+    tenant: str,
+    conversation_id: str,
+    model: str,
+    *,
+    seconds_ago: int,
+    funding: BudgetContext,
+    monkeypatch,
+    context: ExecutionContext | None = None,
+):
+    """Exercise PG/Redis admission at a bounded historical dispatch instant."""
+    assert type(seconds_ago) is int and 0 <= seconds_ago <= 3600
     captured_at = datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
-    funding = AttemptFundingEvidence(
-        tenant_id=tenant, captured_at=captured_at, context=None, user_id=None, principal_type="system"
+
+    class DispatchClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return captured_at.astimezone(tz) if tz is not None else captured_at.replace(tzinfo=None)
+
+    usage_context = (
+        context
+        if context is not None
+        else ExecutionContext(
+            call_id=f"hydration-{uuid.uuid4()}",
+            conversation_id=conversation_id,
+            budget_context=funding,
+        )
     )
-    attempt = await llm.arm_provider_dispatch_attempt(
-        tenant_id=tenant,
-        usage_event_key=uuid.uuid4().hex,
-        dispatchable=True,
-        now=captured_at,
-        dispatch_evidence={
-            "funding": funding.model_dump(mode="json", by_alias=True),
-            "provider": model.split("/", 1)[0],
-            "model_name": model,
-            "operation": "chat_completion",
-            "installation_id": None,
-            "billing_scope_id": "local-development",
-            "credential_version_id": "local-development",
-            "principal_type": "system",
-            "conversation_id": conversation_id,
-            "request_digest": "a" * 64,
-        },
-    )
+    params = {"messages": [{"role": "user", "content": "Cache-retention fixture request"}], "max_tokens": 64}
+    with monkeypatch.context() as clock:
+        clock.setattr(llm, "datetime", DispatchClock)
+        clock.setattr(provider_dispatch_attempt, "datetime", DispatchClock)
+        plan = await llm._capture_chat_charge_plan(
+            model=model,
+            tenant_id=tenant,
+            params=params,
+            input_field="messages",
+            service_tier=None,
+            credentials=SimpleNamespace(
+                billing_scope_id="local-development", credential_version_id="local-development"
+            ),
+        )
+        attempt = await llm.arm_provider_dispatch_accounting(
+            tenant_id=tenant,
+            usage_event_key=uuid.uuid4().hex,
+            model=model,
+            context=usage_context,
+            charge_plan=plan,
+            request_params=params,
+        )
     assert attempt is not None
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        phase, bound = (
+            await session.execute(
+                sa.text(
+                    "SELECT e.phase,EXISTS(SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=e.attempt_id) "
+                    "FROM provider_attempt_evidence e WHERE e.attempt_id=:id"
+                ),
+                {"id": uuid.UUID(attempt.attempt_id)},
+            )
+        ).one()
+    assert phase == "dispatchable" and bound is True
+    return attempt
+
+
+async def _reject_dispatch(tenant: str, model: str, context: ExecutionContext, attempt):
+    from framework.llm.providers.errors import ProviderAuthenticationError, raise_for_provider_status
+
+    response = httpx.Response(401, request=httpx.Request("POST", "https://provider.example.test/messages"))
+    with pytest.raises(ProviderAuthenticationError) as error:
+        raise_for_provider_status(response, provider=model.split("/", 1)[0])
+    no_spend = llm.provider_rejection_proves_no_spend(error.value)
+    assert no_spend is True
+    assert await llm.record_provider_attempt_failure(
+        tenant_id=tenant,
+        model=model,
+        context=context,
+        usage_event_key=attempt.usage_event_key,
+        provider_dispatch_attempt=attempt,
+        duration_ms=1,
+        error_type=type(error.value).__name__,
+        operation="chat_completion",
+        provider_started=True,
+        no_spend_proven=no_spend,
+    )
 
 
 async def _stale_result_conversation() -> str:
@@ -1019,12 +1099,28 @@ async def _turn_start_result(conversation_id: str, model: str):
 
 
 @pytest.mark.asyncio
-async def test_expired_provider_cache_evicts_pending_results_at_turn_start(processing_tenant):
+async def test_expired_provider_cache_evicts_pending_results_at_turn_start(
+    processing_tenant, _admitted_funding, monkeypatch
+):
     """Fails when a stale result below the token threshold is kept once the model's cache TTL has passed
     since the conversation's last dispatch to that model, or is evicted for a model with no published TTL."""
     conversation_id = await _stale_result_conversation()
-    await _arm_dispatch(processing_tenant, conversation_id, _CACHE_MODEL, seconds_ago=360)
-    await _arm_dispatch(processing_tenant, conversation_id, _NO_TTL_MODEL, seconds_ago=3600)
+    await _arm_dispatch(
+        processing_tenant,
+        conversation_id,
+        _CACHE_MODEL,
+        seconds_ago=360,
+        funding=_admitted_funding,
+        monkeypatch=monkeypatch,
+    )
+    await _arm_dispatch(
+        processing_tenant,
+        conversation_id,
+        _NO_TTL_MODEL,
+        seconds_ago=3600,
+        funding=_admitted_funding,
+        monkeypatch=monkeypatch,
+    )
 
     batch, content = await _turn_start_result(conversation_id, _NO_TTL_MODEL)
     assert batch is None and not content.startswith("[Evicted ")
@@ -1038,12 +1134,19 @@ async def test_expired_provider_cache_evicts_pending_results_at_turn_start(proce
 
 
 @pytest.mark.asyncio
-async def test_long_tool_loop_keeps_the_cache_warm(processing_tenant):
+async def test_long_tool_loop_keeps_the_cache_warm(processing_tenant, _admitted_funding, monkeypatch):
     """Fails when a tool loop whose first request is older than the TTL, but whose last request is recent,
     is treated as an expired cache."""
     conversation_id = await _stale_result_conversation()
     for seconds_ago in (900, 600, 300, 30):
-        await _arm_dispatch(processing_tenant, conversation_id, _CACHE_MODEL, seconds_ago=seconds_ago)
+        await _arm_dispatch(
+            processing_tenant,
+            conversation_id,
+            _CACHE_MODEL,
+            seconds_ago=seconds_ago,
+            funding=_admitted_funding,
+            monkeypatch=monkeypatch,
+        )
 
     batch, content = await _turn_start_result(conversation_id, _CACHE_MODEL)
 
@@ -1051,16 +1154,80 @@ async def test_long_tool_loop_keeps_the_cache_warm(processing_tenant):
 
 
 @pytest.mark.asyncio
-async def test_a_recent_call_to_another_model_does_not_keep_the_cache_warm(processing_tenant):
-    """Fails when a title or summarizer call on another model makes an expired chat cache look warm."""
+@pytest.mark.parametrize("recent_kind", ["other_model", "prepared", "rejected", "unknown"])
+async def test_only_cache_eligible_dispatch_evidence_keeps_results_warm(
+    processing_tenant, _admitted_funding, monkeypatch, recent_kind
+):
+    """Preparation and proven no-spend cannot refresh an expired provider cache."""
     conversation_id = await _stale_result_conversation()
-    await _arm_dispatch(processing_tenant, conversation_id, _CACHE_MODEL, seconds_ago=360)
-    await _arm_dispatch(processing_tenant, conversation_id, "openai/gpt-5.4-mini", seconds_ago=5)
-
+    await _arm_dispatch(
+        processing_tenant,
+        conversation_id,
+        _CACHE_MODEL,
+        seconds_ago=360,
+        funding=_admitted_funding,
+        monkeypatch=monkeypatch,
+    )
+    if recent_kind == "prepared":
+        funding = AttemptFundingEvidence(
+            tenant_id=processing_tenant,
+            captured_at=datetime.now(timezone.utc),
+            context=_admitted_funding,
+            user_id=None,
+            principal_type="system",
+        )
+        recent = await dispatch_admission.arm_provider_dispatch_attempt(
+            tenant_id=processing_tenant,
+            usage_event_key=uuid.uuid4().hex,
+            dispatch_evidence={
+                "funding": funding.model_dump(mode="json", by_alias=True),
+                "provider": "anthropic",
+                "model_name": _CACHE_MODEL,
+                "operation": "chat_completion",
+                "installation_id": None,
+                "billing_scope_id": "local-development",
+                "credential_version_id": "local-development",
+                "principal_type": "system",
+                "conversation_id": conversation_id,
+                "request_digest": "a" * 64,
+            },
+        )
+    else:
+        model = "openai/gpt-5.4-mini" if recent_kind == "other_model" else _CACHE_MODEL
+        recent = await _arm_dispatch(
+            processing_tenant,
+            conversation_id,
+            model,
+            seconds_ago=5,
+            funding=_admitted_funding,
+            monkeypatch=monkeypatch,
+        )
+        if recent_kind == "rejected":
+            context = ExecutionContext(
+                call_id="rejected-cache", conversation_id=conversation_id, budget_context=_admitted_funding
+            )
+            await _reject_dispatch(processing_tenant, model, context, recent)
+        elif recent_kind == "unknown":
+            await llm.record_provider_dispatch_unknown(recent, reason="connection_lost_after_send")
+    assert recent is not None
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        phase = await session.scalar(
+            sa.text("SELECT phase FROM provider_attempt_evidence WHERE attempt_id=:id"),
+            {"id": uuid.UUID(recent.attempt_id)},
+        )
+    assert (
+        phase
+        == {"prepared": "pre_dispatch", "rejected": "rejected", "unknown": "unknown", "other_model": "dispatchable"}[
+            recent_kind
+        ]
+    )
     batch, content = await _turn_start_result(conversation_id, _CACHE_MODEL)
-
-    assert batch is not None and batch.trigger == "cache_expired"
-    _assert_stub(content, tool_name="search_web", call_id="call_search_1")
+    if recent_kind == "unknown":
+        assert batch is None and not content.startswith("[Evicted ")
+    else:
+        assert batch is not None and batch.trigger == "cache_expired"
+        _assert_stub(content, tool_name="search_web", call_id="call_search_1")
 
 
 @pytest.mark.asyncio
@@ -1097,31 +1264,38 @@ async def test_regenerating_an_earlier_turn_keeps_evicted_results_stubbed(_isola
 
 
 @pytest.mark.asyncio
-async def test_usage_rows_record_the_history_rewrite_each_request_follows(processing_tenant):
+async def test_usage_rows_record_the_history_rewrite_each_request_follows(
+    processing_tenant, _admitted_funding, monkeypatch
+):
     """Fails when a usage row omits the eviction or compaction its request followed, a failed attempt
     consumes it before the request that succeeds, it keeps being reported on later requests, or tokens are
     lost when an eviction and a compaction precede the same request."""
     conversation = await ConversationService.create_conversation(title="history rewrite usage")
     conversation_id = conversation.id
-    context = ExecutionContext(call_id="root_1", conversation_id=conversation_id)
+    context = ExecutionContext(call_id="root_1", conversation_id=conversation_id, budget_context=_admitted_funding)
 
     context.note_history_rewrite("eviction", 21_000)
-    assert await llm.record_llm_usage_event(
-        tenant_id=processing_tenant,
+    failed_attempt = await _arm_dispatch(
+        processing_tenant,
+        conversation_id,
+        "openai/gpt-5.4-mini",
+        seconds_ago=0,
+        funding=_admitted_funding,
+        monkeypatch=monkeypatch,
         context=context,
-        model="openai/gpt-5.4-mini",
-        input_tokens=0,
-        output_tokens=0,
-        cached_tokens=0,
-        cache_write_tokens=0,
-        success=False,
-        error_type="APIConnectionError",
     )
-    await _record_model_request(processing_tenant, conversation_id, context)
-    await _record_model_request(processing_tenant, conversation_id, context)
+    await _reject_dispatch(processing_tenant, "openai/gpt-5.4-mini", context, failed_attempt)
+    await _record_model_request(
+        processing_tenant, conversation_id, context, funding=_admitted_funding, monkeypatch=monkeypatch
+    )
+    await _record_model_request(
+        processing_tenant, conversation_id, context, funding=_admitted_funding, monkeypatch=monkeypatch
+    )
     context.note_history_rewrite("eviction", 300)
     context.note_history_rewrite("compaction", 90_000)
-    await _record_model_request(processing_tenant, conversation_id, context)
+    await _record_model_request(
+        processing_tenant, conversation_id, context, funding=_admitted_funding, monkeypatch=monkeypatch
+    )
 
     db = await get_database()
     async with db.async_session_factory() as session:

@@ -12,13 +12,12 @@ import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from framework.agents.agent import Agent
+from framework.artifacts.plans import StepUpdate
 from framework.models.agent_models import PlanOperation
 from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tools.internal import plan_update, planning
-
-pytestmark = [pytest.mark.unit]
 
 
 def test_planning_is_a_normal_assignable_tool_and_reflection_is_not_catalogued():
@@ -117,7 +116,6 @@ def _install_store(monkeypatch: pytest.MonkeyPatch, store: _FakeArtifactStore) -
         monkeypatch.setattr(ArtifactService, name, getattr(store, name))
 
 
-@pytest.mark.asyncio
 async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.MonkeyPatch) -> None:
     conversation_id = "conv-plan-dup"
     store = _FakeArtifactStore()
@@ -153,7 +151,7 @@ async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.Monk
         item
         async for item in plan_update.update_plan(
             artifact_id=artifact_id,
-            updates=[plan_update.StepUpdate(operation=PlanOperation.COMPLETE_STEP, step_id="step_1")],
+            updates=[StepUpdate(operation=PlanOperation.COMPLETE_STEP, step_id="step_1")],
             runtime=build_tool_runtime_context(
                 call_id="call_plan_update",
                 conversation_id=conversation_id,

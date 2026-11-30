@@ -276,3 +276,83 @@ async def test_pool_diagnostic_rejects_budget_that_has_no_room_for_readiness():
         counts = result[profile]["totals_after_dispose"]
         assert counts["checkouts"] == counts["checkins"] == 2
         assert counts["opens"] == counts["closes"] == 1
+
+
+@pytest.mark.asyncio
+async def test_effective_defaults_bound_managed_burst_and_retain_one_idle_connection(monkeypatch):
+    """The production defaults admit eleven leases over a one-idle-slot, eleven-physical-slot pool."""
+    from contextlib import AsyncExitStack
+
+    from framework.database.connection import parse_database_url
+
+    for name in (
+        "DB_POOL_SIZE",
+        "DB_MAX_OVERFLOW",
+        "DB_TENANT_REGISTRY_ENABLED",
+        "DB_TENANT_IDLE_EVICTION_ENABLED",
+        "DB_TENANT_ADMISSION_LIMIT",
+        "DB_PROCESS_ADMISSION_LIMIT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    config = parse_database_url(os.environ["DATABASE_URL"])
+    settings = TenantDatabaseRegistrySettings.from_env()
+    assert (config.pool_size, config.max_overflow, settings.tenant_admission_limit) == (1, 10, 11)
+    assert settings.enabled is True
+    assert settings.idle_eviction_enabled is True
+    registry = TenantDatabaseRegistry(
+        create_database=lambda _tenant: PostgreSQLDatabase(config), max_instances=2, settings=settings
+    )
+    try:
+        database = await registry.get_or_create("bounded-defaults")
+        async with AsyncExitStack() as stack:
+            backends = set()
+            for _ in range(11):
+                session = await stack.enter_async_context(database.async_session_factory())
+                backends.add(await session.scalar(text("SELECT pg_backend_pid()")))
+            assert len(backends) == 11
+            with pytest.raises(DatabaseBusyError) as rejected:
+                async with database.async_session_factory():
+                    raise AssertionError("A twelfth lease exceeded physical-capacity admission")
+            assert rejected.value.scope == "tenant"
+        assert database.engine.pool.checkedout() == 0
+        assert database.engine.pool.size() == 1
+    finally:
+        await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_database_timezone_cannot_shift_utc_naive_orm_defaults(processing_tenant):
+    """Legacy UTC-naive columns must not inherit an operator's database-local time zone."""
+    from uuid import uuid4
+
+    from sqlalchemy import func, select
+
+    from framework.database.connection import get_database
+    from framework.database.migration_models import Agent
+
+    assert processing_tenant.startswith("owned-test-")
+    current = await get_database()
+    assert make_url(current.config.connection_string).database == processing_tenant
+    assert current.engine is not None
+    quoted = current.engine.dialect.identifier_preparer.quote(processing_tenant)
+    async with current.async_session_factory() as session, session.begin():
+        await session.execute(text(f"ALTER DATABASE {quoted} SET timezone TO 'America/New_York'"))
+
+    # Fresh physical connections must preserve the same UTC storage contract
+    # with either supported prepared-statement mode. This is a direct PG test,
+    # not a claim that a proxy was deployed for this fixture.
+    for pgbouncer_mode in (False, True):
+        database = PostgreSQLDatabase(current.config.model_copy(update={"pgbouncer_mode": pgbouncer_mode}))
+        try:
+            await database.initialize()
+            async with database.async_session_factory() as session, session.begin():
+                zone = await session.scalar(text("SHOW TimeZone"))
+                agent = Agent(id=uuid4().hex, name=f"TimezoneFixture-{uuid4().hex}", is_system_agent=False)
+                session.add(agent)
+                await session.flush()
+                utc = await session.scalar(select(func.timezone("UTC", func.now())))
+                assert agent.created_at == utc, (zone, agent.created_at, utc, pgbouncer_mode)
+                assert agent.updated_at == utc
+                assert zone == "UTC"
+        finally:
+            await database.close()

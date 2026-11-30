@@ -7,8 +7,10 @@ ledger), KB C (U2, private) and KB W (U1, website-sourced). KB D (U1) is not ass
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+import hashlib
 from io import BytesIO
 import json
 import os
@@ -28,6 +30,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from framework.citations.authority import admitted_citation_authority
+from framework.citations.egress import expand_owned_citation_messages, prepare_citation_invocation
+from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import KnowledgeBaseModel
@@ -36,7 +41,13 @@ from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
-from framework.tools.result_serialization import READ_PAGE_CHARS
+from framework.llm import http_client as provider_http
+from framework.services.conversation_service import ConversationService
+from framework.tools.result_serialization import (
+    READ_PAGE_CHARS,
+    tool_result_storage_metadata,
+    tool_result_to_json_string,
+)
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
@@ -55,12 +66,7 @@ from tests.integration.tools.kb_files_world import (
 )
 from tools.knowledge.read_kb_document import read_kb_document
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.database,
-    pytest.mark.knowledge,
-    pytest.mark.asyncio(loop_scope="function"),
-]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="function")]
 
 _REDIS_URL = os.getenv("REDIS_URL")
 _U1 = canonical_test_user_id("read-kb-document-u1")
@@ -156,6 +162,7 @@ async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
     provider = DeterministicEmbeddingProvider()
     previous_session = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handle))
+    monkeypatch.setattr(provider_http, "get_shared_http_client", lambda: client)
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     await start_funder_runtime()
@@ -328,6 +335,7 @@ async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> N
                         "kb_name": world.kb_a.name,
                         "start_line": "1",
                         "end_line": str(len(_HANDBOOK_LINES)),
+                        "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
                     }
                 ),
                 f"**Lines:** 1-{len(_HANDBOOK_LINES)} of {len(_HANDBOOK_LINES)}",
@@ -339,9 +347,224 @@ async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> N
         assert str(world.source_dir) not in page, f"long_source_id={long_source_id}"
 
 
-async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each_header(world: World) -> None:
-    """Fails when a page exceeds the page cap, drops or repeats a line, or hides its continuation."""
+async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_and_egress(world: World):
+    async with tenant_context(world.tenant):
+        conversation = await ConversationService.create_conversation(owner_user_id=_U1, title="KB page citation")
+    ordinals = []
+    for start_line in (1, 3):
+        events = await run_tool(
+            read_kb_document,
+            {
+                "source": _source(world, world.kb_a, "A/kestrel_restart.md"),
+                "start_line": start_line,
+                "max_lines": 2,
+            },
+            tenant=world.tenant,
+            user_id=_U1,
+            agent_id=world.agent_x,
+            conversation_id=conversation.id,
+        )
+        page = tool_result(events)
+        hint = tool_result_storage_metadata(page)[CITATION_SOURCE_HINT_KEY]
+        message = {
+            "role": "tool",
+            "tool_call_id": hint["source_call_id"],
+            "content": tool_result_to_json_string(page, tool_name="read_kb_document"),
+            CITATION_SOURCE_HINT_KEY: hint,
+        }
+        authority = admitted_citation_authority(
+            [message], conversation_id=conversation.id, call_id=f"reader-{start_line}"
+        )
+        assert authority.ordinals == tuple(hint["ordinals"])
+        async with tenant_context(world.tenant):
+            invocation = await prepare_citation_invocation(authority, surface="test")
+            copied = await expand_owned_citation_messages([message], surface="test")
+        assert CITATION_SOURCE_HINT_KEY not in copied[0]
+        assert "**Citation handle:**" not in json.loads(copied[0]["content"])
+        assert _numbered_lines(json.loads(copied[0]["content"])) == _numbered_lines(page)
+        from xml.etree import ElementTree
+
+        tag = ElementTree.fromstring(invocation.expand(f'<cite ref="c{authority.ordinals[0]}"/>'))
+        assert tag.attrib == {
+            "type": "kb_document",
+            "url": _source(world, world.kb_a, "A/kestrel_restart.md"),
+            "file": "kestrel_restart.md",
+            "kb_name": world.kb_a.name,
+            "start_line": str(start_line),
+            "end_line": str(start_line + 1),
+            "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
+        }
+        ordinals.extend(authority.ordinals)
+    assert len(set(ordinals)) == 2
+
+    from fastapi import FastAPI
+
+    from app.api_errors import ApiError, api_error_handler
+    from app.endpoints.document_viewer import router
+    from app.middleware.auth0_middleware import get_current_user
+
+    application = FastAPI()
+    application.include_router(router, prefix="/api/v1")
+    application.add_exception_handler(ApiError, api_error_handler)
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+    application.dependency_overrides[get_current_user] = lambda: principal
+    params = {
+        "kb_id": world.kb_a.id,
+        "document_id": world.documents["A/kestrel_restart.md"],
+        "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
+        "start_line": 3,
+        "end_line": 4,
+    }
+    async with (
+        tenant_context(world.tenant),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client,
+    ):
+        exact = await client.get("/api/v1/documents/citation-text", params=params)
+        assert exact.status_code == 200, exact.text
+        assert exact.json() == {
+            "content": "\n".join(_HANDBOOK_LINES[2:4]),
+            "start_line": 3,
+            "end_line": 4,
+            "text_sha256": params["text_sha256"],
+        }
+        invalid_range = await client.get("/api/v1/documents/citation-text", params={**params, "end_line": 10_000})
+        assert invalid_range.status_code == 422 and invalid_range.json()["code"] == "document_citation_invalid"
+        # Re-ingestion publishes a different revision; an old receipt must not display that replacement.
+        updated_text = _HANDBOOK.replace(
+            "1. Announce the restart in #ops.", "1. Announce the revised restart in #safety."
+        )
+        [source_path] = [Path(path) for path in world.kb_a.source_paths if Path(path).name == "kestrel_restart.md"]
+        source_path.write_text(updated_text)
+        set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
+        await world.kb_a.build_or_load(force_rebuild=True)
+        changed = await client.get("/api/v1/documents/citation-text", params=params)
+        assert changed.status_code == 404 and changed.json()["code"] == "document_citation_unavailable"
+        document_ids = await _document_ids(world.kb_a.id)
+        params = {
+            **params,
+            "document_id": document_ids["kestrel_restart.md"],
+            "text_sha256": hashlib.sha256(updated_text.encode()).hexdigest(),
+        }
+        fresh = await client.get("/api/v1/documents/citation-text", params=params)
+        assert fresh.status_code == 200, fresh.text
+        assert fresh.json()["content"] == "\n".join(updated_text.splitlines()[2:4])
+        principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+        denied = await client.get("/api/v1/documents/citation-text", params=params)
+        assert denied.status_code == 404
+        principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+        db = await get_database()
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text("DELETE FROM kb_documents WHERE kb_id=:kb AND document_id=:document"),
+                {"kb": params["kb_id"], "document": params["document_id"]},
+            )
+        removed = await client.get("/api/v1/documents/citation-text", params=params)
+        assert removed.status_code == 404 and removed.json()["code"] == "document_citation_unavailable"
+
+
+async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each_header(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent Tool/viewer reads share extraction, retain per-reader access, and preserve every paged line."""
+    from framework.knowledge import kb_document_reader
+
     source = _source(world, world.kb_a, "A/calibration_ledger.md")
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE kb_documents SET chunk_metadata = chunk_metadata - 'kb_source_text' "
+                    "WHERE kb_id = :kb_id AND document_id = :document_id"
+                ),
+                {"kb_id": world.kb_a.id, "document_id": world.documents["A/calibration_ledger.md"]},
+            )
+            await session.commit()
+    extract = kb_document_reader.extract_file_bytes
+    extractions = 0
+    parsing, release, both_readers = (asyncio.Event() for _ in range(3))
+
+    async def counted_extract(*args, **kwargs):
+        nonlocal extractions
+        extractions += 1
+        if extractions == 1:
+            parsing.set()
+            await release.wait()
+        return await extract(*args, **kwargs)
+
+    monkeypatch.setattr(kb_document_reader, "extract_file_bytes", counted_extract)
+    # The authorized citation viewer must reuse the same extraction across ranges and tool reads.
+    from fastapi import FastAPI
+
+    from app.api_errors import ApiError, api_error_handler
+    from app.endpoints.document_viewer import router
+    from app.middleware.auth0_middleware import get_current_user
+
+    application = FastAPI()
+    application.include_router(router, prefix="/api/v1")
+    application.add_exception_handler(ApiError, api_error_handler)
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+    application.dependency_overrides[get_current_user] = lambda: principal
+    params = {
+        "kb_id": world.kb_a.id,
+        "document_id": world.documents["A/calibration_ledger.md"],
+        "text_sha256": hashlib.sha256(_LEDGER.encode()).hexdigest(),
+        "start_line": 1,
+        "end_line": 2,
+    }
+
+    async def citation_page(**overrides):
+        async with (
+            tenant_context(world.tenant),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client,
+        ):
+            return await client.get("/api/v1/documents/citation-text", params={**params, **overrides})
+
+    reads_before = world.s3.reads()
+    from app.endpoints import document_viewer
+
+    load = kb_document_reader.load_kb_document_text
+    entered = 0
+
+    async def observe_load(**kwargs):
+        nonlocal entered
+        entered += 1
+        if entered == 2:
+            both_readers.set()
+        return await load(**kwargs)
+
+    monkeypatch.setattr(kb_document_reader, "load_kb_document_text", observe_load)
+    monkeypatch.setattr(document_viewer, "load_kb_document_text", observe_load)
+    tool_read = asyncio.create_task(_read(world, source, start_line=1))
+    viewer_read = None
+    try:
+        async with asyncio.timeout(10):
+            await parsing.wait()
+            viewer_read = asyncio.create_task(citation_page())
+            await both_readers.wait()
+            principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+            denied_during_load = await citation_page()
+            assert denied_during_load.status_code == 404
+            assert entered == 2 and extractions == 1
+            assert world.s3.reads() - reads_before == 2
+            principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+            tool_read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tool_read
+            assert not viewer_read.done()
+            release.set()
+            concurrent_view = await viewer_read
+            assert concurrent_view.status_code == 200, concurrent_view.text
+            assert concurrent_view.json()["content"] == "\n".join(_LEDGER_LINES[:2])
+    finally:
+        release.set()
+        for task in (tool_read, viewer_read):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(*(task for task in (tool_read, viewer_read) if task is not None), return_exceptions=True)
+    assert extractions == 1
+    assert world.s3.reads() - reads_before == 2
+
     lines: list[str] = []
     start_line = 1
     pages = 0
@@ -363,6 +586,67 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
 
     assert lines == _LEDGER_LINES
     assert pages > 5
+    assert extractions == 1
+    assert world.s3.reads() - reads_before == 2  # One authoritative HEAD+GET, independent of page count.
+    for first in (1, 1000):
+        viewed = await citation_page(start_line=first, end_line=first + 1)
+        assert viewed.status_code == 200, viewed.text
+        assert viewed.json()["content"] == "\n".join(_LEDGER_LINES[first - 1 : first + 1])
+    assert extractions == 1
+    assert world.s3.reads() - reads_before == 2
+    principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+    denied_view = await citation_page()
+    assert denied_view.status_code == 404
+    assert extractions == 1 and world.s3.reads() - reads_before == 2
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+
+    # A newly published original checksum must invalidate the prior extraction even at the same locator.
+    from hashlib import sha256
+
+    replacement = "Refreshed ledger first line\n" + "\n".join(_LEDGER_LINES[1:])
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            key = await session.scalar(
+                sa.text("SELECT MIN(s3_key) FROM kb_documents WHERE kb_id = :kb_id AND document_id = :document_id"),
+                {"kb_id": world.kb_a.id, "document_id": world.documents["A/calibration_ledger.md"]},
+            )
+            world.s3.objects["/" + key] = replacement.encode()
+            await session.execute(
+                sa.text(
+                    "UPDATE kb_documents SET file_hash = :checksum WHERE kb_id = :kb_id AND document_id = :document_id"
+                ),
+                {
+                    "checksum": sha256(replacement.encode()).hexdigest(),
+                    "kb_id": world.kb_a.id,
+                    "document_id": world.documents["A/calibration_ledger.md"],
+                },
+            )
+            await session.commit()
+    stale_view = await citation_page()
+    assert stale_view.status_code == 404
+    assert stale_view.json()["code"] == "document_citation_unavailable"
+    fresh_view = await citation_page(text_sha256=sha256(replacement.encode()).hexdigest())
+    assert fresh_view.status_code == 200, fresh_view.text
+    assert fresh_view.json()["content"] == "Refreshed ledger first line\n" + _LEDGER_LINES[1]
+    refreshed = tool_result(await _read(world, source, start_line=1, max_lines=1))
+    assert _content_lines(refreshed) == ["Refreshed ledger first line"]
+    assert extractions == 2
+    assert world.s3.reads() - reads_before == 4
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE agent_knowledge_bases SET is_active = false "
+                    "WHERE agent_id = :agent_id AND knowledge_base_id = :kb_id"
+                ),
+                {"agent_id": world.agent_x, "kb_id": world.kb_a.id},
+            )
+            await session.commit()
+    denied = tool_error(await _read(world, source, start_line=1))
+    assert denied["error_type"] == "NOT_FOUND"
+    assert world.s3.reads() - reads_before == 4
 
 
 async def test_max_lines_and_start_line_select_a_window_with_its_continuation(world: World) -> None:
@@ -385,6 +669,7 @@ async def test_max_lines_and_start_line_select_a_window_with_its_continuation(wo
         "kb_name": world.kb_a.name,
         "start_line": "3",
         "end_line": "7",
+        "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
     }
     assert _numbered_lines(page) == list(zip(range(3, 8), _HANDBOOK_LINES[2:7], strict=True))
     assert page.splitlines()[-1] == "**Next:** start_line=8"

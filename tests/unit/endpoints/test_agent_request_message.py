@@ -5,8 +5,6 @@ import pytest
 
 from app.endpoints.shared import BaseAgentRequest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_agent_request_preserves_substantive_source_text() -> None:
     text = "  Café, Québec — 東京\n\n\n\t👩‍💻\n"

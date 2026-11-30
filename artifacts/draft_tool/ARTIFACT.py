@@ -23,6 +23,7 @@ async def _prepare_authored(
     icon="code_bracket",
     description="A reviewable, editable JavaScript tool draft awaiting explicit registration from Settings.",
     content_schema=ToolDraftContent,
+    server_managed_state_keys=("created", "created_at", "tool_id", "assigned", "preview"),
     state_schema=ToolDraftState,
     authored_content_preparer=_prepare_authored,
     parse_error_message="The generated tool details are not valid JSON.",

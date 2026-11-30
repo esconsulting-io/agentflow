@@ -25,6 +25,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _SUMMARY_FIELDS = {
+    "revision",
     "id",
     "name",
     "description",
@@ -57,8 +58,6 @@ _SUMMARY_FIELDS = {
     "stream_result",
     "summarizer_name",
     "has_custom_renderer",
-    "render_spec",
-    "example_content",
     "mdx_source",
     "example_data",
     "required_tools",
@@ -162,7 +161,6 @@ async def _id_by_name(client: AsyncClient, name: str) -> str:
     return row["id"]
 
 
-@pytest.mark.asyncio
 async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: AsyncClient) -> None:
     _act_as(_admin())
     created = await _create(client)
@@ -205,7 +203,42 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
         await _purge(created["id"])
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize("mdx", [False, True])
+async def test_custom_artifact_export_recreates_the_renderer_without_grants(client: AsyncClient, mdx: bool) -> None:
+    _act_as(_admin())
+    fields = (
+        {
+            "body": None,
+            "mdx_source": '@surface summary catalog=basic\n@root\n<Text id="root">{{/title}}</Text>',
+            "example_data": {"title": "Example"},
+        }
+        if mdx
+        else {}
+    )
+    original = await _create(client, **fields)
+    clone_id = None
+    try:
+        response = await client.get(f"/api/v1/artifact-types/{original['id']}/export")
+        assert response.status_code == 200, response.text
+        document = response.json()
+        assert not {"agent_ids", "id", "created_by_user_id", "owner_scope"} & document.keys()
+        clone = await client.post("/api/v1/artifact-types", json={**document, "name": f"copy_{uuid4().hex[:12]}"})
+        assert clone.status_code == 201, clone.text
+        copied = clone.json()
+        clone_id = copied["id"]
+        assert copied["agents"] == []
+        assert copied["mdx_source"] == original["mdx_source"]
+        assert copied["example_data"] == original["example_data"]
+        if mdx:
+            assert copied["name"] in copied["body"] and original["name"] not in copied["body"]
+        else:
+            assert copied["body"] == original["body"]
+    finally:
+        if clone_id:
+            await _purge(clone_id)
+        await _purge(original["id"])
+
+
 async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
     client: AsyncClient, agent: tuple[str, str]
 ) -> None:
@@ -232,7 +265,10 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
                 ]
         for method, url, body in requests:
             response = await client.request(method, url, json=body)
-            assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
+            assert (response.status_code, response.json()) == (
+                403,
+                {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
+            ), (method, url)
 
         stored = await (await get_database()).get_db_artifact(id=created["id"], include_unavailable=True)
         assert stored is not None
@@ -246,7 +282,6 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
         await _purge(created["id"])
 
 
-@pytest.mark.asyncio
 async def test_missing_resources_return_the_api_error_body(client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, _name = agent
     _act_as(_admin())
@@ -265,6 +300,7 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
                 "code": "artifact_type_not_found",
                 "message": f"Artifact type '{missing_type}' not found.",
                 "details": {"artifact_type_id": missing_type},
+                "request_id": response.headers["X-Request-ID"],
             },
         ), (method, url)
     unknown_agent = await client.get(f"/api/v1/agents/{missing_agent}/artifact-types")
@@ -276,12 +312,12 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
         {
             "code": "artifact_type_draft_not_found",
             "message": "Custom artifact draft not found.",
+            "request_id": draft.headers["X-Request-ID"],
             "details": {"draft_id": missing_draft},
         },
     )
 
 
-@pytest.mark.asyncio
 async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, agent_name = agent
     db = await get_database()
@@ -304,6 +340,7 @@ async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: t
             "code": "agent_not_found",
             "message": f"Agents not found: {missing_agent}.",
             "details": {"agent_ids": [missing_agent]},
+            "request_id": rejected.headers["X-Request-ID"],
         },
     )
     async with db.async_session_factory() as session:
@@ -340,7 +377,6 @@ async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: t
         await _purge(created["id"])
 
 
-@pytest.mark.asyncio
 async def test_agent_assignment_is_idempotent(client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, agent_name = agent
     db = await get_database()
@@ -370,7 +406,6 @@ async def test_agent_assignment_is_idempotent(client: AsyncClient, agent: tuple[
         await _purge(created["id"])
 
 
-@pytest.mark.asyncio
 async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assigned(
     client: AsyncClient, agent: tuple[str, str]
 ) -> None:
@@ -405,7 +440,6 @@ async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assig
         await _purge(created["id"])
 
 
-@pytest.mark.asyncio
 async def test_system_types_accept_only_availability_changes(client: AsyncClient) -> None:
     _act_as(_admin())
     type_id = await _id_by_name(client, "report")
@@ -420,6 +454,7 @@ async def test_system_types_accept_only_availability_changes(client: AsyncClient
                     "code": "artifact_type_not_editable",
                     "message": "Artifact type 'report' is a system artifact type; only its availability can change.",
                     "details": None,
+                    "request_id": rejected.headers["X-Request-ID"],
                 },
             )
         undeletable = await client.delete(f"/api/v1/artifact-types/{type_id}")
@@ -438,7 +473,6 @@ async def test_system_types_accept_only_availability_changes(client: AsyncClient
         assert restored.status_code == 200, restored.text
 
 
-@pytest.mark.asyncio
 async def test_custom_type_patch_updates_definition_and_availability_then_delete_returns_204(
     client: AsyncClient,
 ) -> None:
@@ -470,7 +504,6 @@ async def test_custom_type_patch_updates_definition_and_availability_then_delete
         await _purge(created["id"])
 
 
-@pytest.mark.asyncio
 async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read_only(
     client: AsyncClient, agent: tuple[str, str]
 ) -> None:
@@ -510,3 +543,102 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
         assert await (await get_database()).get_artifacts(agent_id) == []
     finally:
         await _purge(created["id"])
+
+
+async def test_catalog_mutations_roll_back_when_audit_fails_and_persist_content_free_evidence(
+    client: AsyncClient, agent: tuple[str, str], monkeypatch
+) -> None:
+    from app.endpoints import artifact_types
+
+    _act_as(_admin())
+    db = await get_database()
+    real_audit = artifact_types.record_catalog_mutation
+    created = await _create(client)
+    resource_id = created["id"]
+    agent_id = agent[0]
+    base = f"/api/v1/artifact-types/{resource_id}"
+    assignment = f"/api/v1/agents/{agent_id}/artifact-types/{resource_id}"
+
+    async def audit_unavailable(*_args, **_kwargs):
+        raise RuntimeError("controlled catalog audit outage")
+
+    async def fails_without_audit(method: str, path: str, payload=None):
+        monkeypatch.setattr(artifact_types, "record_catalog_mutation", audit_unavailable)
+        try:
+            with pytest.raises(RuntimeError, match="controlled catalog audit outage"):
+                await client.request(method, path, json=payload)
+        finally:
+            monkeypatch.setattr(artifact_types, "record_catalog_mutation", real_audit)
+
+    async def state():
+        async with db.async_session_factory() as session:
+            catalog = (
+                await session.execute(
+                    text("SELECT label, is_active FROM artifacts WHERE id=CAST(:id AS uuid)"), {"id": resource_id}
+                )
+            ).one()
+            assigned = await session.scalar(
+                text(
+                    "SELECT count(*) FROM agent_artifacts WHERE artifact_id=CAST(:id AS uuid) "
+                    "AND agent_id=:agent AND is_active=true"
+                ),
+                {"id": resource_id, "agent": agent_id},
+            )
+            return catalog.label, catalog.is_active, assigned
+
+    try:
+        attempted_name = f"failed_{uuid4().hex}"
+        await fails_without_audit(
+            "POST",
+            "/api/v1/artifact-types",
+            {
+                "name": attempted_name,
+                "description": "Private description",
+                "label": "Private label",
+                "body": "Private creation instructions",
+                "agent_ids": [agent_id],
+            },
+        )
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(text("SELECT count(*) FROM artifacts WHERE name=:name"), {"name": attempted_name})
+                == 0
+            )
+        await fails_without_audit("PATCH", base, {"label": "Private edited label", "body": "Private edited source"})
+        assert await state() == (created["label"], True, 0)
+        await fails_without_audit("DELETE", base)
+        assert await state() == (created["label"], True, 0)
+        await fails_without_audit("PUT", assignment)
+        assert await state() == (created["label"], True, 0)
+        assigned = await client.put(assignment)
+        assert assigned.status_code == 200, assigned.text
+        await fails_without_audit("DELETE", assignment)
+        assert await state() == (created["label"], True, 1)
+        assert (await client.delete(assignment)).status_code == 204
+        assert (await client.patch(base, json={"label": "Updated"})).status_code == 200
+        assert (await client.delete(base)).status_code == 204
+        async with db.async_session_factory() as session:
+            events = (
+                await session.execute(
+                    text(
+                        'SELECT actor_user_id, action, "before", "after" FROM admin_audit_events '
+                        "WHERE resource_id=:id ORDER BY created_at, id"
+                    ),
+                    {"id": resource_id},
+                )
+            ).all()
+        assert [item.action for item in events] == [
+            "artifact_type.create",
+            "artifact_type.assign",
+            "artifact_type.unassign",
+            "artifact_type.update",
+            "artifact_type.archive",
+        ]
+        assert all(item.actor_user_id == _admin().user_id for item in events)
+        for item in events:
+            for snapshot in (item.before, item.after):
+                if snapshot is not None:
+                    assert set(snapshot) <= {"name", "available", "revision", "agent_ids", "definition_sha256"}
+                    assert len(snapshot["definition_sha256"]) == 64
+    finally:
+        await _purge(resource_id)

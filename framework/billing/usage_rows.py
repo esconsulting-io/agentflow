@@ -24,7 +24,6 @@ usage_rows AS (
         COALESCE(event.budget_reporting_lineage, '[]'::jsonb) AS budget_reporting_lineage,
         event.agent_id,
         event.agent_name,
-        lower(event.agent_name) AS agent_name_lookup_key,
         event.conversation_id,
         event.provider,
         event.model_name,

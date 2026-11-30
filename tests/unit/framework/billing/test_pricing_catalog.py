@@ -23,8 +23,6 @@ from tests.utils.known_usage_costs import (
     override_pricing_spec,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_known_priced_openai_queries_sum_to_expected_usage_cost(monkeypatch):
     """Known token counts and rates produce the exact costs shown in the Cost tab tests."""

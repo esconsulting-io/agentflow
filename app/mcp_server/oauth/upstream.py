@@ -1,13 +1,13 @@
 """Auth0 as the upstream login for the agent MCP authorization server.
 
 AgentFlow sends the browser to Auth0 with one first-party web client, exchanges the returned code for an Auth0
-access token (audience = the Syncly API), and turns that token into the user identity with the same verifier and
-principal builder every AgentFlow request uses. The tenant comes from the verified token claim set by the Syncly
-post-login Action.
+access token (audience = the configured upstream API), and turns that token into the user identity with the same
+verifier and principal builder every AgentFlow request uses. The tenant comes from the verified token claim set by
+the configured post-login Action.
 
 The login also asks for ``offline_access``. The Auth0 refresh token it returns is the only upstream credential kept:
 encrypted on every grant, it revalidates current permissions before MCP token issuance and lets ``ask_agent`` mint
-the user's own short-lived Syncly API token for each run (same permissions and audit actor as SPA chat). The Auth0
+the user's own short-lived upstream API token for each run (same permissions and audit actor as SPA chat). The Auth0
 access token from login identifies the user once and is then dropped; the MCP access token is never forwarded.
 """
 
@@ -120,7 +120,7 @@ async def exchange_auth0_code(config: OAuthServerConfig, code: str) -> Auth0Toke
 
 
 class UpstreamDelegationError(Exception):
-    """The user's Auth0 session can no longer mint a Syncly token (revoked, expired, or Auth0 unavailable)."""
+    """The user's Auth0 session can no longer mint an upstream token (revoked, expired, or Auth0 unavailable)."""
 
     def __init__(self, description: str, *, reconnect: bool) -> None:
         super().__init__(description)
@@ -129,7 +129,7 @@ class UpstreamDelegationError(Exception):
 
 
 async def refresh_auth0_tokens(config: OAuthServerConfig, refresh_token: str) -> Auth0Tokens:
-    """Mint a fresh Auth0 access token (audience = the Syncly API) for the user behind ``refresh_token``.
+    """Mint a fresh Auth0 access token (audience = the configured upstream API) for the user behind ``refresh_token``.
 
     With refresh-token rotation on, Auth0 also returns a replacement refresh token that the caller must persist.
     """
@@ -149,7 +149,7 @@ async def refresh_auth0_tokens(config: OAuthServerConfig, refresh_token: str) ->
             )
     except httpx.HTTPError as exc:
         logger.warning(f"Auth0 refresh failed: {type(exc).__name__}", event="agent_mcp.delegation.auth0_refresh_failed")
-        raise UpstreamDelegationError("Syncly sign-in is temporarily unavailable. Try again.", reconnect=False) from exc
+        raise UpstreamDelegationError("Sign-in is temporarily unavailable. Try again.", reconnect=False) from exc
     if response.status_code != 200:
         error = ""
         try:
@@ -168,17 +168,17 @@ async def refresh_auth0_tokens(config: OAuthServerConfig, refresh_token: str) ->
             "access_denied",
         ):
             raise UpstreamDelegationError(
-                "Your Syncly sign-in for this connection has expired. Reconnect the agent in your MCP client.",
+                "Your sign-in for this connection has expired. Reconnect the agent in your MCP client.",
                 reconnect=True,
             )
-        raise UpstreamDelegationError("Syncly sign-in is temporarily unavailable. Try again.", reconnect=False)
+        raise UpstreamDelegationError("Sign-in is temporarily unavailable. Try again.", reconnect=False)
     try:
         payload = response.json()
     except ValueError as exc:
-        raise UpstreamDelegationError("Syncly sign-in returned an invalid response.", reconnect=False) from exc
+        raise UpstreamDelegationError("Sign-in returned an invalid response.", reconnect=False) from exc
     access_token = payload.get("access_token") if isinstance(payload, dict) else None
     if not isinstance(access_token, str) or not access_token:
-        raise UpstreamDelegationError("Syncly sign-in returned an invalid response.", reconnect=False)
+        raise UpstreamDelegationError("Sign-in returned an invalid response.", reconnect=False)
     rotated = payload.get("refresh_token")
     return Auth0Tokens(
         access_token=access_token,

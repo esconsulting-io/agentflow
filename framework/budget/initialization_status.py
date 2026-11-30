@@ -187,7 +187,7 @@ async def inspect_initialization_row(
     if state == "absent":
         return outcome("present", state, "authority_absent")
     # A tenant pool can be enrolled unscoped by the worker, or with a product
-    # owner by cutover. An inherited product path alone does not add an owner
+    # owner by enrollment. An inherited product path alone does not add an owner
     # to an unscoped pool; a saved owner must still match the resolved path.
     scoped_owner = context.funder_subject.subject_type != "tenant" or row["cap_scope_provider"] is not None
     cap_scope = context.allowance_override_scope or (

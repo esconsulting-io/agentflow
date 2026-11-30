@@ -22,8 +22,6 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.utils.async_tasks import drain_background_tasks
 
-pytestmark = pytest.mark.unit
-
 
 class _NativeSpan:
     """Small span surface that preserves the native error snapshot at close."""
@@ -98,7 +96,6 @@ def test_outbox_enqueue_metric_records_after_enqueue_failure_path():
     assert timings["handler_failed_before_row"] >= 0.0
 
 
-@pytest.mark.asyncio
 async def test_log_final_metrics_persists_latency_stage_summary(monkeypatch):
     agent = Agent(name="MetricsAgentLatency")
     context = ExecutionContext(
@@ -185,7 +182,6 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
     )
 
 
-@pytest.mark.asyncio
 async def test_do_publishes_a_finalizer_instead_of_writing_the_row(monkeypatch):
     """``_do`` must not write the row itself.
 
@@ -240,7 +236,6 @@ async def test_do_publishes_a_finalizer_instead_of_writing_the_row(monkeypatch):
     assert writes[0]["metrics"].success is True
 
 
-@pytest.mark.asyncio
 async def test_final_metrics_duration_is_captured_before_background_write(monkeypatch):
     agent = Agent(name="MetricsAgentDelay")
     context = ExecutionContext(
@@ -282,7 +277,6 @@ async def test_final_metrics_duration_is_captured_before_background_write(monkey
     assert durations == [0.25]
 
 
-@pytest.mark.asyncio
 async def test_final_metrics_failure_is_recorded_not_raised(monkeypatch):
     """A failing background metrics write must not surface out of ``_do``;
     ``_log_final_metrics`` catches the exception and records it on context
@@ -331,7 +325,6 @@ async def test_final_metrics_failure_is_recorded_not_raised(monkeypatch):
     ]
 
 
-@pytest.mark.asyncio
 async def test_llmobs_span_closes_once_after_the_last_content_event(monkeypatch):
     """The agent-level LLMObs span is closed exactly once, in ``_do``'s
     ``finally``, and never before the last content event has been handed to
@@ -383,7 +376,6 @@ async def test_llmobs_span_closes_once_after_the_last_content_event(monkeypatch)
     assert close.call_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("close_at", ["initial_trace", "content", "finalize_turn_metrics", "close_llmobs_span"])
 async def test_do_closes_native_span_when_generator_closes_during_finalization(monkeypatch, close_at):
     """Generator shutdown at every finalizer yield still closes the owned span."""
@@ -432,7 +424,6 @@ async def test_do_closes_native_span_when_generator_closes_during_finalization(m
     assert closed_snapshot == {"error": 0, "tags": {}}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("scenario", "expected_error"),
     [

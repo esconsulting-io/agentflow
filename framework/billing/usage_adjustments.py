@@ -204,6 +204,7 @@ async def insert_llm_usage_adjustment_in_session(session: Any, adjustment: LlmUs
         if rejection in {
             "llm_usage_adjustments_budget_counter_unsupported",
             "llm_usage_adjustments_current_contract_check",
+            "llm_usage_adjustments_funder_binding",
             "llm_usage_adjustments_nonnegative_effective_cost",
         }:
             raise LlmUsageAdjustmentRejected(

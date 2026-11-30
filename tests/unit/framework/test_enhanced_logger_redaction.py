@@ -9,9 +9,8 @@ import pytest
 
 from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, EnhancedLogger, _redact_for_logging
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
 
-
+@pytest.mark.protected_behavior("security-0304")
 def test_redact_for_logging_masks_nested_secret_values() -> None:
     payload = _redact_for_logging(
         {
@@ -34,6 +33,7 @@ def test_redact_for_logging_masks_nested_secret_values() -> None:
     assert "hunter2" not in payload["message"]
 
 
+@pytest.mark.protected_behavior("security-0303")
 def test_json_formatter_redacts_message_data_and_exception_text() -> None:
     formatter = EnhancedJSONFormatter()
     try:
@@ -58,6 +58,7 @@ def test_json_formatter_redacts_message_data_and_exception_text() -> None:
     assert rendered["data"]["safe"] == "ok"
 
 
+@pytest.mark.protected_behavior("security-0301")
 def test_datadog_handler_redacts_record_payload_without_network() -> None:
     handler = DatadogHandler(api_key="dd-key")
     try:
@@ -80,6 +81,28 @@ def test_datadog_handler_redacts_record_payload_without_network() -> None:
     assert entry["data"]["password"] == "[REDACTED]"
 
 
+def test_direct_log_intake_uses_site_and_counts_rejected_batch(monkeypatch):
+    from framework.observability.metrics import MetricsClient
+
+    monkeypatch.setenv("DD_SITE", "datadoghq.eu")
+    send = Mock(return_value=Mock(status_code=429))
+    metrics = Mock()
+    monkeypatch.setattr("framework.logging.enhanced_logger.requests.post", send)
+    monkeypatch.setattr(MetricsClient, "get", lambda: metrics)
+    handler = DatadogHandler(api_key="test-key", flush_interval=60)
+    try:
+        for message in ("first", "second"):
+            handler.emit(logging.makeLogRecord({"msg": message}))
+        handler._flush()
+        assert send.call_args.args[0] == "https://http-intake.logs.datadoghq.eu/api/v2/logs"
+        metrics.increment.assert_called_once_with(
+            "logs.dropped", value=2, tags=["reason:intake_rejected"], include_tenant=False
+        )
+    finally:
+        handler.close()
+
+
+@pytest.mark.protected_behavior("security-0302")
 def test_enhanced_logger_redacts_message_and_structured_context_before_stdlib_sink() -> None:
     logger = EnhancedLogger(name="test-enhanced-logger-redaction", level=logging.INFO)
     logger.logger.log = Mock()

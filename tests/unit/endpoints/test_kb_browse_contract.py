@@ -5,10 +5,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import browse
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_browse_content_preserves_source_and_viewer_locator(monkeypatch: pytest.MonkeyPatch) -> None:
     kb_id = "11111111-1111-1111-1111-111111111111"
     chunk = SimpleNamespace(

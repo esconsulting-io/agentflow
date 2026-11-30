@@ -147,9 +147,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         assert [row["id"] for row in catalog.artifacts] == [str(artifacts[0])]
         assert set(catalog.artifacts[0]) == {"id", "name", "description", "body", "label"}
         assert catalog.artifacts[0]["body"] == ("body" * 2000 if include_body else "")
-        assert await get_agent_lab_available_resource_ids(
-            db, agent_id, include_skills=True, include_artifacts=True
-        ) == ({str(skills[0])}, {str(artifacts[0])})
+        assert await get_agent_lab_available_resource_ids(db, agent_id) == ({str(skills[0])}, {str(artifacts[0])})
         selected_tools = await ToolService.list_tools_by_ids([str(tools[0]), str(tools[1])])
         assert [tool.id for tool in selected_tools] == [str(tools[0])]
         if catalog_size > 1000:
@@ -225,21 +223,6 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
 
 async def _resolve_model(*args, **kwargs):
     return SimpleNamespace(model="openai/gpt-5.4")
-
-
-async def test_no_resource_change_does_not_acquire_a_catalog_connection(processing_tenant):
-    db = await get_database()
-
-    def unexpected(*args):
-        pytest.fail("An unchanged resource selection must not read catalogs")
-
-    event.listen(db.engine.sync_engine, "checkout", unexpected)
-    try:
-        assert await get_agent_lab_available_resource_ids(
-            db, "unused", include_skills=False, include_artifacts=False
-        ) == (set(), set())
-    finally:
-        event.remove(db.engine.sync_engine, "checkout", unexpected)
 
 
 @pytest.mark.parametrize("evaluated", [False, True])

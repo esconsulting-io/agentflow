@@ -6,10 +6,14 @@ import sys
 from types import ModuleType
 
 import pytest
+from starlette.requests import Request
 
 from app.endpoints import internal_evals
-from app.endpoints.shared import BaseAgentRequest, validate_eval_environment_header
+from app.endpoints.internal_evals import validate_eval_environment_header
+from app.endpoints.principal_guards import MACHINE_EVAL_CHAT_SCOPE
+from app.endpoints.shared import BaseAgentRequest
 from framework.evals import dispatcher
+from framework.evals.context import EvalChatContext
 from framework.extensions import (
     AgentFlowExtension,
     EvalEnvironmentArgumentPhase,
@@ -24,7 +28,7 @@ from framework.extensions.eval_environments import EvalEnvironmentRegistry, eval
 from framework.extensions.loader import discover_extensions, load_extensions
 from framework.extensions.migrations import build_migration_plan
 from framework.extensions.registry import ExtensionRegistry
-from scripts.eval import local_runner
+from tests.fixtures.principals import authenticated_principal_fixture
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 
@@ -32,9 +36,6 @@ from tests.unit.framework.eval_environment_test_support import install_in_memory
 def test_reference_guidance_rejects_invalid_business_timezones(timezone):
     with pytest.raises(EvalEnvironmentError, match="exact IANA timezone"):
         EvalEnvironmentReferenceGuidance(timezone=timezone)
-
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _packaged_eval_environment(tmp_path: Path, name: str = "customer") -> EvalEnvironmentContribution:
@@ -73,13 +74,11 @@ def _restore_environment_registry(monkeypatch: pytest.MonkeyPatch):
     snapshot = eval_environment_registry.snapshot()
     dispatcher.reset_eval_environment_runtime_for_testing()
     install_in_memory_eval_environment_dispatcher(monkeypatch)
-    local_runner._load_registered_eval_environments.cache_clear()
     try:
         yield
     finally:
         eval_environment_registry.restore(snapshot)
         dispatcher.reset_eval_environment_runtime_for_testing()
-        local_runner._load_registered_eval_environments.cache_clear()
 
 
 def test_environment_registry_rejects_duplicate_names_and_dataset_ids(tmp_path: Path) -> None:
@@ -116,22 +115,15 @@ def test_environment_registry_rejects_missing_environment_file(tmp_path: Path) -
         )
 
 
-@pytest.mark.asyncio
-async def test_registered_eval_environment_drives_endpoint_runner_and_dispatch(tmp_path: Path) -> None:
+async def test_registered_eval_environment_drives_endpoint_catalog_and_dispatch(tmp_path: Path) -> None:
     contribution = _packaged_eval_environment(tmp_path)
     register_eval_environment(contribution)
 
     assert validate_eval_environment_header("customer") == "customer"
-    job = local_runner.EvalJob(
-        id="job",
-        batch_id="batch",
-        dataset_id="customer_smoke",
-        model="",
-        tag="customer",
-        config={},
+    assert eval_environment_registry.resolve_dataset("customer_smoke") == (
+        "customer",
+        contribution.datasets[0].scenario_file,
     )
-    assert local_runner._resolve_eval_environment(job, {}) == "customer"
-    assert local_runner._resolve_dataset_file(job, {}) == str(contribution.datasets[0].scenario_file)
     assert await dispatcher.dispatch_eval_environment_tool(
         eval_environment="customer",
         conversation_id="conversation",
@@ -140,7 +132,6 @@ async def test_registered_eval_environment_drives_endpoint_runner_and_dispatch(t
     ) == {"owner": "customer"}
 
 
-@pytest.mark.asyncio
 async def test_internal_chat_endpoint_forwards_registered_extension_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -151,19 +142,27 @@ async def test_internal_chat_endpoint_forwards_registered_extension_environment(
         forwarded.update(kwargs)
         return {"accepted": True}
 
-    monkeypatch.setattr(internal_evals, "require_scoped_machine_principal", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", fake_chat)
+    monkeypatch.setattr(internal_evals, "execute_agent_chat", fake_chat)
 
     response = await internal_evals.chat_with_agent_internal(
+        http_request=Request({"type": "http", "headers": []}),
         request=BaseAgentRequest(message="Run customer eval", message_id="message-1"),
         agent_id="agent-1",
-        current_principal=object(),  # type: ignore[arg-type]
+        current_principal=authenticated_principal_fixture(
+            user_id="eval-extension-worker",
+            tenant_name="contoso",
+            principal_type="machine",
+            token_scopes=[MACHINE_EVAL_CHAT_SCOPE],
+        ),
         credentials=None,
         eval_environment="customer",
+        eval_guardrails=None,
     )
 
     assert response == {"accepted": True}
-    assert forwarded["eval_environment"] == "customer"
+    evaluation = forwarded["evaluation"]
+    assert isinstance(evaluation, EvalChatContext)
+    assert evaluation.environment == "customer"
 
 
 def test_unknown_eval_environment_is_rejected_at_endpoint_boundary() -> None:

@@ -23,8 +23,6 @@ from framework.services.tenant_external_api_key_service import (
     resolve_external_api_key,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _clear_context():
@@ -38,7 +36,6 @@ def _clear_context():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_prefers_tenant_key_over_platform_env(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock(return_value="tenant-pplx")
@@ -50,7 +47,6 @@ async def test_resolve_api_key_prefers_tenant_key_over_platform_env(monkeypatch)
     service._get_tenant_key.assert_awaited_once_with("tenant-a", "perplexity")
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_falls_back_to_platform_env_when_tenant_key_missing(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock(return_value=None)
@@ -62,7 +58,6 @@ async def test_resolve_api_key_falls_back_to_platform_env_when_tenant_key_missin
     service._get_tenant_key.assert_awaited_once_with("tenant-a", "x_bearer_token")
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_does_not_fall_back_when_tenant_key_lookup_fails(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock(side_effect=RuntimeError("tenant key cannot be decrypted"))
@@ -74,7 +69,6 @@ async def test_resolve_api_key_does_not_fall_back_when_tenant_key_lookup_fails(m
     service._get_tenant_key.assert_awaited_once_with("tenant-a", "perplexity")
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_uses_platform_env_without_tenant(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock()
@@ -86,7 +80,6 @@ async def test_resolve_api_key_uses_platform_env_without_tenant(monkeypatch):
     service._get_tenant_key.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_resolves_reddit_field_key_id(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock(return_value="tenant-reddit-secret")
@@ -98,7 +91,6 @@ async def test_resolve_api_key_resolves_reddit_field_key_id(monkeypatch):
     service._get_tenant_key.assert_awaited_once_with("tenant-a", "reddit_client_secret")
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_credential_reports_tenant_source_over_platform(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock(return_value="tenant-pplx")
@@ -127,7 +119,6 @@ async def test_resolve_api_key_credential_reports_tenant_source_over_platform(mo
     assert "tenant-pplx" not in repr(resolved)
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_credential_reports_platform_source_when_tenant_missing(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock(return_value=None)
@@ -143,7 +134,6 @@ async def test_resolve_api_key_credential_reports_platform_source_when_tenant_mi
     assert resolved.public_metadata()["source"] == "platform"
 
 
-@pytest.mark.asyncio
 async def test_resolve_api_key_credential_reports_missing_source(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock(return_value=None)
@@ -202,7 +192,6 @@ class _SecretLeakingEncryption:
         raise ValueError("invalid ciphertext for api_key=review-secret-token-1234567890")
 
 
-@pytest.mark.asyncio
 async def test_fetch_tenant_key_decryption_failure_fails_closed(monkeypatch):
     service = TenantExternalApiKeyService()
     service._encryption = _BrokenEncryption()
@@ -229,7 +218,6 @@ async def test_fetch_tenant_key_decryption_failure_fails_closed(monkeypatch):
     assert service._key_cache == {}
 
 
-@pytest.mark.asyncio
 async def test_fetch_tenant_key_decryption_failure_logs_structured_redacted_context(monkeypatch):
     service = TenantExternalApiKeyService()
     service._encryption = _SecretLeakingEncryption()
@@ -272,7 +260,6 @@ async def test_fetch_tenant_key_decryption_failure_logs_structured_redacted_cont
     assert service._key_cache == {}
 
 
-@pytest.mark.asyncio
 async def test_fetch_tenant_key_missing_field_falls_back_to_env(monkeypatch):
     service = TenantExternalApiKeyService()
     service._encryption = _BrokenEncryption()
@@ -298,7 +285,6 @@ async def test_fetch_tenant_key_missing_field_falls_back_to_env(monkeypatch):
     assert resolved == "platform-reddit-secret"
 
 
-@pytest.mark.asyncio
 async def test_fetch_tenant_key_malformed_credentials_row_fails_closed(monkeypatch):
     service = TenantExternalApiKeyService()
     service._encryption = _BrokenEncryption()
@@ -323,7 +309,6 @@ async def test_fetch_tenant_key_malformed_credentials_row_fails_closed(monkeypat
     assert service._key_cache == {}
 
 
-@pytest.mark.asyncio
 async def test_fetch_tenant_key_malformed_configured_field_fails_closed(monkeypatch):
     service = TenantExternalApiKeyService()
     service._encryption = _BrokenEncryption()
@@ -353,7 +338,6 @@ async def test_fetch_tenant_key_malformed_configured_field_fails_closed(monkeypa
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_resolve_external_api_key_uses_tool_context_tenant():
     service = AsyncMock()
     service.resolve_api_key = AsyncMock(return_value="tenant-key")
@@ -369,7 +353,6 @@ async def test_resolve_external_api_key_uses_tool_context_tenant():
     service.resolve_api_key.assert_awaited_once_with("tenant-a", "technology_checker")
 
 
-@pytest.mark.asyncio
 async def test_resolve_external_api_key_falls_back_to_database_tenant_context():
     service = AsyncMock()
     service.resolve_api_key = AsyncMock(return_value="tenant-key")
@@ -514,7 +497,6 @@ class _RecordingDatabase:
         return self._session
 
 
-@pytest.mark.asyncio
 async def test_save_integration_credentials_rejects_unknown_integration():
     service = TenantExternalApiKeyService()
     with pytest.raises(ValueError, match="Unknown integration id"):
@@ -526,7 +508,6 @@ async def test_save_integration_credentials_rejects_unknown_integration():
         )
 
 
-@pytest.mark.asyncio
 async def test_save_integration_credentials_rejects_managed_integration():
     service = TenantExternalApiKeyService()
     with pytest.raises(ValueError, match="does not use tenant external API key storage"):
@@ -538,7 +519,6 @@ async def test_save_integration_credentials_rejects_managed_integration():
         )
 
 
-@pytest.mark.asyncio
 async def test_save_integration_credentials_rejects_unknown_field(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     service = TenantExternalApiKeyService()
@@ -552,7 +532,6 @@ async def test_save_integration_credentials_rejects_unknown_field(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
 async def test_save_integration_credentials_rejects_empty_value(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     service = TenantExternalApiKeyService()
@@ -566,7 +545,6 @@ async def test_save_integration_credentials_rejects_empty_value(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("value", [None, 123, True, {"secret": "value"}])
 async def test_save_integration_credentials_rejects_non_string_value(monkeypatch, value):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -582,7 +560,6 @@ async def test_save_integration_credentials_rejects_non_string_value(monkeypatch
         )
 
 
-@pytest.mark.asyncio
 async def test_save_integration_credentials_replaces_and_invalidates_reddit_cache(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     service = TenantExternalApiKeyService()
@@ -631,7 +608,6 @@ async def test_save_integration_credentials_replaces_and_invalidates_reddit_cach
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_list_integration_status_reports_tenant_and_platform_sources(monkeypatch):
     # Platform env configured for newsapi only; tenant row configured for perplexity.
     monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
@@ -671,7 +647,6 @@ async def test_list_integration_status_reports_tenant_and_platform_sources(monke
     assert all(field.tenant_configured is False for field in reddit.fields)
 
 
-@pytest.mark.asyncio
 async def test_list_integration_status_without_tenant_is_all_unconfigured(monkeypatch):
     for spec in INTEGRATION_SPECS.values():
         for field in spec.fields:

@@ -7,8 +7,6 @@ import importlib
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _Result:
     def __init__(self, *, scalar: object = False, mapping: dict[str, object] | None = None) -> None:

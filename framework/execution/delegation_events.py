@@ -1,4 +1,4 @@
-"""Nonterminal control flow for a durably parked background delegation."""
+"""Owned resume identity and nonterminal control flow for background delegations."""
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -34,6 +34,7 @@ class DelegationResumeState:
     claim_generation: int
     turn_budget_checkpoint: Mapping[str, int | bool]
     wait_request_part_id: str | None = None
+    executing_agent_id: str | None = None
 
 
 _RESUMED_DELEGATION: ContextVar[DelegationResumeState | None] = ContextVar("resumed_delegation", default=None)

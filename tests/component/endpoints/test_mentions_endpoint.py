@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 
 from app.endpoints import mention_types, request_context
 from framework.mentions.models import (
@@ -17,8 +16,6 @@ from framework.mentions.models import (
 )
 from framework.mentions.providers import MentionSearchProvider
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = [pytest.mark.core, pytest.mark.unit]
 
 
 def _build_test_app():

@@ -4,13 +4,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import aliased
 
 from framework.database.base import ConversationRunStatus
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentSubagents, ConversationRun
+from framework.database.migration_models import Agent, AgentSubagents, ConversationPart
 from framework.models.agent_models import AgentConfig
+from framework.security.redaction import redact_text, redact_value
+from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 
@@ -88,23 +90,56 @@ async def get_agent_lab_run_states(
     async with db.async_session_factory() as session:
         rows = (
             await session.execute(
-                select(
-                    ConversationRun.conversation_id,
-                    ConversationRun.message_id,
-                    ConversationRun.status,
-                    ConversationRun.error_info,
-                )
-                .where(tuple_(ConversationRun.conversation_id, ConversationRun.message_id).in_(pairs))
-                .distinct(ConversationRun.conversation_id, ConversationRun.message_id)
-                .order_by(
-                    ConversationRun.conversation_id,
-                    ConversationRun.message_id,
-                    ConversationRun.updated_at.desc(),
-                    ConversationRun.id.desc(),
-                )
+                text("""
+                    SELECT p.conversation_id, p.message_id, r.status AS run_status, r.error_info,
+                           j.status AS job_status, j.error AS job_error
+                    FROM unnest(CAST(:conversations AS text[]), CAST(:messages AS text[]), CAST(:jobs AS text[]))
+                        AS p(conversation_id, message_id, job_id)
+                    LEFT JOIN LATERAL (
+                        SELECT status, error_info FROM conversation_runs
+                        WHERE conversation_id=p.conversation_id AND message_id=p.message_id
+                        ORDER BY updated_at DESC, id DESC LIMIT 1
+                    ) r ON true
+                    LEFT JOIN batch_jobs j ON r.status IS NULL AND j.id=p.job_id
+                    WHERE r.status IS NOT NULL OR j.status IS NOT NULL
+                """),
+                {
+                    "conversations": [conversation_id for conversation_id, _ in pairs],
+                    "messages": [message_id for _, message_id in pairs],
+                    "jobs": [agent_lab_lane_job_id(*pair) for pair in pairs],
+                },
             )
         ).all()
-    return {(row.conversation_id, row.message_id): AgentLabRunState(row.status, row.error_info) for row in rows}
+    job_statuses: dict[str, ConversationRunStatus] = {
+        "queued": "queued",
+        "processing": "running",
+        "completed": "completed",
+        "failed": "failed",
+        "cancelled": "cancelled",
+    }
+    states = {}
+    for row in rows:
+        if row.run_status is not None:
+            state = AgentLabRunState(row.run_status, row.error_info)
+        else:
+            status = job_statuses[row.job_status]
+            error = None
+            if status == "failed":
+                reauthorization = isinstance(row.job_error, str) and row.job_error.startswith(
+                    "agent_lab_reauthorization_required:"
+                )
+                error = {
+                    "error_type": "LabReauthorizationRequired" if reauthorization else "LabDispatchFailed",
+                    "error_message": (
+                        "This saved run needs your current sign-in. Authorize and retry to continue."
+                        if reauthorization
+                        else "The saved run could not be started. Retry the response."
+                    ),
+                    "retryable": True,
+                }
+            state = AgentLabRunState(status, error)
+        states[row.conversation_id, row.message_id] = state
+    return states
 
 
 @dataclass(frozen=True)
@@ -172,3 +207,37 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
     return AgentLabCandidateData(
         agents, {row.id: row.parent_id for row in rows if row.parent_id is not None}, tool_counts, display_names
     )
+
+
+async def source_turn_tool_errors(conversation_id: str, user_part_id: str, assistant_part_id: str) -> list[str]:
+    """Project only errors between the selected question and answer, scoped to its run when recorded."""
+    user = aliased(ConversationPart)
+    answer = aliased(ConversationPart)
+    part = ConversationPart
+    output_error = part.output_data["error"]
+    stmt = (
+        select(part.tool_name, part.error_info, output_error)
+        .select_from(part)
+        .join(user, user.conversation_id == part.conversation_id)
+        .join(answer, answer.conversation_id == part.conversation_id)
+        .where(
+            part.conversation_id == conversation_id,
+            user.id == user_part_id,
+            answer.id == assistant_part_id,
+            part.seq > user.seq,
+            part.seq <= answer.seq,
+            part.part_type == "tool_response",
+            part.replaced_at.is_(None),
+            or_(answer.root_call_id.is_(None), part.root_call_id == answer.root_call_id),
+            or_(part.error_info.is_not(None), part.output_data.has_key("error")),
+        )
+        .order_by(part.seq)
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (await session.execute(stmt)).all()
+    return [
+        redact_text(f"{tool}: {redact_value(error)}", max_chars=500)
+        for tool, info, output in rows
+        if (error := info or output)
+    ]

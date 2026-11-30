@@ -8,11 +8,9 @@ import pytest
 
 from app.endpoints import conversation_read_scope as reads, scope_selection
 from framework.database.connection import set_current_tenant
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.plugins.contracts import ScopeDirectoryError, ScopeOption, ScopePath, ScopeRef
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from tests.fixtures.principals import authenticated_principal_fixture
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _option(kind, id, parent=None):

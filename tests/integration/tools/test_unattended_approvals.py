@@ -72,7 +72,6 @@ def _external_send_tool(executed: list[bool]) -> Tool:
         name="external_send_probe",
         description="Sends a message.",
         func=external_send_probe,
-        strict_runtime_contract=True,
     )
     tool.pre_approval_check = _external
     return tool
@@ -271,7 +270,7 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
     from fastapi import HTTPException
     from starlette.requests import Request
 
-    from app.endpoints.execution import _bind_tool_approval_policies
+    from app.agent_start_service import _bind_tool_approval_policies
     from app.endpoints.shared import BaseAgentRequest
     from app.middleware import auth0_middleware
     from config.settings import AUTH0_CLAIM_NAMESPACE
@@ -353,7 +352,7 @@ def _grant(tool: Tool, *, by: str, approval: ApprovalConfig | None = None):
 
 
 async def _effective(tenant: str, grants: list, actor: str) -> list[str] | None:
-    from app.endpoints.execution import _bind_tool_pre_authorizations
+    from app.agent_start_service import _bind_tool_pre_authorizations
     from app.endpoints.shared import BaseAgentRequest
 
     request = BaseAgentRequest(message="Run", message_id=str(uuid.uuid4()), tool_pre_authorizations=grants)
@@ -473,7 +472,7 @@ async def test_a_never_policy_waives_no_approval_source_in_an_unattended_run() -
 async def test_a_person_cannot_send_pre_authorizations(processing_tenant: str) -> None:
     from fastapi import HTTPException
 
-    from app.endpoints.execution import _bind_tool_pre_authorizations
+    from app.agent_start_service import _bind_tool_pre_authorizations
     from app.endpoints.shared import BaseAgentRequest
 
     tool = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True))

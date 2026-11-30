@@ -80,6 +80,69 @@ class FailedTurnRetryAdmission:
     initial_seq: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class AcceptedChatTurnTarget:
+    agent_id: str
+    run_id: str
+    root_call_id: str | None
+    request: dict[str, Any]
+    request_fields_set: tuple[str, ...]
+
+
+async def load_failed_turn_retry_target(
+    *, conversation_id: str, message_id: str, user_id: str
+) -> AcceptedChatTurnTarget:
+    """Read the owned accepted input; start/admission rechecks races before execution."""
+    async with get_async_session() as session:
+        failed = await _latest_run_for_message(session, conversation_id, message_id)
+    reference = {"run_id": failed.id, "root_call_id": failed.root_call_id}
+    if failed.user_id != user_id:
+        raise FailedTurnRetryRefused("not_callers_turn", **reference)
+    if failed.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES:
+        raise FailedTurnRetryInFlight(**reference)
+    if failed.status != "failed":
+        raise FailedTurnRetryRefused("turn_not_failed", **reference)
+    return _accepted_chat_turn_target(failed, user_id=user_id)
+
+
+async def load_accepted_chat_turn_target(
+    *, conversation_id: str, message_id: str, user_id: str
+) -> AcceptedChatTurnTarget:
+    """Load exact accepted input for deliberate replacement, independently of terminal outcome.
+
+    Regeneration settles active work through normal turn admission; this read
+    grants no cancellation or writer authority.
+    """
+    async with get_async_session() as session:
+        run = await _latest_run_for_message(session, conversation_id, message_id)
+    return _accepted_chat_turn_target(run, user_id=user_id)
+
+
+def _accepted_chat_turn_target(failed: ConversationRunData, *, user_id: str) -> AcceptedChatTurnTarget:
+    reference = {"run_id": failed.id, "root_call_id": failed.root_call_id}
+    if failed.user_id != user_id:
+        raise FailedTurnRetryRefused("not_callers_turn", **reference)
+    agent_id = failed.metadata.get("agent_id")
+    snapshot = failed.metadata.get(ACCEPTED_REQUEST_METADATA_KEY)
+    if not isinstance(agent_id, str) or not agent_id or not isinstance(snapshot, dict):
+        raise FailedTurnRetryRefused("accepted_input_unavailable", **reference)
+    request = snapshot.get("request")
+    if not isinstance(request, dict) or snapshot.get("principal_id") != user_id:
+        raise FailedTurnRetryRefused("accepted_input_unavailable", **reference)
+    _require_accepted_identity(failed, user_id, snapshot, agent_id=agent_id)
+    if "request_fields_set" not in snapshot:
+        raise FailedTurnRetryRefused("accepted_field_set_unavailable", **reference)
+    fields = snapshot["request_fields_set"]
+    if (
+        not isinstance(fields, list)
+        or any(type(field) is not str or field not in request for field in fields)
+        or len(set(fields)) != len(fields)
+        or "message" not in fields
+    ):
+        raise FailedTurnRetryRefused("accepted_input_unavailable", **reference)
+    return AcceptedChatTurnTarget(agent_id, failed.id, failed.root_call_id, request, tuple(fields))
+
+
 def changed_accepted_fields(accepted: dict[str, Any], requested: dict[str, Any]) -> list[str]:
     """Top-level request fields whose values differ between the two snapshots."""
     # Server configuration is audited, but a deliberate retry uses today's authorized configuration.
@@ -87,6 +150,7 @@ def changed_accepted_fields(accepted: dict[str, Any], requested: dict[str, Any])
         "accepted_at",
         "user_started_at",
         "prior_user_seq",
+        "request_fields_set",
         "configuration_fingerprint",
         "prompt_fingerprint",
         "prompt_agents",
@@ -306,7 +370,6 @@ async def admit_failed_turn_retry(
         )
         conversation_metadata = await _lock_conversation(session, conversation_id)
         failed = await _latest_run_for_message(session, conversation_id, message_id)
-        accepted_request = await with_prompt_fingerprint(session, accepted_request)
         await _require_retryable(
             session, failed, conversation_id, message_id, user_id, accepted_request, agent_id=agent_id
         )
@@ -320,7 +383,7 @@ async def admit_failed_turn_retry(
         retired = (
             []
             if user_part is None
-            else await _retire_partial_root_output(
+            else await _retire_failed_attempt_parts(
                 session,
                 conversation_id,
                 message_id,
@@ -382,14 +445,15 @@ async def check_failed_turn_retry(
     """
     async with get_async_session() as session, session.begin():
         failed = await _latest_run_for_message(session, conversation_id, message_id)
-        requested = await with_prompt_fingerprint(session, accepted_request)
         if failed.status == "completed" or preflight_only:
-            _require_accepted_identity(failed, user_id, requested, agent_id=agent_id)
+            _require_accepted_identity(failed, user_id, accepted_request, agent_id=agent_id)
             if failed.status == "completed":
                 raise FailedTurnRetryRefused("turn_not_failed", run_id=failed.id, root_call_id=failed.root_call_id)
             return failed
-        await _require_retryable(session, failed, conversation_id, message_id, user_id, requested, agent_id=agent_id)
-        await _require_original_user_part(session, failed, conversation_id, message_id, requested)
+        await _require_retryable(
+            session, failed, conversation_id, message_id, user_id, accepted_request, agent_id=agent_id
+        )
+        await _require_original_user_part(session, failed, conversation_id, message_id, accepted_request)
         return failed
 
 
@@ -491,11 +555,11 @@ async def _require_retryable(
 
 
 async def _has_uncertain_tool_action(session: AsyncSession, conversation_id: str, message_id: str) -> bool:
-    """A dispatched tool or sub-agent of this message's attempts with no completed result.
+    """An interrupted dispatch without durable proof that repeating the turn is safe.
 
-    A durable request row is the dispatch boundary: without a completed paired
-    result, even a failed or cancelled response cannot prove the action had no
-    effect, so repeating the turn could repeat it.
+    Only a tool's code-owned, captured no-effects declaration permits retry
+    without its completed result. Historical requests and sub-agents retain
+    the conservative refusal; a failed/cancelled write may still have effects.
     """
     request = aliased(ConversationPart)
     response = aliased(ConversationPart)
@@ -510,6 +574,10 @@ async def _has_uncertain_tool_action(session: AsyncSession, conversation_id: str
             request.conversation_id == conversation_id,
             request.root_call_id.in_(attempt_roots),
             request.part_type.in_(_REQUEST_PART_TYPES),
+            sa.or_(
+                request.part_type != "tool_request",
+                request.extra_metadata["tool_replay_policy"].astext.is_distinct_from("none"),
+            ),
             request.replaced_at.is_(None),
             ~sa.exists().where(
                 response.conversation_id == conversation_id,
@@ -578,7 +646,7 @@ async def _require_original_user_part(
     return part
 
 
-async def _retire_partial_root_output(
+async def _retire_failed_attempt_parts(
     session: AsyncSession,
     conversation_id: str,
     message_id: str,
@@ -586,7 +654,7 @@ async def _retire_partial_root_output(
     user_seq: int,
     conversation_metadata: dict[str, Any],
 ) -> list[tuple[str, str | None]]:
-    """Replace the failed attempts' root assistant text/reasoning and artifact validation results.
+    """Replace partial root output and unanswered replay-safe reads, retaining their audit rows.
 
     Completed tool request/result pairs are durable outcomes the retry must see
     (repeating them could repeat their effects). Any memory checkpoint covering
@@ -600,6 +668,18 @@ async def _retire_partial_root_output(
         ConversationRun.status == "failed",
         ConversationRun.root_call_id.is_not(None),
     )
+    response = aliased(ConversationPart)
+    unanswered_read = sa.and_(
+        ConversationPart.part_type == "tool_request",
+        ConversationPart.extra_metadata["tool_replay_policy"].astext == "none",
+        ~sa.exists().where(
+            response.conversation_id == ConversationPart.conversation_id,
+            response.root_call_id == ConversationPart.root_call_id,
+            response.call_id == ConversationPart.call_id,
+            response.part_type.in_(_RESPONSE_PART_TYPES),
+            response.replaced_at.is_(None),
+        ),
+    )
     retired = [
         (str(row.id), str(row.call_id) if row.call_id is not None else None)
         for row in await session.execute(
@@ -607,14 +687,19 @@ async def _retire_partial_root_output(
             .where(
                 ConversationPart.conversation_id == conversation_id,
                 ConversationPart.root_call_id.in_(attempt_roots),
-                ConversationPart.parent_call_id.is_(None),
                 sa.or_(
-                    ConversationPart.part_type.in_(_PARTIAL_ROOT_OUTPUT_PART_TYPES),
-                    # A validation result answers a response the retry discards with it.
+                    unanswered_read,
                     sa.and_(
-                        ConversationPart.part_type == SYSTEM_EVENT_PART_TYPE,
-                        ConversationPart.extra_metadata["trigger_type"].astext
-                        == SystemEventTriggerType.ARTIFACT_VALIDATION.value,
+                        ConversationPart.parent_call_id.is_(None),
+                        sa.or_(
+                            ConversationPart.part_type.in_(_PARTIAL_ROOT_OUTPUT_PART_TYPES),
+                            # A validation result answers a response the retry discards with it.
+                            sa.and_(
+                                ConversationPart.part_type == SYSTEM_EVENT_PART_TYPE,
+                                ConversationPart.extra_metadata["trigger_type"].astext
+                                == SystemEventTriggerType.ARTIFACT_VALIDATION.value,
+                            ),
+                        ),
                     ),
                 ),
                 ConversationPart.replaced_at.is_(None),

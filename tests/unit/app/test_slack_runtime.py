@@ -3,14 +3,15 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from starlette.responses import StreamingResponse
+from starlette.requests import Request
 
-from app.slack_runtime import AgentFlowSlackRuntimeService
+from app.channel_runtime import AgentFlowChannelRuntimeService
 from config.settings import MAIN_AGENT_NAME
+from framework.channels.runtime import ChannelRuntimeRequest
 from framework.identity.principal import PrincipalRef
-from framework.slack.agent_bridge import SlackRuntimeRequest
+from framework.streaming.agent_events import AgentEventStream
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _PRINCIPAL_USER_ID = PrincipalRef(
     provider="auth0",
@@ -23,7 +24,9 @@ TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
 
 async def test_slack_runtime_rejects_bare_auth0_subject() -> None:
     with pytest.raises(ValueError, match="canonical AgentFlow principal ID"):
-        AgentFlowSlackRuntimeService(
+        AgentFlowChannelRuntimeService(
+            bot_provider="slack-bot",
+            budget_source_version="slack-workspace-access/v1",
             tenant_id="tenant-a",
             principal_user_id="auth0|alice",
             agent_chat_func=lambda **_kwargs: None,  # type: ignore[arg-type]
@@ -31,7 +34,7 @@ async def test_slack_runtime_rejects_bare_auth0_subject() -> None:
 
 
 @pytest.mark.parametrize("workspace_access", [False, True])
-async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch, workspace_access) -> None:
+async def test_slack_and_http_adapters_share_start_service(monkeypatch, workspace_access) -> None:
     captured: dict[str, Any] = {}
 
     async def fake_chat(**kwargs: Any) -> dict[str, Any]:
@@ -40,18 +43,23 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch, wor
 
     from uuid import UUID
 
+    from app import agent_start_service
+    from app.endpoints.execution import chat_with_agent
     from framework.slack.identity import slack_bot_identity
 
+    monkeypatch.setattr(agent_start_service, "execute_agent_chat", fake_chat)
+
     bot_id = slack_bot_identity("tenant-a", UUID("6dc1ee48-3877-4ab7-a9e6-1a62ff72820b")).user_id
-    service = AgentFlowSlackRuntimeService(
+    service = AgentFlowChannelRuntimeService(
+        bot_provider="slack-bot",
+        budget_source_version="slack-workspace-access/v1",
         tenant_id="tenant-a",
         principal_user_id=_PRINCIPAL_USER_ID,
         charged_principal_id=bot_id if workspace_access else None,
         email="alice@example.com",
         name="Alice",
-        agent_chat_func=fake_chat,
     )
-    request = SlackRuntimeRequest(
+    request = ChannelRuntimeRequest(
         agent_ref=MAIN_AGENT_NAME,
         message="hello",
         message_id="slack_msg_123",
@@ -67,8 +75,8 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch, wor
     async def resolve_agent(_agent_ref: str) -> str | None:
         return "agent-db-main"
 
-    monkeypatch.setattr("app.slack_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
-    monkeypatch.setattr("app.slack_runtime.set_current_tenant", lambda _tenant: None)
+    monkeypatch.setattr("app.channel_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("app.channel_runtime.set_current_tenant", lambda _tenant: None)
     events = [event async for event in service.stream_turn(request)]
 
     assert events == [{"type": "delta", "content": "hello"}]
@@ -80,6 +88,8 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch, wor
     assert budget.funder_subject.subject_id == "tenant-a"
     assert budget.guardrail_identity.user_id == (bot_id if workspace_access else _PRINCIPAL_USER_ID)
     assert budget.charged_principal_id == (bot_id if workspace_access else None)
+    if workspace_access:
+        assert budget.guardrail_identity.source_version == "slack-workspace-access/v1"
     assert budget.actor_subject.subject_id == _PRINCIPAL_USER_ID
     payload = captured["request"]
     assert payload.stream is True
@@ -90,31 +100,44 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch, wor
     assert payload.attachment_ids == [TEST_ATTACHMENT_ID]
     assert payload.context_refs == [{"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C123"}]
     assert service.last_conversation_id == "conv-slack"
+    assert captured["allow_root_agent_switch"] is True
+    slack_call = captured.copy()
+    http_request = Request({"type": "http", "headers": []})
+    await chat_with_agent(
+        http_request=http_request,
+        request=payload,
+        id="agent-db-main",
+        current_user=slack_call["current_user"],
+        credentials=None,
+    )
+    assert slack_call["http_request"] is None
+    from app.endpoints.detached_stream import agent_turn_http_response
+
+    assert slack_call["delivery"] is None
+    assert captured == {**slack_call, "http_request": http_request, "delivery": agent_turn_http_response}
 
 
-async def test_slack_runtime_adapter_yields_streaming_response_events(monkeypatch) -> None:
+async def test_slack_runtime_adapter_yields_owned_public_events(monkeypatch) -> None:
     captured: dict[str, Any] = {}
 
-    async def fake_sse_body():
-        yield "retry: 5000\n\n"
-        yield (
-            'data: {"type":"stream_accepted","content":{"conversation_id":"conv-slack",'
-            '"message_id":"slack_msg_123"}}\n\n'
-        )
-        yield 'id: 1\ndata: {"type":"delta","content":"hello "}\n\n'
-        yield b'data: {"type":"delta","content":"world"}\n\n: heartbeat\n\n'
-        yield 'data: {"type":"end","content":{"result":"hello world"}}\n\n'
+    async def fake_events():
+        yield {"type": "stream_accepted", "content": {"conversation_id": "conv-slack", "message_id": "slack_msg_123"}}
+        yield {"type": "delta", "content": "hello "}
+        yield {"type": "delta", "content": "wörld"}
+        yield {"type": "end", "content": {"result": "hello world"}}
 
-    async def fake_chat(**kwargs: Any) -> StreamingResponse:
+    async def fake_chat(**kwargs: Any) -> AgentEventStream:
         captured.update(kwargs)
-        return StreamingResponse(fake_sse_body(), media_type="text/event-stream")
+        return AgentEventStream(fake_events())
 
-    service = AgentFlowSlackRuntimeService(
+    service = AgentFlowChannelRuntimeService(
+        bot_provider="slack-bot",
+        budget_source_version="slack-workspace-access/v1",
         tenant_id="tenant-a",
         principal_user_id=_PRINCIPAL_USER_ID,
         agent_chat_func=fake_chat,
     )
-    request = SlackRuntimeRequest(
+    request = ChannelRuntimeRequest(
         agent_ref=MAIN_AGENT_NAME,
         message="hello",
         message_id="slack_msg_123",
@@ -129,18 +152,22 @@ async def test_slack_runtime_adapter_yields_streaming_response_events(monkeypatc
     async def resolve_agent(_agent_ref: str) -> str | None:
         return "agent-db-main"
 
-    monkeypatch.setattr("app.slack_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
-    monkeypatch.setattr("app.slack_runtime.set_current_tenant", lambda _tenant: None)
+    monkeypatch.setattr("app.channel_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("app.channel_runtime.set_current_tenant", lambda _tenant: None)
 
     events = [event async for event in service.stream_turn(request)]
 
     assert captured["request"].stream is True
     assert service.last_conversation_id == "conv-slack"
     assert events == [
-        {"type": "stream_accepted", "content": {"conversation_id": "conv-slack", "message_id": "slack_msg_123"}},
-        {"type": "delta", "content": "hello "},
-        {"type": "delta", "content": "world"},
-        {"type": "end", "content": {"result": "hello world"}},
+        {
+            "type": "stream_accepted",
+            "content": {"conversation_id": "conv-slack", "message_id": "slack_msg_123"},
+            "seq": 0,
+        },
+        {"type": "delta", "content": "hello ", "seq": 1},
+        {"type": "delta", "content": "wörld", "seq": 2},
+        {"type": "end", "content": {"result": "hello world"}, "seq": 3},
     ]
 
 
@@ -151,15 +178,17 @@ async def test_slack_runtime_adapter_rejects_unresolved_agent_ref(monkeypatch) -
     async def resolve_agent(_agent_ref: str) -> None:
         return None
 
-    monkeypatch.setattr("app.slack_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
-    monkeypatch.setattr("app.slack_runtime.set_current_tenant", lambda _tenant: None)
+    monkeypatch.setattr("app.channel_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("app.channel_runtime.set_current_tenant", lambda _tenant: None)
 
-    service = AgentFlowSlackRuntimeService(
+    service = AgentFlowChannelRuntimeService(
+        bot_provider="slack-bot",
+        budget_source_version="slack-workspace-access/v1",
         tenant_id="tenant-a",
         principal_user_id=_PRINCIPAL_USER_ID,
         agent_chat_func=fake_chat,
     )
-    request = SlackRuntimeRequest(
+    request = ChannelRuntimeRequest(
         agent_ref="SlackAgent",
         message="hello",
         message_id="slack_msg_123",
@@ -171,5 +200,72 @@ async def test_slack_runtime_adapter_rejects_unresolved_agent_ref(monkeypatch) -
         session_context={"slack": {"team_id": "T123"}},
     )
 
-    with pytest.raises(RuntimeError, match="Slack runtime agent ref 'SlackAgent' could not be resolved"):
+    with pytest.raises(RuntimeError, match="Channel runtime agent ref 'SlackAgent' could not be resolved"):
         _ = [event async for event in service.stream_turn(request)]
+
+
+async def test_slack_consumer_disconnect_releases_chat_capacity_and_closes_source(monkeypatch):
+    import asyncio
+
+    from framework.streaming.capacity import SseSlotLease
+
+    closed = asyncio.Event()
+
+    async def chat_events():
+        try:
+            yield {"type": "delta", "content": "working"}
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    capacity = asyncio.BoundedSemaphore(1)
+    await capacity.acquire()
+
+    async def start(**_kwargs):
+        return AgentEventStream(chat_events(), lease=SseSlotLease(capacity))
+
+    async def resolve(_ref):
+        return "agent-db-main"
+
+    monkeypatch.setattr("app.channel_runtime.resolve_agent_db_id_by_name_or_id", resolve)
+    monkeypatch.setattr("app.channel_runtime.set_current_tenant", lambda _tenant: None)
+    service = AgentFlowChannelRuntimeService(
+        bot_provider="slack-bot",
+        budget_source_version="slack-workspace-access/v1",
+        tenant_id="tenant-a",
+        principal_user_id=_PRINCIPAL_USER_ID,
+        agent_chat_func=start,
+    )
+    frames = service.stream_turn(
+        ChannelRuntimeRequest(
+            agent_ref=MAIN_AGENT_NAME,
+            message="hello",
+            message_id="slack-close",
+            origin_type="slack_thread",
+            origin_id="slack:T:C:123",
+            origin_metadata={},
+            context_refs=[],
+            attachment_ids=None,
+            session_context={},
+        )
+    )
+    assert (await anext(frames))["content"] == "working"
+    await frames.aclose()
+    assert closed.is_set()
+    assert not capacity.locked()
+
+
+async def test_unread_native_stream_close_releases_its_admitted_capacity():
+    import asyncio
+
+    from framework.streaming.capacity import SseSlotLease
+
+    async def unread_source():
+        raise AssertionError("Closing an unread subscriber must not consume its source")
+        yield  # pragma: no cover
+
+    capacity = asyncio.BoundedSemaphore(1)
+    await capacity.acquire()
+    stream = AgentEventStream(unread_source(), lease=SseSlotLease(capacity))
+    await stream.aclose()
+    assert not capacity.locked()

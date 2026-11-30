@@ -204,6 +204,263 @@ async def _run_fence(session: Any, run_id: str, *, exclusive: bool = False) -> t
     return _parsed_run_fence(row)
 
 
+async def park_root_writer_for_approval_in_session(session: Any, job_id: str) -> str:
+    """Seal a drained root producer against its exact previously admitted checkpoint.
+
+    This is deliberately separate from terminal finalization: a parked root has
+    no new writer until its approved job installs the single successor below.
+    """
+    from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
+    from framework.database.migration_models import ApprovalDispatchWait, BatchJob, ForegroundApprovalCheckpoint
+    from framework.services.conversation_root_turn_service import current_root_turn
+
+    lease = current_root_turn()
+    if lease is None or lease.run_id is None:
+        raise _lost("Foreground approval parking requires its actual root owner")
+    lease.check()
+    claim = current_job_claim()
+    if claim is not None:
+        await lock_processing_claim_in_session(session, claim)
+    await _lock_live_root(session, lease.authority)
+    row, fence = await _run_fence(session, lease.run_id, exclusive=True)
+    saved = await session.get(ForegroundApprovalCheckpoint, job_id, with_for_update=True)
+    wait = await session.get(ApprovalDispatchWait, job_id, with_for_update=True)
+    job = await session.get(BatchJob, job_id, with_for_update=True)
+    if (
+        saved is None
+        or wait is None
+        or job is None
+        or saved.run_id != lease.run_id
+        or saved.parked_at is not None
+        or saved.started_at is not None
+        or wait.protocol != "foreground_v1"
+        or wait.root_call_id != row["root_call_id"]
+        or job.status != "queued"
+        or job.created_by_user_id != row["user_id"]
+        or not isinstance(job.job_metadata, dict)
+        or job.job_metadata.get("operation") != "foreground_approval"
+        or not isinstance(job.job_metadata.get("config"), dict)
+        or job.job_metadata["config"].get("conversation_id") != row["conversation_id"]
+        or job.job_metadata["config"].get("root_call_id") != row["root_call_id"]
+        or job.job_metadata["config"].get("approval_wait_id") != wait.approval_id
+        or row["status"] not in {"running", "waiting_for_user"}
+        or fence["sealed"]
+        or fence["revoked_response_root_call_ids"]
+        or fence["response_root_call_ids"] != [row["root_call_id"]]
+        or not json_values_equal(fence, saved.original_writer)
+        or fence["issuer"].get("owner_id") != str(lease.authority.owner_id)
+        or fence["issuer"].get("generation") != lease.authority.generation
+        or fence["issuer"].get("attempt_id") != lease.authority.attempt_id
+        or saved.predecessor_job_id
+        != (claim.job_id if claim is not None and claim.operation == "foreground_approval" else None)
+        or saved.checkpoint.get("source_continuation_job_id")
+        != (claim.job_id if claim is not None and claim.operation == "foreground_continuation" else None)
+    ):
+        raise _lost("Foreground approval does not identify this drained producer")
+    if claim is not None and claim.operation == "foreground_continuation":
+        from framework.database.migration_models import ForegroundContinuation
+
+        source = await session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
+        if (
+            source is None
+            or source.job_id != claim.job_id
+            or source.phase != "model_dispatching"
+            or source.issuer != fence["issuer"]
+        ):
+            raise _lost("Foreground approval lost its exact continued root predecessor")
+    await session.execute(
+        sa.text("""
+        UPDATE conversation_runs SET status='waiting_for_user', updated_at=now() AT TIME ZONE 'UTC',
+            extra_metadata=jsonb_set(extra_metadata, ARRAY[:key,'sealed'], 'true'::jsonb)
+        WHERE id=:run_id
+        """),
+        {"run_id": lease.run_id, "key": RUN_WRITER_KEY},
+    )
+    # Both stamps are database times in the same transaction as the producer seal.
+    saved.parked_at = sa.func.clock_timestamp()
+    wait.parked_at = sa.func.clock_timestamp()
+    return wait.approval_id
+
+
+async def resume_root_writer_for_approval_in_session(session: Any, authority: Any, run_id: str, job_id: str) -> str:
+    """Install one claimed approval successor after all old admitted intents drain.
+
+    Historical started checkpoints stay unknown. New workers may certify an
+    undispatched step; only that positive evidence permits a later claimant.
+    """
+    from config import settings
+    from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
+    from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, ForegroundApprovalCheckpoint
+    from framework.execution.background_turn_priority import BackgroundTurnDeferred
+    from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+    from framework.services.foreground_steps import ForegroundStepRecovery
+
+    claim = current_job_claim()
+    if claim is None or claim.job_id != job_id:
+        raise _lost("Foreground approval resume requires its exact processing claim")
+    await lock_processing_claim_in_session(session, claim)
+    job = await _job_row(session, job_id)
+    row, fence = await _run_fence(session, run_id, exclusive=True)
+    saved = await session.get(ForegroundApprovalCheckpoint, job_id, with_for_update=True)
+    wait = await session.get(ApprovalDispatchWait, job_id, with_for_update=True)
+    config = job["metadata"].get("config") if isinstance(job["metadata"], dict) else None
+    step = (
+        ForegroundStepRecovery.model_validate(saved.step_recovery)
+        if saved is not None and saved.step_recovery is not None
+        else None
+    )
+    recovering = saved is not None and saved.started_at is not None
+    if recovering:
+        if step is None:
+            raise _lost("Foreground approval has no unstarted parked successor")
+        if (
+            step.phase not in {"prepared", "tool_complete"}
+            or step.issuer != fence["issuer"]
+            or step.claim_generation >= claim.generation
+            or authority.generation <= step.generations[-1]
+            or len(step.generations) >= 4
+            or row["status"] != "running"
+            or fence["sealed"]
+        ):
+            raise _lost("Foreground step has no positively recoverable successor")
+    elif (
+        row["status"] != "waiting_for_user"
+        or saved is None
+        or not json_values_equal(fence, {**saved.original_writer, "sealed": True})
+    ):
+        raise _lost("Foreground approval has no unstarted parked successor")
+    if (
+        saved is None
+        or wait is None
+        or saved.run_id != run_id
+        or saved.parked_at is None
+        or wait.protocol != "foreground_v1"
+        or row["conversation_id"] != authority.conversation_id
+        or not isinstance(config, dict)
+        or job["metadata"].get("operation") != "foreground_approval"
+        or config.get("approval_wait_id") != wait.approval_id
+        or config.get("conversation_id") != row["conversation_id"]
+        or config.get("root_call_id") != row["root_call_id"]
+        or fence["revoked_response_root_call_ids"]
+    ):
+        raise _lost("Foreground approval has no unstarted parked successor")
+    request = ApprovalRequest.model_validate_json(canonical_json_bytes(wait.request))
+    if (
+        request.dispatch_wait_job_id != job_id
+        or request.id != wait.approval_id
+        or request.user_id != row["user_id"]
+        or request.conversation_id != row["conversation_id"]
+        or request.call_id != config.get("tool_call_id")
+        or job["metadata"].get("tenant_id") != authority.tenant_name
+        or job["created_by_user_id"] != row["user_id"]
+    ):
+        raise _lost("Foreground approval recipient or dispatch binding changed")
+    status = await session.scalar(
+        sa.select(ArtifactInstance.state["status"].astext).where(
+            ArtifactInstance.id == wait.approval_id, ArtifactInstance.artifact_type == "approval_request"
+        )
+    )
+    if status not in {item.value for item in ApprovalStatus if item != ApprovalStatus.PENDING}:
+        raise _lost("Foreground approval has no durable decision")
+    pending = await session.scalar(
+        sa.text("""
+        SELECT EXISTS (SELECT 1 FROM persistence_outbox
+            WHERE payload->'writer'->>'run_id'=:run_id)
+        """),
+        {"run_id": run_id},
+    )
+    if pending:
+        raise BackgroundTurnDeferred("Foreground approval is draining its original persistence intents")
+    await session.execute(
+        sa.text("""
+        UPDATE conversation_runs SET status='running', root_turn_generation=:generation,
+            extra_metadata=extra_metadata-:key, updated_at=now() AT TIME ZONE 'UTC'
+        WHERE id=:run_id
+        """),
+        {"run_id": run_id, "generation": authority.generation, "key": RUN_WRITER_KEY},
+    )
+    await register_root_writer_in_session(session, authority, run_id, row["root_call_id"])
+    if not recovering:
+        saved.started_at = sa.func.clock_timestamp()
+    capture = settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED and saved.checkpoint.get("kind") == "agent_tool"
+    if recovering or capture:
+        _updated, new_fence = await _run_fence(session, run_id)
+        saved.step_recovery = ForegroundStepRecovery(
+            phase=step.phase if step is not None else "prepared",
+            issuer=new_fence["issuer"],
+            claim_generation=claim.generation,
+            generations=[
+                *(step.generations if step is not None else [fence["issuer"]["generation"]]),
+                authority.generation,
+            ],
+        ).model_dump(mode="json")
+    await session.execute(
+        sa.text("""
+        UPDATE batch_jobs SET metadata=jsonb_set(metadata, '{config,stale_recovery_policy}', CAST(:policy AS jsonb))
+        WHERE id=:job_id
+        """),
+        {"job_id": job_id, "policy": json.dumps("retry" if saved.step_recovery is not None else "fail")},
+    )
+    return row["root_call_id"]
+
+
+async def resume_root_writer_for_continuation_in_session(session: Any, authority: Any, run_id: str, job_id: str) -> str:
+    """Adopt only the exact positive join under an expired predecessor and claimed recovery ticket."""
+    from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
+    from framework.database.migration_models import ForegroundContinuation
+    from framework.execution.background_turn_priority import BackgroundTurnDeferred
+
+    claim = current_job_claim()
+    if claim is None or claim.job_id != job_id or claim.operation != "foreground_continuation":
+        raise _lost("Foreground continuation requires its exact recovery claim")
+    await lock_processing_claim_in_session(session, claim)
+    job = await _job_row(session, job_id)
+    row, fence = await _run_fence(session, run_id, exclusive=True)
+    saved = await session.get(ForegroundContinuation, run_id, with_for_update=True)
+    config = job["metadata"].get("config", {})
+    if (
+        saved is None
+        or saved.job_id != job_id
+        or saved.phase != "joined"
+        or saved.issuer != fence["issuer"]
+        or saved.generations[-1] != row["root_turn_generation"]
+        or authority.generation != row["root_turn_generation"] + 1
+        or len(saved.generations) >= 4
+        or row["status"] != "running"
+        or row["conversation_id"] != authority.conversation_id
+        or fence["sealed"]
+        or fence["revoked_response_root_call_ids"]
+        or fence["response_root_call_ids"] != [row["root_call_id"]]
+        or job["created_by_user_id"] != row["user_id"]
+        or job["metadata"].get("tenant_id") != authority.tenant_name
+        or config.get("run_id") != run_id
+        or config.get("conversation_id") != authority.conversation_id
+        or config.get("root_call_id") != row["root_call_id"]
+    ):
+        raise _lost("Foreground continuation has no positively recoverable join")
+    pending = await session.scalar(
+        sa.text("SELECT EXISTS (SELECT 1 FROM persistence_outbox WHERE payload->'writer'->>'run_id'=:run_id)"),
+        {"run_id": run_id},
+    )
+    if pending:
+        raise BackgroundTurnDeferred("Foreground continuation is draining its predecessor's persistence intents")
+    await session.execute(
+        sa.text("""
+        UPDATE conversation_runs SET root_turn_generation=:generation,
+            extra_metadata=extra_metadata-:key, updated_at=now() AT TIME ZONE 'UTC'
+        WHERE id=:run_id
+        """),
+        {"run_id": run_id, "generation": authority.generation, "key": RUN_WRITER_KEY},
+    )
+    await register_root_writer_in_session(session, authority, run_id, row["root_call_id"])
+    _updated, adopted = await _run_fence(session, run_id)
+    saved.issuer = adopted["issuer"]
+    saved.generations = [*saved.generations, authority.generation]
+    # Preparation itself may dispatch providers. No crash in it is safe to retry.
+    saved.phase = "model_dispatching"
+    return row["root_call_id"]
+
+
 def _parsed_run_fence(row: Any) -> tuple[Any, dict[str, Any]]:
     """Use the same exact metadata contract for individual and already-batched locked rows."""
     if row is None or not isinstance(row["extra_metadata"], dict):
@@ -294,7 +551,8 @@ async def _job_row(session: Any, job_id: str) -> Any:
         (
             await session.execute(
                 sa.text("""
-        SELECT id, status, claim_token, claim_generation, claim_owner_id, lease_expires_at, metadata,
+        SELECT id, created_by_user_id, status, claim_token, claim_generation, claim_owner_id,
+               lease_expires_at, metadata,
                lease_expires_at > clock_timestamp() AS live
         FROM batch_jobs WHERE id=:job_id FOR UPDATE
     """),
@@ -339,9 +597,24 @@ def _require_scheduling_claim(row: Any, claim: BatchJobOwnership, conversation_i
         raise _lost("The scheduling job no longer owns this conversation operation")
 
 
+def _is_cancelled_terminal_intent(issuer: WriterIssuer) -> bool:
+    """A durable cancelled run authorizes only its pre-admitted empty root marker."""
+    from framework.services.execution_contract import build_terminal_agent_text_part_id
+
+    target = issuer.target
+    expected = build_terminal_agent_text_part_id(issuer.conversation_id, issuer.response_root_call_id, "cancelled")
+    return (
+        issuer.job_id is None
+        and target.kind == "text"
+        and target.part_id == expected
+        and target.call_id == issuer.response_root_call_id
+        and target.parent_call_id is None
+    )
+
+
 def _check_scope(row: Any, fence: dict[str, Any], issuer: WriterIssuer) -> None:
     if (
-        row["status"] == "cancelled"
+        (row["status"] == "cancelled" and not _is_cancelled_terminal_intent(issuer))
         or issuer.tenant_name != resolved_tenant_name()
         or row["conversation_id"] != issuer.conversation_id
         or row["user_id"] != issuer.actor_id
@@ -701,13 +974,55 @@ async def guard_saved_writer_in_session(
                 raise _lost("Saved claim has no normal producer seal")
         elif group.get("sealed") is not False or not _claim_matches(job, issuer):
             raise _lost("Unsealed producer no longer owns its claim")
-    elif not fence["sealed"]:
+    elif not fence["sealed"] and not (row["status"] == "cancelled" and _is_cancelled_terminal_intent(issuer)):
         if live_failure is not None:
-            raise live_failure
+            recoverable_join = await session.scalar(
+                sa.text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM foreground_continuations checkpoint
+                    JOIN batch_jobs job ON job.id=checkpoint.job_id
+                    WHERE checkpoint.run_id=:run_id AND checkpoint.phase='joined'
+                      AND checkpoint.issuer=CAST(:issuer AS jsonb)
+                      AND job.status IN ('queued','processing')
+                      AND job.metadata->>'operation'='foreground_continuation'
+                      AND NOT EXISTS (
+                        SELECT 1 FROM conversation_root_turn_leases newer
+                        WHERE newer.conversation_id=:conversation_id AND newer.generation>:generation
+                      )
+                )
+                """),
+                {
+                    "run_id": issuer.run_id,
+                    "issuer": canonical_json_bytes(issuer.root_payload()).decode(),
+                    "conversation_id": issuer.conversation_id,
+                    "generation": issuer.generation,
+                },
+            )
+            if not recoverable_join:
+                raise live_failure
         if row["status"] not in {"queued", "running", "waiting_for_user"}:
             raise _lost("Root ended without its normal producer seal")
-    elif row["status"] not in {"completed", "failed"}:
-        raise _lost("Root seal does not belong to a normal terminal outcome")
+    elif row["status"] not in {"completed", "failed"} and not (
+        row["status"] == "cancelled" and _is_cancelled_terminal_intent(issuer)
+    ):
+        # Parking permits only intents admitted by the old producer before its
+        # seal. The successor cannot install its issuer until these rows drain.
+        parked = row["status"] == "waiting_for_user" and await session.scalar(
+            sa.text("""
+            SELECT EXISTS (
+                SELECT 1 FROM foreground_approval_checkpoints checkpoint
+                JOIN approval_dispatch_waits wait ON wait.job_id=checkpoint.job_id
+                JOIN batch_jobs job ON job.id=checkpoint.job_id
+                WHERE checkpoint.run_id=:run_id AND checkpoint.parked_at IS NOT NULL
+                  AND checkpoint.started_at IS NULL AND wait.protocol='foreground_v1'
+                  AND job.status IN ('queued','processing')
+                  AND checkpoint.original_writer || jsonb_build_object('sealed', true)=CAST(:fence AS jsonb)
+            )
+            """),
+            {"run_id": issuer.run_id, "fence": canonical_json_bytes(fence).decode()},
+        )
+        if not parked:
+            raise _lost("Root seal does not belong to a terminal outcome or recorded approval handoff")
     if issuer.job_id is not None:
         await _require_claim_target(session, issuer)
     resolved = await _target_hint(session, target)  # hint only: do not lock the entity before C locks its row
@@ -729,7 +1044,7 @@ class _TerminalJobSource:
     job_id: str
     owner_id: str | None
     metadata_json: bytes
-    abandonment_reason: Literal["cancelled", "lease_expired"]
+    abandonment_reason: Literal["cancelled", "lease_expired", "stale_recovery_exhausted"]
     status: str
     completed_at: datetime
     response_json: bytes
@@ -798,8 +1113,13 @@ async def load_recovered_job_settlements_in_session(
     the recovery owner. Results are private transaction-bound values, not input
     payloads, claims, live issuers or reusable saved authority.
     """
+    from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
     from framework.batch.background_follow_up import background_result_extra_metadata, background_result_output_data
-    from framework.batch.job_store import _classify_stale_async_items, _recovered_background_result
+    from framework.batch.job_store import (
+        STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
+        _classify_stale_async_items,
+        _recovered_background_result,
+    )
     from framework.utils.datetime_utils import as_utc_naive
 
     transaction = _settlement_transaction(session)
@@ -810,7 +1130,7 @@ async def load_recovered_job_settlements_in_session(
             sa.text("""
         SELECT jobs.id, jobs.status AS job_status, jobs.created_by_user_id, jobs.metadata,
                jobs.completed_at AS recovery_at, jobs.error AS job_error,
-               jobs.abandonment_reason, jobs.claim_token, jobs.lease_expires_at,
+               jobs.abandonment_reason, jobs.claim_token, jobs.lease_expires_at, jobs.failed_attempts,
                items.item_index, items.status, items.result, items.error, items.processed_at
         FROM batch_jobs jobs LEFT JOIN batch_job_items items ON items.job_id=jobs.id
         WHERE jobs.id=ANY(CAST(:job_ids AS VARCHAR(255)[]))
@@ -835,11 +1155,15 @@ async def load_recovered_job_settlements_in_session(
             any_failed=any(item.status == "failed" for item in items),
             any_cancelled=any(item.status == "cancelled" for item in items),
         )
+        if row.abandonment_reason == "stale_recovery_exhausted":
+            if status is not None or row.failed_attempts < ASYNC_STALE_RECOVERY_MAX_ATTEMPTS:
+                raise _lost("Exhausted recovery conflicts with its persisted item or retry evidence")
+            status, error = "failed", STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR
         if (
             status is None
             or row.job_status != status
             or row.job_error != error
-            or row.abandonment_reason != "lease_expired"
+            or row.abandonment_reason not in {"lease_expired", "stale_recovery_exhausted"}
             or row.claim_token is not None
             or row.lease_expires_at is not None
             or row.recovery_at is None
@@ -868,7 +1192,7 @@ async def load_recovered_job_settlements_in_session(
             job_id,
             row.created_by_user_id,
             canonical_json_bytes(row.metadata),
-            "lease_expired",
+            row.abandonment_reason,
             status,
             as_utc_naive(completed_at),
             canonical_json_bytes(response),
@@ -1247,7 +1571,7 @@ async def recovered_job_settlement_in_session(
     session: Any, source: _TerminalJobSource
 ) -> AsyncIterator[datetime | None]:
     """Use only server-loaded stale-recovery evidence; never accept a caller result dictionary."""
-    if source.abandonment_reason != "lease_expired":
+    if source.abandonment_reason not in {"lease_expired", "stale_recovery_exhausted"}:
         raise _lost("Recovery settlement requires actual stale-recovery evidence")
     async with _terminal_job_settlement_in_session(session, source) as completed_at:
         yield completed_at
@@ -1895,6 +2219,15 @@ async def fence_part_writer_in_session(session: Any, part: Any) -> None:
             if part.id not in expected_ids or part.call_id != target.call_id:
                 raise _lost("Completion replay cannot mutate another execution")
         elif target.kind in {"text", "reasoning"}:
+            if _is_cancelled_terminal_intent(issuer) and (
+                part.status != "cancelled"
+                or part.parent_call_id is not None
+                or part.root_call_id != issuer.response_root_call_id
+                or part.content != ""
+                or not isinstance(part.extra_metadata, dict)
+                or part.extra_metadata.get("cancelled") is not True
+            ):
+                raise _lost("Cancellation terminal intent cannot write ordinary output")
             expected_type = "agent_text" if target.kind == "text" else "agent_reasoning"
             if part.id != target.part_id or part.part_type != expected_type or part.call_id != target.call_id:
                 raise _lost("Transcript replay cannot mutate another part")
@@ -2030,11 +2363,26 @@ async def fence_run_owner_in_session(session: Any, run_id: str) -> None:
 
     require_non_replay_writer()
     lease = current_root_turn()
+    claim = current_job_claim()
     if lease is None:
+        if claim is not None and claim.operation == "foreground_approval":
+            from framework.services.foreground_approvals import foreground_successor_query
+
+            await fence_active_job_claim_in_session(session, claim)
+            valid = await session.scalar(
+                sa.text("""
+                SELECT EXISTS (SELECT 1 FROM foreground_approval_checkpoints
+                    WHERE job_id=:job_id AND run_id=:run_id)
+            """),
+                {"job_id": claim.job_id, "run_id": run_id},
+            )
+            if not valid:
+                raise _lost("An approval worker cannot settle another run")
+            if await session.scalar(sa.exists(foreground_successor_query(claim.job_id, run_id)).select()):
+                raise _lost("An approval predecessor cannot settle its handed-off run")
         return  # existing detached/orphan lifecycle recovery cannot seal a producer
     if lease.run_id != run_id:
         raise _lost("A turn cannot finalize another run")
-    claim = current_job_claim()
     if claim is not None:
         await fence_active_job_claim_in_session(session, claim)
     lease.check()

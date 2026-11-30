@@ -6,8 +6,6 @@ import pytest
 
 from framework.services import outbox_service
 
-pytestmark = pytest.mark.unit
-
 
 class _FakeMappingResult:
     def __init__(self, row: dict[str, Any] | None) -> None:
@@ -37,8 +35,10 @@ class _FakeSession:
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _FakeMappingResult:
         sql = str(stmt)
         self.statements.append(sql)
-        if "SELECT id, handler, payload, attempts FROM persistence_outbox" in sql:
-            return _FakeMappingResult({"id": "row_1", "handler": "lease_test", "payload": {"ok": True}, "attempts": 0})
+        if sql.startswith("SELECT id, handler, payload, attempts") and "FROM persistence_outbox" in sql:
+            return _FakeMappingResult(
+                {"id": "row_1", "handler": "lease_test", "payload": {"ok": True}, "attempts": 0, "last_error": None}
+            )
         return _FakeMappingResult(None)
 
     async def commit(self) -> None:
@@ -57,7 +57,6 @@ class _FakeDB:
         return _FakeSession(self)
 
 
-@pytest.mark.asyncio
 async def test_inline_outbox_handler_runs_inside_claim_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeDB()
     handler_observations: list[tuple[int, bool]] = []
@@ -79,7 +78,6 @@ async def test_inline_outbox_handler_runs_inside_claim_transaction(monkeypatch: 
     assert any("DELETE FROM persistence_outbox" in stmt for stmt in db.sessions[0].statements)
 
 
-@pytest.mark.asyncio
 async def test_inline_outbox_schedules_post_commit_action_only_after_durable_job_commit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -109,7 +107,6 @@ async def test_inline_outbox_schedules_post_commit_action_only_after_durable_job
     assert scheduled_after_commit == [True]
 
 
-@pytest.mark.asyncio
 async def test_inline_outbox_logs_release_failure_after_handler_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -140,7 +137,6 @@ async def test_inline_outbox_logs_release_failure_after_handler_success(
     assert warnings[0]["data"] == {"handler_name": "lease_test", "row_id": "row_1", "error_type": "RuntimeError"}
 
 
-@pytest.mark.asyncio
 async def test_inline_outbox_logs_handler_failure_with_row_context(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeDB()
     warnings: list[dict[str, Any]] = []
@@ -166,7 +162,6 @@ async def test_inline_outbox_logs_handler_failure_with_row_context(monkeypatch: 
     assert warnings[0]["data"] == {"handler_name": "lease_test", "row_id": "row_1", "error_type": "RuntimeError"}
 
 
-@pytest.mark.asyncio
 async def test_enqueue_and_apply_awaits_the_application(monkeypatch: pytest.MonkeyPatch) -> None:
     """``enqueue_outbox_and_apply`` must enqueue durably (no inline
     fire-and-forget) and then AWAIT the apply, so the row is present for the

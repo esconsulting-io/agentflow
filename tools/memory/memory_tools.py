@@ -255,8 +255,6 @@ async def save_memory(
             f"Memory not found: {checked_id}. It may have been forgotten or belong to another agent; "
             "call recall_memory for a current id.",
         )
-    if conversation_id:
-        await suppress_memory_creation(conversation_id)
     logger.info(
         "save_memory stored a memory",
         event="save_memory_stored",
@@ -289,6 +287,10 @@ async def save_memory(
 async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> str:
     user_id = require_runtime_user_id(runtime, "forget_memory")
     validated_memory_id = _checked_memory_id(memory_id, tool_name="forget_memory")
+    conversation_id = runtime.conversation.conversation_id
+    tenant_id = runtime.identity.tenant_id
+    if conversation_id and not tenant_id:
+        _raise_memory_error("forget_memory", "MISSING_CONTEXT", "Forgetting a conversation memory requires its tenant.")
     try:
         deleted = await delete_memory(
             user_id,
@@ -309,9 +311,8 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
             f"Memory not found: {validated_memory_id}. It may already be forgotten or belong to another agent; "
             "call recall_memory for a current id.",
         )
-    conversation_id = runtime.conversation.conversation_id
-    if conversation_id:
-        await suppress_memory_creation(conversation_id)
+    if conversation_id and tenant_id:
+        await suppress_memory_creation(tenant_id, conversation_id)
     return (
         f"Memory forgotten. id={deleted.id} kind={deleted.kind} scope={deleted.scope} "
         f"content={deleted.content[:MAX_FORGOTTEN_CONTENT_CHARS]}"

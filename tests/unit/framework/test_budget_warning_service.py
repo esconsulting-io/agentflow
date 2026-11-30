@@ -1,8 +1,7 @@
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
-import pytest
-
+from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.services import budget_warning_service
 
 
@@ -15,7 +14,6 @@ def _snapshot(*, tenant: float | None, user: float | None) -> budget_warning_ser
     )
 
 
-@pytest.mark.asyncio
 async def test_project_completed_turn_tries_next_scope_when_first_claim_conflicts(monkeypatch) -> None:
     monkeypatch.setattr(
         budget_warning_service,
@@ -37,6 +35,13 @@ async def test_project_completed_turn_tries_next_scope_when_first_claim_conflict
         conversation_id="conversation",
         root_call_id="root",
         preflight=budget_warning_service.BudgetWarningPreflight(
+            funding=AttemptFundingEvidence(
+                tenant_id="tenant",
+                user_id="user",
+                principal_type="human",
+                context=None,
+                captured_at=datetime.now(timezone.utc),
+            ),
             period_start=datetime(2026, 8, 1, tzinfo=timezone.utc),
             tenant_remaining_percent=10.0,
             user_remaining_percent=10.0,
@@ -47,7 +52,6 @@ async def test_project_completed_turn_tries_next_scope_when_first_claim_conflict
     assert result == {"scope": "tenant"}
 
 
-@pytest.mark.asyncio
 async def test_project_completed_turn_requires_personal_threshold_entry(monkeypatch) -> None:
     monkeypatch.setattr(
         budget_warning_service,
@@ -63,6 +67,13 @@ async def test_project_completed_turn_requires_personal_threshold_entry(monkeypa
         conversation_id="conversation",
         root_call_id="root",
         preflight=budget_warning_service.BudgetWarningPreflight(
+            funding=AttemptFundingEvidence(
+                tenant_id="tenant",
+                user_id="user",
+                principal_type="human",
+                context=None,
+                captured_at=datetime.now(timezone.utc),
+            ),
             period_start=datetime(2026, 8, 1, tzinfo=timezone.utc),
             tenant_remaining_percent=20.0,
             user_remaining_percent=4.0,
@@ -73,7 +84,6 @@ async def test_project_completed_turn_requires_personal_threshold_entry(monkeypa
     claim.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_project_completed_turn_chooses_the_lower_remaining_scope(monkeypatch) -> None:
     monkeypatch.setattr(
         budget_warning_service,
@@ -90,6 +100,13 @@ async def test_project_completed_turn_chooses_the_lower_remaining_scope(monkeypa
         conversation_id="conversation",
         root_call_id="root",
         preflight=budget_warning_service.BudgetWarningPreflight(
+            funding=AttemptFundingEvidence(
+                tenant_id="tenant",
+                user_id="user",
+                principal_type="human",
+                context=None,
+                captured_at=datetime.now(timezone.utc),
+            ),
             period_start=datetime(2026, 8, 1, tzinfo=timezone.utc),
             tenant_remaining_percent=10.0,
             user_remaining_percent=10.0,

@@ -26,6 +26,9 @@ _SENSITIVE_KEY_NAMES = frozenset(
         "passwd",
         "private_key",
         "secret",
+        "secret_value",
+        "cookie_header",
+        "authorization_header",
         "token",
     }
 )
@@ -46,6 +49,11 @@ SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bAIza[A-Za-z0-9_-]{30,}\b"),
+    re.compile(r"\bxox[abposr]-[A-Za-z0-9-]+"),
+    re.compile(r"\bxai-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+    re.compile(r"\bsk_(?:live|test)_[A-Za-z0-9]{12,}"),
+    re.compile(r"\bya29\.[A-Za-z0-9._-]+"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
 )
 
@@ -68,6 +76,8 @@ SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 # (``token=abc leaked``) and adjacent query params intact.
 _INLINE_VALUE = r"""("[^"]*"|'[^']*'|[^,\s;&]+)"""
 _INLINE_AUTHORIZATION_RE = re.compile(r"\b((?:proxy-)?authorization)(\s*[:=]\s*)([^,;&]+)", re.IGNORECASE)
+_COOKIE_HEADER_RE = re.compile(r"\b((?:set-)?cookie)([ \t]*:[ \t]*)[^\r\n]+", re.IGNORECASE)
+_URL_USERINFO_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@?#]+@", re.IGNORECASE)
 _INLINE_BEARER_TOKEN_RE = re.compile(
     r"\bBearer\s+(?=[A-Za-z0-9._~+/=-]{16,}\b)[A-Za-z0-9._~+/=-]+",
     re.IGNORECASE,
@@ -147,7 +157,8 @@ def truncate_text(text: str, *, max_chars: int) -> tuple[str, int]:
 
 def redact_text(value: str, *, max_chars: int = 4096) -> str:
     """Redact obvious secret values and bound string size."""
-    text = value
+    text = _COOKIE_HEADER_RE.sub(r"\1\2[REDACTED]", value)
+    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
     text = _INLINE_AUTHORIZATION_RE.sub(r"\1\2[REDACTED]", text)
     text = _INLINE_BEARER_TOKEN_RE.sub("Bearer [REDACTED]", text)
     text = _INLINE_SECRET_PAIR_RE.sub(r"\1\2[REDACTED]", text)

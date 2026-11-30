@@ -58,7 +58,7 @@ from tests.integration.conftest import (
 )
 from tests.integration.test_background_completion_coalescing import queue_follow_up
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 ROOT = "original_root"
 
@@ -231,7 +231,12 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
     leaf_call, leaf_job = await background_child(state, parent_call_id=manager_call, depth=2)
     other_root = f"other_root_{uuid.uuid4().hex}"
     _, other_root_job = await background_child(state, parent_call_id=other_root, root_call_id=other_root)
-    _, foreign_job = await background_child(state, owner=canonical_test_user_id(f"foreign_{uuid.uuid4().hex}"))
+    _, foreign_job = await background_child(
+        state,
+        owner=canonical_test_user_id(f"foreign_{uuid.uuid4().hex}"),
+        parent_call_id=other_root,
+        root_call_id=other_root,
+    )
     delivery_job = await queue_follow_up(state, state.payload)
     manager_worker = await live_call(state, manager_job, linger=0.3)
     leaf_worker = await live_call(state, leaf_job)
@@ -260,6 +265,10 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
         assert isinstance(response, JSONResponse) and response.status_code == 409
         content = json.loads(response.body)
         assert content["detail"] == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
+        assert content["code"] == "conflict"
+        assert content["message"] == content["detail"]
+        assert content["details"] is None
+        assert content["request_id"] == response.headers["X-Request-ID"]
         assert content["cancellation_receipt"]["run_id"] == run_id
         assert content["cancellation_receipt"]["status"] == "STOPPED"
         assert content["cancellation_receipt"]["confirmed"] is True
@@ -506,7 +515,13 @@ async def test_tenant_admin_stops_another_users_run_and_its_background_subtree(c
     run_id = await root_run(state, status="cancelled", message_id=message_id)
     manager_call, manager_job = await background_child(state)
     leaf_call, leaf_job = await background_child(state, parent_call_id=manager_call, depth=2)
-    _, foreign_job = await background_child(state, owner=canonical_test_user_id(f"foreign_{uuid.uuid4().hex}"))
+    foreign_root = f"foreign_root_{uuid.uuid4().hex}"
+    _, foreign_job = await background_child(
+        state,
+        owner=canonical_test_user_id(f"foreign_{uuid.uuid4().hex}"),
+        parent_call_id=foreign_root,
+        root_call_id=foreign_root,
+    )
     manager_worker = await live_call(state, manager_job)
     leaf_worker = await live_call(state, leaf_job)
     admin = delegated_admin(state.tenant)
@@ -598,3 +613,43 @@ async def test_tenant_admin_stop_is_refused_outside_its_partition_and_tenant(com
         assert not token.is_set()
     finally:
         await deregister_call(root_call_id)
+
+
+async def test_cancel_all_resolves_a_batch_without_selecting_a_reused_child_handle(processing_tenant):
+    from uuid import uuid4
+
+    from sqlalchemy import event, text
+
+    from framework.database.connection import get_async_session, get_database
+
+    db = await get_database()
+    left, right = uuid4().hex, uuid4().hex
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            text("INSERT INTO conversations (id,origin_type) VALUES (:a,'user_chat'),(:b,'user_chat')"),
+            {"a": left, "b": right},
+        )
+        await session.execute(
+            text("""
+            INSERT INTO conversation_parts (id,conversation_id,seq,part_type,call_id,root_call_id)
+            SELECT :left || n, :left, n,'tool_request','child-' || n,'root-a' FROM generate_series(1,40) n
+            UNION ALL SELECT :right, :right, 1,'tool_request','child-1','root-b'
+            """),
+            {"left": left, "right": right},
+        )
+        engine = session.bind.sync_engine
+
+    statements = []
+
+    def capture(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert await db.get_cancelled_call_roots(["child-1"]) == {}
+        expected = {f"child-{i}": (left, "root-a") for i in range(2, 41)}
+        assert await db.get_cancelled_call_roots(["child-1", *expected, "background-job"]) == expected
+        assert len(statements) == 2
+        assert all("output_data" not in statement for statement in statements)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)

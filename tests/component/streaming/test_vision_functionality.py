@@ -8,13 +8,6 @@ from framework.llm.model_registry import (
 )
 from framework.vision.image_utils import ImageMetadata, detail_for_image, get_image_mime_type
 
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.critical,
-    pytest.mark.mock_only,
-    pytest.mark.streaming,
-]
-
 
 def test_model_registry_reports_vision_support():
     assert any(supports_vision(model) for model in get_supported_model_ids())

@@ -10,7 +10,7 @@ from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.budget.providers import tenant_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class _Result:

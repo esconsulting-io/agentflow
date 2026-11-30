@@ -9,7 +9,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import execution, internal_evals
+from app import agent_start_service as execution
+from app.endpoints import execution as execution_routes, internal_evals
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_SCOPE,
     MACHINE_EVAL_AGENTS_SCOPE,
@@ -29,7 +30,7 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 def _build_test_app() -> FastAPI:
     app = FastAPI()
-    app.include_router(execution.internal_router)
+    app.include_router(execution_routes.internal_router)
     return app
 
 
@@ -63,11 +64,11 @@ async def _user_principal() -> AuthenticatedPrincipal:
 
 def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     chat_mock = AsyncMock(return_value={"events": [{"type": "end"}]})
-    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(internal_evals, "execute_agent_chat", chat_mock)
 
     response = client.post(
         "/internal/evals/agent-123/chat",
@@ -85,16 +86,16 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     kwargs = chat_mock.await_args.kwargs
     assert kwargs["id"] == "agent-123"
     assert kwargs["current_user"].principal_kind == "service"
-    assert kwargs["eval_environment"] is None
-    assert UUID(kwargs["experiment_id"]).version == 4
+    assert kwargs["evaluation"].environment is None
+    assert UUID(kwargs["evaluation"].experiment_id).version == 4
 
 
 def test_internal_eval_chat_accepts_registered_environment_header(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(internal_evals, "execute_agent_chat", chat_mock)
 
     response = client.post(
         "/internal/evals/agent-123/chat",
@@ -103,15 +104,20 @@ def test_internal_eval_chat_accepts_registered_environment_header(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert chat_mock.await_args.kwargs["eval_environment"] == "generic"
+    assert chat_mock.await_args.kwargs["evaluation"].environment == "generic"
+    bound = chat_mock.await_args.kwargs["current_user"]
+    assert bound.identity.provider == "agentflow-eval"
+    assert bound.credential_identity.subject == "contoso-api-client@clients"
+    assert bound.credential_identity.kind == "service" and bound.tenant_name == "contoso"
+    assert MACHINE_EVAL_CHAT_SCOPE in bound.token_scopes
 
 
 def test_internal_eval_chat_accepts_validated_environment_header(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(internal_evals, "execute_agent_chat", chat_mock)
 
     response = client.post(
         "/internal/evals/agent-123/chat",
@@ -120,15 +126,15 @@ def test_internal_eval_chat_accepts_validated_environment_header(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert chat_mock.await_args.kwargs["eval_environment"] == "demo"
+    assert chat_mock.await_args.kwargs["evaluation"].environment == "demo"
 
 
 def test_internal_eval_chat_rejects_unknown_environment_header(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(internal_evals, "execute_agent_chat", chat_mock)
 
     response = client.post(
         "/internal/evals/agent-123/chat",
@@ -140,13 +146,21 @@ def test_internal_eval_chat_rejects_unknown_environment_header(monkeypatch):
     chat_mock.assert_not_awaited()
 
 
-def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch):
+@pytest.mark.parametrize("principal_factory", [_user_principal, _machine_principal])
+def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch, principal_factory):
     app = FastAPI()
-    app.include_router(execution.router)
-    app.dependency_overrides[execution.get_current_principal] = _user_principal
+    app.include_router(execution_routes.router)
+    native_principals = []
+
+    async def principal():
+        resolved = await principal_factory()
+        native_principals.append(resolved)
+        return resolved
+
+    app.dependency_overrides[execution_routes.get_current_principal] = principal
     client = TestClient(app)
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr(execution, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(execution, "execute_agent_chat", chat_mock)
 
     response = client.post(
         "/agents/agent-123/chat",
@@ -155,16 +169,17 @@ def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert "eval_environment" not in chat_mock.await_args.kwargs
+    assert "evaluation" not in chat_mock.await_args.kwargs
+    assert chat_mock.await_args.kwargs["current_user"].identity == native_principals[0].identity
 
 
 def test_internal_eval_chat_rejects_user_principal(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _user_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _user_principal
     client = TestClient(app)
 
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(internal_evals, "execute_agent_chat", chat_mock)
 
     response = client.post(
         "/internal/evals/agent-123/chat",
@@ -195,7 +210,7 @@ def test_internal_eval_goal_turn_requires_machine_eval_context(
     expected_status,
 ) -> None:
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = principal_factory
+    app.dependency_overrides[execution_routes.get_current_principal] = principal_factory
     client = TestClient(app)
     get_conversation = AsyncMock()
     monkeypatch.setattr(internal_evals.ConversationService, "get_conversation", get_conversation)
@@ -231,7 +246,7 @@ def test_internal_eval_goal_turn_requires_machine_eval_context(
 )
 def test_internal_eval_goal_turn_rejects_invalid_payload(monkeypatch, payload: dict[str, object]) -> None:
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
     get_conversation = AsyncMock()
     monkeypatch.setattr(internal_evals.ConversationService, "get_conversation", get_conversation)
@@ -246,7 +261,6 @@ def test_internal_eval_goal_turn_rejects_invalid_payload(monkeypatch, payload: d
     get_conversation.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_driver(monkeypatch) -> None:
     principal = await _machine_principal()
     now = datetime(2026, 7, 30, 12, 0, 0)
@@ -386,7 +400,7 @@ class _FakeRegistry:
 
 def test_internal_eval_agents_allows_machine_principal(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     registry = _FakeRegistry()
@@ -412,7 +426,7 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
 
 def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     registry = _FakeRegistry(child_ids={"agent-2"})
@@ -432,7 +446,7 @@ def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
 
 def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     registry = _FakeRegistry(child_ids={"agent-2"})
@@ -459,7 +473,7 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
 
 def test_internal_eval_agents_rejects_user_principal(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _user_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _user_principal
     client = TestClient(app)
 
     monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
@@ -472,24 +486,25 @@ def test_internal_eval_agents_rejects_user_principal(monkeypatch):
 
 def test_internal_eval_models_allows_machine_principal(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    tenant_payloads = AsyncMock(return_value=[{"id": "openai/gpt-5.4", "name": "GPT-5.4", "provider": "openai"}])
+    from app.endpoints.meta import catalog_model_payloads
+
+    published = next(row for row in catalog_model_payloads() if row["id"] == "openai/gpt-5.4")
+    tenant_payloads = AsyncMock(return_value=[published])
     monkeypatch.setattr(internal_evals, "tenant_model_payloads", tenant_payloads)
 
     response = client.get("/internal/evals/models")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "models": [{"id": "openai/gpt-5.4", "name": "GPT-5.4", "provider": "openai"}],
-    }
+    assert response.json() == {"models": [published]}
     tenant_payloads.assert_awaited_once()
 
 
 def test_internal_eval_models_rejects_user_principal(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _user_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _user_principal
     client = TestClient(app)
 
     monkeypatch.setattr(
@@ -510,7 +525,7 @@ def test_internal_eval_run_context_returns_guardrails(monkeypatch):
     from framework.database.base import ConversationRunData
 
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     run = ConversationRunData(
@@ -558,7 +573,7 @@ def test_internal_eval_run_context_returns_guardrails(monkeypatch):
 
 def test_internal_eval_run_context_404_when_missing(monkeypatch):
     app = _build_test_app()
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     monkeypatch.setattr(

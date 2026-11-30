@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable
 import contextlib
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 import json
 import os
@@ -23,13 +23,13 @@ import litellm
 import pytest
 from sqlalchemy import delete, event, select, text
 
+from app.agent_start_service import _error_info
 from app.endpoints import (
     batches as batches_endpoint,
     cancellation as cancellation_endpoint,
     conversations as conversations_endpoint,
     evals as evals_endpoint,
 )
-from app.endpoints.execution import _error_info
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -43,7 +43,8 @@ from framework.batch.job_store import (
     recover_stale_async_jobs,
     save_results,
 )
-from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing import usage_recording
+from framework.billing.dispatch_admission import _budget_context_for_provider_attempt
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -77,12 +78,13 @@ from framework.database.migration_models import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_sets import packaged_question_set_page
 from framework.extensions.eval_environments import EvalEnvironmentRegistry
 from framework.llm import litellm_service as llm
-from framework.llm.litellm_service import _budget_context_for_provider_attempt
+from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import ServiceRegistry, evaluation_run_service, outbox_service
@@ -101,10 +103,10 @@ from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.tenant_model_policy import clear_default_council_models, use_platform_provider_keys
 from tests.integration.test_durable_attempt_evidence import record
-from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 from tests.utils.mock_services import MockLLMService
 
 _JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())
@@ -515,7 +517,8 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = :job_id"),
                 {"job_id": initial_job_id},
             )
-        assert await recover_stale_async_jobs(tenant_id=principal.tenant_name) == 1
+        async with tenant_context(principal.tenant_name):
+            assert await recover_stale_async_jobs(tenant_id=principal.tenant_name) == 1
         recovered_ownership = await mark_processing(initial_job_id)
         assert recovered_ownership is not None
         assert recovered_ownership.generation > ownership.generation
@@ -892,7 +895,7 @@ async def _admitted_attempt(tenant: str, conversation_id: str, budget_context) -
         tenant_id=tenant,
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid4().hex,
-        price_snapshot=_price_snapshot(),
+        price_snapshot=captured_chat_price_snapshot(),
         # Settled by _settle, which reports the local-development billing scope.
         charge_plan=replace(
             _local_charge_plan("openai/gpt-5.4-mini"),
@@ -906,40 +909,10 @@ async def _admitted_attempt(tenant: str, conversation_id: str, budget_context) -
     return attempt
 
 
-async def _unadmitted_attempt(tenant: str, conversation_id: str) -> ProviderDispatchAttempt:
-    """Settlement below admission, for runs whose funder cap is deliberately zero."""
-    funding = AttemptFundingEvidence(
-        tenant_id=tenant,
-        captured_at=datetime.now(timezone.utc),
-        context=None,
-        user_id=None,
-        principal_type="system",
-    )
-    attempt = await llm.arm_provider_dispatch_attempt(
-        tenant_id=tenant,
-        usage_event_key=uuid4().hex,
-        dispatchable=True,
-        dispatch_evidence={
-            "funding": funding.model_dump(mode="json", by_alias=True),
-            "provider": "openai",
-            "model_name": "openai/gpt-5.4-mini",
-            "operation": "chat_completion",
-            "installation_id": None,
-            "billing_scope_id": "local-development",
-            "credential_version_id": "local-development",
-            "principal_type": "system",
-            "conversation_id": conversation_id,
-            "request_digest": "a" * 64,
-        },
-    )
-    assert attempt is not None
-    return attempt
-
-
 async def _settle(attempt: ProviderDispatchAttempt, conversation_id: str, amount: str) -> None:
     """Record the provider's exact receipt; the usage row lands when the outbox is drained."""
     total = Decimal(amount)
-    assert await llm.record_llm_usage_event(
+    assert await usage_recording.record_llm_usage_event(
         tenant_id=attempt.tenant_id,
         context=LLMUsageContext(conversation_id=conversation_id),
         model="openai/gpt-5.4-mini",
@@ -995,7 +968,7 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
     """
     budget_context, _fence, _authority = funded_processing_tenant
     monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
-    monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
     database = await get_database()
     owner_user_id = canonical_test_user_id(f"eval-report-{uuid4().hex}")
     principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=processing_tenant)
@@ -1478,7 +1451,8 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
                 text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = :job_id"),
                 {"job_id": job_id},
             )
-        assert await recover_stale_async_jobs(tenant_id=principal.tenant_name) == 1
+        async with tenant_context(principal.tenant_name):
+            assert await recover_stale_async_jobs(tenant_id=principal.tenant_name) == 1
 
         recovered_ownership = await mark_processing(job_id)
         assert recovered_ownership is not None
@@ -1488,7 +1462,7 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
             "_existing_chat_response_payload",
             AsyncMock(return_value={"assistant_message": "42", "run_status": "completed"}),
         )
-        monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_chat)
+        monkeypatch.setattr(evals_endpoint, "execute_agent_chat", provider_chat)
 
         await evals_endpoint._execute_evaluation_run(
             run_id=run_id,
@@ -1550,12 +1524,12 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         )
     async with database.async_session_factory() as session:
         change = await prepare_funder_policy_change_in_session(
-            session, previous=fence, cap_usd=Decimal("0.01"), actor="qa", reason="deny large evaluation requests"
+            session, previous=fence, cap_usd=Decimal("3"), actor="qa", reason="deny large evaluation requests"
         )
         await session.commit()
     await deliver_funder_policy_change(database.async_session_factory, authority, change_id=change)
     monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
-    monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-isolation-{uuid4().hex}"),
         tenant_name=processing_tenant,
@@ -1571,12 +1545,17 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     outcomes: dict[str, tuple] = {}
     budget_admission = asyncio.Lock()
 
-    async def admit(conversation_id: str, *, max_tokens: int):
+    async def admit(conversation_id: str, *, max_tokens: int, expensive: bool = False):
+        snapshot = captured_chat_price_snapshot()
+        if expensive:
+            snapshot = replace(
+                snapshot, rates=tuple(replace(rate, unit_price=Decimal("1000")) for rate in snapshot.rates)
+            )
         return await llm.arm_provider_dispatch_accounting(
             tenant_id=processing_tenant,
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid4().hex,
-            price_snapshot=_price_snapshot(),
+            price_snapshot=snapshot,
             charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
             request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": max_tokens},
             context=LLMUsageContext(conversation_id=conversation_id, budget_context=budget_context),
@@ -1587,8 +1566,8 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             if not authority_available:
                 monkeypatch.setattr(funder_runtime, "_authority", None)
             try:
-                # 10,000 output tokens at $2/M hold $0.02, above the $0.01 cap.
-                await admit(conversation_id, max_tokens=10_000)
+                # The expensive route reserves at least $10 against a $3 cap.
+                await admit(conversation_id, max_tokens=10_000, expensive=True)
             except (llm.BudgetLimitReached, llm.BudgetEnforcementUnavailable) as exc:
                 return exc
             finally:
@@ -1600,7 +1579,9 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             attempt = await admit(conversation_id, max_tokens=100)
         await record_provider_dispatch_unknown(attempt, reason="scripted provider failure")
 
-    async def scripted_chat(*, request, current_user, experiment_id, **_kwargs):
+    async def scripted_chat(*, request, current_user, evaluation: EvalChatContext, **_kwargs):
+        experiment_id = evaluation.experiment_id
+        assert experiment_id is not None
         kind, value, charge = outcomes[experiment_id]
         conversation_id = f"conv_{uuid4().hex[:12]}"
         if kind in {"failed", "raise_after_dispatch"}:
@@ -1661,10 +1642,12 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                     )
                 )
         if answered:
-            await _settle(await _unadmitted_attempt(processing_tenant, conversation_id), conversation_id, charge)
+            await _settle(
+                await _admitted_attempt(processing_tenant, conversation_id, budget_context), conversation_id, charge
+            )
         return {"conversation_id": conversation_id, "message_id": request.message_id, "in_progress": True}
 
-    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", scripted_chat)
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", scripted_chat)
     pass_verdict = (
         '{"verdict":"pass","reason":"Matches the expected answer.",'
         '"turns":[{"turn":1,"verdict":"pass","reason":"Matches the expected answer."}]}'
@@ -2008,7 +1991,7 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
         "cap_usd": fence.cap_usd,
         "settled_usd": Decimal(0),
         "held_usd": Decimal("12.5"),
-        "remaining_usd": Decimal("987.5"),
+        "remaining_usd": fence.cap_usd - Decimal("12.5"),
     }
     # The provisioned default policy enforces a $100 monthly per-user cap.
     assert {key: Decimal(value) for key, value in body["user_budget"].items()} == {
@@ -2064,7 +2047,9 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
     run_ids: list[str] = []
     job_ids: list[str] = []
 
-    async def fake_provider(*, request, current_user, experiment_id, **_kwargs):
+    async def fake_provider(*, request, current_user, evaluation: EvalChatContext, **_kwargs):
+        experiment_id = evaluation.experiment_id
+        assert experiment_id is not None
         nonlocal peak_total
         tenant = current_user.tenant_name
         active_by_tenant[tenant] += 1
@@ -2096,7 +2081,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
         finally:
             active_by_tenant[tenant] -= 1
 
-    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", fake_provider)
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", fake_provider)
 
     try:
         for principal in principals:
@@ -2219,7 +2204,9 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
     judged: dict[str, str] = {}
     conversation_ids: list[str] = []
 
-    async def fake_provider(*, request, current_user, experiment_id, **_kwargs):
+    async def fake_provider(*, request, current_user, evaluation: EvalChatContext, **_kwargs):
+        experiment_id = evaluation.experiment_id
+        assert experiment_id is not None
         async with database.async_session_factory() as session:
             if request.response_format is not None:
                 candidate = (
@@ -2262,7 +2249,7 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
         )
         return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
 
-    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", fake_provider)
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", fake_provider)
 
     question_set_id = await EvaluationRunService.create_question_set(
         owner_user_id=principal.user_id,
@@ -2358,7 +2345,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
     monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     owner_user_id = canonical_test_user_id(f"eval-run-cap-{uuid4().hex}")
     principal = authenticated_principal_fixture(
         user_id=owner_user_id, tenant_name=tenant, runtime_budget_context=context
@@ -2373,7 +2360,9 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     interrupted = asyncio.Event()
     hang_experiment: str | None = None
 
-    async def provider_turn(*, request, current_user, experiment_id, **_kwargs):
+    async def provider_turn(*, request, current_user, evaluation: EvalChatContext, **_kwargs):
+        experiment_id = evaluation.experiment_id
+        assert experiment_id is not None
         # A denial raises before any conversation exists: the eval must still know nothing was charged.
         token = current_auth_principal.set(current_user)
         try:
@@ -2381,7 +2370,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
                 tenant_id=current_user.tenant_name,
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid4().hex,
-                price_snapshot=_price_snapshot(),
+                price_snapshot=captured_chat_price_snapshot(),
                 # Settled below by `record`, which reports the local-development billing scope.
                 charge_plan=replace(
                     _local_charge_plan("openai/gpt-5.4-mini"),
@@ -2425,7 +2414,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         )
         return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
 
-    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_turn)
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", provider_turn)
 
     async def run_job(run_id: str) -> None:
         # The batch worker binds each job's tenant; the eval job clears its context on exit.
@@ -2496,7 +2485,8 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
                 text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = :id"),
                 {"id": job_id},
             )
-        assert await recover_stale_async_jobs(tenant_id=tenant) == 1
+        async with tenant_context(tenant):
+            assert await recover_stale_async_jobs(tenant_id=tenant) == 1
         await run_job(run_id)
 
         run = (await client.get(f"/evals/runs/{run_id}")).json()
@@ -2705,7 +2695,9 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             "usage_event_key": key,
         }
         async with provider_boundary:
-            monkeypatch.setattr(llm, "_install_shared_http_client_for_request", lambda **_: replay(model, body))
+            handler = replay(model, body)
+            monkeypatch.setattr(litellm_transport, "shared_request_client", lambda **_: handler)
+            monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: handler.client)
             if step == "refused":
                 monkeypatch.setattr(funder_runtime, "_authority", None)
             try:
@@ -2729,8 +2721,11 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
                 )
             finally:
                 monkeypatch.setattr(funder_runtime, "_authority", authority)
+                await handler.client.aclose()
 
-    async def chat(*, request, current_user, experiment_id, **_kwargs):
+    async def chat(*, request, current_user, evaluation: EvalChatContext, **_kwargs):
+        experiment_id = evaluation.experiment_id
+        assert experiment_id is not None
         conversation_id = f"conv_{uuid4().hex[:12]}"
         root_call_id = f"call_{uuid4().hex[:12]}"
         usage_event_keys: list[str] = []
@@ -2822,7 +2817,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
                 )
         return {"conversation_id": conversation_id, "message_id": request.message_id, "in_progress": True}
 
-    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", chat)
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", chat)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         question_set = await client.post(
@@ -2979,7 +2974,9 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             updated_by=owner_user_id,
         )
 
-    async def provider_chat(*, request, id, experiment_id, **_kwargs):  # noqa: A002
+    async def provider_chat(*, request, id, evaluation: EvalChatContext, **_kwargs):  # noqa: A002
+        experiment_id = evaluation.experiment_id
+        assert experiment_id is not None
         conversation_id = f"conv_{uuid4().hex[:12]}"
         conversation_ids.append(conversation_id)
         async with database.async_session_factory() as session, session.begin():
@@ -3012,7 +3009,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
         ),
     )
     monkeypatch.setattr(evals_endpoint, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_chat)
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", provider_chat)
     app = FastAPI()
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
@@ -3619,7 +3616,7 @@ class _SlowProviderLLM(MockLLMService):
             tenant_id=get_tenant_id(),
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid4().hex,
-            price_snapshot=_price_snapshot(),
+            price_snapshot=captured_chat_price_snapshot(),
             charge_plan=replace(
                 _local_charge_plan("openai/gpt-5.4-mini"),
                 billing_scope_id="local-development",
@@ -3674,7 +3671,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     agent = await database.get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     provider = _SlowProviderLLM(("Q1", "Q2", "Q3", "Q4", "Q5"))
     ServiceRegistry.register("llm_service", provider)
@@ -3900,7 +3897,8 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
                 text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = :id"),
                 {"id": restart_job_id},
             )
-        assert await recover_stale_async_jobs(tenant_id=tenant) == 1
+        async with tenant_context(tenant):
+            assert await recover_stale_async_jobs(tenant_id=tenant) == 1
         assert (await get_status(restart_job_id))["status"] == "queued"
         await process_active_job(restart_run_id)
         restarted = (await client.get(f"/api/v1/evals/runs/{restart_run_id}")).json()
@@ -4022,7 +4020,7 @@ class _MeteredProviderLLM(MockLLMService):
             tenant_id=get_tenant_id(),
             model=_ANSWERING_MODEL,
             usage_event_key=uuid4().hex,
-            price_snapshot=_price_snapshot(),
+            price_snapshot=captured_chat_price_snapshot(),
             charge_plan=replace(
                 _local_charge_plan(_ANSWERING_MODEL),
                 billing_scope_id="local-development",
@@ -4039,7 +4037,7 @@ class _MeteredProviderLLM(MockLLMService):
             _JUDGE_RECEIPT if judge else _CANDIDATE_RECEIPTS[self.settled_calls[label]]
         )
         self.settled_calls[label] += 1
-        assert await llm.record_llm_usage_event(
+        assert await usage_recording.record_llm_usage_event(
             tenant_id=attempt.tenant_id,
             context=context,
             model=_ANSWERING_MODEL,
@@ -4097,10 +4095,10 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
     await bootstrap_tenant(database)
     agent = await database.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     # Usage rows land when the outbox is drained below, not from a background task racing the reads.
     monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
-    monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     provider = _MeteredProviderLLM()
     ServiceRegistry.register("llm_service", provider)

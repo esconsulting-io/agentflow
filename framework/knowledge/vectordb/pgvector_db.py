@@ -21,7 +21,7 @@ from framework.database.connection import resolved_tenant_name, tenant_asyncpg_c
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
-from framework.knowledge.kb_config import KB_VECTOR_FIELDS
+from framework.knowledge.kb_config import KB_VECTOR_FIELDS, TextSearchConfiguration
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.metadata_filters import compile_metadata_filters
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
@@ -310,6 +310,13 @@ class PGVectorDB:
         )
         if kb is None:
             raise SourceGenerationConflict("Knowledge base was removed before its index could be published")
+        if await conn.fetchval(
+            "SELECT EXISTS(SELECT 1 FROM knowledge_base_object_deletions "
+            "WHERE kb_id=$1 AND completed_at IS NULL AND object_keys && $2::text[])",
+            self.kb_id,
+            [batch.s3_key for batch in batches if batch.s3_key],
+        ):
+            raise SourceGenerationConflict("Source object cleanup is pending; retry after its receipt completes")
         rows = await conn.fetch(
             "SELECT document_id, generation, state, object_key, source_file, checksum_sha256, "
             "processing_fingerprint, replaces_document_id, replaces_generation FROM kb_source_files "
@@ -400,7 +407,9 @@ class PGVectorDB:
             source_ids, replacements = await self._lock_source_batches(conn, batches, replace_all=replace_all)
             document_ids = [batch.document_id for batch in batches] + replacements
             existing_rows = await conn.fetch(
-                "SELECT id, created_at FROM kb_documents WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]))",
+                "SELECT id, created_at, s3_key, chunk_metadata #>> '{kb_source_text,object_key}' AS extracted_key "
+                "FROM kb_documents WHERE kb_id = $1 "
+                "AND ($3 OR document_id = ANY($2::text[]))",
                 self.kb_id,
                 document_ids,
                 replace_all,
@@ -434,6 +443,25 @@ class PGVectorDB:
                     [batch.document_id for batch in batches if batch.records],
                 )
             await self._synchronize_published_index_state(conn)
+            from framework.knowledge.kb_object_purge import request_object_purge_on_connection
+
+            retired_keys = (
+                await conn.fetch(
+                    "SELECT object_key FROM kb_source_files WHERE kb_id=$1 AND document_id=ANY($2::text[])",
+                    self.kb_id,
+                    replacements,
+                )
+                if replacements
+                else []
+            )
+            await request_object_purge_on_connection(
+                conn,
+                kb_id=self.kb_id,
+                object_keys=[row["s3_key"] for row in existing_rows if row["s3_key"]]
+                + [row["extracted_key"] for row in existing_rows if row["extracted_key"]]
+                + [row["object_key"] for row in retired_keys],
+                removed_document_ids=[],
+            )
             if publish_index_state is not None:
                 await publish_index_state(conn)
 
@@ -554,16 +582,19 @@ class PGVectorDB:
         denied_document_ids: tuple[str, ...] = (),
         denied_file_names: tuple[str, ...] = (),
     ) -> SourceRemoval:
-        """Retire exact custody and chunks together; original-object cleanup belongs to the caller."""
+        """Retire custody/chunks and enqueue exact original cleanup in one transaction."""
         async with tenant_asyncpg_connection() as conn, conn.transaction():
             if await conn.fetchval("SELECT id FROM knowledge_bases WHERE id = $1 FOR UPDATE", self.kb_id) is None:
                 raise SourceGenerationConflict("Knowledge base was removed before its source could be retired")
-            object_key = await conn.fetchval(
+            retired_source = await conn.fetchrow(
                 "UPDATE kb_source_files SET state = 'removed', generation = $4, published_generation = NULL, "
                 "error_message = NULL, updated_at = NOW() WHERE kb_id = $1 AND document_id = $2 "
                 "AND generation = $3 AND state <> 'removed' "
                 "AND NOT (document_id=ANY($5::text[])) AND NOT (source_file=ANY($6::text[])) "
-                "AND (original_filename IS NULL OR NOT (original_filename=ANY($6::text[]))) RETURNING object_key",
+                "AND (original_filename IS NULL OR NOT (original_filename=ANY($6::text[]))) RETURNING object_key, "
+                "ARRAY(SELECT DISTINCT chunk_metadata #>> '{kb_source_text,object_key}' FROM kb_documents "
+                "WHERE kb_id=$1 AND document_id=$2 AND chunk_metadata #>> '{kb_source_text,object_key}' IS NOT NULL) "
+                "AS extracted_keys",
                 self.kb_id,
                 version.document_id,
                 version.generation,
@@ -571,13 +602,26 @@ class PGVectorDB:
                 list(denied_document_ids),
                 list(denied_file_names),
             )
-            if object_key is None:
+            if retired_source is None:
                 raise SourceGenerationConflict("Source changed or was removed before this removal")
+            object_key = retired_source["object_key"]
+            from framework.knowledge.kb_object_purge import request_object_purge_on_connection
+
+            deletion_ids = await request_object_purge_on_connection(
+                conn,
+                kb_id=self.kb_id,
+                object_keys=[object_key, *retired_source["extracted_keys"]],
+                removed_document_ids=[version.document_id],
+            )
             result = await conn.execute(
                 "DELETE FROM kb_documents WHERE kb_id = $1 AND document_id = $2", self.kb_id, version.document_id
             )
             await self._synchronize_published_index_state(conn)
-        return SourceRemoval(object_key=object_key, chunks_deleted=_parse_command_tag_count(result, "DELETE"))
+        return SourceRemoval(
+            object_key=object_key,
+            chunks_deleted=_parse_command_tag_count(result, "DELETE"),
+            deletion_id=uuid.UUID(deletion_ids[0]) if deletion_ids else None,
+        )
 
     async def source_inventory_is_complete(self) -> bool | None:
         """Validate published source projection in one read; None explicitly identifies an untracked KB."""
@@ -607,15 +651,14 @@ class PGVectorDB:
             )
 
     async def delete_document_chunks(self, document_id: str) -> int:
-        """
-        Delete all chunks for a specific document.
+        """Delete one document's chunks under the source-generation guards."""
+        return await self.delete_document_chunks_many([document_id])
 
-        Args:
-            document_id: Document identifier
-
-        Returns:
-            Number of chunks deleted
-        """
+    async def delete_document_chunks_many(self, document_ids: list[str]) -> int:
+        """Delete an exact document set atomically with bounded database round trips."""
+        selected = list(dict.fromkeys(document_ids))
+        if not selected:
+            return 0
         async with tenant_asyncpg_connection() as conn, conn.transaction():
             await self._lock_source_batches(
                 conn,
@@ -629,17 +672,32 @@ class PGVectorDB:
                         s3_key="",
                         file_hash="",
                     )
+                    for document_id in selected
                 ],
                 replace_all=False,
             )
-            result = await conn.execute(
-                "DELETE FROM kb_documents WHERE kb_id = $1 AND document_id = $2", self.kb_id, document_id
+            from framework.knowledge.kb_object_purge import request_object_purge_on_connection
+
+            retired_keys = await conn.fetch(
+                "SELECT DISTINCT s3_key FROM kb_documents WHERE kb_id=$1 "
+                "AND document_id=ANY($2::text[]) AND s3_key IS NOT NULL AND s3_key<>'' UNION "
+                "SELECT DISTINCT chunk_metadata #>> '{kb_source_text,object_key}' AS s3_key FROM kb_documents "
+                "WHERE kb_id=$1 AND document_id=ANY($2::text[]) "
+                "AND chunk_metadata #>> '{kb_source_text,object_key}' IS NOT NULL",
+                self.kb_id,
+                selected,
             )
-
+            await request_object_purge_on_connection(
+                conn,
+                kb_id=self.kb_id,
+                object_keys=[row["s3_key"] for row in retired_keys],
+                removed_document_ids=selected,
+            )
+            result = await conn.execute(
+                "DELETE FROM kb_documents WHERE kb_id = $1 AND document_id = ANY($2::text[])", self.kb_id, selected
+            )
             deleted_count = _parse_command_tag_count(result, "DELETE")
-
-        logger.info(f"Deleted {deleted_count} chunks for document '{document_id}' from KB '{self.kb_id}'")
-
+        logger.info(f"Deleted {deleted_count} chunks for {len(selected)} documents from KB '{self.kb_id}'")
         return deleted_count
 
     async def get_document_info(self, document_id: str) -> dict[str, Any] | None:
@@ -853,6 +911,7 @@ class ChunkSearchTarget:
     title_alpha: float
     field_alphas: dict[str, float]
     denied_resource_ids: tuple[str, ...]
+    text_search_config: TextSearchConfiguration = "english"
 
 
 def _vector_column_weights(target: ChunkSearchTarget) -> dict[str, float]:
@@ -1012,10 +1071,25 @@ async def search_chunks(
                 )
                 lists.append(("semantic", name))
         if run_keyword and query.strip():
-            text_query = f"websearch_to_tsquery('english', {bind(query.strip())})"
+            languages: dict[str, list[str]] = {}
+            for target in targets:
+                languages.setdefault(target.text_search_config, []).append(target.kb_id)
+            keyword_branches = []
+            for language, kb_ids in sorted(languages.items()):
+                dictionary = f"{bind('pg_catalog.' + language)}::regconfig"
+                text_query = f"websearch_to_tsquery({dictionary}, {bind(query.strip())})"
+                vector = "content_tsvector" if language == "english" else "to_tsvector(text_search_config, content)"
+                non_english = (
+                    "" if language == "english" else " AND text_search_config <> 'pg_catalog.english'::regconfig"
+                )
+                keyword_branches.append(
+                    f"(SELECT id, ts_rank_cd({vector}, {text_query}, 32) AS score FROM kb_documents "
+                    f"WHERE {vector} @@ {text_query} AND text_search_config={dictionary}{non_english} "
+                    f"AND kb_id=ANY({bind(kb_ids)}::uuid[]) AND {filters} "
+                    f"ORDER BY score DESC, id ASC LIMIT {bind_once('limit', limit)})"
+                )
             ctes.append(
-                f"keyword_{index} AS (SELECT id, ts_rank_cd(content_tsvector, {text_query}, 32) AS score "
-                f"FROM kb_documents WHERE content_tsvector @@ {text_query} AND {filters} "
+                f"keyword_{index} AS (SELECT * FROM ({' UNION ALL '.join(keyword_branches)}) AS language_matches "
                 f"ORDER BY score DESC, id ASC LIMIT {bind_once('limit', limit)})"
             )
             lists.append(("keyword", f"keyword_{index}"))

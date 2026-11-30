@@ -9,9 +9,6 @@ from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
 from framework.ui_icon_contract import UI_ICON_KEYS
 
-pytestmark = pytest.mark.unit
-
-
 _ROOT = Path(__file__).resolve().parents[3]
 
 

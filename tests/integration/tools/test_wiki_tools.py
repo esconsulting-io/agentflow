@@ -63,12 +63,12 @@ async def test_load_wiki_reads_lists_and_searches(tenant: Tenant) -> None:
     await tenant.seed_page("projects/globex.md", "# Globex\nRenewal is in May.")
     await tenant.seed_page("projects/initech.md", "# Initech\nNo renewal yet.")
 
-    assert tool_result(await tenant.run(load_wiki, {})) == (
+    assert tool_result(await tenant.run(load_wiki, {}, conversation_id=None)) == (
         f"path: home.md\nupdated_at: {_ts(home['updated_at'])}\n\n{home['content']}"
     )
-    assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"})) == (
-        f"path: projects/acme.md\nupdated_at: {_ts(acme['updated_at'])}\n\n{acme['content']}"
-    )
+    assert tool_result(
+        await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"}, conversation_id=None)
+    ) == (f"path: projects/acme.md\nupdated_at: {_ts(acme['updated_at'])}\n\n{acme['content']}")
 
     first = tool_result(await tenant.run(load_wiki, {"action": "list", "path": "projects", "limit": 2}))
     lines = first.splitlines()
@@ -99,6 +99,14 @@ async def test_load_wiki_reads_lists_and_searches(tenant: Tenant) -> None:
         await tenant.run(load_wiki, {"action": "search", "query": "renewal", "limit": 2, "cursor": search_cursor})
     )
     assert "- projects/globex.md:2: Renewal is in May." in rest
+
+    phrase = tool_result(await tenant.run(load_wiki, {"action": "search", "query": "Renewal is"}))
+    assert phrase.splitlines() == [
+        "matches:",
+        "- projects/globex.md:2: Renewal is in May.",
+        "has_more: false",
+        "next_cursor: null",
+    ]
 
     missing = tool_error(await tenant.run(load_wiki, {"action": "read", "path": "projects/missing.md"}))
     assert error_summary(missing) == (
@@ -437,7 +445,7 @@ async def test_wiki_storage_failure_and_missing_identity_are_typed(tenant: Tenan
     runs instead of failing with MISSING_CONTEXT."""
     await tenant.seed_page("home.md", "# Home")
     await tenant.sql("ALTER TABLE wiki_pages RENAME TO wiki_pages_unavailable")
-    read = tool_error(await tenant.run(load_wiki, {}))
+    read = tool_error(await tenant.run(load_wiki, {}, conversation_id=None))
     listed = tool_error(await tenant.run(load_wiki, {"action": "list"}))
     searched = tool_error(await tenant.run(load_wiki, {"action": "search", "query": "Home"}))
     write = tool_error(await tenant.run(write_wiki, {"path": "notes/a.md", "content": "# A"}))
@@ -477,9 +485,9 @@ async def test_load_wiki_reads_a_whole_page_in_one_call(tenant: Tenant) -> None:
     content = line * (MAX_WIKI_PAGE_CHARS // len(line))
     page = await tenant.seed_page("notes/tokyo.md", content)
 
-    assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "notes/tokyo.md"})) == (
-        f"path: notes/tokyo.md\nupdated_at: {_ts(page['updated_at'])}\n\n{content}"
-    )
+    assert tool_result(
+        await tenant.run(load_wiki, {"action": "read", "path": "notes/tokyo.md"}, conversation_id=None)
+    ) == (f"path: notes/tokyo.md\nupdated_at: {_ts(page['updated_at'])}\n\n{content}")
     listed = tool_result(await tenant.run(load_wiki, {"action": "list", "path": "notes", "limit": 51}))
     assert listed.splitlines()[1].startswith("- notes/tokyo.md (")
 
@@ -490,7 +498,7 @@ async def test_wiki_tools_without_a_verified_partition_are_missing_context(tenan
     await tenant.seed_page("home.md", "# Home")
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
 
-    read = tool_error(await tenant.run(load_wiki, {}))
+    read = tool_error(await tenant.run(load_wiki, {}, conversation_id=None))
     write = tool_error(await tenant.run(write_wiki, {"path": "notes/a.md", "content": "# A"}))
 
     for error in (read, write):
@@ -578,6 +586,6 @@ async def test_conversation_with_a_paged_load_wiki_call_replays_and_continues(te
     [replayed_result] = [message for message in history if message["role"] == "tool"]
     assert (replayed_result["tool_call_id"], json.loads(replayed_result["content"])) == (call_id, old_result)
 
-    assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"})) == (
-        f"path: projects/acme.md\nupdated_at: {_ts(page['updated_at'])}\n\n{page['content']}"
-    )
+    assert tool_result(
+        await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"}, conversation_id=None)
+    ) == (f"path: projects/acme.md\nupdated_at: {_ts(page['updated_at'])}\n\n{page['content']}")

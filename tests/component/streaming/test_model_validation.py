@@ -14,11 +14,6 @@ from framework.llm.model_registry import (
     is_supported_model,
 )
 
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.mock_only,
-]
-
 
 class TestModelValidation:
     """Test model validation end-to-end."""

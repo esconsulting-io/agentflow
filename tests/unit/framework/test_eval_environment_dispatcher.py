@@ -18,8 +18,6 @@ from tests.unit.framework.eval_environment_test_support import (
     register_test_eval_environment,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _reset_environment_runtime(monkeypatch: pytest.MonkeyPatch):
@@ -150,7 +148,6 @@ async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, 
     return [event async for event in tool.run(input=input, runtime=runtime)]
 
 
-@pytest.mark.asyncio
 async def test_approval_gated_leaf_tool_uses_environment_without_waiting_or_running_function():
     called = False
 
@@ -170,7 +167,6 @@ async def test_approval_gated_leaf_tool_uses_environment_without_waiting_or_runn
         description="test",
         func=live_load_wiki,
         approval_config=ApprovalConfig(enabled=True, timeout_seconds=60),
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -184,7 +180,6 @@ async def test_approval_gated_leaf_tool_uses_environment_without_waiting_or_runn
     assert "Finalize release notes" in events[1].content
 
 
-@pytest.mark.asyncio
 async def test_tool_absent_from_environment_runs_live_implementation():
     called = False
 
@@ -193,7 +188,7 @@ async def test_tool_absent_from_environment_runs_live_implementation():
         called = True
         return "live"
 
-    tool = Tool(name="search_records", description="test", func=live_tool, strict_runtime_contract=True)
+    tool = Tool(name="search_records", description="test", func=live_tool)
     events = await _events(
         tool,
         context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
@@ -206,7 +201,6 @@ async def test_tool_absent_from_environment_runs_live_implementation():
     assert events[1].content == "live"
 
 
-@pytest.mark.asyncio
 async def test_goal_state_tool_executes_real_implementation_in_environment_eval():
     called = False
 
@@ -215,7 +209,7 @@ async def test_goal_state_tool_executes_real_implementation_in_environment_eval(
         called = True
         return {"waiting": True}
 
-    tool = Tool(name="delay", description="test", func=live_delay, strict_runtime_contract=True)
+    tool = Tool(name="delay", description="test", func=live_delay)
     events = await _events(
         tool,
         context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
@@ -227,7 +221,6 @@ async def test_goal_state_tool_executes_real_implementation_in_environment_eval(
     assert events[1].content == {"waiting": True}
 
 
-@pytest.mark.asyncio
 async def test_argument_mismatch_and_exhaustion_fail_closed():
     environment_context = RuntimeContext(memory_enabled=True, eval_environment="demo")
 
@@ -240,7 +233,7 @@ async def test_argument_mismatch_and_exhaustion_fail_closed():
     ) -> str:
         raise AssertionError("live tool must not run")
 
-    tool = Tool(name="load_wiki", description="test", func=live_load_wiki, strict_runtime_contract=True)
+    tool = Tool(name="load_wiki", description="test", func=live_load_wiki)
     mismatch = await _events(
         tool,
         context=environment_context,
@@ -268,7 +261,6 @@ async def test_argument_mismatch_and_exhaustion_fail_closed():
     assert exhausted.value.error_type == "EVAL_ENVIRONMENT_EXHAUSTED"
 
 
-@pytest.mark.asyncio
 async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_the_corrected_call():
     """Run eval_444f64fceabc420d8df77b46: GPT-5.4-mini read a page with query/cursor set to "." and "/".
 
@@ -306,7 +298,6 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
     assert corrected[1].content == dispatcher._load_environment("demo").interactions[0].result
 
 
-@pytest.mark.asyncio
 async def test_environment_write_updates_session_state_and_unsupported_write_is_blocked():
     interaction = dispatcher.EvalInteraction(
         tool="environment_write",
@@ -347,7 +338,6 @@ async def test_environment_write_updates_session_state_and_unsupported_write_is_
     assert exc_info.value.error_type == "EVAL_ENVIRONMENT_UNSUPPORTED_WRITE"
 
 
-@pytest.mark.asyncio
 async def test_lookup_environment_matches_by_default_and_query():
     contacts_default = dispatcher.EvalInteraction(
         tool="search_records",
@@ -406,7 +396,6 @@ async def test_lookup_environment_matches_by_default_and_query():
     assert default["count"] == 0
 
 
-@pytest.mark.asyncio
 async def test_lookup_environment_matches_query_only_without_match_arguments():
     henderson = dispatcher.EvalInteraction(
         tool="search_records",
@@ -472,7 +461,6 @@ def test_environment_refuses_an_unavailable_tool_naming_only_its_declared_altern
     assert exc_info.value.message == message
 
 
-@pytest.mark.asyncio
 async def test_lookup_environment_rejects_ambiguous_partial_matches():
     acme_rule = dispatcher.EvalInteraction(
         tool="search_records",
@@ -506,7 +494,6 @@ async def test_lookup_environment_rejects_ambiguous_partial_matches():
     assert exc_info.value.error_type == "EVAL_ENVIRONMENT_AMBIGUOUS_MATCH"
 
 
-@pytest.mark.asyncio
 async def test_lookup_environment_prefers_more_specific_partial_match():
     broad_rule = dispatcher.EvalInteraction(
         tool="search_meetings",
@@ -539,7 +526,6 @@ async def test_lookup_environment_prefers_more_specific_partial_match():
     assert result["meetings"] == [{"uuid": "completed"}]
 
 
-@pytest.mark.asyncio
 async def test_lookup_environment_prefers_empty_history_over_longer_unrelated_key():
     empty_rule = dispatcher.EvalInteraction(
         tool="emails",
@@ -612,7 +598,6 @@ def test_lookup_environment_rejects_reworded_intent_with_wrong_entity_linkage():
     assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
 
-@pytest.mark.asyncio
 async def test_lookup_environment_selects_object_scoped_default():
     contacts_default = dispatcher.EvalInteraction(
         tool="search_records",
@@ -670,7 +655,6 @@ async def test_lookup_environment_selects_object_scoped_default():
     assert fallback["records"][0]["id"] == "acc-fallback"
 
 
-@pytest.mark.asyncio
 async def test_generic_environment_load_wiki_list_matches_flexible_arguments():
     with_trailing_slash = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="generic",
@@ -710,7 +694,6 @@ def test_query_contains_phrase_allows_inserted_tokens():
     assert not dispatcher._query_contains_phrase("confirm training plan", "confirm training dates")
 
 
-@pytest.mark.asyncio
 async def test_generic_environment_lists_multiple_kbs_and_writes_minimal_q3_page():
     # The catalog reaches the model through <available_knowledge_bases>, rendered from the environment state.
     knowledge_bases = dispatcher.get_eval_environment_initial_state_value("generic", "knowledge_bases")
@@ -732,7 +715,6 @@ async def test_generic_environment_lists_multiple_kbs_and_writes_minimal_q3_page
     assert page["content"] == "# Q3 Planning\n\nDate: July 15, 2026"
 
 
-@pytest.mark.asyncio
 async def test_generic_environment_load_wiki_search_default_is_empty_not_incident_page():
     search = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="generic",
@@ -744,12 +726,11 @@ async def test_generic_environment_load_wiki_search_default_is_empty_not_inciden
     assert "incident-response" not in search
 
 
-@pytest.mark.asyncio
 async def test_normal_tool_behavior_without_environment_flag():
     async def live_tool(value: str) -> str:
         return f"live:{value}"
 
-    tool = Tool(name="normal_live_tool", description="test", func=live_tool, strict_runtime_contract=True)
+    tool = Tool(name="normal_live_tool", description="test", func=live_tool)
     events = await _events(
         tool,
         context=RuntimeContext(memory_enabled=True),

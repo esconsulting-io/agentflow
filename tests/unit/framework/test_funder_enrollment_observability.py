@@ -13,7 +13,6 @@ from framework.budget.providers import tenant_budget_context
 from framework.workers import funder_recovery_worker as worker
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
     [
@@ -33,6 +32,7 @@ async def test_enrollment_outcome_is_separate_from_completed_handler(monkeypatch
     monkeypatch.setattr(worker, "reconcile_missing_tenant_budget", enrollment)
     monkeypatch.setattr(worker, "roll_over_due_funders", rollover)
     monkeypatch.setattr(worker, "reconcile_due_funders", reconcile)
+    monkeypatch.setattr(worker, "retire_closed_funder_receipts", AsyncMock(return_value="idle"))
     monkeypatch.setattr(worker, "reconcile_requested_funders", AsyncMock(return_value={}))
     monkeypatch.setattr(worker, "safe_increment", metric)
     monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
@@ -74,7 +74,6 @@ async def test_enrollment_outcome_is_separate_from_completed_handler(monkeypatch
     metric.assert_called_once_with("budget.enrollment", tags=["tenant:qa-tenant", f"outcome:{outcome}"])
 
 
-@pytest.mark.asyncio
 async def test_worker_cancellation_propagates_without_starting_more_recovery(monkeypatch):
     monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
     monkeypatch.setattr(worker, "_reconcile_run_counters", AsyncMock(return_value=True))

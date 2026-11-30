@@ -10,8 +10,6 @@ from framework.knowledge import system_kb_reindex_job as reindex_job
 from framework.knowledge.system_kbs import SystemKBCatalogBusy
 from framework.workers.batch_worker import BatchJobWorker
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 TENANT_ID = "tenant-system-kb"
 
 

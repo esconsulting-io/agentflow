@@ -13,8 +13,6 @@ from framework.artifacts.progress import ArtifactProgressContractError
 from framework.database.base import ArtifactData
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _test_user() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
@@ -72,7 +70,6 @@ async def _require_artifact(artifact: ArtifactData):
     return _inner
 
 
-@pytest.mark.asyncio
 async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkeypatch: pytest.MonkeyPatch):
     artifact = _artifact()
     state_updates: list[dict] = []
@@ -159,7 +156,6 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     ingest_bytes.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_regenerate_podcast_episode_audio_rejects_wrong_artifact_type(monkeypatch: pytest.MonkeyPatch):
     artifact = _artifact(artifact_type="draft_email")
     monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
@@ -176,7 +172,6 @@ async def test_regenerate_podcast_episode_audio_rejects_wrong_artifact_type(monk
     assert "not a podcast_episode artifact" in str(exc_info.value.detail)
 
 
-@pytest.mark.asyncio
 async def test_regenerate_podcast_episode_audio_rejects_unsupported_voice(monkeypatch: pytest.MonkeyPatch):
     artifact = _artifact()
     monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
@@ -200,7 +195,6 @@ def test_regenerate_podcast_episode_audio_rejects_unknown_request_fields():
     assert "voiceCId" in str(exc_info.value)
 
 
-@pytest.mark.asyncio
 async def test_set_progress_maps_progress_contract_error(monkeypatch: pytest.MonkeyPatch):
     update_state = AsyncMock()
 
@@ -218,7 +212,6 @@ async def test_set_progress_maps_progress_contract_error(monkeypatch: pytest.Mon
     update_state.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_voice(monkeypatch: pytest.MonkeyPatch):
     artifact = _artifact()
     synthesize_segments = AsyncMock()
@@ -238,7 +231,6 @@ async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_voice(
     synthesize_segments.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_language(monkeypatch: pytest.MonkeyPatch):
     artifact = _artifact()
     synthesize_segments = AsyncMock()
@@ -258,7 +250,6 @@ async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_langua
     synthesize_segments.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_regenerate_podcast_episode_audio_rejects_non_exact_transcript_speaker(
     monkeypatch: pytest.MonkeyPatch,
 ):

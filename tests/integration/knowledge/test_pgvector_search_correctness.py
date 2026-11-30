@@ -25,7 +25,7 @@ from framework.knowledge.vectordb.pgvector_db import PGVectorDB, fetch_chunk_emb
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import ranked_chunks, searchable_knowledge_base, tenant_asyncpg_dsn
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 _DIM = 1536
 _HNSW_INDEX = "idx_kb_documents_emb_hnsw"

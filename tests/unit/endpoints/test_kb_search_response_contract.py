@@ -145,6 +145,15 @@ def test_knowledge_base_routes_name_the_path_id_and_declare_a_response_schema() 
     templated = [path for path in paths if "{" in path]
     assert templated
     for path in templated:
+        if path == "/api/v1/knowledge-bases/deletions/{deletion_id}":
+            for operation in paths[path].values():
+                parameters = {param["name"]: param for param in operation["parameters"] if param["in"] == "path"}
+                assert parameters["deletion_id"]["schema"] == {
+                    "type": "string",
+                    "format": "uuid",
+                    "title": "Deletion Id",
+                }
+            continue
         assert path.startswith("/api/v1/knowledge-bases/{knowledge_base_id}"), path
         for method, operation in paths[path].items():
             path_params = {param["name"]: param for param in operation["parameters"] if param["in"] == "path"}

@@ -21,8 +21,6 @@ from framework.prompts.catalog import (
 from framework.prompts.errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _item(
     name: str,

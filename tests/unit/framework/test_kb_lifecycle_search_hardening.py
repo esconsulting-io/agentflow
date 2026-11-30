@@ -35,7 +35,6 @@ def _kb_with_fake_vector(documents: list[dict] | None = None) -> KnowledgeBase:
     return kb
 
 
-@pytest.mark.asyncio
 async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
     kb = _kb_with_fake_vector()
     kb._initialized = True
@@ -52,7 +51,6 @@ async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
     kb._write_source_paths.assert_awaited()
 
 
-@pytest.mark.asyncio
 async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(monkeypatch, tmp_path):
     """A stored file that yields no chunks is a skip, not an error.
 

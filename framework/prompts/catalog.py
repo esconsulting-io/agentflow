@@ -10,7 +10,12 @@ from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
+from framework.prompts.block_registry import (
+    PromptBlockRegistration,
+    PromptBlockRegistry,
+    prompt_block_registry,
+    registration_placement,
+)
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER, prompt_block_registrations_with_overrides
@@ -62,7 +67,7 @@ class PromptBlockCapabilities(BaseModel):
 
 
 class PromptBlockCatalogItem(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
 
     id: str
     label: str
@@ -121,7 +126,7 @@ def prompt_block_lane(*, block_type: str, message: str, tags: list[str]) -> Prom
     return "user_turn_context"
 
 
-def _source_kind(*, block_type: str, body: str | None) -> str:
+def _source_kind(*, block_type: str, body: str | None) -> Literal["literal", "template", "managed_runtime"]:
     if block_type == "static":
         return "literal"
     if body is not None:
@@ -159,9 +164,10 @@ def prompt_block_catalog_item(
         block_type = registration.block_type
         body = registration.content
         description = registration.description
-        message = registration.message
-        mode = registration.mode
-        scope = registration.scope
+        placement = registration_placement(registration, None)
+        message = placement.message
+        mode = placement.mode
+        scope = placement.scope
         tags = list(registration.tags)
         order = registration.order
         ttl = registration.ttl
@@ -512,3 +518,44 @@ __all__ = [
     "prompt_block_catalog_item",
     "prompt_block_lane",
 ]
+
+
+def managed_system_block_names(
+    *,
+    agent_name: str,
+    role: Any,
+    prompt_config: Mapping[str, Any] | None,
+    overrides: Mapping[str, PromptBlockDefinition],
+    db_blocks: list[PromptBlockDefinition],
+    candidates: frozenset[str],
+) -> list[str]:
+    """Selected Core-owned system blocks eligible for framework live-update protocols."""
+    catalog = build_prompt_block_catalog(
+        agent_name=agent_name,
+        role=role,
+        prompt_block_overrides=overrides,
+        db_prompt_blocks=db_blocks,
+    )
+    selected = (
+        project_prompt_block_ids(catalog, prompt_config["block_ids"])
+        if prompt_config is not None and "block_ids" in prompt_config
+        else default_prompt_block_ids(catalog, agent_name=agent_name)
+    )
+    items = {item.id: item for item in catalog}
+    result = []
+    for name in selected:
+        if name not in candidates:
+            continue
+        item = items[name]
+        registration = prompt_block_registry.get_block(name)
+        origin = registration._content_source if registration is not None else None
+        if (
+            item.available
+            and item.message == "system"
+            and item.source_kind == "managed_runtime"
+            and item.body is None
+            and origin is not None
+            and origin.layer == "framework"
+        ):
+            result.append(name)
+    return result

@@ -5,6 +5,12 @@ where the content belongs; its lifetime answers whether the next request may
 reuse it. Keep these rules explicit instead of inferring them from an XML tag
 or from where a string happened to be rendered.
 
+## Frozen system prompt
+
+The first request for an agent, participant, request selection and personal memory scope stores its rendered system message. Later requests in that scope reuse the same bytes. A change to the personal partition or either core-memory permission selects a different stored prompt. A background wake can reuse the latest root prompt only when its receipt confirms the same memory access. Older prompts remain available to historical traces. On first use after upgrade, the new scope renders once.
+
+Changes to the agent’s voice, style or verbosity appear in a current-turn reminder when they differ from the frozen defaults. Per-call preference overrides keep precedence. Authorized resource catalogs and managed company facts also refresh through bounded reminders. Explicit prompt-definition edits and core-memory corrections/withdrawals select a new attested scope; old prompt receipts remain intact. Tool authorization continues to use the current access policy.
+
 ## Contract
 
 | Surface | Owner and producer | Model placement | Lifetime | Persistence | Trust boundary | Primary consumers |
@@ -25,12 +31,43 @@ These surfaces are therefore not interchangeable:
 - Use `system_events` for durable facts or lifecycle records that belong in
   conversation history or the timeline.
 
+## Conversation system prompt lifetime
+
+The first successful system render is stored for each conversation, agent, user and explicit request resource
+scope. Later turns in that scope reuse the stored bytes. Explicit Prompt Builder definition changes select a
+new scope rather than rewriting history. Resource assignments, response preferences and company facts use
+current-turn reminders, so existing conversations adopt those changes without replacing their cached prefix.
+Tool and resource authorization is still checked at execution time; a stored catalog never grants access.
+Transient first-render failures fail the request rather than storing an incomplete prefix.
+
+The framework-owned, selected system `company_context` block records an explicit digest even when empty.
+Each run reads its current company name, website and overview in one joined tenant query, applies the
+canonical authenticated branding decision, and emits a replacement reminder when needed. Scoped overrides
+remain authoritative; a scoped remove resets to the tenant baseline. A missing field withdraws its old value.
+An empty current profile explicitly clears prior live company updates, including when the original prefix
+was empty. An unavailable live read marks the earlier facts unverified rather than silently reusing them.
+The reminder is capped at 4096 characters, escapes context envelopes, and treats an omitted/truncated value
+as unknown. It is fixed for all model rounds in that run and regenerated on the next chat or unattended wake;
+it is not added to persisted user history. First-render prefix construction retains its existing cache.
+
+Only selected Core-managed system company blocks participate. Custom bodies, disabled/user-placed blocks,
+base/extension replacements and unattested historical bytes do not grant the framework permission to
+replace those facts. A protocol marker in the prompt-configuration digest selects a new attested prefix once
+for eligible pre-protocol conversations, preserving the old records. No migration or historical rewrite occurs.
+
+Regression coverage: `test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rewriting_history`
+uses real profile writers, PostgreSQL chat/delegation and a wake, and checks both populated and empty starting
+prefixes, bounded escaped replacement/clear reminders, stable historical bytes, and one live query per run.
+`test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cached_sibling_or_legacy_config`
+protects the canonical authenticated policy projection; it starts after credential verification, not at JWT issuance.
+
 ## Message shape
 
 The normal model request follows this shape:
 
 ```text
-system: configured system Prompt Blocks
+system: stored base prompt and invocation overlay, including direct-only <current_user>
+        when present, and the agent’s <response_preferences>
 conversation history, including durable <system_events>...</system_events>
 user:   current user message
         <turn_context>...</turn_context>

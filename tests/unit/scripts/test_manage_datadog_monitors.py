@@ -5,10 +5,8 @@ import json
 import httpx
 import pytest
 
-from framework.observability.datadog_monitors import ALERT_ROUTE_ENV_VAR
+from framework.observability.datadog_monitors import ALERT_ROUTE_ENV_VAR, GUARDRAIL_ROUTE_ENV_VAR
 from scripts import manage_datadog_monitors
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
 
 ARGS = ["--deployment=customer-a", "--env=production", "--service=agentflow-worker"]
 ENVIRONMENT = {ALERT_ROUTE_ENV_VAR: "@customer-a-agentflow-alerts"}
@@ -221,3 +219,30 @@ def test_main_redacts_json_datadog_failure_details(
     output = capsys.readouterr().out
     assert '"error"' in output
     assert "super-secret-value" not in output
+
+
+def test_guardrail_apply_uses_its_own_notification_route_and_monitor_inventory():
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.path.endswith("/search"):
+            return httpx.Response(200, json={"monitors": []})
+        return httpx.Response(200, json={"id": 27})
+
+    with _client(httpx.MockTransport(handle)) as client:
+        manage_datadog_monitors.run(
+            ["--family=guardrails", "--apply", "--telemetry-verified", *ARGS],
+            environment={**ENVIRONMENT, GUARDRAIL_ROUTE_ENV_VAR: "@guardrail-ops"},
+            client=client,
+        )
+    validation, inventory, creation = requests
+    assert validation.url.path == "/api/v1/monitor/validate" and validation.content == creation.content
+    assert "tag:service:agentflow-guardrails" in inventory.url.params["query"]
+    assert (creation.method, creation.url.path) == ("POST", "/api/v1/monitor")
+    monitor = json.loads(creation.content)
+    assert "@guardrail-ops" in monitor["message"] and ENVIRONMENT[ALERT_ROUTE_ENV_VAR] not in monitor["message"]
+    assert monitor["query"] == (
+        "sum(last_10m):sum:agentflow.guardrails.evaluation_failed"
+        "{deployment:customer-a,env:production,service:agentflow-worker} by {tenant,stage,outcome}.as_count() >= 5"
+    )

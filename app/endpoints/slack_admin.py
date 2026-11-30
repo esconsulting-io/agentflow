@@ -15,14 +15,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
 from framework.security.redaction import redact_text
-from framework.services.slack_app_provisioning_service import (
-    MAX_SLACK_ICON_BYTES,
-    SlackAppProvisioningService,
-    SlackBotAppearance,
-    SlackProvisioningConflictError,
-    SlackProvisioningError,
-    SlackProvisioningNotConfiguredError,
-)
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
     SlackAppSettings,
@@ -35,9 +27,17 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
     resolve_workspace_slack_bot_id,
 )
-from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
+from framework.slack.app_provisioning import (
+    MAX_SLACK_ICON_BYTES,
+    SlackAppProvisioningService,
+    SlackBotAppearance,
+    SlackProvisioningConflictError,
+    SlackProvisioningError,
+    SlackProvisioningNotConfiguredError,
+)
 from framework.slack.identity import slack_bot_identity
 from framework.slack.provisioning_models import SlackBotUsername, SlackProvisioningStatus
+from framework.slack.workspace_access import SlackWorkspaceAccessService
 
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
 

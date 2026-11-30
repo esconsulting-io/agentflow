@@ -134,69 +134,36 @@ async def test_mixed_cutoff_versions_converge_without_reopening_cohort(monkeypat
             assert "llm_usage_events_legacy_month_idx" in names
 
 
-async def test_cutoff_and_runtime_avoid_repeated_full_ledger_scans(monkeypatch):
-    from framework.budget.funder_cutover import legacy_snapshot_in_session
+async def test_opening_projection_uses_bounded_ledger_scan_work(monkeypatch):
+    from framework.budget.funder_opening import opening_settled_in_session
+    from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
+    from tests.integration.test_funder_enrollment import enrollment_stack
 
     count = 8000
-    async with isolated_attempts(monkeypatch, legacy_cutoff=False) as (sessions, engine):
+    async with enrollment_stack(monkeypatch, opening_ledger=False) as (sessions, engine, _, _, _):
         async with engine.begin() as connection:
             await seed_settled_history(connection, count)
-            await connection.execute(sa.text("DROP INDEX llm_usage_events_attempt_idx"))
-            await connection.execute(sa.text("DROP INDEX llm_usage_events_legacy_month_idx"))
-            # Model a ledger larger than the planner's hashed-subplan budget.
-            # The production ledger has hundreds of thousands of receipts.
-            await connection.execute(sa.text("SET LOCAL work_mem='64kB'"))
-            baseline = await connection.scalar(
-                sa.text("""
-                EXPLAIN (ANALYZE, FORMAT JSON) SELECT p.attempt_id FROM provider_attempt_evidence p
-                WHERE NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
-                AND (p.phase IN ('dispatchable','unknown') OR (p.phase='settled' AND NOT EXISTS(
-                    SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id)))
-            """)
-            )
-            assert ledger_scan_work(baseline) > count * count / 4
-
-        statements = []
-
-        def capture(_conn, _cursor, statement, _parameters, _context, _many):
-            if "INSERT INTO legacy_attempt_cutoff" in statement:
-                statements.append(statement)
-
-        sa.event.listen(engine.sync_engine, "before_cursor_execute", capture)
-        async with engine.connect() as connection:
-
-            def upgrade(sync):
-                context = MigrationContext.configure(sync)
-                with context.begin_transaction(), Operations.context(context):
-                    importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
-
-            await connection.run_sync(upgrade)
-        sa.event.remove(engine.sync_engine, "before_cursor_execute", capture)
+            await connection.run_sync(upgrade_opening_ledger)
         async with sessions() as session:
             await session.execute(sa.text("SET LOCAL work_mem='64kB'"))
-            select = statements[0][statements[0].index("SELECT p.attempt_id") :]
-            plan = await session.scalar(sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + select))
-            assert ledger_scan_work(plan) <= count * 2
-            assert await session.scalar(sa.text("SELECT count(*) FROM legacy_attempt_cutoff")) == 0
+            plans = []
 
             class CheckedSession:
                 async def scalar(self, statement, params):
                     plan = await session.scalar(sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(statement)), params)
-                    assert ledger_scan_work(plan) <= count * 2
+                    plans.append(plan)
                     return await session.scalar(statement, params)
 
-                async def execute(self, statement, params):
-                    return await session.execute(statement, params)
-
-            snapshot = await legacy_snapshot_in_session(
+            settled = await opening_settled_in_session(
                 CheckedSession(),
                 tenant="budget-disposable",
                 subject="tenant:test",
                 period=datetime.now(timezone.utc).date().replace(day=1),
                 include_unscoped=True,
             )
-            assert snapshot["legacy_event_count"] == count
-            print(f"ledger scan work: old={ledger_scan_work(baseline)}, repaired={ledger_scan_work(plan)}")
+            assert settled == 0
+            assert len(plans) == 1 and ledger_scan_work(plans[0]) <= count * 2
+            assert await session.scalar(sa.text("SELECT count(*) FROM budget_opening_usage")) == count
 
 
 async def test_failed_concurrent_index_build_is_repaired_on_retry(monkeypatch):
@@ -236,12 +203,21 @@ async def test_user_admission_scales_with_settled_history(monkeypatch):
     from framework.billing.attempt_funding import AttemptFundingEvidence
     from framework.budget.user_admission import user_cap_in_session
     from framework.database.migration_models import UserBudgetConfig
-    from tests.integration.test_funder_cutover import cutover_stack
+    from tests.integration.test_funder_enrollment import enrollment_stack
 
-    async with cutover_stack(monkeypatch, user_cap=1) as (sessions, engine, context, fence, _authority):
+    async with enrollment_stack(monkeypatch, user_cap=1, opening_ledger=False) as (
+        sessions,
+        engine,
+        context,
+        fence,
+        _authority,
+    ):
         async with engine.begin() as connection:
             await seed_settled_history(connection, 8000)
             await connection.run_sync(UserBudgetConfig.__table__.create)
+            from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
+
+            await connection.run_sync(upgrade_opening_ledger)
         async with sessions() as session:
             await session.execute(sa.text("SET LOCAL work_mem='64kB'"))
             checked = []

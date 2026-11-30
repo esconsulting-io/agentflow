@@ -20,8 +20,6 @@ from framework.llm.reasoning import (
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.tenant_llm_service import TenantModelPolicyError
 
-pytestmark = [pytest.mark.component]
-
 
 def _request(path: str = "/api/v1/agents/MainAgent/chat") -> Request:
     return Request(
@@ -37,18 +35,14 @@ def _request(path: str = "/api/v1/agents/MainAgent/chat") -> Request:
     )
 
 
-def _expected_body_bytes(body: dict[str, object]) -> bytes:
-    return json.dumps(body, separators=(",", ":")).encode("utf-8")
-
-
-@pytest.fixture(autouse=True)
-def _legacy_extra_error_body(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "false")
-    asgi._structured_errors_enabled.cache_clear()
-    try:
-        yield
-    finally:
-        asgi._structured_errors_enabled.cache_clear()
+def _assert_error_response(response, expected: dict) -> None:
+    body = json.loads(response.body)
+    assert body["code"] == expected["error"]
+    assert body["detail"] == expected["message"]
+    assert body["request_id"]
+    assert {key: body[key] for key in expected} == expected
+    if "retry-after" in response.headers:
+        assert body["retry_after_seconds"] == int(response.headers["retry-after"])
 
 
 @pytest.mark.parametrize(
@@ -73,7 +67,8 @@ async def test_monthly_budget_refusals_map_to_distinct_429_categories(exc, code,
     response = await handler(_request(), exc)
 
     assert response.status_code == 429
-    assert response.body == _expected_body_bytes(
+    _assert_error_response(
+        response,
         {
             "error": code,
             "error_source": "agentflow",
@@ -81,7 +76,7 @@ async def test_monthly_budget_refusals_map_to_distinct_429_categories(exc, code,
             "retryable": False,
             "message": message,
             "period_resets_at": "2099-02-01T00:00:00Z",
-        }
+        },
     )
     assert int(response.headers["retry-after"]) >= 1
 
@@ -90,19 +85,19 @@ async def test_run_budget_refusal_maps_to_429_run_budget():
     response = await asgi.app.exception_handlers[RunBudgetReached](_request(), RunBudgetReached())
 
     assert response.status_code == 429
-    assert response.body == _expected_body_bytes(
+    _assert_error_response(
+        response,
         {
             "error": "run_budget_reached",
             "error_source": "agentflow",
             "error_category": "run_budget",
             "retryable": False,
             "message": str(RunBudgetReached()),
-        }
+        },
     )
     assert "retry-after" not in response.headers
 
 
-@pytest.mark.asyncio
 async def test_llm_rate_limit_handler_preserves_response_body_retry_after_and_retryable_flag():
     response = await asgi.llm_rate_limit_exceeded_handler(
         _request(),
@@ -128,12 +123,11 @@ async def test_llm_rate_limit_handler_preserves_response_body_retry_after_and_re
         "retry_after_seconds": 17,
     }
     assert response.status_code == 429
-    assert response.body == _expected_body_bytes(expected_body)
+    _assert_error_response(response, expected_body)
     assert expected_body["retryable"] is True
     assert response.headers["retry-after"] == "17"
 
 
-@pytest.mark.asyncio
 async def test_tenant_model_policy_handler_preserves_response_body_and_retryable_flag():
     response = await asgi.tenant_model_policy_error_handler(
         _request(),
@@ -148,11 +142,10 @@ async def test_tenant_model_policy_handler_preserves_response_body_and_retryable
         "message": "Unsupported model 'openai/example'.",
     }
     assert response.status_code == 403
-    assert response.body == _expected_body_bytes(expected_body)
+    _assert_error_response(response, expected_body)
     assert expected_body["retryable"] is False
 
 
-@pytest.mark.asyncio
 async def test_reasoning_not_supported_handler_returns_structured_422_with_resolver_message():
     response = await asgi.reasoning_not_supported_handler(
         _request("/api/v1/llm/chat"),
@@ -167,35 +160,31 @@ async def test_reasoning_not_supported_handler_returns_structured_422_with_resol
         "message": "Model 'openai/gpt-4.1' cannot prove support for explicit reasoning controls",
     }
     assert response.status_code == 422
-    assert response.body == _expected_body_bytes(expected_body)
+    _assert_error_response(response, expected_body)
 
 
-@pytest.mark.asyncio
 async def test_reasoning_budget_fit_handler_returns_structured_nonretryable_validation():
     response = await asgi.reasoning_budget_too_large_handler(
         _request("/api/v1/llm/chat"),
         ReasoningBudgetTooLargeError("max_tokens=4096 must exceed reasoning budget 4096"),
     )
     assert response.status_code == 422
-    assert json.loads(response.body) == {
-        "error": "validation_error",
-        "error_source": "agentflow",
-        "error_category": "validation_error",
-        "retryable": False,
-        "message": (
-            "The reasoning budget leaves no room for the model's answer. "
-            "Increase max tokens or lower the reasoning budget."
-        ),
-    }
+    _assert_error_response(
+        response,
+        {
+            "error": "validation_error",
+            "error_source": "agentflow",
+            "error_category": "validation_error",
+            "retryable": False,
+            "message": (
+                "The reasoning budget leaves no room for the model's answer. "
+                "Increase max tokens or lower the reasoning budget."
+            ),
+        },
+    )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("structured_errors", ["true", "false"])
-async def test_mcp_reauth_required_handler_renders_api_error_body(
-    monkeypatch: pytest.MonkeyPatch, structured_errors: str
-):
-    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", structured_errors)
-    asgi._structured_errors_enabled.cache_clear()
+async def test_mcp_reauth_required_handler_renders_api_error_body():
 
     response = await asgi.mcp_reauth_required_handler(
         _request("/api/v1/mcp/tools/run"),
@@ -208,6 +197,7 @@ async def test_mcp_reauth_required_handler_renders_api_error_body(
 
     assert response.status_code == 409
     assert json.loads(response.body) == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "mcp_reauth_required",
         "message": (
             "MCP server 'Example MCP' requires OAuth re-authorization; re-authorize the connection to continue"

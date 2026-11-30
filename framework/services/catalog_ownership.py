@@ -22,16 +22,15 @@ class CatalogOwnershipError(RuntimeError):
 
 class CatalogOwnershipActivationUnavailable(CatalogOwnershipError):
     code = "catalog_ownership_activation_unavailable"
+    message = "Catalog ownership activation is unavailable."
 
     def __init__(self):
-        super().__init__("Catalog ownership activation is unavailable.")
+        super().__init__(self.message)
 
 
 class CatalogOwnershipUnavailable(CatalogOwnershipActivationUnavailable):
     code = "CATALOG_OWNERSHIP_UNAVAILABLE"
-
-    def __init__(self):
-        CatalogOwnershipError.__init__(self, "Catalog ownership is unavailable.")
+    message = "Catalog ownership is unavailable."
 
 
 class CatalogOwnershipInactive(CatalogOwnershipError):

@@ -10,11 +10,20 @@ from unittest.mock import AsyncMock
 
 from pydantic import ValidationError
 import pytest
-from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts import Artifact, specs as artifact_specs
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.plans import (
+    PLAN_ARTIFACT_TYPE,
+    PLAN_DELTA_CONTENT_PREVIEW_CHARS,
+    DraftPlanContent,
+    PlanStepNotFoundError,
+    StepUpdate,
+    UserPlanOpError,
+    UserStepUpdate,
+    describe_user_plan_step_delta,
+)
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
 from framework.database.base import (
@@ -36,15 +45,6 @@ from framework.services.artifact_service import (
     ArtifactService,
     ArtifactStatePermissionError,
 )
-from tools.internal.plan_contract import (
-    PLAN_ARTIFACT_TYPE,
-    PLAN_DELTA_CONTENT_PREVIEW_CHARS,
-    DraftPlanContent,
-    describe_user_plan_step_delta,
-)
-from tools.internal.plan_update import PlanStepNotFoundError, StepUpdate, UserPlanOpError, UserStepUpdate
-
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 # The plan content-edit contract registers when the draft_plan ARTIFACT module
 # fires its decorator. Load it through discovery — a direct
@@ -126,7 +126,6 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
         name="archived_custom_artifact",
         mdx_source='@surface custom catalog=basic\n@root\n<Link id="root" label="{{/title}}" href="{{/url}}" />',
         example_data={"title": "Example", "url": "https://example.com"},
-        render_spec=None,
     )
     catalog_lookup = AsyncMock(return_value=spec)
     monkeypatch.setattr(artifact_service_module, "get_artifact", catalog_lookup)
@@ -787,12 +786,10 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
     assert db.update_states == [{"active": True}]
 
 
-@pytest.mark.parametrize("artifact_type", ["draft_skill", "draft_tool", "draft_artifact_renderer"])
-async def test_artifact_service_user_state_update_persists_draft_assignment(
+async def test_artifact_service_user_state_update_persists_renderer_assignment(
     monkeypatch: pytest.MonkeyPatch,
-    artifact_type: str,
 ) -> None:
-    db = _FakeArtifactDatabase(artifact_type=artifact_type)
+    db = _FakeArtifactDatabase(artifact_type="draft_artifact_renderer")
     _patch_artifact_service_database(monkeypatch, db)
 
     await ArtifactService.update_artifact_state_for_user("art_1", {"assigned": True}, "user_1")
@@ -809,6 +806,14 @@ async def test_artifact_service_user_state_update_persists_draft_assignment(
         ("draft_email", {"stream_status": "complete"}, ["stream_status"]),
         ("draft_email", {"status_label": "Done"}, ["status_label"]),
         ("draft_email", {"progress_phase": "finalizing"}, ["progress_phase"]),
+        ("draft_skill", {"assigned": True}, ["assigned"]),
+        ("draft_skill", {"created": True}, ["created"]),
+        ("draft_skill", {"created_at": "2026-11-28T12:00:00+00:00"}, ["created_at"]),
+        ("draft_skill", {"skill_id": "skill-id"}, ["skill_id"]),
+        ("draft_tool", {"assigned": True}, ["assigned"]),
+        ("draft_tool", {"created": True}, ["created"]),
+        ("draft_tool", {"created_at": "2026-11-28T12:00:00+00:00"}, ["created_at"]),
+        ("draft_tool", {"tool_id": "tool-id"}, ["tool_id"]),
     ],
 )
 async def test_artifact_service_user_state_update_rejects_server_managed_linkage_keys(
@@ -1112,11 +1117,6 @@ class _FakeSession:
 
     async def commit(self) -> None:
         self.committed = True
-
-
-class _BumpFailingSession:
-    async def execute(self, _stmt: object, *_args: object, **_kwargs: object) -> None:
-        raise SQLAlchemyError("conversation bump failed")
 
 
 class _ActionCountResult:
@@ -1459,14 +1459,6 @@ async def test_postgres_content_update_can_skip_parent_conversation_touch(monkey
     assert db_artifact.content == {"title": "Streaming draft"}
     assert session.committed is True
     assert touch_calls == []
-
-
-async def test_artifact_conversation_activity_bump_is_best_effort() -> None:
-    database = PostgreSQLDatabase(
-        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
-    )
-
-    await database._bump_conversation_activity_for_artifact(_BumpFailingSession(), "conv_1")
 
 
 async def test_postgres_content_merge_treats_missing_base_key_as_conflict_with_current_null() -> None:

@@ -95,13 +95,12 @@ class TestAgentDatabaseSync:
 
     @pytest.mark.asyncio
     async def test_extension_owned_agents_are_not_seeded_by_core(self, isolated_catalog_tenant):
-        """Retire the old author, preserve history, and retain explicit grant choices."""
+        """An older composition preserves absent system agents, history, and grant choices."""
         from agents import register_agent_implementations
         from framework.artifacts.defaults import artifact_id_for
         from framework.bootstrap.tenant_bootstrap import (
-            _delete_orphaned_system_agents,
             _sync_resource_catalog,
-            _upsert_system_agents,
+            bootstrap_tenant,
         )
         from framework.skills.defaults import skill_id_for
 
@@ -129,10 +128,8 @@ class TestAgentDatabaseSync:
                 {"id": part_id, "conversation": conversation_id},
             )
         for _ in range(2):
-            await _upsert_system_agents(db)
-            await _delete_orphaned_system_agents(db)
-            await _sync_resource_catalog(db, get_current_tenant())
-            assert await db.get_agent_by_name("ResourceAuthorAgent") is None
+            await bootstrap_tenant(db)
+            assert (await db.get_agent_by_name("ResourceAuthorAgent")).id == author_id
         async with db.async_session_factory() as session:
             history = (
                 await session.execute(
@@ -143,7 +140,7 @@ class TestAgentDatabaseSync:
                     {"id": conversation_id, "part": part_id},
                 )
             ).one()
-            assert tuple(history) == (None, "Existing draft review", "Preserved draft conversation")
+            assert tuple(history) == (author_id, "Existing draft review", "Preserved draft conversation")
             for table, column, ids in (
                 (
                     "agent_skills",
@@ -227,7 +224,7 @@ class TestAgentDatabaseSync:
         agents = await db.list_agents(limit=None, active_only=False)
 
         seeded_extension_agents = EXTENSION_OWNED_AGENTS & {agent.name for agent in agents}
-        assert not seeded_extension_agents, f"Extension-owned agents seeded by core: {seeded_extension_agents}"
+        assert seeded_extension_agents == {"ResourceAuthorAgent"}  # Existing rows survive a rolling deployment.
 
 
 @pytest.mark.integration

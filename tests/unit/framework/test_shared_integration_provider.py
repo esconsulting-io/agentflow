@@ -18,8 +18,6 @@ from framework.integrations.shared_provider import (
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
-pytestmark = pytest.mark.unit
-
 
 class _Provider:
     async def execute_action(self, request: SharedIntegrationActionRequest) -> SharedIntegrationActionResult:
@@ -63,7 +61,6 @@ def test_public_extension_registration_export_registers_provider(monkeypatch: py
     assert registry.require() is provider
 
 
-@pytest.mark.asyncio
 async def test_graphql_action_fails_before_remote_io_when_provider_is_absent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -90,7 +87,6 @@ async def test_graphql_action_fails_before_remote_io_when_provider_is_absent(
         clear_context()
 
 
-@pytest.mark.asyncio
 async def test_graphql_grants_fail_before_remote_io_when_provider_is_absent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

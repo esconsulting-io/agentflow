@@ -1,7 +1,8 @@
 ---
 description: EnhancedLogger takes one message plus keyword-only context — format with f-strings, put fields in data=
 globs: "**/*.py"
-alwaysApply: true
+paths: ["**/*.py"]
+alwaysApply: false
 ---
 # EnhancedLogger: Inline Messages, Keyword-Only Context
 

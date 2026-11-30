@@ -15,10 +15,9 @@ from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("requires_database")
 async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
     monkeypatch: pytest.MonkeyPatch,

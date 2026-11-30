@@ -29,7 +29,6 @@ async def _features(headers: dict[str, str]):
         return await client.get("/api/v1/features", headers=headers)
 
 
-@pytest.mark.asyncio
 async def test_without_tenant_header_binds_dev_tenant():
     response = await _features({})
 
@@ -37,7 +36,6 @@ async def test_without_tenant_header_binds_dev_tenant():
     assert response.json()["goals"] == {"enabled": False}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "headers",
     [
@@ -54,7 +52,6 @@ async def test_tenant_header_selects_tenant_under_either_name(headers: dict[str,
     assert response.json()["goals"] == {"enabled": True}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("headers", "detail"),
     [
@@ -76,7 +73,6 @@ async def test_conflicting_header_names_are_rejected(headers: dict[str, str], de
     assert response.json()["detail"] == detail
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "headers",
     [
@@ -92,7 +88,6 @@ async def test_user_id_header_is_accepted_under_either_name(headers: dict[str, s
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("header_name", ["x-agentflow-user-id", "snc-userid"])
 async def test_user_id_header_value_is_validated_under_the_name_it_was_sent(header_name: str):
     response = await _features({header_name: " auth0|header-user "})
@@ -101,7 +96,6 @@ async def test_user_id_header_value_is_validated_under_the_name_it_was_sent(head
     assert response.json()["detail"] == f"{header_name} header must be a non-empty string without padding."
 
 
-@pytest.mark.asyncio
 async def test_cors_preflight_allows_identity_headers():
     requested = "authorization, x-agentflow-tenant, x-agentflow-user-id"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

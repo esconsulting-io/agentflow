@@ -634,9 +634,9 @@ def _tool_label(tool_def: dict[str, Any]) -> str | None:
 
 def _count_tokens(model: str, text: str) -> int:
     try:
-        from framework.llm.litellm_service import _litellm_token_counter
+        from framework.llm.usage_helpers import count_local_tokens
 
-        tokens = _litellm_token_counter(model=model, text=text)
+        tokens = count_local_tokens(model=model, text=text)
     except Exception as exc:  # noqa: BLE001 - diagnostics should never block a response
         raise RuntimeError(f"Context usage token count failed for model={model}: {exc}") from exc
     if tokens > 0:

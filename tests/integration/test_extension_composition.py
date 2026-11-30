@@ -45,10 +45,11 @@ def test_string_passed_for_a_name_list_fails_extension_registration(extension_mo
         register=lambda: register_agent_tool_defaults("MainAgent", "search"),
     )
 
+    before = extension_contribution_registry.agent_tool_defaults()
     with pytest.raises(ExtensionLoadError, match="tool_names must be an iterable of .* not a string"):
         load_extensions([extension_module.__name__], registry=ExtensionRegistry())
 
-    assert "MainAgent" not in extension_contribution_registry.agent_tool_defaults()
+    assert extension_contribution_registry.agent_tool_defaults() == before
 
 
 def test_configured_composition_runs_readiness_checks_once_per_process(
@@ -61,11 +62,20 @@ def test_configured_composition_runs_readiness_checks_once_per_process(
         register=lambda: register_readiness_check("composition.probe", lambda: readiness_runs.append("checked")),
     )
     monkeypatch.setattr(config_settings, "AGENTFLOW_EXTENSION_MODULES", [extension_module.__name__])
+    monkeypatch.setattr(
+        config_settings,
+        "AGENTFLOW_FIRST_PARTY_MODULES",
+        ("framework.first_party.brand", "framework.first_party.model_council"),
+    )
     extension_registry.restore(extension_registry.snapshot())
 
     first = load_configured_extensions()
     second = load_configured_extensions()
 
-    assert [loaded.descriptor.id for loaded in first.loaded_extensions] == ["composition-probe"]
+    assert [loaded.descriptor.id for loaded in first.loaded_extensions] == [
+        "agentflow-brand",
+        "agentflow-model-council",
+        "composition-probe",
+    ]
     assert second is first
     assert readiness_runs == ["checked"]

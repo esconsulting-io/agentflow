@@ -12,11 +12,11 @@ only on the goal's autonomy.
 from __future__ import annotations
 
 from framework.execution.runtime_context import RuntimeContext
+from framework.goals import GOAL_SKILL_NAME
 from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
 from framework.prompts.block_registry import wrap_prompt_block
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-from tools.goals import GOAL_SKILL_NAME
 
 
 def build_goal_mode_prompt(autonomy: GoalAutonomy = "supervised") -> str:

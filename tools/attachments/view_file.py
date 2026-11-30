@@ -52,7 +52,7 @@ from framework.vision.types import VISION_FILE_TYPES
     group="File Operations",
     icon="aws_s3",
     evictable=True,
-    auth="internal",
+    auth="service",
     supports_async=False,
     cache="never",
 )

@@ -4,6 +4,22 @@ AgentFlow Framework
 This module provides the core framework for building AI agents, tools, and workflows.
 """
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from framework.agents.agent import Agent
+    from framework.agents.sub_agent import SubAgent
+    from framework.decorators import tool
+    from framework.decorators.agent import agent
+    from framework.decorators.sub_agent import sub_agent
+    from framework.models.core_models import ToolRequest, ToolResponse
+    from framework.models.enums import ExecutionType
+    from framework.models.executable import Event, EventType, Executable, ExecutionContext
+    from framework.services import ServiceRegistry
+    from framework.tools.runtime_context import ToolRuntimeContext
+    from framework.tools.tool import Tool, ToolResultCacheMode
+    from framework.tools.tool_manager import ToolManager
+
 __all__ = [
     "Agent",
     "SubAgent",

@@ -109,7 +109,6 @@ def _metric(call_id: str):
     )
 
 
-@pytest.mark.core
 def test_timeline_and_llm_format_preserve_same_turn_causality():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -193,7 +192,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     )
 
     class _FakeDB:
-        async def get_conversation_metrics(self, _conversation_id: str):
+        async def get_conversation_metrics(self, _conversation_id: str, *, call_ids=None):
             return [_metric("a1"), _metric("a2")]
 
         async def get_conversation_timeline_data(
@@ -292,7 +291,6 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     assert all(call.kwargs.get("limit") is None for call in get_parts_mock.await_args_list)
 
 
-@pytest.mark.core
 def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -338,7 +336,7 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     )
 
     class _FakeDB:
-        async def get_conversation_metrics(self, _conversation_id: str):
+        async def get_conversation_metrics(self, _conversation_id: str, *, call_ids=None):
             return [_metric("a1")]
 
         async def get_conversation_timeline_data(

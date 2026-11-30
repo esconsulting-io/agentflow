@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from importlib import import_module
 
-import pytest
 from sqlalchemy import CheckConstraint, UniqueConstraint
 
 from framework.database.migration_models import (
@@ -10,8 +9,6 @@ from framework.database.migration_models import (
     ScopedResourceBindingModel,
     TenantMappingModel,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _unique_constraint_names(model: type) -> set[str]:

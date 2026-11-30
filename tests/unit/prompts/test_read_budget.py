@@ -6,8 +6,6 @@ import pytest
 
 from framework.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
 
-pytestmark = pytest.mark.unit
-
 
 class Database:
     pass

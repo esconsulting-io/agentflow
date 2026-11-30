@@ -14,13 +14,10 @@ import uuid
 from pydantic import ValidationError
 import pytest
 
+import app.agent_start_service as execution_endpoint
+from app.agent_start_service import _apply_agent_defaults, _record_agent_run_dispatch_latency
 from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 import app.endpoints.chat_preparation as chat_preparation_endpoint
-import app.endpoints.execution as execution_endpoint
-from app.endpoints.execution import (
-    _apply_agent_defaults,
-    _record_agent_run_dispatch_latency,
-)
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
     REQUEST_ID_LIST_MAX_ITEMS,
@@ -47,16 +44,15 @@ from framework.memory.auto_recall import (
 from framework.memory.recall import ArchivalRecall
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+from framework.services.settings_service import DEFAULT_SETTINGS
+from framework.utils.settings_merge import merge_settings_objects
 from tests.fixtures.prompt_blocks import prompt_block_row
-
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
 
 
 def _user_settings(overrides: dict[str, Any]) -> dict[str, Any]:
-    return SettingsService._deep_merge(DEFAULT_SETTINGS, overrides)
+    return merge_settings_objects(DEFAULT_SETTINGS, overrides)
 
 
 def _archival_match(content: str) -> SimpleNamespace:
@@ -216,7 +212,6 @@ class TestRemovedFieldsRejected:
             "prep_to_agent_run": 25.0,
         }
 
-    @pytest.mark.asyncio
     async def test_prompt_block_source_timeout_preserves_preloaded_db_rows(self, monkeypatch):
         """A dynamic block timeout must not drop already-loaded DB static blocks."""
         db_rows = [
@@ -274,7 +269,6 @@ class TestRemovedFieldsRejected:
         with pytest.raises(ValidationError, match="unknown_field"):
             MemoryPolicy(unknown_field=False)  # type: ignore[call-arg]
 
-    @pytest.mark.asyncio
     async def test_auto_recall_archival_memory_uses_auto_policy(self, monkeypatch):
         match = _archival_match("Acme deadline is May 12.")
         recall_archival_mock = AsyncMock(return_value=ArchivalRecall(matches=[match], search="hybrid"))
@@ -298,7 +292,6 @@ class TestRemovedFieldsRejected:
             min_score=0.25,
         )
 
-    @pytest.mark.asyncio
     async def test_auto_recall_archival_memory_empty_query_recalls_nothing(self, monkeypatch):
         """Whitespace turns must not trigger archival recall's view-all empty-query mode."""
         recall_archival_mock = AsyncMock(return_value=[_archival_match("unrelated stored memory")])
@@ -315,7 +308,6 @@ class TestRemovedFieldsRejected:
         assert result == AutoRecallOutcome(())
         recall_archival_mock.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_auto_recall_conversations_uses_auto_policy(self, monkeypatch):
         """Happy path: opted-in policy threads through to the FTS search.
 
@@ -356,7 +348,6 @@ class TestRemovedFieldsRejected:
         assert kwargs["exclude_origin_type"] == f"{NON_INTERACTIVE_ORIGIN_TYPE_FILTER},experiment"
         assert kwargs["exclude_conversation_id"] == "conv-current"
 
-    @pytest.mark.asyncio
     async def test_auto_recall_conversations_empty_query_recalls_nothing(self, monkeypatch):
         """Whitespace queries can't produce useful FTS matches — short-circuit early."""
         search_mock = AsyncMock(return_value=[object()])
@@ -375,7 +366,6 @@ class TestRemovedFieldsRejected:
         assert result == AutoRecallOutcome(())
         search_mock.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_auto_recall_conversations_swallows_exceptions(self, monkeypatch):
         """A failed FTS search is logged (redacted) and reported as a failed outcome, never raised."""
         search_mock = AsyncMock(side_effect=RuntimeError("password=supersecret"))
@@ -396,7 +386,6 @@ class TestRemovedFieldsRejected:
         assert result == AutoRecallOutcome((), failure="failed")
         assert warning_mock.call_args.kwargs["data"]["error"] == "password=[REDACTED]"
 
-    @pytest.mark.asyncio
     async def test_auto_recall_conversations_propagates_cancellation(self, monkeypatch):
         from framework.cancellation import OperationCancelled
 
@@ -414,7 +403,6 @@ class TestRemovedFieldsRejected:
                 query="anything",
             )
 
-    @pytest.mark.asyncio
     async def test_auto_recall_conversations_times_out(self, monkeypatch):
         import asyncio
 
@@ -631,11 +619,11 @@ class TestModelOverrideValidation:
             )
 
     def test_agent_config_llm_config_model_is_supported_model(self):
-        request = AgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7})
-        assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7}
+        request = AgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini"})
+        assert request.llm_config == {"model": "openai/gpt-5.4-mini"}
 
         with pytest.raises(ValueError, match="leading or trailing whitespace"):
-            AgentUpdateRequest(llm_config={"model": " openai/gpt-5.4-mini ", "temperature": 0.7})
+            AgentUpdateRequest(llm_config={"model": " openai/gpt-5.4-mini "})
 
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
             AgentUpdateRequest(llm_config={"model": "null"})
@@ -682,10 +670,8 @@ class TestModelOverrideValidation:
             AgentUpdateRequest(**{field_name: "legacy prompt"})
 
     def test_agent_config_llm_config_max_tokens_round_trips_and_rejects_invalid(self):
-        request = AgentUpdateRequest(
-            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048}
-        )
-        assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048}
+        request = AgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini", "max_tokens": 2048})
+        assert request.llm_config == {"model": "openai/gpt-5.4-mini", "max_tokens": 2048}
 
         for invalid in (0, -1, True, "2048"):
             with pytest.raises(ValueError, match="llm_config.max_tokens must be"):

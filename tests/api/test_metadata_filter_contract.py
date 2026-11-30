@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app import agent_start_service as execution
 from app.asgi import app
-from app.endpoints import execution
 from app.endpoints.knowledge_bases import search
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture

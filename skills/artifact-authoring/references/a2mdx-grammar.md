@@ -124,6 +124,18 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
 
 - `Grid` — responsive equal-width grid. `columns="1"|"2"|"3"|"4"` (default 2) is the maximum column count. It collapses to fewer columns based on its own available width. `gap="none"|"xs"|"sm"|"md"|"lg"` (default md).
 - `Metric` — shared metric tile. Required `label` and either `value` or `rows` with `aggregate` (see connected filters below); never invent precomputed fields when aggregating supplied rows. `format="text"|"number"|"currency"|"percent"` (default text). Numeric formats require actual finite numbers, not numeric strings. Currency format requires `currency="USD"` or another ISO 4217 code. Percent values are ratios: 0.68 displays 68%. Null displays an em dash. `tone="neutral"|"positive"|"warning"|"critical"`.
+
+For explicit fixed precision, `Metric decimal_places="0"` through `"4"` sets both minimum and maximum decimals.
+`locale="browser"` uses the viewer's number locale; the default stays en-US. `percent_scale="whole"` accepts
+percentage units (82.3 displays 82.3% with one decimal); the default remains `fraction`. Optional numeric `min` and
+`max` constrain a direct value and cannot be used with aggregate rows. `Grid columns="auto"` fits as many 10rem
+metric columns as the container permits.
+
+`Text value="{{/key}}"` displays an actual string. `required="true"` rejects blank strings and requires `value`;
+`preserve_whitespace="true"` retains line breaks and spacing. For ISO calendar dates, use `format="date"` with
+`date_style="short"|"medium"|"long"` (default medium); display uses UTC. `List required="true"` requires a nonempty
+array of nonblank strings. Omitting these options preserves existing Text/List behavior.
+
 - `Table` — sortable, paginated data table (10 rows per page). Required `columns` is a literal quoted JSON array or a whole binding to an actual array of `{key,label,format?,currency?}` objects. Static columns may be immutable @data constants; bound JSON strings are invalid. Required `rows` binds to an array of flat objects with scalar/null cell values. Read-only rows need no invented identifier. If `id` (or the literal field named by `row_key`) is supplied, it must be a unique nonempty string. Rendering uses collision-free view-only source-position keys for rows without IDs, without mutating saved data. All declared column keys must exist in each row. Formats are text, number, currency, and percent, with the same numeric rules as Metric. `caption?`, `sortable="true"|"false"` (default true). `searchable="true"|"false"` (default false) enables the shared search field: case-insensitive substring matching across formatted visible cells, before pagination. Query changes return to page one; clearing restores all rows. Search is local display state, not a data mutation. Maximum 20 columns and 2000 rows. Example data can include multiple homogeneous rows; runtime can have zero or many rows.
 - `Link` — an enabled navigation link. Required `label`, `href`; href must be an HTTPS URL without embedded credentials or a same-origin absolute path such as `/agent/c`. Protocol-relative URLs, backslashes, whitespace, and script URLs are rejected. HTTPS links open separately; same-origin paths navigate in the app.
 - `Accordion` — a keyboard-accessible expandable section. Required `title`; child components are the disclosed body. `open="true"|"false"` sets the initial state (default false).
@@ -157,10 +169,10 @@ Representative example data: `{"adoption":0.68,"contract":120000,"accounts":[{"i
 
 | Tag | Core component | Allowed attributes in addition to `id` |
 | --- | --- | --- |
-| `Field` | `AFField` | `orientation`, `disabled`, `invalid` |
+| `Field` | `AFField` | `orientation`, `labelWidth`, `disabled`, `invalid` |
 | `TextInput` | `AFTextInput` | `bind`, `label`, `description`, `error`, `disabled`, `readOnly`, `placeholder`, `inputSize`, `type` |
 | `TextArea` | `AFTextArea` | `bind`, `label`, `description`, `error`, `disabled`, `readOnly`, `placeholder`, `inputSize`, `rows` |
-| `Dropdown` | `AFDropdown` | `bind`, `label`, `description`, `disabled`, `options`, `placeholder`, `size` |
+| `Dropdown` | `AFDropdown` | `bind`, `label`, `description`, `disabled`, `options`, `placeholder`, `size`, `nullable`, `save` |
 | `RadioGroup` | `AFRadio` | `label`, `description`, `disabled`, `size`, `bind`, `options`, `orientation` |
 | `SegmentedControl` | `AFSegmentedControl` | `bind`, `label`, `disabled`, `options`, `size`, `appearance` |
 | `Checkbox` | `AFCheckbox` | `label`, `description`, `disabled`, `size`, `bind` |
@@ -185,6 +197,10 @@ An Empty with bound descendants cannot be loading, because that hides its childr
 Provide an initial string in `example_data` and runtime payload for TextInput/TextArea/Dropdown/RadioGroup/
 SegmentedControl, or a boolean for Checkbox/Toggle. Input binding keys cannot be immutable `@data` constants.
 Missing or incorrectly typed defaults are invalid. There is no automatic numeric conversion.
+`Dropdown nullable="true"` explicitly permits null as no selection; the default remains a string. With
+`save="change"`, a selection immediately saves the existing artifact's content through its host callback; empty
+string choices are invalid. Required controls use `nullable="false"`. While saving, peer controls are disabled;
+failure retains the saved value and permits retry. Unsaved previews have no save host and are disabled.
 Choice options resolve to arrays of `{label: string, value: string, disabled?: boolean}`. Radio options may
 include `description: string`. Values are unique nonempty strings. `""` represents no selection; other selected
 values must match an option. Empty option lists are valid and disable the choice control.
@@ -216,6 +232,8 @@ unmounting discard local edits. Document/presentation embeds are read-only. Exis
 retain their ordinary callback behavior. Button also supports a safe `href`, mutually exclusive with action/submit.
 
 Field composes supported child tags and propagates disabled/invalid state; controls keep their own labels.
+Horizontal `Field labelWidth="compact"` uses a compact label column and stacks in narrow containers. Omitting it
+preserves the existing equal-column layout.
 Empty composes an optional title/description and supported child tags. Other new display/input leaves reject
 children. Tooltip accepts content and either a text trigger or exactly one Button child. Icon requires a nonempty
 label unless decorative="true". Use component-supported tone/size enums, not invented aliases.
@@ -336,6 +354,9 @@ accounts. The scenario adds only calculated display results; it preserves their 
 
 `Status` displays an explicitly supplied categorical state through the shared status lozenge. Required `label` is a
 nonempty string and keeps its original case. Use it for states such as "needs review", not ordinary counts or facts.
+Optional `options` is a literal JSON array or whole binding to `{value,label,tone}` records with unique values. When
+present, `label` supplies the stored option value, and its declared label and tone are displayed; separate `tone`
+is invalid. This preserves stored codes without rewriting content.
 
 `Progress` displays a supplied completion ratio using a labelled native progress bar and visible percentage. Required
 `label` is a nonempty string. Required `value` is a literal JSON number or a binding to an actual finite number from

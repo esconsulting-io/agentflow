@@ -71,7 +71,6 @@ async def _checkpoint_and_events(conversation_id: str) -> tuple[dict | None, lis
     return checkpoint, [dict(row) for row in rows]
 
 
-@pytest.mark.asyncio
 async def test_compaction_waits_for_verified_source_and_commits_events_atomically(
     processing_tenant: str,
     monkeypatch: pytest.MonkeyPatch,

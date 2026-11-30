@@ -14,8 +14,6 @@ from framework.services.prompt_config_service import (
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _config(
     *,
@@ -119,7 +117,6 @@ class _FakePromptConfigDB:
         persisted = _config(
             agent_id=kwargs["agent_id"],
             block_ids=list(kwargs["block_ids"]),
-            custom_instructions=kwargs["custom_instructions"],
             configuration_source=kwargs["configuration_source"],
             revision=(kwargs["expected_revision"] or 0) + 1,
         )
@@ -141,7 +138,6 @@ def fake_prompt_config_db(monkeypatch: pytest.MonkeyPatch) -> _FakePromptConfigD
     return db
 
 
-@pytest.mark.asyncio
 async def test_publish_requires_tenant_context_before_database_mutation(
     monkeypatch: pytest.MonkeyPatch,
     fake_prompt_config_db: _FakePromptConfigDB,
@@ -156,7 +152,6 @@ async def test_publish_requires_tenant_context_before_database_mutation(
             agent_name="UserCreatedAgent",
             role="sub_agent",
             block_ids=["role"],
-            custom_instructions=None,
             actor_user_id="admin-1",
             expected_revision=1,
             block_mutations=[],
@@ -166,7 +161,6 @@ async def test_publish_requires_tenant_context_before_database_mutation(
     assert fake_prompt_config_db.publish_calls == []
 
 
-@pytest.mark.asyncio
 async def test_list_effective_prompt_configs_reads_current_database_state_each_time(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -187,7 +181,6 @@ async def test_list_effective_prompt_configs_reads_current_database_state_each_t
     assert fake_prompt_config_db.effective_list_calls == [None, None]
 
 
-@pytest.mark.asyncio
 async def test_list_effective_prompt_configs_resolves_user_override_independent_of_row_order(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -208,14 +201,12 @@ async def test_list_effective_prompt_configs_resolves_user_override_independent_
 
     assert configs["default-agent"] == {
         "block_ids": ["role"],
-        "custom_instructions": "Use the user's preferred tone.",
         "last_updated": "2026-06-29T12:00:00+00:00",
         "configuration_source": "user",
         "revision": 2,
     }
 
 
-@pytest.mark.asyncio
 async def test_list_effective_prompt_configs_times_out_authoritative_database_read(
     monkeypatch: pytest.MonkeyPatch,
     fake_prompt_config_db: _FakePromptConfigDB,
@@ -249,7 +240,6 @@ def test_runtime_configuration_source_contract(stored_source: str, runtime_sourc
     assert PromptConfigService().to_runtime_config(config)["configuration_source"] == runtime_source
 
 
-@pytest.mark.asyncio
 async def test_list_effective_prompt_configs_fails_loudly_on_corrupt_present_config(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -263,7 +253,6 @@ async def test_list_effective_prompt_configs_fails_loudly_on_corrupt_present_con
         await service.list_effective_prompt_configs()
 
 
-@pytest.mark.asyncio
 async def test_publish_delegates_composition_and_shadow_mutations_as_one_database_call(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -278,7 +267,6 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
         agent_name="UserCreatedAgent",
         role="sub_agent",
         block_ids=["role"],
-        custom_instructions=None,
         actor_user_id="admin-1",
         expected_revision=4,
         block_mutations=[
@@ -330,7 +318,6 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
     ]
 
 
-@pytest.mark.asyncio
 async def test_reset_block_copies_shared_baseline_into_the_agent_snapshot(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -345,7 +332,6 @@ async def test_reset_block_copies_shared_baseline_into_the_agent_snapshot(
         agent_name="SameName",
         role="sub_agent",
         block_ids=["role"],
-        custom_instructions=None,
         actor_user_id="admin-1",
         expected_revision=4,
         block_mutations=[
@@ -363,7 +349,6 @@ async def test_reset_block_copies_shared_baseline_into_the_agent_snapshot(
     assert mutation["expected_revision"] == 3
 
 
-@pytest.mark.asyncio
 async def test_publish_maps_database_revision_conflicts_without_retry(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -376,7 +361,6 @@ async def test_publish_maps_database_revision_conflicts_without_retry(
             agent_name="MainAgent",
             role="agent",
             block_ids=["role"],
-            custom_instructions=None,
             actor_user_id="admin-1",
             expected_revision=2,
             block_mutations=[],
@@ -388,7 +372,6 @@ async def test_publish_maps_database_revision_conflicts_without_retry(
     assert fake_prompt_config_db.publish_calls[0]["db_backed_block_ids"] == []
 
 
-@pytest.mark.asyncio
 async def test_preview_applies_reset_without_writing(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -403,7 +386,6 @@ async def test_preview_applies_reset_without_writing(
         agent_name="SameName",
         role="sub_agent",
         block_ids=["role"],
-        custom_instructions=None,
         block_mutations=[
             {
                 "action": "reset",
@@ -413,7 +395,7 @@ async def test_preview_applies_reset_without_writing(
         ],
     )
 
-    assert config == {"block_ids": ["role"], "custom_instructions": None}
+    assert config == {"block_ids": ["role"]}
     assert {(row.owner_agent_id, row.body) for row in projected} == {
         (None, "Shared role"),
         ("agent-a", "Shared role"),
@@ -421,28 +403,6 @@ async def test_preview_applies_reset_without_writing(
     assert fake_prompt_config_db.publish_calls == []
 
 
-@pytest.mark.asyncio
-async def test_blocks_authority_rejects_legacy_custom_instructions(
-    fake_prompt_config_db: _FakePromptConfigDB,
-) -> None:
-    service = PromptConfigService()
-
-    with pytest.raises(ValueError, match="legacy prompt import"):
-        await service.publish_tenant_prompt_config(
-            agent_id="agent-a",
-            agent_name="UserCreatedAgent",
-            role="sub_agent",
-            block_ids=[],
-            custom_instructions="Do the old thing",
-            actor_user_id="admin-1",
-            expected_revision=1,
-            block_mutations=[],
-        )
-
-    assert fake_prompt_config_db.publish_calls == []
-
-
-@pytest.mark.asyncio
 async def test_create_mutation_rejects_existing_shared_block(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -455,7 +415,6 @@ async def test_create_mutation_rejects_existing_shared_block(
             agent_name="SameName",
             role="sub_agent",
             block_ids=[],
-            custom_instructions=None,
             actor_user_id="admin-1",
             expected_revision=1,
             block_mutations=[_create_mutation("existing", "Duplicate")],
@@ -464,7 +423,6 @@ async def test_create_mutation_rejects_existing_shared_block(
     assert fake_prompt_config_db.publish_calls == []
 
 
-@pytest.mark.asyncio
 async def test_create_mutation_rejects_id_in_target_agent_catalog(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -476,12 +434,10 @@ async def test_create_mutation_rejects_id_in_target_agent_catalog(
             agent_name="MainAgent",
             role="agent",
             block_ids=[],
-            custom_instructions=None,
             block_mutations=[_create_mutation("role", "Duplicate role")],
         )
 
 
-@pytest.mark.asyncio
 async def test_update_mutation_rejects_unknown_block(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
@@ -493,7 +449,6 @@ async def test_update_mutation_rejects_unknown_block(
             agent_name="UserCreatedAgent",
             role="sub_agent",
             block_ids=[],
-            custom_instructions=None,
             actor_user_id="admin-1",
             expected_revision=1,
             block_mutations=[
@@ -536,7 +491,6 @@ async def test_scoped_reset_preview_preserves_the_owned_visibility_ceiling(fake_
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             role="agent",
-            custom_instructions=None,
             block_ids=["role"],
             block_mutations=[{"action": "reset", "block_id": "role", "expected_revision": 3}],
         )
@@ -574,7 +528,6 @@ async def test_scoped_draft_projection_excludes_sibling_shared_and_agent_rows(fa
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             role="agent",
-            custom_instructions=None,
             block_ids=["visible"],
             block_mutations=[],
         )

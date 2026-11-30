@@ -9,8 +9,6 @@ from framework.context_usage import (
     public_context_usage_from_metrics,
 )
 
-pytestmark = [pytest.mark.unit]
-
 
 def _snapshot_input_tokens(snapshot: dict) -> int:
     return sum(category["tokens"] for category in snapshot["detail"]["categories"])

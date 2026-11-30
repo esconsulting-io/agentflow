@@ -27,7 +27,7 @@ from framework.services import knowledge_base_scope_service
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def _sync_url() -> str:

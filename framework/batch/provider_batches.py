@@ -24,12 +24,14 @@ from litellm.exceptions import (
 from framework.batch.models import BATCH_MAX_TOKENS, CompletionRequest
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_canonical_model_id
-from framework.llm.task_executor import _build_message_builder
-from framework.llm.utils import extract_provider
+from framework.llm.providers.anthropic import anthropic_request_body
+from framework.llm.providers.chat import ChatRequest, with_json_object_instruction
+from framework.llm.providers.errors import ProviderRequestError, ProviderRequestNotSent
+from framework.llm.providers.litellm_transport import configure_transport
+from framework.llm.task_executor import build_message_builder
+from framework.llm.utils import extract_provider, parse_batch_json_response
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.labeling_templates import LABELING_TEMPLATES
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
-from framework.utils.serialization import cleanup_json_response
 
 logger = get_logger()
 
@@ -238,9 +240,7 @@ async def validate_provider_batch_request(
 
 
 def resolved_request_response_format(request: CompletionRequest) -> dict[str, Any] | None:
-    config = request.to_config()
-    template = LABELING_TEMPLATES.get(config.template_name) if config.template_name else None
-    return config.response_format or (template.get("response_format") if template else None)
+    return request.to_config().resolved_response_format()
 
 
 def _optional_int(value: Any) -> int | None:
@@ -255,11 +255,11 @@ def build_provider_batch_work_items(
     request: CompletionRequest,
 ) -> tuple[list[ProviderBatchWorkItem], dict[str, Any] | None]:
     config = request.to_config()
-    message_builder = _build_message_builder(config)
+    message_builder = build_message_builder(config)
     work_items: list[ProviderBatchWorkItem] = []
     for index, item in enumerate(config.items):
         work_items.append(ProviderBatchWorkItem(index=index, custom_id=f"item_{index}", messages=message_builder(item)))
-    return work_items, resolved_request_response_format(request)
+    return work_items, config.resolved_response_format()
 
 
 async def submit_provider_batch(
@@ -289,6 +289,7 @@ async def submit_provider_batch(
         )
     elif provider == "anthropic":
         metadata = await _submit_anthropic_batch(
+            response_format=response_format,
             job_id=job_id,
             request=request,
             work_items=work_items,
@@ -355,6 +356,7 @@ async def cancel_provider_batch(*, provider_metadata: dict[str, Any], credential
     model = str(provider_metadata.get("model") or "")
     batch_id = _validated_provider_batch_id(provider, _required_str(provider_metadata, "provider_batch_id"))
     if provider in LITELLM_BATCH_PROVIDERS:
+        configure_transport()
         kwargs = dict(credential_params)
         await litellm.acancel_batch(batch_id=batch_id, custom_llm_provider=provider, model=model, **kwargs)
         return
@@ -397,6 +399,7 @@ async def _submit_litellm_batch(
     response_format: dict[str, Any] | None,
     credential_params: Mapping[str, Any],
 ) -> dict[str, Any]:
+    configure_transport()
     model = request_model(request)
     jsonl = _openai_compatible_jsonl(request, work_items, response_format).encode("utf-8")
     kwargs = dict(credential_params)
@@ -442,6 +445,7 @@ async def _poll_litellm_batch(
     provider_metadata: dict[str, Any],
     credential_params: Mapping[str, Any],
 ) -> ProviderBatchPollResult:
+    configure_transport()
     provider = str(provider_metadata["provider"])
     model = str(provider_metadata.get("model") or request_model(request))
     batch_id = _required_str(provider_metadata, "provider_batch_id")
@@ -509,6 +513,7 @@ async def _submit_anthropic_batch(
     job_id: str,
     request: CompletionRequest,
     work_items: list[ProviderBatchWorkItem],
+    response_format: dict[str, Any] | None,
     api_key: str,
 ) -> dict[str, Any]:
     model = request_model(request)
@@ -516,7 +521,7 @@ async def _submit_anthropic_batch(
         "requests": [
             {
                 "custom_id": _anthropic_job_custom_id(job_id, item.index),
-                "params": _anthropic_message_params(request, item.messages),
+                "params": _anthropic_message_params(request, item.messages, response_format),
             }
             for item in work_items
         ]
@@ -799,28 +804,29 @@ def _openai_compatible_jsonl(
     return "\n".join(lines) + "\n"
 
 
-def _anthropic_message_params(request: CompletionRequest, messages: list[dict[str, Any]]) -> dict[str, Any]:
-    system_parts: list[str] = []
-    conversation: list[dict[str, Any]] = []
-    for message in messages:
-        role = str(message.get("role") or "user")
-        content = message.get("content") or ""
-        if role == "system":
-            system_parts.append(str(content))
-        elif role in {"user", "assistant"}:
-            conversation.append({"role": role, "content": str(content)})
-        else:
-            conversation.append({"role": "user", "content": str(content)})
-    params: dict[str, Any] = {
-        "model": provider_model_name(request_model(request)),
-        "max_tokens": request.max_tokens or BATCH_MAX_TOKENS,
-        "messages": conversation or [{"role": "user", "content": ""}],
-    }
-    if request.temperature is not None:
-        params["temperature"] = request.temperature
-    if system_parts:
-        params["system"] = "\n\n".join(system_parts)
-    return params
+def _anthropic_message_params(
+    request: CompletionRequest, messages: list[dict[str, Any]], response_format: dict[str, Any] | None
+) -> dict[str, Any]:
+    try:
+        if response_format is not None:
+            if response_format.get("type") == "json_object":
+                messages = with_json_object_instruction(messages)
+            elif response_format.get("type") != "json_schema":
+                raise ValueError("Unsupported Anthropic batch response format")
+        return anthropic_request_body(
+            ChatRequest(
+                request_model(request),
+                {
+                    "messages": messages,
+                    "max_tokens": request.max_tokens if request.max_tokens is not None else BATCH_MAX_TOKENS,
+                    "temperature": request.temperature,
+                    "response_format": response_format,
+                },
+            ),
+            stream=None,
+        )
+    except (KeyError, TypeError, ValueError, ProviderRequestError) as exc:
+        raise ProviderRequestNotSent("Invalid Anthropic batch item before dispatch") from exc
 
 
 def _gemini_jsonl(
@@ -1158,16 +1164,8 @@ def _normalize_gemini_usage(response: dict[str, Any]) -> dict[str, int] | None:
 def _parse_result_content(content: str, response_format: dict[str, Any] | None) -> Any:
     if not response_format:
         return content
-    stripped = cleanup_json_response(content)
-    if stripped.startswith("```json"):
-        start = stripped.find("{")
-        end = stripped.rfind("}") + 1
-        if end > start:
-            stripped = stripped[start:end]
-    elif stripped.startswith("```"):
-        stripped = "\n".join(line for line in stripped.splitlines() if not line.strip().startswith("```"))
     try:
-        return json.loads(stripped)
+        return parse_batch_json_response(content)
     except json.JSONDecodeError as exc:
         raise ProviderBatchError(f"Provider batch returned invalid JSON: {exc}") from exc
 

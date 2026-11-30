@@ -21,9 +21,9 @@ logger = get_logger()
 
 def _tenant_key() -> str:
     """Get the current tenant key for registry scoping."""
-    from framework.database.connection import get_current_tenant
+    from framework.database.connection import require_resolved_tenant_name
 
-    return get_current_tenant() or "_default"
+    return require_resolved_tenant_name()
 
 
 # Tenant-scoped storage
@@ -50,8 +50,7 @@ async def _initialize_for_registry(knowledge_base: KnowledgeBase) -> None:
         raise
 
 
-def _store(knowledge_base: KnowledgeBase) -> None:
-    tenant = _tenant_key()
+def _store(knowledge_base: KnowledgeBase, tenant: str) -> None:
     _knowledge_bases.setdefault(tenant, {})[knowledge_base.id] = knowledge_base
     _refresh_name_index(tenant, knowledge_base.name)
 
@@ -103,10 +102,11 @@ async def register(knowledge_base: KnowledgeBase, auto_initialize: bool = True) 
     of half-initialized. Lookups must only ever return KBs that finished
     ``initialize()`` successfully.
     """
+    tenant = _tenant_key()
     if auto_initialize:
         await _initialize_for_registry(knowledge_base)
 
-    _store(knowledge_base)
+    _store(knowledge_base, tenant)
 
 
 async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: bool = True) -> None:
@@ -115,16 +115,16 @@ async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: b
     The stale instance remains registered if ``fresh.initialize()`` fails, so a
     transient refresh problem cannot evict a still-serving KB from the hot path.
     """
+    tenant = _tenant_key()
     if auto_initialize:
         await _initialize_for_registry(fresh)
 
-    _publish_replacement(stale, fresh)
+    _publish_replacement(stale, fresh, tenant)
 
 
-def _publish_replacement(stale: KnowledgeBase, fresh: KnowledgeBase) -> None:
+def _publish_replacement(stale: KnowledgeBase, fresh: KnowledgeBase, tenant: str) -> None:
     """Replace a registered instance after its caller-owned initialization."""
 
-    tenant = _tenant_key()
     tenant_kbs = _knowledge_bases.setdefault(tenant, {})
 
     tenant_kbs[fresh.id] = fresh

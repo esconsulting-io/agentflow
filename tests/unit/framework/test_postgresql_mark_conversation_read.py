@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-import pytest
-
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -55,7 +53,6 @@ class _FakeSessionFactory:
         return _FakeSession(self._captured, access_conversation_id=self._access_conversation_id)
 
 
-@pytest.mark.asyncio
 async def test_mark_conversation_read_returns_stamped_timestamp():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -80,7 +77,6 @@ async def test_mark_conversation_read_returns_stamped_timestamp():
     assert isinstance(compiled_params["last_read_at"], datetime)
 
 
-@pytest.mark.asyncio
 async def test_mark_conversation_read_returns_none_when_no_row_matches():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -95,7 +91,6 @@ async def test_mark_conversation_read_returns_none_when_no_row_matches():
     assert "state_upsert_stmt" not in captured
 
 
-@pytest.mark.asyncio
 async def test_mark_conversation_read_sql_scopes_to_viewer_grants():
     """Pin the SQL: must check a viewer-or-better user/tenant grant."""
     captured: dict[str, object] = {}
@@ -113,7 +108,6 @@ async def test_mark_conversation_read_sql_scopes_to_viewer_grants():
     assert "conversation_grants.grantee_id = :grantee_id_2" in sql
 
 
-@pytest.mark.asyncio
 async def test_mark_conversation_read_requires_exact_runtime_partition():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -131,7 +125,6 @@ async def test_mark_conversation_read_requires_exact_runtime_partition():
     assert "state_upsert_stmt" not in captured
 
 
-@pytest.mark.asyncio
 async def test_verify_conversation_access_ignores_soft_delete_filter():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -149,7 +142,6 @@ async def test_verify_conversation_access_ignores_soft_delete_filter():
     assert "conversations.is_active" not in sql
 
 
-@pytest.mark.asyncio
 async def test_conversation_exists_ignores_soft_delete_filter():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -163,7 +155,6 @@ async def test_conversation_exists_ignores_soft_delete_filter():
     assert "conversations.is_active" not in sql
 
 
-@pytest.mark.asyncio
 async def test_verify_conversation_access_requires_exact_runtime_partition_when_provided():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -179,7 +170,6 @@ async def test_verify_conversation_access_requires_exact_runtime_partition_when_
     assert "conversations.scope_partition_key = :scope_partition_key_1" in sql
 
 
-@pytest.mark.asyncio
 async def test_verify_artifact_mutation_access_uses_one_bounded_authorization_query():
     captured: dict[str, object] = {}
     db = make_postgresql_db()

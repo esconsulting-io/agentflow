@@ -47,14 +47,6 @@ class TestServiceFactory:
         # Clear any existing services for complete isolation
         ServiceRegistry.clear()
 
-        # Clear agent registry if available
-        try:
-            from main import agent_registry
-
-            agent_registry.clear()
-        except ImportError:
-            pass  # Not all tests need agent registry
-
         # Create and register standard mock services
         mock_llm = TestServiceFactory.create_mock_llm_service()
         mock_call_tracker = TestServiceFactory.create_mock_call_tracker()
@@ -130,13 +122,6 @@ class TestServiceFactory:
         This ensures no test state leaks between tests.
         """
         ServiceRegistry.clear()
-
-        try:
-            from main import agent_registry
-
-            agent_registry.clear()
-        except ImportError:
-            pass
 
 
 class TestDataBuilders:

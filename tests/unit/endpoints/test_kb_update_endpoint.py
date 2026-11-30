@@ -54,7 +54,6 @@ class _FakeUpdateKB:
         }
 
 
-@pytest.mark.asyncio
 async def test_reranker_enable_omission_disable_persist_without_rebuilding(monkeypatch):
     kb = _FakeUpdateKB(source_type="file")
     principal = _auth_user()
@@ -80,7 +79,6 @@ async def test_reranker_enable_omission_disable_persist_without_rebuilding(monke
     assert disabled["requires_reindex"] is False
 
 
-@pytest.mark.asyncio
 async def test_disabled_reranker_is_rejected_without_persisting_or_changing_model(monkeypatch):
     from framework.services.tenant_llm_service import TenantModelPolicyError
 
@@ -191,7 +189,6 @@ def test_update_request_accepts_numeric_strings_and_exact_patterns() -> None:
     assert body.exclude_patterns == ["/admin"]
 
 
-@pytest.mark.asyncio
 async def test_website_update_persists_valid_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB()
     body = UpdateKnowledgeBaseRequest(
@@ -227,7 +224,6 @@ async def test_website_update_persists_valid_settings(monkeypatch: pytest.Monkey
     assert response["requires_refresh"] is True
 
 
-@pytest.mark.asyncio
 async def test_equivalent_website_root_url_does_not_require_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB()
     kb.source_paths = ["https://EXAMPLE.com/"]
@@ -239,7 +235,6 @@ async def test_equivalent_website_root_url_does_not_require_refresh(monkeypatch:
     assert response["requires_refresh"] is False
 
 
-@pytest.mark.asyncio
 async def test_pattern_lists_clear_when_sent_as_null(monkeypatch: pytest.MonkeyPatch) -> None:
     """``null`` and ``[]`` both clear pattern lists, matching the old
     ``_coerce_pattern_list(None) -> []`` semantic. Omitting the field
@@ -254,7 +249,6 @@ async def test_pattern_lists_clear_when_sent_as_null(monkeypatch: pytest.MonkeyP
     assert kb.source_config["website"]["needs_refresh"] is True
 
 
-@pytest.mark.asyncio
 async def test_indexing_refresh_settings_only_lists_changed_values(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB()
 
@@ -263,7 +257,6 @@ async def test_indexing_refresh_settings_only_lists_changed_values(monkeypatch: 
     assert kb.source_config["website"]["refresh_required_settings"] == ["overlap_percentage"]
 
 
-@pytest.mark.asyncio
 async def test_chunk_size_sent_as_null_switches_to_auto_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB(source_type="file")
 
@@ -275,7 +268,6 @@ async def test_chunk_size_sent_as_null_switches_to_auto_and_persists(monkeypatch
     assert response["chunk_size"] is None
 
 
-@pytest.mark.asyncio
 async def test_chunk_size_omitted_leaves_value_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB(source_type="file")
 
@@ -286,7 +278,6 @@ async def test_chunk_size_omitted_leaves_value_unchanged(monkeypatch: pytest.Mon
     assert response["requires_reindex"] is False
 
 
-@pytest.mark.asyncio
 async def test_chunk_size_null_on_already_auto_kb_is_not_a_reindex(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB(source_type="file")
     kb.chunk_size = None
@@ -298,7 +289,6 @@ async def test_chunk_size_null_on_already_auto_kb_is_not_a_reindex(monkeypatch: 
     assert response["requires_reindex"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "candidate",
     [
@@ -336,7 +326,6 @@ async def test_image_policy_is_explicit_persisted_and_requires_reindex_only_when
     assert kb.source_config["file"] == {"other_setting": "retain"}
 
 
-@pytest.mark.asyncio
 async def test_image_policy_rejects_non_file_source_before_other_updates(monkeypatch):
     kb = _FakeUpdateKB(source_type="website")
     with pytest.raises(ApiError) as rejected:
@@ -382,7 +371,6 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
     assert fields["requires_reindex"] is True
 
 
-@pytest.mark.asyncio
 async def test_unavailable_explicit_image_model_preserves_existing_configuration(monkeypatch):
     from framework.services.tenant_llm_service import TenantModelPolicyError
 

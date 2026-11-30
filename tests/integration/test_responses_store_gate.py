@@ -31,7 +31,7 @@ from tests.fixtures.conversation_history import insert_historical_conversation_p
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 OPENAI_MODEL = "openai/gpt-5.4-mini"
 XAI_MODEL = "xai/grok-4.7"
@@ -273,7 +273,6 @@ def _reasoning_inputs(request: dict[str, Any]) -> list[dict[str, Any]]:
     return [item for item in request["input"] if item.get("type") == "reasoning"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", [OPENAI_MODEL, XAI_MODEL])
 async def test_responses_send_full_unstored_history_with_every_turns_encrypted_reasoning(
     model, processing_tenant, funded_processing_tenant, monkeypatch
@@ -341,7 +340,6 @@ async def test_responses_send_full_unstored_history_with_every_turns_encrypted_r
     assert [item["id"] for item in _reasoning_inputs(second_turn)] == ["rs_1", "rs_2"]
 
 
-@pytest.mark.asyncio
 async def test_replayed_artifact_revision_sends_its_elided_arguments_as_valid_responses_json(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
@@ -455,7 +453,6 @@ async def test_replayed_artifact_revision_sends_its_elided_arguments_as_valid_re
     assert "Quarterly body" not in json.dumps(request)
 
 
-@pytest.mark.asyncio
 async def test_a_replayed_call_uses_the_alias_its_tool_is_advertised_under(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):

@@ -112,7 +112,6 @@ def test_execution_catalog_fails_closed_when_supported_provider_access_is_unknow
     assert availability.reason == "probe timed out"
 
 
-@pytest.mark.asyncio
 async def test_dispatch_is_refused_before_the_provider_call_when_the_probe_excludes_the_model() -> None:
     service = TenantLLMService()
     with (
@@ -145,7 +144,6 @@ async def test_dispatch_is_refused_before_the_provider_call_when_the_probe_exclu
     assert classification["error_source"] == _source_for_category("model_policy")
 
 
-@pytest.mark.asyncio
 async def test_exact_bedrock_profile_inventory_feeds_the_cache_only_dispatch_gate() -> None:
     service = TenantLLMService()
     remember_target_model_access(
@@ -173,7 +171,6 @@ async def test_exact_bedrock_profile_inventory_feeds_the_cache_only_dispatch_gat
         )
 
 
-@pytest.mark.asyncio
 async def test_the_dispatch_gate_never_probes_a_provider_itself() -> None:
     """A cold cache must cost dispatch nothing -- no request, no refusal."""
     service = TenantLLMService()
@@ -190,7 +187,6 @@ async def test_the_dispatch_gate_never_probes_a_provider_itself() -> None:
     fetch.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
     with (
         patch(
@@ -214,7 +210,6 @@ async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_the_picker() -> None:
     async def _never_answers(**_kwargs: object) -> set[str]:
         await asyncio.sleep(30)
@@ -241,7 +236,6 @@ async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_th
         task.cancel()
 
 
-@pytest.mark.asyncio
 async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
     """The check must sit on `resolve_model`, not merely exist beside it."""
     service = TenantLLMService()
@@ -270,7 +264,6 @@ async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
             await service.resolve_model("tenant-a", _MODEL, allow_fallback=False)
 
 
-@pytest.mark.asyncio
 async def test_a_cold_probe_cache_costs_the_dispatch_path_no_io(monkeypatch: pytest.MonkeyPatch) -> None:
     """Building the cache key must not itself become a database read.
 

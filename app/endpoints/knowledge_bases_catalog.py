@@ -30,7 +30,7 @@ from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.knowledge_bases import list_knowledge_bases
+from framework.knowledge.catalog import list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError

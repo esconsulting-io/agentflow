@@ -15,8 +15,6 @@ import pytest
 
 from framework.services import s3_service as module
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _fake_object(key: str) -> dict:
     return {

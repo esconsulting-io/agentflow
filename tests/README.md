@@ -7,13 +7,13 @@ broad gates should use direct pytest paths.
 
 ```bash
 # Fast local feedback: isolated unit checks, including schema/contract tests.
-uv run pytest tests/unit -m "not slow and not real_api and not live and not performance" --no-cov -x
+uv run pytest tests/unit -m "not real_api and not live and not performance" --no-cov -x
 
 # Faster complete unit/component feedback: both CI partitions in parallel; each stops on its first failure.
 make test-unit-parallel
 
 # Component checks: subsystem behavior with controlled dependencies.
-uv run pytest tests/component -m "not slow and not real_api and not live and not performance" --no-cov -x
+uv run pytest tests/component -m "not real_api and not live and not performance" --no-cov -x
 
 # Integration gate: requires local Postgres/Redis when tests are database-backed.
 # DATABASE_URL only locates the server: each pytest session creates, migrates, and drops its own
@@ -42,21 +42,21 @@ make coverage
 - `tests/security/` - auth, tenant isolation, permissions, and vulnerability checks.
 - `tests/api/` - HTTP/API behavior; many tests use ASGI clients, some need a live server.
 - `tests/e2e/` - user journeys and system scenarios.
-- `tests/results/` - local/generated outputs only; keep `.gitkeep`, do not commit result files.
+- [Load benchmarks](../benchmarks/load/README.md) keep generated reports and tenant cleanup records under the ignored `tests/results/load/` directory.
 
 Live diagnostic programs and readiness reports belong in `scripts/manual/`, not pytest collection.
 
-Pytest configuration lives in `pyproject.toml`, not a local `tests/pytest.ini`.
+Pytest reads the repository’s `pyproject.toml`.
 
 ## Markers
 
 Use the markers declared in `pyproject.toml`. The most common are:
 
-- `unit`, `component`, `integration`, `api`, `e2e`, `system`, `evaluation`
-- `database`, `live`, `real_api`, `requires_llm`
-- `fast`, `medium`, `slow`, `very_slow`
+- `unit`, `component`, `integration`, `api`, `e2e`, `system`
+- `database`, `live`, `real_api`
+- `fast`, `medium`
 - `streaming`, `sub_agents`, `knowledge`, `security`, `performance`
-- `mock_only`, `flaky`, `regression`, `critical`, `smoke`
+- `mock_only`, `regression`, `critical`, `smoke`
 
 Prefer path selection for broad gates and markers for environment or speed
 constraints.
@@ -89,5 +89,4 @@ with:
 ```bash
 find tests -type d -name __pycache__ -prune -exec rm -rf {} +
 find tests -type f -name '*.pyc' -delete
-find tests/results -type f ! -name .gitkeep -delete
 ```

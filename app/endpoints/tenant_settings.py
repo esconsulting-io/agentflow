@@ -25,8 +25,8 @@ from framework.integrations.web_search import (
     resolve_web_search_provider,
     validate_web_search_provider,
 )
-from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
+from framework.security.url_safety import UnsafeUrlError, normalize_user_url
 from framework.services.tenant_config_service import (
     get_brand_assets,
     get_tenant_service_tier,

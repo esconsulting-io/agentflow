@@ -25,8 +25,6 @@ from framework.tools.tool import Tool
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.component, pytest.mark.regression]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -56,7 +54,6 @@ def _new_agent(name: str, llm_service: MockLLMService) -> Agent:
     return Agent(name=name, llm_service=llm_service, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
 
 
-@pytest.mark.asyncio
 async def test_persisted_send_time_becomes_the_anchor_and_no_datetime_block_survives() -> None:
     """The whole point of the change, at the agent boundary."""
     llm_service = MockLLMService(responses=["answer"], tool_calls_responses=[[]])
@@ -77,7 +74,6 @@ async def test_persisted_send_time_becomes_the_anchor_and_no_datetime_block_surv
     )
 
 
-@pytest.mark.asyncio
 async def test_run_without_a_persisted_part_is_still_stamped_never_time_blind() -> None:
     """Scheduled / automation-shaped runs pass no persisted send time.
 
@@ -105,7 +101,6 @@ async def test_run_without_a_persisted_part_is_still_stamped_never_time_blind() 
     assert before <= datetime.fromisoformat(anchor) <= after
 
 
-@pytest.mark.asyncio
 async def test_anchor_is_pinned_for_the_whole_run_across_a_tool_round_trip() -> None:
     """A run-clock anchor is read once per run, not once per request.
 
@@ -143,7 +138,6 @@ async def test_anchor_is_pinned_for_the_whole_run_across_a_tool_round_trip() -> 
     assert all(_datetime_blocks(call) == [] for call in llm_service.calls_made)
 
 
-@pytest.mark.asyncio
 async def test_user_content_cannot_suppress_the_genuine_sent_at_anchor() -> None:
     """The user pastes a stale anchor imitating framework-generated context.
 

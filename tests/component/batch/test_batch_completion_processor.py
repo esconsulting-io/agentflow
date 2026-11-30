@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
@@ -74,7 +73,6 @@ async def _renew(ownership: BatchJobOwnership) -> BatchJobOwnership:
     return ownership
 
 
-@pytest.mark.asyncio
 async def test_processing_heartbeat_recovers_after_transient_storage_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -107,13 +105,12 @@ async def test_processing_heartbeat_recovers_after_transient_storage_error(
         await asyncio.gather(protected_task, return_exceptions=True)
 
 
-@pytest.mark.asyncio
 async def test_processing_heartbeat_cancels_work_when_storage_error_outlives_lease(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ownership = replace(
         make_batch_job_ownership("heartbeat-expired-error"),
-        lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+        monotonic_deadline=0,
     )
     protected_task = asyncio.create_task(asyncio.Event().wait())
 
@@ -132,7 +129,29 @@ async def test_processing_heartbeat_cancels_work_when_storage_error_outlives_lea
     assert protected_task.cancelled()
 
 
-@pytest.mark.asyncio
+async def test_lost_processing_claim_cancels_producer_when_terminal_lookup_is_unavailable(monkeypatch):
+    """A diagnostic outage cannot let a producer continue after proven claim loss."""
+    ownership = make_batch_job_ownership("heartbeat-lost-lookup-unavailable")
+    protected_task = asyncio.create_task(asyncio.Event().wait())
+    monkeypatch.setattr(processor_module, "refresh_processing_lease", AsyncMock(return_value=None))
+    completion_check = AsyncMock(side_effect=TimeoutError("database unavailable"))
+    monkeypatch.setattr(processor_module, "processing_attempt_finished", completion_check)
+    try:
+        await processor_module._heartbeat_processing_lease(
+            ownership=ownership,
+            role="test",
+            stop_event=asyncio.Event(),
+            protected_task=protected_task,
+            interval_seconds=0.001,
+        )
+        await asyncio.sleep(0)
+        assert protected_task.cancelled()
+        completion_check.assert_awaited_once_with(ownership)
+    finally:
+        protected_task.cancel()
+        await asyncio.gather(protected_task, return_exceptions=True)
+
+
 async def test_owned_operation_is_cancelled_when_lease_renewal_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -153,7 +172,6 @@ async def test_owned_operation_is_cancelled_when_lease_renewal_fails(
     assert work_cancelled.is_set()
 
 
-@pytest.mark.asyncio
 async def test_owned_operation_survives_transient_lease_refresh_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -177,31 +195,17 @@ async def test_owned_operation_survives_transient_lease_refresh_error(
     assert await job_store.run_with_processing_lease(work(), ownership, interval_seconds=0.001) == "completed"
 
 
-@pytest.mark.asyncio
-async def test_owned_operation_is_cancelled_when_refresh_errors_outlive_lease(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ownership = replace(
-        make_batch_job_ownership("manual-operation-refresh-expired"),
-        lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
-    )
-    work_cancelled = asyncio.Event()
+async def test_expired_claim_cannot_start_an_immediately_effectful_operation() -> None:
+    ownership = replace(make_batch_job_ownership("expired-before-dispatch"), monotonic_deadline=0)
+    effects = []
 
-    async def work() -> None:
-        try:
-            await asyncio.Event().wait()
-        finally:
-            work_cancelled.set()
-
-    async def unavailable(_ownership: BatchJobOwnership) -> BatchJobOwnership:
-        raise RuntimeError("database unavailable")
-
-    monkeypatch.setattr(job_store, "refresh_processing_lease", unavailable)
+    async def dispatch() -> None:
+        effects.append("sent")
 
     with pytest.raises(BatchJobClaimLost, match="could not be verified"):
-        await job_store.run_with_processing_lease(work(), ownership, interval_seconds=0.001)
+        await job_store.run_with_processing_lease(dispatch(), ownership)
 
-    assert work_cancelled.is_set()
+    assert effects == []
 
 
 def _pending_fetcher(items: list[SimpleNamespace]):
@@ -216,7 +220,6 @@ def _pending_fetcher(items: list[SimpleNamespace]):
     return _fetch
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease():
     request_payload = {
         "operation": "run",
@@ -278,7 +281,6 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
     )
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_terminalizes_claim_when_call_registration_fails():
     ownership = make_batch_job_ownership("job_register_failure")
     mark_failed = AsyncMock()
@@ -299,7 +301,6 @@ async def test_process_batch_job_terminalizes_claim_when_call_registration_fails
     mark_failed.assert_awaited_once_with(ownership, "registry down")
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_claim_loss_emits_no_failure_projection():
     request_payload = {
         "operation": "run",
@@ -350,7 +351,6 @@ async def _stub_execute_operation(
     ]
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_skips_completed_webhook_when_mark_completed_returns_false_and_not_cancelled():
     """If `mark_completed` can't advance the row (deleted or unexpected
     status) we must not lie to the webhook caller — no `completed`
@@ -378,7 +378,6 @@ async def test_process_batch_job_skips_completed_webhook_when_mark_completed_ret
     deliver_webhook.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_skips_completed_webhook_when_job_already_cancelled():
     """User-initiated cancellation racing the final chunk should still
     be silent — no `completed` webhook."""
@@ -407,7 +406,6 @@ async def test_process_batch_job_skips_completed_webhook_when_job_already_cancel
     deliver_webhook.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatch):
     """If `execute_operation` hangs on a single chunk, the per-chunk
     `asyncio.wait_for` must fire so the worker thread doesn't block
@@ -455,7 +453,6 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
     assert "timed out" in persisted_error.lower()
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
     """The explicit timeout handler must still emit the `failed`
     webhook so external systems learn about the chunk-level abort."""
@@ -499,7 +496,6 @@ async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
     assert kwargs["job_id"] == "job_hang_webhook"
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_timeout_webhook_uses_hydrated_worker_payload(monkeypatch):
     request_payload = {
         "operation": "run",
@@ -541,7 +537,6 @@ async def test_process_batch_job_timeout_webhook_uses_hydrated_worker_payload(mo
     assert kwargs["request"].items[0].content == "x"
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_resumes_only_pending_items_from_checkpoint():
     request_payload = {
         "operation": "run",
@@ -594,7 +589,6 @@ async def test_process_batch_job_resumes_only_pending_items_from_checkpoint():
     assert [record["index"] for record in saved_records] == [1, 2]
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_fails_incomplete_chunk_without_false_completion():
     request_payload = {
         "operation": "run",
@@ -637,7 +631,6 @@ async def test_process_batch_job_fails_incomplete_chunk_without_false_completion
     assert "incomplete chunk results" in mark_failed.await_args.args[1]
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_fails_when_item_checkpoints_are_missing():
     request_payload = {
         "operation": "run",
@@ -669,7 +662,6 @@ async def test_process_batch_job_fails_when_item_checkpoints_are_missing():
     assert deliver_webhook.await_args.kwargs["status"] == "failed"
 
 
-@pytest.mark.asyncio
 async def test_process_batch_job_fails_recovered_all_failed_item_checkpoints():
     request_payload = {
         "operation": "run",
@@ -705,7 +697,6 @@ class _SlowSuccessTool:
         yield Event(type=EventType.END, call_id="tool_call_heartbeat", content={"result": {"ok": True}})
 
 
-@pytest.mark.asyncio
 async def test_process_tool_job_refreshes_processing_lease_while_running(monkeypatch):
     monkeypatch.setattr("framework.batch.processor.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01)
 
@@ -734,7 +725,6 @@ async def test_process_tool_job_refreshes_processing_lease_while_running(monkeyp
     assert refresh_lease.await_count >= 1
 
 
-@pytest.mark.asyncio
 async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
     fake_kb = SimpleNamespace(
         _initialized=True,
@@ -779,7 +769,6 @@ async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
     mark_failed.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_kb_ingest_job_finalizes_terminal_checkpoint_without_reprocessing():
     fake_kb = SimpleNamespace(
         _initialized=True,
@@ -808,7 +797,6 @@ async def test_process_kb_ingest_job_finalizes_terminal_checkpoint_without_repro
     mark_failed.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_kb_ingest_job_fails_without_item_checkpoints():
     fake_kb = SimpleNamespace(
         _initialized=True,
@@ -840,7 +828,6 @@ async def test_process_kb_ingest_job_fails_without_item_checkpoints():
     )
 
 
-@pytest.mark.asyncio
 async def test_process_kb_ingest_job_stops_when_lease_is_lost():
     fake_kb = SimpleNamespace(
         _initialized=True,
@@ -873,7 +860,6 @@ async def test_process_kb_ingest_job_stops_when_lease_is_lost():
     mark_failed.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_kb_ingest_job_terminalizes_claim_when_setup_fails():
     ownership = make_batch_job_ownership("kb_job_setup_failure")
     mark_failed = AsyncMock()
@@ -893,7 +879,6 @@ async def test_process_kb_ingest_job_terminalizes_claim_when_setup_fails():
     mark_failed.assert_awaited_once_with(ownership, "database unavailable")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["kb_ingest", "kb_refresh", "kb_reindex"])
 @pytest.mark.parametrize("invalid_snapshot", [None, {"provider": "missing-funder"}])
 async def test_kb_worker_rejects_invalid_funding_before_index_mutation(monkeypatch, operation, invalid_snapshot):
@@ -922,7 +907,6 @@ async def test_kb_worker_rejects_invalid_funding_before_index_mutation(monkeypat
     mark_failed.assert_awaited_once_with(ownership, "KB job has no valid trusted funding context")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["kb_ingest", "kb_refresh", "kb_reindex"])
 async def test_kb_worker_restores_persisted_funding_and_resets_ambient_context(monkeypatch, operation):
     """A provider inside each job sees its original funder and scope, regardless of worker state."""

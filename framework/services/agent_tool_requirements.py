@@ -175,7 +175,10 @@ async def sync_agents_for_tool_skill(db: Any, skill_name: str, *, session: Async
 
 
 async def get_agent_tool_requirements(
-    session: AsyncSession, agent_ids: Collection[str] | None = None
+    session: AsyncSession,
+    agent_ids: Collection[str] | None = None,
+    *,
+    proposed_skill_tools: tuple[str, list[str]] | None = None,
 ) -> dict[str, dict[str, ToolRequirement]]:
     """Read explicit owners, including inactive ones; tenant scans target active agents."""
     if agent_ids is not None and not agent_ids:
@@ -196,7 +199,9 @@ async def get_agent_tool_requirements(
                     AS edge(owner_kind text, owner text, kind text, name text, reason text)
                 UNION
                 SELECT 'skill', s.name, 'tool', required.name, 'Skill: ' || s.name
-                FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_tools) required(name)
+                FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(
+                    CASE WHEN s.name = :edited_skill THEN CAST(:proposed_tools AS jsonb) ELSE s.required_tools END
+                ) required(name)
                 WHERE s.is_active = true
                 UNION
                 SELECT 'skill', s.name, 'artifact', required.name, 'Skill: ' || s.name
@@ -278,6 +283,8 @@ async def get_agent_tool_requirements(
                     for reason in reasons
                 ]
             ),
+            "edited_skill": proposed_skill_tools[0] if proposed_skill_tools is not None else None,
+            "proposed_tools": json.dumps(proposed_skill_tools[1]) if proposed_skill_tools is not None else None,
             "dependencies": json.dumps(dependency_rows()),
             "non_authored": sorted(non_authored),
             "skill_loader": SKILL_LOADER_TOOL_NAME,
@@ -295,6 +302,26 @@ async def get_agent_tool_requirements(
     for row in rows:
         result.setdefault(row.agent_id, {})[row.name] = ToolRequirement(row.name, row.tool_id, tuple(row.reasons))
     return result
+
+
+async def preview_skill_tool_grants(
+    session: AsyncSession, skill_name: str, required_tools: list[str]
+) -> list[tuple[str, str, list[str]]]:
+    """Compare proposed requirements with active assignments in the caller's read snapshot."""
+    consumers = await resource_consumer_agent_ids(session, "skill", skill_name)
+    if not consumers:
+        return []
+    proposed = await get_agent_tool_requirements(session, consumers, proposed_skill_tools=(skill_name, required_tools))
+    active = await ToolGrantChanges.active_tools(session, consumers)
+    agents = await session.execute(
+        text("SELECT id, name FROM agents WHERE id = ANY(CAST(:ids AS text[])) ORDER BY name, id"), {"ids": consumers}
+    )
+    changes = []
+    for agent_id, agent_name in agents:
+        added = sorted(r.name for r in proposed[agent_id].values() if r.tool_id and (agent_id, r.tool_id) not in active)
+        if added:
+            changes.append((agent_id, agent_name, added))
+    return changes
 
 
 async def _make_required_tools_available(session: AsyncSession, names: list[str]) -> None:
@@ -323,6 +350,42 @@ async def _make_required_tools_available(session: AsyncSession, names: list[str]
             event="required_tool_opt_out_overridden",
             data={"tools": made_available},
         )
+
+
+@dataclass
+class ToolGrantChanges:
+    """Net capability changes across all convergence calls in one catalog transaction."""
+
+    added: set[tuple[str, str]]
+    removed: set[tuple[str, str]]
+
+    @classmethod
+    def track(cls, session: AsyncSession) -> None:
+        session.info["catalog_tool_grant_changes"] = cls(set(), set())
+
+    @classmethod
+    def take(cls, session: AsyncSession) -> "ToolGrantChanges | None":
+        return session.info.pop("catalog_tool_grant_changes", None)
+
+    @staticmethod
+    async def active_tools(session: AsyncSession, agent_ids: Collection[str]) -> set[tuple[str, str]]:
+        # Mutations hold assignment locks. A read-only preview uses a repeatable-read snapshot.
+        result = await session.execute(
+            text("""
+            SELECT agent_id, tool_id::text FROM agent_tools
+            WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND is_active
+        """),
+            {"agent_ids": list(agent_ids)},
+        )
+        return {(row.agent_id, row.tool_id) for row in result}
+
+    def update(self, grants: set[tuple[str, str]], revocations: set[tuple[str, str]]) -> None:
+        restored = grants & self.removed
+        withdrawn = revocations & self.added
+        self.added.difference_update(withdrawn)
+        self.removed.difference_update(restored)
+        self.added.update(grants - restored)
+        self.removed.update(revocations - withdrawn)
 
 
 async def sync_agent_tool_requirements(
@@ -374,6 +437,8 @@ async def sync_agent_tool_requirements(
         for r in tools.values()
     ]
     params = {"agent_ids": list(agent_ids), "grants": json.dumps(grants)}
+    audit: ToolGrantChanges | None = session.info.get("catalog_tool_grant_changes")
+    previous = await audit.active_tools(session, agent_ids) if audit is not None else set()
     # Restore an earlier explicit opt-out before deleting the remaining implicit
     # grants. The old KB marker is adopted during this same reconciliation.
     obsolete = """
@@ -434,4 +499,7 @@ async def sync_agent_tool_requirements(
         """),
         params,
     )
+    if audit is not None:
+        current = await audit.active_tools(session, agent_ids)
+        audit.update(current - previous, previous - current)
     return result.rowcount or 0

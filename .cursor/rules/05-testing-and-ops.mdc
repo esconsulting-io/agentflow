@@ -1,6 +1,8 @@
 ---
 description: Testing standards, test runner profiles, dev workflow, Docker, and database operations
-alwaysApply: true
+globs: ["tests/**", "scripts/**", "migrations/**", "Makefile", "Dockerfile", "docker-compose*.yml", ".github/workflows/**"]
+paths: ["tests/**", "scripts/**", "migrations/**", "Makefile", "Dockerfile", "docker-compose*.yml", ".github/workflows/**"]
+alwaysApply: false
 ---
 # Testing & Operations
 
@@ -26,10 +28,10 @@ Pytest collection is the source of truth. Use direct pytest paths and markers fo
 
 ```bash
 # Fast local feedback: isolated unit checks, including schema/contract tests.
-uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/unit -m "not real_api and not live" --no-cov
 
 # Component checks: subsystem behavior with controlled dependencies.
-uv run pytest tests/component -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/component -m "not real_api and not live" --no-cov
 
 # Integration gate: requires local Postgres/Redis when tests are database-backed.
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
@@ -41,28 +43,18 @@ uv run pytest tests/e2e tests/api -m "e2e or live or real_api" --no-cov
 uv run bash scripts/run_ci_tests.sh
 ```
 
-### Pytest Markers (from pyproject.toml)
-**Categories**: `unit`, `component`, `core`, `integration`, `api`, `knowledge`, `e2e`, `system`, `evaluation`, `real_api`, `database`, `live`, `llm_integration`
-**Speed**: `fast`, `medium`, `slow`, `very_slow`
-**Features/Environment**: `streaming`, `sub_agents`, `smoke`, `critical`, `mock_only`, `flaky`, `requires_llm`, `security`, `performance`, `regression`, `experimental`
+### Pytest markers and blocking CI
 
-### GitHub CI Behavior
-`.github/workflows/ci.yml` ignores Markdown/docs/rules-only changes (`*.md`, `**/*.md`, `docs/**`, `.cursor/**`).
-It does not ignore `.github/**`; PRs that change `.github/workflows/deploy.y*ml` or `.github/scripts/*` fail the
-`protected-deploy-files` job so deployment workflow/script edits follow the push ruleset. CI also verifies
-`uv.lock` freshness, runs a security job (gitleaks secret scan per `.gitleaks.toml`, pip-audit, Bandit), lints and format-checks only changed
-Python files, and gates Pyright as a zero-error regression check with `BASELINE=0`. The test job starts PGVector
-Postgres (`postgres` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`, verifies `main` imports, then
-delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.
+`pyproject.toml` lists the supported pytest markers. `scripts/run_ci_tests.sh` runs strict marker collection
+and rejects unexpected skips. Its default selection excludes `real_api`, `live` and `performance`.
+Test directories own unit/component/system classification; do not repeat those labels as markers.
+Async tests use `asyncio_mode = "auto"`; keep explicit asyncio markers when they specify loop ownership.
 
-`scripts/run_ci_tests.sh` is the blocking CI pytest selector. It excludes only external-provider, live, flaky, slow,
-and on-demand performance probes. The workflow partitions `tests/unit` and `tests/component` modules across two
-stable hash shards; the serial PGVector/Redis jobs never collect those two roots and run every other test directory,
-including new ones. A test under `tests/unit` or `tests/component` marked `api`, `database`, `e2e`, or `integration`
-fails unit-shard collection: put it under `tests/integration/`. The run also fails if any selected test becomes a
-runtime skip. All three JUnit reports are merged under `test-reports/`; the
-workflow uploads the combined report and summary as `ci-test-reports` and, for same-repo PRs, updates a PR comment
-marked `<!-- ci-test-report -->`.
+`.github/workflows/ci.yml` checks the lockfile, security, full-tree Ruff lint and formatting, and Pyright.
+The unit jobs split `tests/unit` and `tests/component` by module using recorded durations. The database-security
+jobs run every other test directory against separate PostgreSQL and Redis instances. Modules that require the
+`api`, `database`, `e2e` or `integration` markers belong under `tests/integration/` or another serial root.
+The workflow matrices define the number of jobs and the reporting job merges their JUnit results.
 
 ## Test Quality Standards
 
@@ -132,12 +124,33 @@ number of survivors:
 
 ```bash
 uv run python scripts/mutation_gate.py            # whole catalog (~15 min)
-uv run python scripts/mutation_gate.py --id M4    # one behaviour, while iterating
+uv run python scripts/mutation_gate.py --id M24-sent-at-anchor-wall-clock  # one behaviour, while iterating
 uv run python scripts/mutation_gate.py --list     # what is covered and why it matters
 ```
 
 Add a mutation whenever you land a behaviour whose loss would be silent. The catalog is the list of
 regressions we have decided must never ship green.
+
+For a mutation of a single expression in a function or method, set `function` to
+the qualified name and supply the original and replacement expressions. The gate
+matches the expression's syntax tree inside that function, so formatting or a
+matching expression in an unrelated function cannot change what gets tested.
+Other snippets match Python tokens or AST fragments, including SQL/Lua inside string literals;
+whitespace, quote style and optional trailing commas do not pin the target. Ambiguous or invalid edits fail closed.
+
+Security tests declare `@pytest.mark.protected_behavior("security-0001")` with a unique stable ID.
+`verification/protected_security_tests.json` records required behavior IDs and descriptions; the protected-test
+gate rejects missing, duplicated and unregistered IDs. Renaming or moving a test keeps its ID. Removing a behavior
+requires reviewing its registry entry too. This marker owns that gate and is not a classification label.
+
+### CI gates
+
+| Workflow | Evidence it checks |
+| --- | --- |
+| `ci.yml` | Lockfiles, lint, type checks, protected tests, disposable database and unit shards, mutation sensitivity, sandbox smoke, and maintenance, OAuth and artifact-publication models |
+| `api-contract-impact.yml` | Public v1 schema compatibility and compilation of SDK and SPA consumer contracts |
+| `eval-regression.yml` | Held-out replay results against the base evaluator and suite |
+| `shared-alpha-reconciliation.yml` | Shared alpha compatibility against required release baselines |
 
 ### Ways A Passing Test Covers Nothing
 
@@ -391,7 +404,7 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 - **validate-migration-syntax** — py_compile on migration files
 
 ## CI Test Selection Guard
-`scripts/run_ci_tests.sh` runs `scripts/check_unconditional_test_skips.py` before pytest so new unconditional skip markers must be allowlisted in `tests/policies/unconditional_skip_allowlist.txt`.
+`scripts/run_ci_tests.sh` runs `scripts/check_unconditional_test_skips.py` before pytest so new unconditional skip markers must be allowlisted in `scripts/unconditional_skip_allowlist.txt`.
 
 ## Debugging
 ```python
@@ -411,7 +424,7 @@ from framework.agents.agent_factory import AgentFactory
 # Agents are discovered in agents/__init__.py and registered via AgentFactory.register_implementation()
 ```
 
-## Eval Pipeline & Meta-Loop
+## Eval Pipeline
 
 ### Eval Components
 | Script | Purpose |
@@ -423,23 +436,15 @@ from framework.agents.agent_factory import AgentFactory
 | `scripts/eval/trajectory.py` | Failure pattern diagnosis from scored results |
 | `scripts/eval/upload.py` | Upload scored results to hosted evals dashboard |
 | `scripts/eval/tool_map.py` | Dump current tool-agent mapping (AST-based introspection) |
-| `scripts/meta_loop.py` | Autonomous improvement loop (diagnose → propose → edit → eval → keep/discard) |
-
-### Meta-Loop Directive
-`meta/program.md` defines the editable surface (what the meta-agent can change) and fixed boundary (what it cannot). Proposals are written to `meta/proposals/`. State persists in `meta/state.json`.
-
-**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (LLM config), tool decorator metadata (`description=`), and bundled tool-to-agent assignments in `agents/tool_defaults.py` (`@tool` no longer accepts an `agent=` consumer).
-
-**Fixed boundary**: `framework/agents/agent.py`, `framework/database/`, `framework/llm/`, `framework/decorators/`, `app/endpoints/`, `migrations/`, tests.
 
 ### Benchmark Dataset
-Eval datasets and scenarios MUST be loaded from the hosted Cloudflare evals dashboard, using remote dataset ids such as `meta_benchmark` or `core_workflows`.
+Eval datasets and scenarios MUST be loaded from the hosted Cloudflare evals dashboard, using a dataset ID from the selected dashboard.
 
-- Treat the Cloudflare dataset store as the only runtime source of truth for `scripts/eval/run.py`, `scripts/eval/judge.py`, `scripts/eval/experiment.py`, `scripts/eval/trajectory.py`, and `scripts/meta_loop.py`.
+- Treat the Cloudflare dataset store as the only runtime source of truth for `scripts/eval/run.py`, `scripts/eval/judge.py`, `scripts/eval/experiment.py` and `scripts/eval/trajectory.py`.
 - Local dataset JSON snapshots are import/export artifacts only. Do not use them as the benchmark source when running evals.
 - Local eval replay against the live AgentFlow API should use machine-to-machine auth when configured. Prefer `EVAL_AUTH_MODE=m2m` plus `EVAL_M2M_*` credentials over relying on `DEV_AUTH_BYPASS=true`.
 - A local single-scenario replay should still use the remote dataset/scenario definitions, for example:
-  `python -m scripts.eval.run --dataset meta_benchmark --scenario-id meta_main_simple_greeting ...`
+  `python -m scripts.eval.run --dataset <dataset-id> --scenario-id <scenario-id> ...`
 
 Reference responses describe expected behavior (not specific data). Tool calls are validated against actual `@tool()` registrations.
 
@@ -449,7 +454,7 @@ Run `python -m scripts.eval.tool_map` to see current tool-agent assignments.
 
 The evals dashboard is an optional separate service. When `EVALS_DASHBOARD_URL` is configured, eval runs are
 uploaded to it. This happens
-automatically when using `scripts/eval/experiment.py` or `scripts/meta_loop.py`.
+automatically when using `scripts/eval/experiment.py`.
 
 If running eval components manually, upload after scoring:
 ```bash

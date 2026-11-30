@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
@@ -12,21 +12,22 @@ import uuid
 import httpx
 
 from framework.billing.code_pricing import code_catalog_rate_card
-from framework.billing.execution_charges import ExecutionCharge, as_estimated_ceiling
-from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch_attempt
+from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.billing.errors import LLMUsageAccountingError
+from framework.billing.execution_charges import ExecutionCharge
+from framework.billing.provider_charge_plan import ProviderChargePlan
+from framework.billing.provider_dispatch_attempt import (
+    cancel_provider_dispatch_attempt,
+    record_provider_dispatch_unknown,
+)
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardStoreError,
     price_provider_rate_card,
 )
+from framework.billing.usage_recording import record_llm_usage_event
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
-from framework.llm.litellm_service import (
-    LLMUsageAccountingError,
-    ProviderChargePlan,
-    arm_provider_dispatch_accounting,
-    record_llm_usage_event,
-)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
@@ -46,7 +47,7 @@ _TOOL_NAME = "podcast_episode"
 class XAITTSExecutionPlan:
     """Immutable billing identity and rate card captured before xAI dispatch."""
 
-    api_key: str
+    api_key: str = field(repr=False)
     installation_id: str | None
     billing_scope_id: str
     credential_version_id: str
@@ -62,35 +63,16 @@ class XAITTSExecutionPlan:
             meter_quantities={XAI_TTS_METER: Decimal(character_count)},
         )
 
-    def price_ceiling_for_text(self, text: str) -> ExecutionCharge:
-        """Bound a billed-but-unreadable response by the text we submitted.
 
-        xAI meters ``input_characters``. The authoritative count is the
-        provider's own grapheme list, but the request body is a conservative
-        stand-in for it: a grapheme cluster never spans fewer code points than
-        one, so ``len(text)`` cannot under-count what we sent.
-        """
-        return as_estimated_ceiling(self.price_character_count(len(text)))
-
-
-def _timestamped_audio(response: httpx.Response) -> tuple[bytes, int]:
+def _metered_audio_payload(response: httpx.Response) -> tuple[object, int]:
     try:
         payload = response.json()
-        encoded_audio = payload["audio"]
         graph_chars = payload["audio_timestamps"]["graph_chars"]
-        if (
-            not isinstance(encoded_audio, str)
-            or not isinstance(graph_chars, list)
-            or not all(isinstance(character, str) for character in graph_chars)
-        ):
+        if not isinstance(graph_chars, list) or not all(isinstance(character, str) for character in graph_chars):
             raise TypeError
-        audio = base64.b64decode(encoded_audio, validate=True)
-    except (KeyError, TypeError, ValueError, binascii.Error) as exc:
-        raise ToolError(
-            "xAI TTS response omitted authoritative character metering.",
-            tool_name=_TOOL_NAME,
-        ) from exc
-    return audio, len(graph_chars)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ToolError("xAI TTS response omitted authoritative character metering.", tool_name=_TOOL_NAME) from exc
+    return payload.get("audio"), len(graph_chars)
 
 
 async def resolve_xai_tts_execution_plan(tenant_id: str | None) -> XAITTSExecutionPlan:
@@ -159,6 +141,13 @@ async def synthesize_xai_tts_segment(
     if api_key != plan.api_key:
         raise ToolError("xAI TTS credentials changed before provider dispatch.", tool_name=_TOOL_NAME)
     effective_usage_event_key = usage_event_key or f"xai_tts:{uuid.uuid4().hex}"
+    request_body = {
+        "text": text,
+        "voice_id": voice_id,
+        "language": language,
+        "with_timestamps": True,
+        "output_format": {"codec": "mp3", "sample_rate": 24000, "bit_rate": 128000},
+    }
     provider_dispatch_attempt = await arm_provider_dispatch_accounting(
         context=usage_context,
         tenant_id=effective_tenant_id,
@@ -175,88 +164,80 @@ async def synthesize_xai_tts_segment(
             request_dimensions={},
             rate_card=plan.rate_card,
         ),
-        request_params={
-            "model": XAI_TTS_MODEL,
-            "text": text,
-            "voice_id": voice_id,
-            "language": language,
-            "with_timestamps": True,
-            "output_format": {"codec": "mp3", "sample_rate": 24000, "bit_rate": 128000},
-        },
+        request_params={"model": XAI_TTS_MODEL, **request_body},
     )
 
+    if provider_dispatch_attempt is None:
+        raise LLMUsageAccountingError("xAI TTS requires an enrolled dispatch attempt")
+
     async def _dispatch_and_settle() -> bytes:
-        response = await client.post(
-            XAI_TTS_URL,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "text": text,
-                "voice_id": voice_id,
-                "language": language,
-                "with_timestamps": True,
-                "output_format": {"codec": "mp3", "sample_rate": 24000, "bit_rate": 128000},
-            },
-        )
+        try:
+            response = await client.post(
+                XAI_TTS_URL,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=request_body,
+            )
+        except httpx.RequestError as exc:
+            await record_provider_dispatch_unknown(provider_dispatch_attempt, reason=type(exc).__name__)
+            raise
         if response.status_code != 200:
-            if provider_dispatch_attempt is not None and response.status_code in {401, 403}:
+            if response.status_code in {401, 403}:
                 await cancel_provider_dispatch_attempt(provider_dispatch_attempt, any_phase=True)
+            else:
+                await record_provider_dispatch_unknown(provider_dispatch_attempt, reason=f"http_{response.status_code}")
             raise ToolError(
                 f"xAI TTS request failed with status {response.status_code}.",
                 tool_name=_TOOL_NAME,
                 is_retryable=response.status_code in {429, 500, 503},
             )
 
-        async def _settle(charge: ExecutionCharge, *, character_count: int) -> None:
-            estimated = charge.source == "estimated_ceiling"
-            recorded = await record_llm_usage_event(
-                tenant_id=effective_tenant_id,
-                context=usage_context or LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
-                model=XAI_TTS_MODEL,
-                input_tokens=0,
-                output_tokens=0,
-                cached_tokens=0,
-                cache_write_tokens=0,
-                input_cost_usd=charge.total,
-                total_cost_usd=charge.total,
-                pricing_version=plan.rate_card.source_version,
-                pricing_basis={
-                    "model_name": XAI_TTS_MODEL,
-                    "provider": "xai",
-                    "operation": XAI_TTS_OPERATION,
-                    "pricing_source": "provider_rate_card",
-                    "rate_card_id": plan.rate_card.rate_card_id,
-                    "rate_card_source": plan.rate_card.source,
-                    "rate_card_digest": plan.rate_card.digest,
-                    "cost_source": "submitted_text_ceiling" if estimated else "published_rate",
-                },
-                usage_event_key=effective_usage_event_key,
-                success=not estimated,
-                error_type="XAITTSResponseUnreadable" if estimated else None,
-                metadata={"operation": XAI_TTS_OPERATION, XAI_TTS_METER: character_count},
-                execution_charge=charge,
-                installation_id=plan.installation_id,
-                billing_scope_id=plan.billing_scope_id,
-                credential_version_id=plan.credential_version_id,
-                rate_card_id=plan.rate_card.rate_card_id,
-                provider_dispatch_attempt=provider_dispatch_attempt,
-            )
-            if not recorded:
-                raise LLMUsageAccountingError("xAI TTS execution spend could not be durably recorded")
-
         try:
-            audio, character_count = _timestamped_audio(response)
+            encoded_audio, character_count = _metered_audio_payload(response)
         except ToolError:
-            # xAI answered 200 and has already been paid. Land the ceiling
-            # before surfacing the unreadable response, or the spend is lost.
-            logger.error(
-                "xAI TTS returned a billed response we could not meter; recording a ceiling charge",
-                event="podcast_episode.tts_response_unreadable",
-                data={"tenant_id": effective_tenant_id, "usage_event_key": effective_usage_event_key},
-            )
-            await _settle(plan.price_ceiling_for_text(text), character_count=len(text))
+            await record_provider_dispatch_unknown(provider_dispatch_attempt, reason="tts_response_unmetered")
             raise
 
-        await _settle(plan.price_character_count(character_count), character_count=character_count)
+        charge = plan.price_character_count(character_count)
+        recorded = await record_llm_usage_event(
+            tenant_id=effective_tenant_id,
+            context=usage_context or LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+            model=XAI_TTS_MODEL,
+            input_tokens=0,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            input_cost_usd=charge.total,
+            total_cost_usd=charge.total,
+            pricing_version=plan.rate_card.source_version,
+            pricing_basis={
+                "model_name": XAI_TTS_MODEL,
+                "provider": "xai",
+                "operation": XAI_TTS_OPERATION,
+                "pricing_source": "provider_rate_card",
+                "rate_card_id": plan.rate_card.rate_card_id,
+                "rate_card_source": plan.rate_card.source,
+                "rate_card_digest": plan.rate_card.digest,
+                "cost_source": "published_rate",
+            },
+            usage_event_key=effective_usage_event_key,
+            success=True,
+            metadata={"operation": XAI_TTS_OPERATION, XAI_TTS_METER: character_count},
+            execution_charge=charge,
+            installation_id=plan.installation_id,
+            billing_scope_id=plan.billing_scope_id,
+            credential_version_id=plan.credential_version_id,
+            rate_card_id=plan.rate_card.rate_card_id,
+            provider_dispatch_attempt=provider_dispatch_attempt,
+        )
+        if not recorded:
+            raise LLMUsageAccountingError("xAI TTS execution spend could not be durably recorded")
+
+        try:
+            if not isinstance(encoded_audio, str):
+                raise TypeError
+            audio = base64.b64decode(encoded_audio, validate=True)
+        except (TypeError, ValueError, binascii.Error) as exc:
+            raise ToolError("xAI TTS returned invalid audio.", tool_name=_TOOL_NAME) from exc
         if not audio:
             raise ToolError("xAI TTS returned empty audio.", tool_name=_TOOL_NAME)
         return audio

@@ -8,8 +8,6 @@ import pytest
 
 from framework.streaming import conversation_stream_notifications as notifications
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def reset_notifications(monkeypatch: pytest.MonkeyPatch):
@@ -105,7 +103,6 @@ class _FakeRedis:
         return pubsub
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_notification_wakes_local_waiter() -> None:
     cursor = await notifications.capture_conversation_stream_wake_cursor("conv_notify", tenant_id="tenant_a")
     wait_task = asyncio.create_task(
@@ -118,7 +115,6 @@ async def test_conversation_stream_notification_wakes_local_waiter() -> None:
     assert await asyncio.wait_for(wait_task, timeout=0.5) is True
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_notification_wait_times_out_without_change() -> None:
     cursor = await notifications.capture_conversation_stream_wake_cursor("conv_idle", tenant_id="tenant_a")
 
@@ -126,7 +122,6 @@ async def test_conversation_stream_notification_wait_times_out_without_change() 
         await notifications.wait_for_conversation_stream_change(cursor, timeout_seconds=0.01)
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_notification_cursor_prevents_local_race() -> None:
     cursor = await notifications.capture_conversation_stream_wake_cursor("conv_race", tenant_id="tenant_a")
 
@@ -135,7 +130,6 @@ async def test_conversation_stream_notification_cursor_prevents_local_race() -> 
     assert await notifications.wait_for_conversation_stream_change(cursor, timeout_seconds=1) is True
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_notification_uses_explicit_tenant_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -160,7 +154,6 @@ async def test_conversation_stream_notification_uses_explicit_tenant_scope(
     assert all(pubsub.closed for pubsub in redis.pubsubs)
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_notification_is_one_redis_round_trip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

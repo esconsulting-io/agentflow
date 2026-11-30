@@ -1,3 +1,4 @@
+import asyncio
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -10,6 +11,7 @@ from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.upload_staging import (
     UploadValidationError,
+    ZipExtractionError,
     _save_uploaded_file,
     cleanup_kb_data,
     cleanup_legacy_kb_source_paths,
@@ -17,11 +19,8 @@ from framework.knowledge.upload_staging import (
     validate_single_file,
 )
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize("extension", [".jpg", ".jpeg", ".png", ".webp", ".epub", ".msg", ".rtf", ".ppt"])
-@pytest.mark.asyncio
 async def test_upload_rejects_types_without_an_extraction_path(extension: str) -> None:
     upload = UploadFile(filename=f"source{extension}", file=BytesIO(b"\x89PNG binary payload"))
 
@@ -32,7 +31,6 @@ async def test_upload_rejects_types_without_an_extraction_path(extension: str) -
 
 
 @pytest.mark.parametrize("filename", ["a" * 252 + ".txt", "report\x00.txt", "report\n.txt", "report\x7f.txt"])
-@pytest.mark.asyncio
 async def test_upload_rejects_names_that_cannot_enter_exact_source_custody(filename):
     upload = UploadFile(filename=filename, file=BytesIO(b"Supplier evidence"))
     with pytest.raises(UploadValidationError) as exc_info:
@@ -40,7 +38,7 @@ async def test_upload_rejects_names_that_cannot_enter_exact_source_custody(filen
     assert exc_info.value.status_code == 400
 
 
-def test_source_zip_extraction_skips_unextractable_members(tmp_path: Path) -> None:
+async def test_source_zip_extraction_skips_unextractable_members(tmp_path: Path) -> None:
     archive_path = tmp_path / "mixed.zip"
     with zipfile.ZipFile(archive_path, "w") as zf:
         zf.writestr("chart.png", b"\x89PNG\r\n\x1a\nbinary")
@@ -49,12 +47,50 @@ def test_source_zip_extraction_skips_unextractable_members(tmp_path: Path) -> No
     source = FileKnowledgeSource(
         paths=[str(archive_path)], chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=180)
     )
-    expanded = source._extract_zip_files([str(archive_path)])
+    expanded = await source._extract_zip_files([str(archive_path)])
 
     assert [Path(entry.local_path).name for entry in expanded] == ["notes.md"]
+    assert expanded[0].source_file == f"{archive_path}!/notes.md"
+    assert Path(expanded[0].local_path).read_text() == "# extractable"
+    # A mistaken ordinary text upload retains the archive error's public type/detail/status across the worker.
+    from framework.document_parsing.native_parser import extract_native_source_zip
+
+    not_archive = tmp_path / "not-archive.zip"
+    not_archive.write_text("This is an ordinary text file.")
+    with pytest.raises(ZipExtractionError, match="^Invalid zip archive$") as failed:
+        await extract_native_source_zip(str(not_archive), allowed_extensions={".md"})
+    assert failed.value.status_code == 400
 
 
-@pytest.mark.asyncio
+async def test_cancelled_source_zip_removes_partial_outputs_while_source_remains_live(tmp_path, monkeypatch):
+    archive_path = tmp_path / "notes.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("notes.md", "# Authored evidence")
+    source = FileKnowledgeSource(
+        paths=[str(archive_path)], chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=180)
+    )
+    started = asyncio.Event()
+    directories = []
+
+    async def pending_native(reader, path, *, extract_dir, **_kwargs):
+        assert reader == "source_zip" and path == str(archive_path)
+        directory = Path(extract_dir)
+        directories.append(directory)
+        (directory / "partial.md").write_text("Partial unpublished evidence")
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("framework.document_parsing.native_parser._run_native_parser_admitted", pending_native)
+    task = asyncio.create_task(source._extract_zip_files(source.paths))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(directories) == 1 and not directories[0].exists()
+    assert source._temp_dirs == []
+    assert archive_path.exists()
+
+
 async def test_validate_single_file_sizes_spooled_upload_and_resets_pointer() -> None:
     payload = b"spooled upload payload"
     with tempfile.SpooledTemporaryFile() as spooled:
@@ -65,7 +101,6 @@ async def test_validate_single_file_sizes_spooled_upload_and_resets_pointer() ->
         assert upload.file.tell() == 0
 
 
-@pytest.mark.asyncio
 async def test_validate_single_file_sizes_file_handle_backed_upload(tmp_path: Path) -> None:
     source = tmp_path / "member.txt"
     payload = b"archive member payload"
@@ -78,7 +113,6 @@ async def test_validate_single_file_sizes_file_handle_backed_upload(tmp_path: Pa
         assert upload.file.tell() == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("filename", ["large.txt", "a" * 251 + ".txt", "résumé_" * 35 + ".txt"])
 async def test_validate_then_save_round_trips_exact_bytes(tmp_path: Path, filename: str) -> None:
     payload = b"x" * (2 * 1024 * 1024 + 17)
@@ -93,7 +127,6 @@ async def test_validate_then_save_round_trips_exact_bytes(tmp_path: Path, filena
     assert saved_path.suffix == ".txt"
 
 
-@pytest.mark.asyncio
 async def test_cleanup_kb_data_removes_local_upload_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
     kb_id = "11111111-1111-1111-1111-111111111111"

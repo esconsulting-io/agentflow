@@ -22,6 +22,7 @@ Each entry carries metadata + the ``summarizer_name`` key into the
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 import importlib.util
 from pathlib import Path
@@ -29,11 +30,14 @@ import sys
 from typing import TYPE_CHECKING, Any, Literal, get_args
 import uuid
 
-from framework.content_paths import base_content_roots, extension_content_roots
+from framework.content_layout import is_bytecode_only_directory
+from framework.content_paths import content_sources
+from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.artifacts.authored_content import AuthoredArtifactContent
+    from framework.artifacts.catalog import Artifact
     from framework.database.base import ArtifactData
 
 logger = get_logger()
@@ -62,7 +66,12 @@ class ProgressPhrase:
     status: str
 
 
-def normalize_progress_phrases(raw: Iterable[Any] | None, *, owner_label: str) -> tuple[ProgressPhrase, ...]:
+ProgressPhraseInput = ProgressPhrase | tuple[str, str]
+
+
+def normalize_progress_phrases(
+    raw: Iterable[ProgressPhraseInput] | None, *, owner_label: str
+) -> tuple[ProgressPhrase, ...]:
     """Build ``tuple[ProgressPhrase, ...]`` from a decorator ``progress_updates`` value.
 
     Entries are ``ProgressPhrase`` instances or exact ``(phase, status)`` string pairs. Shared by ``@artifact``,
@@ -82,6 +91,8 @@ def normalize_progress_phrases(raw: Iterable[Any] | None, *, owner_label: str) -
                 f"{owner_label} progress_updates entries must be ProgressPhrase or (phase, status) strings; "
                 f"got {entry!r}"
             )
+        if not isinstance(phrase.phase, str) or not isinstance(phrase.status, str):
+            raise TypeError(f"{owner_label} progress_updates entries require string phase and status.")
         if not phrase.phase or not phrase.status:
             raise ValueError(f"{owner_label} progress_updates entries require non-empty phase and status.")
         phrases.append(phrase)
@@ -152,6 +163,7 @@ class ArtifactDefault:
     body: str  # the teaching prompt
     label: str
     icon: str
+    _content_source: ContentSource | None = field(default=None, init=False, repr=False, compare=False)
     default_status: str = "Draft"
     in_progress_status: str = ""
     # Ordered dict of state-flag → timestamp-field-name (or None). Resolution
@@ -225,6 +237,9 @@ def _default_artifacts_root() -> Path:
     return Path(__file__).resolve().parents[2] / "artifacts"
 
 
+discovering_artifact_name: ContextVar[str | None] = ContextVar("discovering_artifact_name", default=None)
+
+
 def _artifact_module_name(name: str) -> str:
     return f"framework.artifacts._discovered.{name}"
 
@@ -255,20 +270,25 @@ def _import_artifact_module(name: str, path: Path) -> None:
         raise ImportError(f"Could not build module spec for {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
+    token = discovering_artifact_name.set(name)
     try:
         spec.loader.exec_module(module)
+        if name not in _DEFAULTS:
+            raise ValueError(f"Artifact folder {name!r} must declare @artifact(name={name!r}, ...).")
     except BaseException:
         # Roll back the sys.modules entry so a later retry can surface the
         # import error cleanly instead of silently short-circuiting.
         sys.modules.pop(module_name, None)
         raise
+    finally:
+        discovering_artifact_name.reset(token)
 
 
-def _artifact_discovery_roots() -> tuple[tuple[Path, str], ...]:
-    return (
-        *((root, "base") for root in base_content_roots("artifacts")),
-        (_default_artifacts_root(), "framework"),
-        *((root, "extension") for root in extension_content_roots("artifacts")),
+def _artifact_discovery_roots() -> tuple[tuple[Path, ContentLayer], ...]:
+    return tuple(
+        (source.root, source.layer)
+        for source in content_sources("artifacts", framework_root=_default_artifacts_root())
+        if source.root is not None
     )
 
 
@@ -322,13 +342,13 @@ def get_artifact_default(name: str) -> ArtifactDefault | None:
     return _DEFAULTS.get(name)
 
 
-def get_artifact_runtime_config(name: str, *, supports_streaming: bool = True) -> dict[str, bool | str]:
-    """Return non-DB runtime streaming/display hints for an artifact type."""
-    default = get_artifact_default(name)
+def get_artifact_runtime_config(spec: Artifact) -> dict[str, bool | str]:
+    """Project a resolved tenant catalog row, applying any renderer-specific code hints."""
+    renderer = get_artifact_default(spec.name)
     return {
-        "auto_open": default.auto_open if default else "on_complete",
-        "stream_progress": bool(default and default.stream_progress),
-        "stream_result": bool(supports_streaming and (default.stream_result if default else True)),
+        "auto_open": renderer.auto_open if renderer else "on_complete",
+        "stream_progress": bool(renderer and renderer.stream_progress),
+        "stream_result": spec.supports_streaming and (renderer is None or renderer.stream_result),
     }
 
 
@@ -356,7 +376,7 @@ def is_llm_authored_artifact_type(name: str) -> bool:
     return default.llm_authored if default else True
 
 
-def _scan_artifact_root(base: Path, *, layer: str = "framework") -> None:
+def _scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None:
     """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
 
     Underscore-prefixed folders are treated as templates and skipped. This
@@ -377,10 +397,15 @@ def _scan_artifact_root(base: Path, *, layer: str = "framework") -> None:
     for type_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
         artifact_py = type_dir / "ARTIFACT.py"
         if not artifact_py.is_file():
+            if is_bytecode_only_directory(type_dir):
+                continue
             raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
         if type_dir.name in _DEFAULTS:
             if _artifact_module_loaded_from(type_dir.name, artifact_py):
                 continue
+            validate_extension_collision(
+                "artifact", type_dir.name, _DEFAULTS[type_dir.name]._content_source, ContentSource(layer, artifact_py)
+            )
             # Collision with an earlier-scanned entry. ``register_default``
             # would setdefault away the new registration anyway; log loudly so
             # the content author can rename rather than silently dropping it.
@@ -392,15 +417,7 @@ def _scan_artifact_root(base: Path, *, layer: str = "framework") -> None:
             )
             continue
         _import_artifact_module(type_dir.name, artifact_py)
-        # Folder-name ↔ ``@artifact(name=...)`` kwarg must match. Catches
-        # the common copy-the-template-and-forget-to-rename-type bug where
-        # the decorator registers under the template's placeholder name.
-        if type_dir.name not in _DEFAULTS:
-            raise ValueError(
-                f"Artifact folder {type_dir.name!r} imported but no entry "
-                f"matching that name appeared in _DEFAULTS. Ensure "
-                f"ARTIFACT.py declares @artifact(name={type_dir.name!r}, ...)."
-            )
+        _DEFAULTS[type_dir.name]._content_source = ContentSource(layer, artifact_py)
 
 
 def register_default(default: ArtifactDefault) -> None:

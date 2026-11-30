@@ -18,8 +18,8 @@ class UnknownScheduledJobTypeError(ValueError):
     """Raised when ``job_type`` is not in the code catalog."""
 
 
-def catalog_job_types() -> tuple[str, ...]:
-    return tuple(spec["job_type"] for spec in get_scheduled_job_specs())
+def catalog_job_types(tenant_id: str) -> tuple[str, ...]:
+    return tuple(spec["job_type"] for spec in get_scheduled_job_specs(tenant_id))
 
 
 def _require_tenant() -> str:
@@ -105,12 +105,12 @@ async def activate_scheduled_job(job_type: str) -> dict[str, Any]:
     Idempotent: re-running with the same catalog defaults keeps the row active and
     refreshes ``schedule`` / ``timezone`` / ``next_run_at`` from the code catalog.
     """
-    catalog = {spec["job_type"]: spec for spec in get_scheduled_job_specs()}
+    tenant_id = _require_tenant()
+    catalog = {spec["job_type"]: spec for spec in get_scheduled_job_specs(tenant_id)}
     spec = catalog.get(job_type)
     if spec is None:
         raise UnknownScheduledJobTypeError(f"Unknown scheduled job type: {job_type}")
 
-    tenant_id = _require_tenant()
     next_run_at = calculate_next_run(spec["schedule"], spec["timezone"])
 
     async with get_async_session() as session:
@@ -165,7 +165,7 @@ async def find_catalog_drift(tenant_id: str) -> list[dict[str, str]]:
 
     Cheap poll-cycle check: one SELECT of ``job_type, active`` vs the in-code catalog.
     """
-    expected = catalog_job_types()
+    expected = catalog_job_types(tenant_id)
     async with get_async_session() as session:
         result = await session.execute(
             text(

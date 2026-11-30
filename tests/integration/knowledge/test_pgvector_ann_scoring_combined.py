@@ -21,7 +21,7 @@ from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 
-pytestmark = [pytest.mark.core, pytest.mark.usefixtures("requires_database")]
+pytestmark = [pytest.mark.usefixtures("requires_database")]
 
 _DIM = 1536
 

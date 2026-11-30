@@ -5,8 +5,6 @@ import pytest
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.observability.metrics import MetricsClient, safe_histogram
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _clear_tool_context():
@@ -66,11 +64,36 @@ def test_metrics_client_can_disable_high_cardinality_tenant_tag():
     statsd.gauge.assert_called_once_with("database.admission.active", 2, tags=["scope:process"])
 
 
-def test_safe_histogram_swallows_metrics_client_errors(monkeypatch):
+@pytest.mark.parametrize("operation", ["metric.histogram", "llmobs.mark_span_error"])
+def test_optional_telemetry_failures_continue_with_sampled_payload_free_diagnostics(monkeypatch, operation):
+    from itertools import count
+
+    from framework.observability import llmobs, metrics
+
     class _BrokenMetricsClient:
         def histogram(self, *_args, **_kwargs):
-            raise RuntimeError("statsd unavailable")
+            raise RuntimeError("authorization=Bearer private-metric-token")
+
+    class _BrokenSpan:
+        def set_tags(self, _tags):
+            raise RuntimeError("authorization=Bearer private-span-token")
 
     monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", lambda: _BrokenMetricsClient())
+    monkeypatch.setattr(metrics, "_TELEMETRY_FAILURE_COUNT", count(1))
+    logger = MagicMock()
+    monkeypatch.setattr("framework.logging.enhanced_logger.get_logger", lambda: logger)
 
-    safe_histogram("latency", 1.2, tags=["route:/ready"])
+    for _ in range(5):
+        if operation == "metric.histogram":
+            safe_histogram("latency", 1.2, tags=["route:/ready"])
+        else:
+            llmobs.mark_llmobs_span_error(span=_BrokenSpan(), error_type="ToolError")
+
+    assert [call.kwargs for call in logger.warning.call_args_list] == [
+        {
+            "event": "telemetry.operation_failed",
+            "data": {"operation": operation, "failure_count": failures, "error_type": "RuntimeError"},
+        }
+        for failures in (1, 2, 4)
+    ]
+    assert "private-" not in str(logger.warning.call_args_list)

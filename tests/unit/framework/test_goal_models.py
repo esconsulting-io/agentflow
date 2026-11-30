@@ -26,8 +26,6 @@ from framework.goals.models import (
     validate_goal_transition,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)

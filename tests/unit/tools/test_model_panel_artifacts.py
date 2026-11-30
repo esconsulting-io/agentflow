@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.exceptions import ToolError
+from framework.first_party.model_council.tool import model_council
 from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal._model_panel_artifacts import (
@@ -10,11 +11,8 @@ from tools.internal._model_panel_artifacts import (
     mark_model_panel_state,
     update_model_panel_artifact,
 )
-from tools.internal.model_council import model_council
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_update_model_panel_artifact_requires_persisted_content() -> None:
     with (
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(return_value=None)),
@@ -23,8 +21,6 @@ async def test_update_model_panel_artifact_requires_persisted_content() -> None:
         await update_model_panel_artifact("art_1", {"answer": "partial"}, "message_1")
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_complete_model_panel_artifact_requires_persisted_terminal_state() -> None:
     with (
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(return_value=object())),
@@ -34,8 +30,6 @@ async def test_complete_model_panel_artifact_requires_persisted_terminal_state()
         await complete_model_panel_artifact("art_1", {"answer": "done"}, "message_1")
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_mark_model_panel_state_requires_persisted_state() -> None:
     with (
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(return_value=object())),
@@ -57,8 +51,6 @@ async def test_mark_model_panel_state_requires_persisted_state() -> None:
         ({"deliberation_style": "not-a-style"}, "deliberation_style must be one of", "INVALID_DELIBERATION_STYLE"),
     ],
 )
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_model_council_validates_panel_parameters_at_the_tool_boundary(
     invalid_values: dict[str, object],
     message: str,

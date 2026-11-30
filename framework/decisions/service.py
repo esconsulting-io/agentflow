@@ -5,27 +5,26 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import json
 
-import litellm
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from framework.billing.code_pricing import code_catalog_rate_card
+from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.billing.errors import LLMUsageAccountingError
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, canonical_decimal
-from framework.billing.openrouter_exact_receipt_adapter import capture_openrouter_decision_response
+from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import (
     cancel_provider_dispatch_attempt,
     record_provider_dispatch_unknown,
 )
+from framework.billing.provider_receipts import openrouter_receipt_from_json
+from framework.billing.usage_recording import record_llm_usage_event
 from framework.context.tool_context import get_auth_principal
 from framework.decisions.models import DecisionItem, DecisionRequest, DecisionResult, validate_answers
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
-from framework.llm.litellm_service import (
-    LLMUsageAccountingError,
-    ProviderChargePlan,
-    admit_llm_request,
-    arm_provider_dispatch_accounting,
-    record_llm_usage_event,
-)
+from framework.llm.litellm_service import admit_llm_request
 from framework.llm.model_registry import get_code_model_spec, validate_decision_model_id
+from framework.llm.providers.errors import provider_rejection_proves_no_spend
+from framework.llm.providers.openrouter import request_decision
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import (
@@ -135,29 +134,18 @@ async def evaluate_decision_item(
 
     async def dispatch():
         provider_error = None
-        with capture_openrouter_decision_response() as capture:
-            try:
-                await litellm.asystemone(
-                    model=model,
-                    state=item.state,
-                    questions=questions,
-                    **credentials.params,
-                    num_retries=0,
-                    timeout=60,
-                )
-            except Exception as exc:  # noqa: BLE001 - Provider boundary: a charged malformed answer still needs settlement.
-                provider_error = exc
-        receipt = capture.receipt
-        if receipt is None or capture.content is None:
+        receipt = None
+        content = None
+        try:
+            content = await request_decision(
+                model=model, state=item.state, questions=questions, credentials=credentials.params
+            )
+            receipt = openrouter_receipt_from_json(content, source="decision_response.usage.cost")
+        except Exception as exc:  # noqa: BLE001 - uncertain dispatch retains the hold.
+            provider_error = exc
+        if receipt is None or content is None:
             if attempt is not None:
-                if provider_error is not None and getattr(provider_error, "status_code", None) in {
-                    400,
-                    401,
-                    403,
-                    404,
-                    422,
-                    429,
-                }:
+                if provider_error is not None and provider_rejection_proves_no_spend(provider_error):
                     await cancel_provider_dispatch_attempt(attempt, any_phase=True)
                     return DecisionResult(
                         id=item.id,
@@ -173,7 +161,7 @@ async def evaluate_decision_item(
                 model=model,
                 error="Provider outcome is uncertain; do not resubmit this item automatically",
             )
-        payload = json.loads(capture.content)
+        payload = json.loads(content)
         usage = None
         answers = {}
         error = None

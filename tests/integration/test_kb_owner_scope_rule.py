@@ -29,7 +29,7 @@ from tests.integration.test_scoped_kb_ownership_migration import _alembic, _disp
 # The revision immediately before the root-owned KB migration.
 _BEFORE_MIGRATION = "0362_root_owned_knowledge_bases_tenant_wide-1"
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="fabrikam-suite")
 HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="national-hq")
@@ -126,7 +126,6 @@ async def _seed(engine) -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_root_owned_kbs_become_tenant_wide_and_every_caller_keeps_its_reads(monkeypatch) -> None:
     async with _disposable_migration_database() as database_url:
         await _alembic(database_url, "upgrade", _BEFORE_MIGRATION)
@@ -205,7 +204,6 @@ async def test_root_owned_kbs_become_tenant_wide_and_every_caller_keeps_its_read
             await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_root_owned_kb_name_shared_with_a_tenant_wide_kb_stops_the_upgrade() -> None:
     async with _disposable_migration_database() as database_url:
         await _alembic(database_url, "upgrade", _BEFORE_MIGRATION)

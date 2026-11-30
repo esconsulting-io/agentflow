@@ -1,11 +1,7 @@
 from datetime import datetime, timezone
 
-import pytest
-
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.services.timeline_service import TimelineBuilder
-
-pytestmark = [pytest.mark.unit]
 
 
 def test_timeline_attaches_viewer_budget_warning_to_the_assistant_turn() -> None:

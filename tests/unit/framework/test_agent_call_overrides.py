@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,15 +17,17 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel, TenantModelPolicy
 from framework.tools.tool import Tool
+from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_prompt_block_sources")]
+pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 class _RecordingLLMService(MockLLMService):
@@ -42,7 +45,9 @@ class _RecordingLLMService(MockLLMService):
 async def _run_chat(agent: Agent, *, depth: int = 0, **param_kwargs) -> None:
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", depth=depth)
     params = LLMCallOverrides(**param_kwargs) if param_kwargs else None
-    async for _ in agent.chat(messages=[{"role": "user", "content": "hi"}], context=context, params=params):
+    async for _ in agent.chat(
+        **model_turn_inputs(agent, messages=[{"role": "user", "content": "hi"}], context=context, params=params)
+    ):
         pass
 
 
@@ -71,7 +76,11 @@ async def test_model_request_projects_display_markers_without_mutating_transcrip
     agent = Agent(name="ArtifactHistoryAgent", llm_service=service, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_history", root_call_id="call_history")
     async for _ in agent.chat(
-        messages=messages, context=context, system_messages=[{"role": "system", "content": "Agent instructions."}]
+        messages=messages,
+        context=context,
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_enabled=False),
+        tools=[],
+        system_messages=[{"role": "system", "content": "Agent instructions."}],
     ):
         pass
     sent = service.create_response_calls[0]["messages"]
@@ -140,6 +149,7 @@ async def test_response_format_reaches_provider_and_disables_model_fallback():
     call = service.create_response_calls[0]
     assert call["response_format"] is response_format
     assert call["allow_model_policy_fallback"] is False
+    assert call["_retry_stream_open"] is False
 
 
 @pytest.mark.asyncio
@@ -218,9 +228,12 @@ async def test_response_format_bypasses_artifact_markup_processing(monkeypatch):
 
     terminal_payloads = []
     async for _event, payload in agent.chat(
-        messages=[{"role": "user", "content": "hi"}],
-        context=context,
-        params=LLMCallOverrides(response_format=response_format),
+        **model_turn_inputs(
+            agent,
+            messages=[{"role": "user", "content": "hi"}],
+            context=context,
+            params=LLMCallOverrides(response_format=response_format),
+        )
     ):
         if payload is not None:
             terminal_payloads.append(payload)
@@ -435,9 +448,9 @@ async def test_pre_resolved_tenant_model_reaches_llm_request():
     context = ExecutionContext(call_id="call_1", root_call_id="call_1")
 
     async for _event, _payload in agent.chat(
-        messages=[{"role": "user", "content": "hi"}],
-        context=context,
-        resolved_tenant_model=resolved_model,
+        **model_turn_inputs(
+            agent, messages=[{"role": "user", "content": "hi"}], context=context, resolved_tenant_model=resolved_model
+        )
     ):
         pass
 
@@ -447,7 +460,8 @@ async def test_pre_resolved_tenant_model_reaches_llm_request():
 
 
 @pytest.mark.asyncio
-async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
+@pytest.mark.parametrize("fail_first", [False, True])
+async def test_forced_tool_choice_is_consumed_only_after_productive_turn(monkeypatch, fail_first):
     agent = Agent(
         name="ToolChoiceAgent",
         llm_service=_RecordingLLMService(responses=["ok"]),
@@ -457,6 +471,10 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
 
     async def fake_process_chat_turn(_context: ExecutionContext, **kwargs):
         calls.append(kwargs)
+        if fail_first and len(calls) == 1:
+            from framework.llm.litellm_service import ResponsesPreOutputEOFError
+
+            raise ResponsesPreOutputEOFError("Stream ended before output")
         yield (
             None,
             ChatTurnResult(
@@ -480,18 +498,103 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
         max_turns=3,
         turn_state=TurnState(),
         llmobs_handle=None,
-        execution_start=0.0,
+        execution_start=time.perf_counter(),
     )
 
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1")
     outcome = None
-    async for _event, turn_outcome in agent._run_turn(
-        context=ExecutionContext(call_id="call_1", root_call_id="call_1"),
-        run_state=run_state,
-        conversation_part_ids_appended_as_continuations=set(),
-    ):
-        if turn_outcome is not None:
-            outcome = turn_outcome
-
+    for _ in range(2 if fail_first else 1):
+        async for _event, turn_outcome in agent._run_turn(
+            context=context,
+            run_state=run_state,
+            conversation_part_ids_appended_as_continuations=set(),
+        ):
+            if turn_outcome is not None:
+                outcome = turn_outcome
+    assert [call["params"].tool_choice for call in calls] == ["required"] * (2 if fail_first else 1)
     assert outcome == TurnOutcome.COMPLETED
     assert calls[0]["params"].tool_choice == "required"
     assert run_state.params.tool_choice is None
+
+
+@pytest.mark.asyncio
+async def test_unavailable_explicit_model_is_resolved_through_the_tenant_waterfall(monkeypatch):
+    agent = Agent(name="FallbackAgent", llm_service=_RecordingLLMService(), llm_config={"model": "openai/gpt-5.4"})
+    resolved = ResolvedTenantModel(
+        model="anthropic/claude-sonnet-4-6",
+        policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
+        was_remapped=True,
+    )
+    resolver = AsyncMock(return_value=resolved)
+    monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolver)
+    assert await agent.resolve_turn_model("openai/gpt-5.4", response_format=None) is resolved
+    assert resolver.await_args.args[1] == "openai/gpt-5.4"
+    assert resolver.await_args.kwargs["allow_fallback"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_temperature", [None, 1.9])
+async def test_model_fallback_notice_persists_and_streams_one_stable_event(monkeypatch, saved_temperature):
+    from types import SimpleNamespace
+
+    agent = Agent(
+        name="FallbackAgent",
+        llm_service=_RecordingLLMService(),
+        llm_config={"model": "openai/gpt-5.4", "temperature": saved_temperature},
+    )
+    context = ExecutionContext(call_id="fallback_call", root_call_id="fallback_call", conversation_id="conv_1")
+    run_state = _RunState(
+        request_context=object(),
+        executor=object(),
+        params=LLMCallOverrides(model="openai/gpt-5.4"),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
+        max_turns=3,
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=time.perf_counter(),
+        resolved_tenant_model=ResolvedTenantModel(
+            model="anthropic/claude-sonnet-4-6",
+            policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
+            was_remapped=True,
+        ),
+    )
+    persist = AsyncMock(return_value=SimpleNamespace(seq=1000))
+    monkeypatch.setattr("framework.agents.agent.persist_built_system_event", persist)
+    monkeypatch.setattr("framework.agents.agent.adopt_owned_seq_block", AsyncMock())
+    agent._unloadable_tool_count = 1
+    events = []
+    for _ in range(2):
+        stream = agent._run_turn_loop(context=context, run_state=run_state)
+        unavailable = await anext(stream)
+        assert unavailable.content["trigger_type"] == "assigned_tool_unavailable"
+        assert unavailable.content["trigger_display"] == "1 assigned tool could not be loaded for this run."
+        events.append(await anext(stream))
+        if saved_temperature is not None:
+            omitted = await anext(stream)
+            assert omitted.content["status"] == "model_setting_omitted"
+            assert omitted.content["setting"] == "temperature"
+            assert "Using the model default" in omitted.content["trigger_display"]
+            assert agent.config.llm_config["temperature"] == saved_temperature
+        await stream.aclose()
+    expected_ids = ["ctx_assigned_tool_unavailable_fallback_call", "ctx_model_fallback_fallback_call"]
+    if saved_temperature is not None:
+        expected_ids.append("ctx_model_setting_omitted_fallback_call")
+    assert [call.kwargs["part_id"] for call in persist.await_args_list] == expected_ids * 2
+    for event in events:
+        assert event.seq == 1000
+        assert event.content == {
+            "status": "model_fallback",
+            "part_id": "ctx_model_fallback_fallback_call",
+            "trigger_type": "model_fallback",
+            "trigger_display": "Requested model openai/gpt-5.4 is unavailable. Using anthropic/claude-sonnet-4-6.",
+            "system_event_version": 1,
+            "requested_model": "openai/gpt-5.4",
+            "effective_model": "anthropic/claude-sonnet-4-6",
+            "fallback_reason": "model_unavailable",
+        }
+        assert event.metadata.show_in_timeline is True
+        assert event.metadata.additional_data == event.content
+    assert persist.await_args.kwargs["event"].extra_metadata["show_in_history"] is False
+    assert agent.config.llm_config["model"] == "openai/gpt-5.4"

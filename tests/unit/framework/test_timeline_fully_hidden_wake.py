@@ -9,12 +9,8 @@ output built from real ConversationPartData rows.
 
 from datetime import datetime, timezone
 
-import pytest
-
 from framework.database.base import ConversationPartData
 from framework.services.timeline_service import TimelineBuilder
-
-pytestmark = [pytest.mark.unit]
 
 
 def _part(

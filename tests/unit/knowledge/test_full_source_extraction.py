@@ -8,11 +8,8 @@ import pytest
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.knowledge.upload_staging import UploadValidationError, validate_single_file
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize("filename", ["legacy.doc", "legacy.ppt"])
-@pytest.mark.asyncio
 async def test_upload_rejects_legacy_office_formats_without_a_parser(filename: str) -> None:
     upload = UploadFile(filename=filename, file=BytesIO(b"legacy binary source"))
 
@@ -22,7 +19,6 @@ async def test_upload_rejects_legacy_office_formats_without_a_parser(filename: s
     assert exc_info.value.status_code == 415
 
 
-@pytest.mark.asyncio
 async def test_structured_source_temp_file_is_removed_when_parser_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -50,7 +46,6 @@ async def test_structured_source_temp_file_is_removed_when_parser_fails(
     assert not temp_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_temp_file_write_failure_closes_descriptor_and_removes_partial_file(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

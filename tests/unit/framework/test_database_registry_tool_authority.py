@@ -21,7 +21,15 @@ from framework.services.agent_relationship_authority_service import ActiveSubAge
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 
-pytestmark = pytest.mark.unit
+
+@pytest.fixture(autouse=True)
+def bound_registry_tenant():
+    from framework.database.connection import get_current_tenant, set_current_tenant
+
+    previous = get_current_tenant()
+    set_current_tenant("registry-authority")
+    yield
+    set_current_tenant(previous)
 
 
 class _FakeSession:
@@ -103,12 +111,11 @@ def _relationships(
 
 
 def _warm(registry: DatabaseBackedRegistry, root: Agent) -> None:
-    registry._cache["_default"] = OrderedDict({"root": root})
-    registry._name_to_id_cache["_default"] = {"MainAgent": "root"}
+    registry._cache["registry-authority"] = OrderedDict({"root": root})
+    registry._name_to_id_cache["registry-authority"] = {"MainAgent": "root"}
 
 
 @pytest.mark.parametrize("invalidation_agent_id", ["root", None])
-@pytest.mark.asyncio
 async def test_cache_invalidation_during_authority_validation_rebuilds_agent(
     invalidation_agent_id: str | None,
 ) -> None:
@@ -143,11 +150,10 @@ async def test_cache_invalidation_during_authority_validation_rebuilds_agent(
         result = await lookup
 
     assert result is rebuilt
-    assert registry._cache["_default"]["root"] is rebuilt
+    assert registry._cache["registry-authority"]["root"] is rebuilt
     build.assert_awaited_once_with("root", llm_service=None)
 
 
-@pytest.mark.asyncio
 async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agent() -> None:
     registry = DatabaseBackedRegistry()
     built = _agent("MainAgent", "root", {"current-tool"})
@@ -171,10 +177,9 @@ async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agen
         result = await lookup
 
     assert result is built
-    assert registry._cache.get("_default", {}).get("root") is None
+    assert registry._cache.get("registry-authority", {}).get("root") is None
 
 
-@pytest.mark.asyncio
 async def test_batch_cache_hits_share_set_wide_authority_reads_for_n_agents() -> None:
     registry = DatabaseBackedRegistry()
     agent_ids = [f"agent-{index}" for index in range(4)]
@@ -186,8 +191,10 @@ async def test_batch_cache_hits_share_set_wide_authority_reads_for_n_agents() ->
     cached_agents[agent_ids[0]]._active_sub_agent_fingerprints = {"child-agent": "child-agent:v1"}
     cached_agents[agent_ids[0]]._active_available_sub_agent_ids = frozenset({"child-agent"})
     authority_agents = {**cached_agents, "child-agent": child}
-    registry._cache["_default"] = OrderedDict(cached_agents)
-    registry._name_to_id_cache["_default"] = {agent.name: agent_id for agent_id, agent in cached_agents.items()}
+    registry._cache["registry-authority"] = OrderedDict(cached_agents)
+    registry._name_to_id_cache["registry-authority"] = {
+        agent.name: agent_id for agent_id, agent in cached_agents.items()
+    }
     tool_reads: list[set[str]] = []
     relationship_reads: list[set[str]] = []
 
@@ -238,14 +245,13 @@ async def test_batch_cache_hits_share_set_wide_authority_reads_for_n_agents() ->
     assert relationship_reads == [expected_tree_ids]
 
 
-@pytest.mark.asyncio
 async def test_batch_cache_validation_rebuilds_only_the_stale_agent() -> None:
     registry = DatabaseBackedRegistry()
     current = _agent("CurrentAgent", "current", {"current-tool"})
     stale = _agent("StaleAgent", "stale", {"revoked-tool"})
     rebuilt = _agent("StaleAgent", "stale", set())
-    registry._cache["_default"] = OrderedDict({"current": current, "stale": stale})
-    registry._name_to_id_cache["_default"] = {"CurrentAgent": "current", "StaleAgent": "stale"}
+    registry._cache["registry-authority"] = OrderedDict({"current": current, "stale": stale})
+    registry._name_to_id_cache["registry-authority"] = {"CurrentAgent": "current", "StaleAgent": "stale"}
     live = {
         "current": _snapshot("current", "CurrentAgent", "current-tool"),
         "stale": _snapshot("stale", "StaleAgent"),
@@ -274,7 +280,6 @@ async def test_batch_cache_validation_rebuilds_only_the_stale_agent() -> None:
     rebuild_agent.assert_awaited_once_with("stale", llm_service=None)
 
 
-@pytest.mark.asyncio
 async def test_batch_load_can_filter_active_relationship_children_before_construction() -> None:
     registry = DatabaseBackedRegistry()
     parent = _agent("ParentAgent", "parent", set())
@@ -311,7 +316,6 @@ async def test_batch_load_can_filter_active_relationship_children_before_constru
     build_agent.assert_awaited_once_with("parent", llm_service=None)
 
 
-@pytest.mark.asyncio
 async def test_batch_authority_read_failure_is_registry_unavailable() -> None:
     registry = DatabaseBackedRegistry()
 
@@ -325,15 +329,14 @@ async def test_batch_authority_read_failure_is_registry_unavailable() -> None:
     ):
         await registry.get_agents_by_id(["parent"], exclude_active_sub_agents=True)
 
-    assert exc_info.value.to_details() == {"tenant": "_default", "operation": "get_agents_by_id"}
+    assert exc_info.value.to_details() == {"tenant": "registry-authority", "operation": "get_agents_by_id"}
 
 
-@pytest.mark.asyncio
 async def test_malformed_batch_relationship_falls_back_per_agent_and_preserves_child_filter() -> None:
     registry = DatabaseBackedRegistry()
     parent = _agent("ParentAgent", "parent", set())
-    registry._cache["_default"] = OrderedDict({"parent": parent})
-    registry._name_to_id_cache["_default"] = {"ParentAgent": "parent"}
+    registry._cache["registry-authority"] = OrderedDict({"parent": parent})
+    registry._name_to_id_cache["registry-authority"] = {"ParentAgent": "parent"}
     load_relationships = AsyncMock(
         side_effect=[
             ValueError("malformed child metadata"),
@@ -371,13 +374,12 @@ async def test_malformed_batch_relationship_falls_back_per_agent_and_preserves_c
     assert load_tools.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_malformed_batch_tool_metadata_isolates_per_agent_failure() -> None:
     registry = DatabaseBackedRegistry()
     good = _agent("GoodAgent", "good", {"good-tool"})
     bad = _agent("BadAgent", "bad", {"bad-tool"})
-    registry._cache["_default"] = OrderedDict({"good": good, "bad": bad})
-    registry._name_to_id_cache["_default"] = {"GoodAgent": "good", "BadAgent": "bad"}
+    registry._cache["registry-authority"] = OrderedDict({"good": good, "bad": bad})
+    registry._name_to_id_cache["registry-authority"] = {"GoodAgent": "good", "BadAgent": "bad"}
     tool_reads: list[set[str]] = []
 
     async def load_tools(_db, requested_ids, *, session=None):  # noqa: ARG001
@@ -409,13 +411,12 @@ async def test_malformed_batch_tool_metadata_isolates_per_agent_failure() -> Non
     assert set(map(frozenset, tool_reads[1:])) == {frozenset({"good"}), frozenset({"bad"})}
 
 
-@pytest.mark.asyncio
 async def test_batch_tool_counts_exclude_policy_hidden_tools() -> None:
     """The listing count is a client projection: policy-hidden tools stay assigned but uncounted."""
     registry = DatabaseBackedRegistry()
     agent = _agent("MainAgent", "main", {"visible_tool", "hidden_tool"})
-    registry._cache["_default"] = OrderedDict({"main": agent})
-    registry._name_to_id_cache["_default"] = {"MainAgent": "main"}
+    registry._cache["registry-authority"] = OrderedDict({"main": agent})
+    registry._name_to_id_cache["registry-authority"] = {"MainAgent": "main"}
 
     async def load_tools(_db, requested_ids, *, session=None):  # noqa: ARG001
         return {"main": _snapshot("main", "MainAgent", "visible_tool", "hidden_tool")}
@@ -439,7 +440,6 @@ async def test_batch_tool_counts_exclude_policy_hidden_tools() -> None:
     assert agent._active_tool_assignment_names == frozenset({"visible_tool", "hidden_tool"})
 
 
-@pytest.mark.asyncio
 async def test_second_registry_rebuilds_after_global_disable_without_local_invalidation() -> None:
     first = DatabaseBackedRegistry()
     second = DatabaseBackedRegistry()
@@ -448,7 +448,7 @@ async def test_second_registry_rebuilds_after_global_disable_without_local_inval
     rebuilt = _agent("MainAgent", "root", set())
     live = {"root": _snapshot("root", "MainAgent")}
 
-    first._cache["_default"].clear()  # mutation landed on this replica
+    first._cache["registry-authority"].clear()  # mutation landed on this replica
     with (
         patch.object(second, "_require_database", AsyncMock(return_value=_fake_db())),
         patch("framework.agents.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
@@ -463,7 +463,6 @@ async def test_second_registry_rebuilds_after_global_disable_without_local_inval
     assert result is rebuilt
 
 
-@pytest.mark.asyncio
 async def test_name_lookup_revalidates_cached_runtime_after_global_disable() -> None:
     registry = DatabaseBackedRegistry()
     _warm(registry, _agent("MainAgent", "root", {"create_podcast_episode"}))
@@ -485,7 +484,6 @@ async def test_name_lookup_revalidates_cached_runtime_after_global_disable() -> 
     assert result is rebuilt
 
 
-@pytest.mark.asyncio
 async def test_cached_parent_rebuilds_when_embedded_child_assignment_changes() -> None:
     registry = DatabaseBackedRegistry()
     root = _agent("MainAgent", "root", set())
@@ -513,7 +511,6 @@ async def test_cached_parent_rebuilds_when_embedded_child_assignment_changes() -
     assert result is rebuilt
 
 
-@pytest.mark.asyncio
 async def test_second_registry_rebuilds_when_active_sub_agent_relationship_disappears() -> None:
     registry = DatabaseBackedRegistry()
     root = _agent("MainAgent", "root", set())
@@ -542,7 +539,6 @@ async def test_second_registry_rebuilds_when_active_sub_agent_relationship_disap
     assert result.list_sub_agent_ids() == []
 
 
-@pytest.mark.asyncio
 async def test_cached_parent_rebuilds_when_child_approval_policy_changes() -> None:
     registry = DatabaseBackedRegistry()
     root = _agent("MainAgent", "root", set())
@@ -570,7 +566,6 @@ async def test_cached_parent_rebuilds_when_child_approval_policy_changes() -> No
     assert result is rebuilt
 
 
-@pytest.mark.asyncio
 async def test_cached_runtime_rebuilds_when_tool_approval_policy_changes() -> None:
     registry = DatabaseBackedRegistry()
     _warm(registry, _agent("MainAgent", "root", {"send_email"}))
@@ -591,7 +586,6 @@ async def test_cached_runtime_rebuilds_when_tool_approval_policy_changes() -> No
     assert result is rebuilt
 
 
-@pytest.mark.asyncio
 async def test_cached_runtime_rebuilds_when_agent_configuration_changes() -> None:
     registry = DatabaseBackedRegistry()
     _warm(registry, _agent("MainAgent", "root", {"send_email"}))
@@ -612,7 +606,6 @@ async def test_cached_runtime_rebuilds_when_agent_configuration_changes() -> Non
     assert result is rebuilt
 
 
-@pytest.mark.asyncio
 async def test_assignment_snapshots_do_not_special_case_internal_capability_names() -> None:
     registry = DatabaseBackedRegistry()
     cached = _agent("MainAgent", "root", {"search_web"})
@@ -634,7 +627,6 @@ async def test_assignment_snapshots_do_not_special_case_internal_capability_name
     assert result is rebuilt
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("persisted_count", [1, 70])
 async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_tool_precedence(
     monkeypatch: pytest.MonkeyPatch, persisted_count: int
@@ -643,7 +635,7 @@ async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_too
 
     code_tool = SimpleNamespace(name="code_tool", integration_dependencies=())
     names = [f"persisted_{index}" for index in range(persisted_count)]
-    persisted = [SimpleNamespace(name=name, integration_dependencies=()) for name in names]
+    persisted = [SimpleNamespace(name=name, integration_dependencies=(), metadata={}) for name in names]
     load = AsyncMock(return_value=list(reversed(persisted)))
     monkeypatch.setattr(
         "framework.tools.assigned_catalog.tool_registry.get_tool",
@@ -665,7 +657,6 @@ async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_too
         await AgentFactory._resolve_assignment_tools(agent, ["missing_tool"])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tool_count", [1, 70])
 @pytest.mark.parametrize("availability_changed", [False, True])
 @pytest.mark.parametrize("initially_available", [False, True])
@@ -685,6 +676,7 @@ async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_cata
     tools = {
         name: SimpleNamespace(
             name=name,
+            metadata={},
             integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
         )
         for name in names
@@ -729,7 +721,6 @@ async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_cata
     assert cached._active_available_tool_names == available_names
 
 
-@pytest.mark.asyncio
 async def test_cached_runtime_rebuilds_when_required_child_integration_disappears() -> None:
     cached = _agent("MainAgent", "root", set())
     cached._active_sub_agent_fingerprints = {"child": "child:v1"}

@@ -10,8 +10,6 @@ from framework.exceptions import ToolValidationError
 from framework.registry import tool_registry
 from tools.data.python_analysis import python_analysis, python_stats
 
-pytestmark = [pytest.mark.unit]
-
 
 @pytest.mark.parametrize("name", ["python_analysis", "python_stats"])
 def test_python_tools_register_as_synchronous_system_tools_without_credentials(name: str) -> None:

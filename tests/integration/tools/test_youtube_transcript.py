@@ -36,6 +36,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -43,7 +44,6 @@ from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.cached_result import get_cached_result
 from tools.youtube.youtube_tools import MAX_YOUTUBE_TRANSCRIPT_CHARS, get_youtube_transcript
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
@@ -108,6 +108,7 @@ async def tenant() -> AsyncIterator[str]:
     """Provision, migrate, and bootstrap one disposable tenant database."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("YouTube transcript integration tests require DATABASE_URL for disposable tenant databases")
+    clear_context()
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     await clone_migrated_tenant(name)

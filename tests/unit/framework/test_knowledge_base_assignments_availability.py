@@ -13,8 +13,6 @@ from framework.services.knowledge_base_assignments import (
     validate_knowledge_base_ids,
 )
 
-pytestmark = pytest.mark.unit
-
 
 class _Rows:
     def __init__(self, ids: list[uuid.UUID]) -> None:

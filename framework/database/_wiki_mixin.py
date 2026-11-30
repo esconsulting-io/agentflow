@@ -1,14 +1,15 @@
-# pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 import uuid
 
-from sqlalchemy import and_, case, delete, desc, func, or_, select, update
+from sqlalchemy import and_, case, delete, desc, func, or_, select, union_all, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database._mixin_contract import SessionHost
 from framework.database._postgresql_helpers import _escape_like_pattern, _validate_positive_query_limit
 from framework.database.base import (
     WikiDirectorySummaryData,
@@ -160,7 +161,7 @@ def _wiki_page_summary(row: Any) -> WikiPageSummaryData:
     )
 
 
-class _WikiMixin:
+class _WikiMixin(SessionHost):
     async def get_wiki_page(
         self,
         owner_user_id: str,
@@ -236,6 +237,7 @@ class _WikiMixin:
                 content_matches.append(content_match)
                 term_rank = case((path_match, 4), else_=0) + case((content_match, 1), else_=0)
                 rank = term_rank if rank is None else rank + term_rank
+            assert rank is not None  # The validated terms sequence is nonempty.
 
             async with self.async_session_factory() as session:
                 result = await session.execute(
@@ -564,6 +566,7 @@ class _WikiMixin:
 
                 row.path = destination_path
                 row.updated_at = _next_wiki_updated_at(row.updated_at)
+                # AsyncSession.execute erases CursorResult for non-returning DML.
                 moved_versions = await session.execute(
                     update(WikiPageVersion)
                     .where(
@@ -580,7 +583,10 @@ class _WikiMixin:
                 logger.info(
                     "Wiki page moved",
                     event="wiki_page_moved",
-                    data={"agent_id": agent_id, "moved_versions": int(moved_versions.rowcount)},
+                    data={
+                        "agent_id": agent_id,
+                        "moved_versions": int(cast(CursorResult[Any], moved_versions).rowcount),
+                    },
                 )
                 return "moved", self._wiki_page_to_data(row)
         except IntegrityError:
@@ -620,6 +626,7 @@ class _WikiMixin:
             .where(
                 WikiPageVersion.owner_user_id == owner_user_id,
                 WikiPageVersion.scope_partition_key == storage_partition_key,
+                WikiPageVersion.recorded_at > func.now() - timedelta(days=WIKI_PAGE_VERSION_RETENTION_DAYS),
             )
             .order_by(WikiPageVersion.recorded_at.desc(), WikiPageVersion.id.desc())
             .limit(limit)
@@ -643,6 +650,31 @@ class _WikiMixin:
             result = await session.execute(stmt)
             return [_wiki_page_version_summary(row) for row in result.all()]
 
+    async def get_wiki_citation_content(
+        self, owner_user_id: str, path: str, updated_at: datetime, *, scope_partition_key: str | None
+    ) -> str | None:
+        """Resolve a read revision in one snapshot, bounded to one current/history result.
+
+        Digest verification happens in the service. Expiry is enforced even if the
+        physical reaper is delayed; pruning remains authoritative for older edits.
+        """
+        partition = _wiki_storage_partition_key(scope_partition_key)
+        current = select(WikiPage.content).where(
+            WikiPage.owner_user_id == owner_user_id,
+            WikiPage.scope_partition_key == partition,
+            WikiPage.path == path,
+            WikiPage.updated_at == updated_at,
+        )
+        historical = select(WikiPageVersion.content).where(
+            WikiPageVersion.owner_user_id == owner_user_id,
+            WikiPageVersion.scope_partition_key == partition,
+            WikiPageVersion.path == path,
+            WikiPageVersion.updated_at == updated_at,
+            WikiPageVersion.recorded_at > func.now() - timedelta(days=WIKI_PAGE_VERSION_RETENTION_DAYS),
+        )
+        async with self.async_session_factory() as session:
+            return await session.scalar(union_all(current, historical).limit(1))
+
     async def get_wiki_page_version(
         self,
         owner_user_id: str,
@@ -658,6 +690,7 @@ class _WikiMixin:
                     WikiPageVersion.id == uuid.UUID(version_id),
                     WikiPageVersion.owner_user_id == owner_user_id,
                     WikiPageVersion.scope_partition_key == storage_partition_key,
+                    WikiPageVersion.recorded_at > func.now() - timedelta(days=WIKI_PAGE_VERSION_RETENTION_DAYS),
                 )
             )
             row = result.scalar_one_or_none()
@@ -699,6 +732,7 @@ class _WikiMixin:
                         WikiPageVersion.id == uuid.UUID(version_id),
                         WikiPageVersion.owner_user_id == owner_user_id,
                         WikiPageVersion.scope_partition_key == storage_partition_key,
+                        WikiPageVersion.recorded_at > func.now() - timedelta(days=WIKI_PAGE_VERSION_RETENTION_DAYS),
                     )
                     .with_for_update()
                 )
@@ -757,7 +791,7 @@ class _WikiMixin:
                     .execution_options(synchronize_session=False)
                 )
                 await session.commit()
-                return int(result.rowcount)
+                return int(cast(CursorResult[Any], result).rowcount)
         except SQLAlchemyError as e:
             _log_wiki_db_error("purge_page_versions", e)
             raise

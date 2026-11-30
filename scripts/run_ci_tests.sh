@@ -38,9 +38,9 @@ if ! "${PYTHON_CMD[@]}" -c "import pytest" >/dev/null 2>&1; then
     PYTHON_CMD=(python)
   fi
 fi
-CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow and not live and not performance}"
+CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not live and not performance}"
 CI_UNIT_SHARD_INDEX="${CI_UNIT_SHARD_INDEX:-0}"
-CI_UNIT_SHARD_TOTAL="${CI_UNIT_SHARD_TOTAL:-2}"
+CI_UNIT_SHARD_TOTAL="${CI_UNIT_SHARD_TOTAL:-3}"
 CI_FAIL_ON_SKIP="${CI_FAIL_ON_SKIP:-1}"
 AWS_EC2_METADATA_DISABLED="${AWS_EC2_METADATA_DISABLED:-true}"
 CI_REPORT_DIR="${CI_REPORT_DIR:-test-reports}"

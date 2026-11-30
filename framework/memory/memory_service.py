@@ -21,6 +21,7 @@ from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
+from framework.memory.listing import MemoryListPosition
 from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
 from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
@@ -380,6 +381,7 @@ async def list_memories(
     kind: MemoryKind | None = None,
     limit: int | None = None,
     offset: int = 0,
+    after: MemoryListPosition | None = None,
     partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
     """List memories, expired archival rows included, under a user, agent, or all owned scopes."""
@@ -393,6 +395,7 @@ async def list_memories(
             kind=checked_kind,
             limit=limit,
             offset=offset,
+            after=after,
             **_resolved_partition_kwargs(partition),
         )
 

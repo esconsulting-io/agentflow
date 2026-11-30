@@ -9,8 +9,6 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _migration(name: str) -> Any:
     return importlib.reload(importlib.import_module(f"migrations.versions.{name}"))

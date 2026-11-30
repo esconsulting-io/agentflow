@@ -40,6 +40,7 @@ from framework.attachments.ingestion import ingest_file
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
+from framework.document_parsing import slide_archive
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_document_locator
@@ -214,29 +215,32 @@ def office_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     line. Deck reading, PDFium rendering, the asset archive, storage and every later read stay real.
     """
     run_process = subprocess.run
-    start_process = asyncio.create_subprocess_exec
+    native_parser = slide_deck.run_native_parser
+    native_binary_job = slide_deck.run_native_binary_job
     monkeypatch.setattr(slide_deck.shutil, "which", lambda _name: _OFFICE)
 
-    async def converter(*arguments: str, **kwargs: Any) -> Any:
-        if arguments[0] != _OFFICE:
-            return await start_process(*arguments, **kwargs)
-        source = Path(arguments[-1])
+    async def converter(reader, file_path, **options):
+        if reader != "office_convert":
+            return await native_parser(reader, file_path, **options)
+        arguments = options["arguments"]
+        source = Path(file_path)
         titles = [slide.shapes.title.text for slide in pptx.Presentation(str(source)).slides]
         output = Path(arguments[arguments.index("--outdir") + 1]) / (source.stem + ".pdf")
         output.write_bytes(build_pdf([Page([Text((30, 50), title)], (640, 360)) for title in titles]))
 
-        async def wait() -> int:
-            return 0
-
-        return SimpleNamespace(returncode=0, wait=wait)
+    async def render_archive(reader, *args, **options):
+        if reader == "slide_archive":
+            return await asyncio.to_thread(slide_archive._render_archive, Path(args[0]), *args[1:], **options)
+        return await native_binary_job(reader, *args, **options)
 
     def tesseract(arguments: list[str], **kwargs: Any) -> Any:
         if arguments[0] != _OFFICE:
             return run_process(arguments, **kwargs)
         return SimpleNamespace(stdout=b"slide OCR\n")
 
-    monkeypatch.setattr(slide_deck.asyncio, "create_subprocess_exec", converter)
-    monkeypatch.setattr(slide_deck.subprocess, "run", tesseract)
+    monkeypatch.setattr(slide_deck, "run_native_parser", converter)
+    monkeypatch.setattr(slide_deck, "run_native_binary_job", render_archive)
+    monkeypatch.setattr(slide_archive.subprocess, "run", tesseract)
 
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
@@ -248,6 +252,9 @@ async def world(
     monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
     previous_session = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(_Provider().handle))
+    from framework.llm import http_client as provider_http
+
+    monkeypatch.setattr(provider_http, "get_shared_http_client", lambda: client)
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     await start_funder_runtime()
@@ -350,8 +357,11 @@ def _labels(request: list[dict[str, Any]]) -> list[str]:
     return [part["text"] for part in request[-1]["content"] if part["type"] == "text"]
 
 
-async def test_a_pdf_page_reaches_the_model_as_pixels_and_history_keeps_only_its_reference(world: World) -> None:
-    """Fails when a PDF page is not rendered at dispatch, its text evidence is missing, or pixels enter history."""
+async def test_a_pdf_page_reaches_the_model_as_pixels_and_history_keeps_only_its_reference(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Core visual evidence works without an unrelated integration token and retains reference-only history."""
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     arguments = {"source": world.pdf_id, "pages": [2]}
     result = tool_result(await _view(world, **arguments))
     assert result["kind"] == "pdf" and result["page_count"] == 2

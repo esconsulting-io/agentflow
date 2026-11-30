@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.database import connection
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -20,7 +21,6 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services import outbox_handlers, outbox_service
 from framework.services.conversation_service import ConversationService
-from framework.services.subagent_service import SubAgentService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -254,9 +254,9 @@ async def test_parent_reconciliation_cost_counts_and_cycle_rollback(processing_t
         for selected in [parents[:1], parents[1:]]:
             async with db.async_session_factory() as session, session.begin():
                 before = len(statements)
-                assert await SubAgentService._set_parent_agent_ids_in_session(session, child, selected) == sorted(
-                    selected
-                )
+                assert await AgentConfigurationService._set_parent_agent_ids_in_session(
+                    session, child, selected
+                ) == sorted(selected)
                 budgets.append(len(statements) - before)
         # The second selection adds AND removes; only one extra bulk statement is needed.
         assert budgets[1] == budgets[0] + 1
@@ -277,7 +277,7 @@ async def test_parent_reconciliation_cost_counts_and_cycle_rollback(processing_t
             assert counts == {id_: int(id_ in parents[1:]) for id_ in parents}
         with pytest.raises(ValueError, match="relationship cycle"):
             async with db.async_session_factory() as session, session.begin():
-                await SubAgentService._set_parent_agent_ids_in_session(session, parents[1], [child])
+                await AgentConfigurationService._set_parent_agent_ids_in_session(session, parents[1], [child])
         async with db.async_session_factory() as session:
             assert (
                 await session.scalar(

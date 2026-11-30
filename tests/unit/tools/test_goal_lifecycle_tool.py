@@ -19,8 +19,6 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from tools.goals import lifecycle
 from tools.goals.lifecycle import start_goal
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _goals_enabled_for_contoso(monkeypatch: pytest.MonkeyPatch) -> None:

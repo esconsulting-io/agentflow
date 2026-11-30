@@ -29,6 +29,10 @@ def nonpersistent_agent_admission() -> Iterator[None]:
             new=AsyncMock(return_value=None),
         ),
         patch("framework.agents._prompt_mixin.load_conversation_system_prompt", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.agents._prompt_mixin.core_memory_withdrawal_revision",
+            new=AsyncMock(return_value="no-withdrawals"),
+        ),
         patch("framework.agents._prompt_mixin.load_latest_root_system_prompt", new=AsyncMock(return_value=None)),
         patch(
             "framework.agents._prompt_mixin.store_conversation_system_prompt",
@@ -41,6 +45,11 @@ def nonpersistent_agent_admission() -> Iterator[None]:
 @pytest.fixture
 def no_prompt_block_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     """Agent runs without a database: no dynamic prompt block renders and no conversation has a stored prompt."""
+    monkeypatch.setattr(
+        "framework.agents._prompt_mixin.core_memory_withdrawal_revision", AsyncMock(return_value="no-withdrawals")
+    )
+    monkeypatch.setattr("framework.execution.request_preparation._load_prompt_configs", AsyncMock(return_value={}))
+    monkeypatch.setattr("framework.agents._prompt_mixin.load_db_prompt_blocks", AsyncMock(return_value=[]))
     monkeypatch.setattr("framework.agents._prompt_mixin._build_prompt_blocks_for_request", AsyncMock(return_value={}))
     monkeypatch.setattr("framework.agents._prompt_mixin.load_conversation_system_prompt", AsyncMock(return_value=None))
     monkeypatch.setattr("framework.agents._prompt_mixin.load_latest_root_system_prompt", AsyncMock(return_value=None))

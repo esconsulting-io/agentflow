@@ -16,12 +16,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import (
-    direct_runs,  # noqa: F401 - registers the direct tool run route on the execution router
-    execution as execution_endpoint,
-    shared as shared_endpoint,
-    tools as tools_endpoint,
-)
+from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import rebuild as rebuild_history
@@ -102,9 +97,11 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     await db.assign_tool_to_agent(state.agent_id, council.id)
     requests: list[dict] = []
     script: list[dict] = []
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", _scripted_provider(requests, script))
+    monkeypatch.setattr(
+        "framework.llm.providers.litellm_transport.litellm.aresponses", _scripted_provider(requests, script)
+    )
     app = FastAPI()
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
     app.include_router(tools_endpoint.router, prefix="/api/v1")
     owner = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
     admin = authenticated_principal_fixture(
@@ -113,7 +110,7 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
         principal_type="user",
         token_scopes=[],
     )
-    app.dependency_overrides[execution_endpoint.get_current_principal] = lambda: owner
+    app.dependency_overrides[execution_routes.get_current_principal] = lambda: owner
     app.dependency_overrides[get_current_user] = lambda: admin
     try:
         previous_registry = shared_endpoint.get_agent_registry()

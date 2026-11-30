@@ -5,8 +5,6 @@ import pytest
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from tests.fixtures.html_canvas_security import _ACCEPTED_CONTROLS, _REJECTED, _motion
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize("artifact_type", ["html_canvas", "motion_html_canvas"])
 @pytest.mark.parametrize("probe", sorted(_REJECTED))

@@ -3,10 +3,10 @@
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, SecurityScopes
 
-from app.endpoints.budget import _resolve_scoped_budget_principal
 from app.endpoints.scope_selection import (
     principal_with_verified_scope,
     resolve_admin_scope_selection,
+    resolve_scoped_budget_principal,
     resolve_scoped_personal_principal,
 )
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, security
@@ -32,7 +32,7 @@ async def get_execution_principal(
     if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
         raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
     assert request is not None
-    selected = await _resolve_scoped_budget_principal(request, current_user)
+    selected = await resolve_scoped_budget_principal(request, current_user)
     path = tuple(
         ScopeRef(provider=scope["provider"], scope_type=scope["scopeType"], scope_id=scope["scopeId"])
         for scope in selected.runtime_scope_path

@@ -10,8 +10,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_MAX_TURNS
+from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.database._postgresql_helpers import _validate_agent_name
+from framework.database.agent_definition_history import (
+    AgentDefinitionRevisionConflict,
+    agent_definition_document,
+    retain_agent_definition_change,
+)
 from framework.database.migration_models import Agent
+from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE
 from framework.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
     apply_llm_config_update,
@@ -114,7 +121,7 @@ class _AgentCatalogMixin:
         """Enforce reserved and unique agent names within a tenant DB."""
         agent_name = _validate_agent_name(name)
         if is_reserved_usage_agent_name(agent_name):
-            raise ValueError(f"Agent name '{agent_name}' is reserved")
+            raise AgentConfigurationConflict(f"Agent name '{agent_name}' is reserved")
 
         stmt = select(Agent.id).where(func.lower(Agent.name) == agent_name.lower())
         if exclude_agent_id:
@@ -123,7 +130,7 @@ class _AgentCatalogMixin:
 
         existing_agent_id = (await session.execute(stmt)).scalar_one_or_none()
         if existing_agent_id:
-            raise ValueError(f"Agent name '{agent_name}' is already in use")
+            raise AgentConfigurationConflict(f"Agent name '{agent_name}' is already in use")
 
     async def create_agent_in_session(self, session: AsyncSession, agent: AgentConfig) -> Agent:
         agent_name = _validate_agent_name(agent.name)
@@ -175,11 +182,15 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to create agent {agent.id}: {e}")
             raise
 
-    async def get_agent(self, agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig | None:
+    async def get_agent(
+        self, agent_id: str, *, session: AsyncSession | None = None, for_update: bool = False
+    ) -> AgentConfig | None:
         """Get an agent by ID."""
         try:
             async with session_scope(self, session) as scoped_session:
-                db_agent = await scoped_session.get(Agent, agent_id)
+                db_agent = await scoped_session.get(
+                    Agent, agent_id, with_for_update=for_update, populate_existing=for_update
+                )
                 return self._agent_to_data(db_agent) if db_agent else None
 
         except SQLAlchemyError as e:
@@ -211,13 +222,21 @@ class _AgentCatalogMixin:
         *,
         metadata_patch: dict[str, Any] | None = None,
         admin_settings_update: bool = False,
+        expected_revision: int | None = None,
+        actor_user_id: str | None = None,
     ) -> Agent | None:
+        if "revision" in updates:
+            raise ValueError("Agent definition revision is server-managed")
         if "llm_config" in updates or updates.get("is_active") is True:
             await self.lock_agent_model_policy_in_session(session)
         await acquire_locks(session, [agent_lock_key(agent_id)])
-        db_agent = await session.get(Agent, agent_id)
+        db_agent = await session.get(Agent, agent_id, with_for_update=True, populate_existing=True)
         if not db_agent:
             return None
+        current_revision = cast(int, db_agent.revision)
+        if expected_revision is not None and current_revision != expected_revision:
+            raise AgentDefinitionRevisionConflict(current_revision)
+        before_definition = agent_definition_document(db_agent)
         if "name" in updates:
             agent_name = _validate_agent_name(updates["name"])
             updates["name"] = agent_name
@@ -254,6 +273,7 @@ class _AgentCatalogMixin:
                 del metadata["label"]
             updates = {**updates, "metadata": metadata}
         self._apply_updates(db_agent, updates)
+        retain_agent_definition_change(session, db_agent, before_definition, actor_user_id)
         db_agent.updated_at = utc_now_naive()
         return db_agent
 
@@ -278,6 +298,8 @@ class _AgentCatalogMixin:
         table: str,
         resource_column: str,
         resource_ids: list[str],
+        *,
+        assignment_source: ToolAssignmentSource | None = None,
     ) -> None:
         await session.execute(
             text(
@@ -287,15 +309,35 @@ class _AgentCatalogMixin:
             ),
             {"agent_id": agent_id, "resource_ids": resource_ids},
         )
+        source_column = ", assignment_source" if assignment_source is not None else ""
+        source_value = ", :assignment_source" if assignment_source is not None else ""
+        # An explicitly submitted selection is user-owned even if its value is unchanged.
+        # Managed reconciliation cannot demote a retained user decision.
+        source_update = (
+            f", assignment_source = CASE WHEN {table}.assignment_source = 'user' THEN 'user' "
+            "ELSE EXCLUDED.assignment_source END"
+            if assignment_source is not None
+            else ""
+        )
+        source_changed = (
+            f" OR ({table}.assignment_source = 'system_default' AND EXCLUDED.assignment_source = 'user')"
+            if assignment_source is not None
+            else ""
+        )
         await session.execute(
             text(
-                f"INSERT INTO {table} (agent_id, {resource_column}, is_active) "
-                f"SELECT :agent_id, desired.resource_id, true "
+                f"INSERT INTO {table} (agent_id, {resource_column}, is_active{source_column}) "
+                f"SELECT :agent_id, desired.resource_id, true{source_value} "
                 f"FROM unnest(CAST(:resource_ids AS uuid[])) AS desired(resource_id) "
                 f"ON CONFLICT (agent_id, {resource_column}) DO UPDATE SET "
-                f"is_active = true, updated_at = CURRENT_TIMESTAMP WHERE NOT {table}.is_active"
+                f"is_active = true{source_update}, updated_at = CURRENT_TIMESTAMP "
+                f"WHERE NOT {table}.is_active{source_changed}"
             ),
-            {"agent_id": agent_id, "resource_ids": resource_ids},
+            {
+                "agent_id": agent_id,
+                "resource_ids": resource_ids,
+                **({"assignment_source": assignment_source} if assignment_source is not None else {}),
+            },
         )
 
     async def _replace_agent_artifact_assignments_in_session(
@@ -306,42 +348,9 @@ class _AgentCatalogMixin:
         *,
         assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
     ) -> None:
-        """Persist an exact independently selected artifact set.
-
-        Only artifacts this save newly selects take ``assignment_source``; a
-        retained selection keeps its provenance (for example a seeded default).
-        """
-        retained = set(
-            (
-                await session.execute(
-                    text(
-                        "SELECT artifact_id::text FROM agent_artifacts "
-                        "WHERE agent_id = :agent_id AND is_active = true "
-                        "AND artifact_id = ANY(CAST(:artifact_ids AS uuid[]))"
-                    ),
-                    {"agent_id": agent_id, "artifact_ids": artifact_ids},
-                )
-            ).scalars()
-        )
         await self._replace_agent_resource_assignments_in_session(
-            session,
-            agent_id,
-            "agent_artifacts",
-            "artifact_id",
-            artifact_ids,
+            session, agent_id, "agent_artifacts", "artifact_id", artifact_ids, assignment_source=assignment_source
         )
-        added = [artifact_id for artifact_id in artifact_ids if artifact_id not in retained]
-        if added:
-            await session.execute(
-                text("""
-                    UPDATE agent_artifacts
-                    SET assignment_source = :assignment_source, updated_at = CURRENT_TIMESTAMP
-                    WHERE agent_id = :agent_id
-                      AND artifact_id = ANY(CAST(:artifact_ids AS uuid[]))
-                      AND assignment_source IS DISTINCT FROM :assignment_source
-                """),
-                {"agent_id": agent_id, "artifact_ids": added, "assignment_source": assignment_source},
-            )
 
     async def replace_agent_assignments_in_session(
         self,
@@ -366,7 +375,12 @@ class _AgentCatalogMixin:
         for table, column, resource_ids in resources:
             if resource_ids is not None:
                 await self._replace_agent_resource_assignments_in_session(
-                    session, agent_id, table, column, resource_ids
+                    session,
+                    agent_id,
+                    table,
+                    column,
+                    resource_ids,
+                    assignment_source=USER_ASSIGNMENT_SOURCE if table == "agent_skills" else None,
                 )
         if artifact_ids is not None:
             await self._replace_agent_artifact_assignments_in_session(
@@ -383,28 +397,28 @@ class _AgentCatalogMixin:
             )
         else:
             await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-        if tool_approval_overrides is not None:
-            for tool_id, require_approval in tool_approval_overrides.items():
-                result = await session.execute(
-                    text("""
-                    UPDATE agent_tools
+        if tool_approval_overrides:
+            if any(type(value) is not bool for value in tool_approval_overrides.values()):
+                raise ValueError("Tool approval overrides must contain exact booleans")
+            result = await session.execute(
+                text("""
+                    UPDATE agent_tools AS assignment
                     SET config = jsonb_set(
-                            COALESCE(config, '{}'::jsonb),
-                            '{require_approval}',
-                            to_jsonb(CAST(:require_approval AS boolean)),
-                            true
-                        ),
+                            COALESCE(assignment.config, '{}'::jsonb), '{require_approval}', incoming.value),
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE agent_id = :agent_id
-                      AND tool_id = CAST(:tool_id AS uuid)
-                      AND is_active = true
+                    FROM jsonb_each(CAST(:overrides AS jsonb)) AS incoming
+                    WHERE assignment.agent_id = :agent_id
+                      AND assignment.tool_id = CAST(incoming.key AS uuid)
+                      AND assignment.is_active = true
+                    RETURNING assignment.tool_id::text
                 """),
-                    {"agent_id": agent_id, "tool_id": tool_id, "require_approval": require_approval},
+                {"agent_id": agent_id, "overrides": json.dumps(tool_approval_overrides)},
+            )
+            missing = sorted(set(tool_approval_overrides) - set(result.scalars().all()))
+            if missing:
+                raise InvalidToolAssignmentsError(
+                    f"Active tool assignment '{missing[0]}' not found for agent '{agent_id}'"
                 )
-                if result.rowcount != 1:
-                    raise InvalidToolAssignmentsError(
-                        f"Active tool assignment '{tool_id}' not found for agent '{agent_id}'"
-                    )
 
     async def update_agent_configuration_in_session(
         self,
@@ -419,6 +433,8 @@ class _AgentCatalogMixin:
         tool_approval_overrides: dict[str, bool] | None = None,
         metadata_patch: dict[str, Any] | None = None,
         admin_settings_update: bool = False,
+        expected_revision: int | None = None,
+        actor_user_id: str | None = None,
     ) -> AgentConfig | None:
         await lock_catalog_resource_assignments(
             session, knowledge_base_ids=kb_ids, skill_ids=skill_ids, artifact_ids=artifact_ids, tool_ids=tool_ids
@@ -430,6 +446,8 @@ class _AgentCatalogMixin:
                 updates,
                 metadata_patch=metadata_patch,
                 admin_settings_update=admin_settings_update,
+                expected_revision=expected_revision,
+                actor_user_id=actor_user_id,
             )
             if updates or metadata_patch
             else await session.get(Agent, agent_id)
@@ -558,6 +576,8 @@ class _AgentCatalogMixin:
         Returns:
             The created or updated AgentConfig.
         """
+        if "revision" in agent_data:
+            raise ValueError("Agent definition revision is server-managed")
         if clear_none_keys is not None and (
             not isinstance(clear_none_keys, set) or any(not isinstance(key, str) for key in clear_none_keys)
         ):
@@ -609,6 +629,7 @@ class _AgentCatalogMixin:
                     # installation). Admin selections use create/update instead.
                     # Keep the policy lock so bootstrap and removal still serialize.
                     # Update existing agent
+                    before_definition = agent_definition_document(db_agent)
                     self._apply_updates(
                         db_agent,
                         agent_data,
@@ -616,6 +637,7 @@ class _AgentCatalogMixin:
                         skip_none=True,
                         allow_none_keys=clear_none_keys,
                     )
+                    retain_agent_definition_change(session, db_agent, before_definition, None)
                     # A cold worker may converge the same definition while a
                     # parent holds its execution-policy fingerprint.
                     if session.is_modified(db_agent, include_collections=False):
@@ -639,7 +661,7 @@ class _AgentCatalogMixin:
                         sub_agent_count=agent_data.get("sub_agent_count", 0),
                         llm_config=agent_data.get("llm_config", {}),
                         additional_context=agent_data.get("additional_context"),
-                        retrieval_mode=agent_data.get("retrieval_mode", "both"),
+                        retrieval_mode=agent_data.get("retrieval_mode", DEFAULT_RETRIEVAL_MODE),
                         max_turns=agent_data.get("max_turns", DEFAULT_MAX_TURNS),
                         voice=agent_data.get("voice", "default"),
                         style=agent_data.get("style", "default"),
@@ -776,10 +798,13 @@ class _AgentCatalogMixin:
         if any(assignments):
             await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
 
-    async def unassign_tool_from_agent(self, agent_id: str, tool_id: str) -> bool:
+    async def unassign_tool_from_agent(
+        self, agent_id: str, tool_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """Persist a user-owned inactive tool assignment."""
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 await acquire_locks(
                     session,
                     [agent_lock_key(agent_id), tool_lock_key(tool_id)],
@@ -822,7 +847,8 @@ class _AgentCatalogMixin:
                         f"Cannot unassign tool '{tool_id}' from agent '{agent_id}': tool or active agent not found"
                     )
                 await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-                await session.commit()
+                if owns_session:
+                    await session.commit()
                 logger.debug(f"Unassigned tool '{tool_id}' from agent {agent_id}")
                 return True
         except SQLAlchemyError as e:
@@ -864,7 +890,7 @@ class _AgentCatalogMixin:
             existing_ids = set(existing_result.scalars().all())
             missing_ids = [tool_id for tool_id in desired_ids if tool_id not in existing_ids]
             if missing_ids:
-                raise ValueError(f"Tool ids not found or inactive: {', '.join(missing_ids)}")
+                raise InvalidToolAssignmentsError(f"Tool ids not found or inactive: {', '.join(missing_ids)}")
 
         agent_result = await session.execute(
             text("SELECT id FROM agents WHERE id = :agent_id AND is_active = true"),
@@ -947,7 +973,7 @@ class _AgentCatalogMixin:
         self, agent_id: str, knowledge_base_id: str, *, session: AsyncSession | None = None
     ) -> bool:
         return await self._assign_resource(
-            "agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id, session=session
+            "agent_knowledge_bases", "knowledge_base_id", [agent_id], knowledge_base_id, session=session
         )
 
     async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
@@ -967,7 +993,18 @@ class _AgentCatalogMixin:
         )
 
     async def assign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
-        return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id, session=session)
+        return await self._assign_resource(
+            "agent_skills", "skill_id", [agent_id], skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
+        )
+
+    async def assign_skill_to_agents(self, agent_ids: list[str], skill_id: str, *, session: AsyncSession) -> None:
+        """Attach an explicit skill selection and converge all selected agents together."""
+        if not agent_ids:
+            return
+        await self.lock_active_agents_in_session(session, agent_ids)
+        await self._assign_resource(
+            "agent_skills", "skill_id", agent_ids, skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
+        )
 
     async def assign_default_resources_if_absent(
         self,
@@ -994,8 +1031,9 @@ class _AgentCatalogMixin:
             if skill_assignments:
                 result = await session.execute(
                     text(
-                        "INSERT INTO agent_skills (agent_id, skill_id, is_active) "
-                        "SELECT CAST(binding.agent_id AS uuid), CAST(binding.resource_id AS uuid), true "
+                        "INSERT INTO agent_skills (agent_id, skill_id, is_active, assignment_source) "
+                        "SELECT CAST(binding.agent_id AS uuid), CAST(binding.resource_id AS uuid), "
+                        "true, 'system_default' "
                         "FROM jsonb_to_recordset(CAST(:bindings AS jsonb)) "
                         "AS binding(agent_id text, resource_id text) "
                         "ON CONFLICT (agent_id, skill_id) DO NOTHING "
@@ -1040,8 +1078,10 @@ class _AgentCatalogMixin:
             await session.commit()
             return inserted_skills, inserted_artifacts
 
-    async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
-        return await self._unassign_resource("agent_skills", "skill_id", agent_id, skill_id)
+    async def unassign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
+        return await self._unassign_resource(
+            "agent_skills", "skill_id", agent_id, skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
+        )
 
     async def get_skills(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_skills", "skill_id", agent_id)
@@ -1055,19 +1095,20 @@ class _AgentCatalogMixin:
         return await self._assign_resource(
             "agent_artifacts",
             "artifact_id",
-            agent_id,
+            [agent_id],
             artifact_id,
             assignment_source=USER_ASSIGNMENT_SOURCE,
             session=session,
         )
 
-    async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
+    async def unassign_artifact(self, agent_id: str, artifact_id: str, *, session: AsyncSession | None = None) -> bool:
         return await self._unassign_resource(
             "agent_artifacts",
             "artifact_id",
             agent_id,
             artifact_id,
             assignment_source=USER_ASSIGNMENT_SOURCE,
+            session=session,
         )
 
     async def get_artifacts(self, agent_id: str) -> list[str]:
@@ -1115,14 +1156,16 @@ class _AgentCatalogMixin:
         rows = {row.id: row for row in result.fetchall()}
         missing = [guardrail_id for guardrail_id in guardrail_ids if guardrail_id not in rows]
         if missing:
-            raise ValueError(f"Guardrail ids not found or inactive: {', '.join(missing)}")
+            raise AgentConfigurationConflict(f"Guardrail ids not found or inactive: {', '.join(missing)}")
         unavailable = [
             guardrail_id
             for guardrail_id in guardrail_ids
             if not rows[guardrail_id].available and not rows[guardrail_id].already_assigned
         ]
         if unavailable:
-            raise ValueError("Guardrail ids unavailable and not already assigned: " + ", ".join(unavailable))
+            raise AgentConfigurationConflict(
+                "Guardrail ids unavailable and not already assigned: " + ", ".join(unavailable)
+            )
 
     async def assign_guardrails_in_session(
         self,
@@ -1391,7 +1434,7 @@ class _AgentCatalogMixin:
         self,
         table: str,
         resource_col: str,
-        agent_id: str,
+        agent_ids: list[str],
         resource_id: str,
         *,
         assignment_source: str | None = None,
@@ -1409,26 +1452,27 @@ class _AgentCatalogMixin:
                     skill_ids=[resource_id] if table == "agent_skills" else None,
                     artifact_ids=[resource_id] if table == "agent_artifacts" else None,
                 )
-                await acquire_locks(session, [agent_lock_key(agent_id)])
+                await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
                 await session.execute(
                     text(
                         f"INSERT INTO {table} (agent_id, {resource_col}, is_active{source_column}) "
-                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true{source_value}) "
+                        f"SELECT agent_id, CAST(:resource_id AS uuid), true{source_value} "
+                        "FROM unnest(CAST(:agent_ids AS text[])) AS agent_id "
                         f"ON CONFLICT (agent_id, {resource_col}) DO UPDATE SET "
                         f"is_active = true{source_update}, updated_at = CURRENT_TIMESTAMP"
                     ),
                     {
-                        "agent_id": agent_id,
+                        "agent_ids": agent_ids,
                         "resource_id": resource_id,
                         **({"assignment_source": assignment_source} if assignment_source is not None else {}),
                     },
                 )
-                await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
+                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 if owns_session:
                     await session.commit()
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to assign {resource_col}={resource_id!r} to agent {agent_id}: {e}")
+            logger.error(f"Failed to assign {resource_col}={resource_id!r} to {len(agent_ids)} agent(s): {e}")
             raise
 
     async def _unassign_resource(
@@ -1439,10 +1483,12 @@ class _AgentCatalogMixin:
         resource_id: str,
         *,
         assignment_source: str | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         source_update = ", assignment_source = :assignment_source" if assignment_source is not None else ""
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 await acquire_locks(session, [agent_lock_key(agent_id)])
                 if table in {"agent_skills", "agent_artifacts"}:
                     catalog_table = "skills" if table == "agent_skills" else "artifacts"
@@ -1466,7 +1512,8 @@ class _AgentCatalogMixin:
                     },
                 )
                 await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-                await session.commit()
+                if owns_session:
+                    await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:
             logger.error(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}: {e}")

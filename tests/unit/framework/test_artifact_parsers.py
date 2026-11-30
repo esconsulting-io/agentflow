@@ -9,8 +9,6 @@ import pytest
 
 from framework.streaming.artifact_parsers import parse_artifact_xml
 
-pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
-
 
 def test_self_closing_visual_reference_keeps_typed_attributes_and_quoted_tag_delimiters() -> None:
     parsed = parse_artifact_xml(
@@ -425,7 +423,6 @@ def test_parse_draft_email_promotes_opening_tag_attrs_and_plain_text_body() -> N
     assert "#text" not in parsed
 
 
-@pytest.mark.asyncio
 async def test_authored_draft_email_allows_blank_recipient() -> None:
     from framework.artifacts.authored_content import AuthoredArtifactContent
     from framework.artifacts.specs import normalize_artifact_content

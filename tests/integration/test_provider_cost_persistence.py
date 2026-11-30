@@ -12,35 +12,32 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
-from litellm.exceptions import MidStreamFallbackError
-from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from openai import AsyncOpenAI
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from framework.billing import usage_recording
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.pricing import apply_provider_reported_total_cost
+from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import (
     arm_provider_dispatch_attempt,
     cancel_provider_dispatch_attempt,
-    mark_provider_dispatch_attempt_dispatchable,
 )
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.billing.provider_usage_recording import record_raw_chat_completion_usage
+from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.llm import litellm_service as litellm_service_module
-from framework.llm.litellm_service import (
-    LiteLLMService,
-    ProviderChargePlan,
-    close_llm_counter_redis,
-    record_raw_chat_completion_usage,
-)
+from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
+from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
-from framework.services import xai_tts_service
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_LLM_USAGE,
     _record_llm_usage,
@@ -58,12 +55,9 @@ from framework.services.xai_tts_service import (
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import clear_default_council_models
+from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.database,
-    pytest.mark.regression,
-]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 PROVIDER_REPORTED_COST = Decimal("0.1234567891234567890123456789")
 OPENROUTER_MODEL = "openrouter/deepseek/deepseek-v4-flash"
@@ -88,7 +82,7 @@ def _receipt_charge_plan(model: str) -> ProviderChargePlan:
         provider=model.split("/", 1)[0],
         operation="chat_completion",
         effective_at=datetime(2026, 8, 21, 12, 30, tzinfo=timezone.utc),
-        request_dimensions={},
+        request_dimensions={"service_tier": "default"},
     )
 
 
@@ -403,7 +397,6 @@ def _provider_cost_payload(*, tenant: str, conversation_id: str, usage_event_key
     }
 
 
-@pytest.mark.asyncio
 async def test_provider_reported_cost_roundtrips_exactly_and_is_idempotent(processing_tenant: str) -> None:
     database = await get_database()
     suffix = uuid4().hex
@@ -414,6 +407,21 @@ async def test_provider_reported_cost_roundtrips_exactly_and_is_idempotent(proce
         conversation_id=conversation_id,
         usage_event_key=usage_event_key,
     )
+
+    async with database.async_session_factory() as session:
+        event = LlmUsageOutboxPayload.decode(payload)
+        await seed_settled_reporting_attempt(
+            session,
+            key=event.usage_event_key,
+            digest=event.usage_event_digest,
+            tenant=processing_tenant,
+            subject=canonical_budget_subject_key(tenant_budget_context(processing_tenant)),
+            period=event.created_at.date().replace(day=1),
+            provider=event.provider,
+            model=event.model_name,
+            total=event.total_cost_usd,
+        )
+        await session.commit()
 
     await _create_conversation(
         conversation_id=conversation_id,
@@ -486,7 +494,6 @@ async def test_provider_reported_cost_roundtrips_exactly_and_is_idempotent(proce
     assert pending_count == 0
 
 
-@pytest.mark.asyncio
 async def test_month_spend_counter_keeps_the_ledger_cost_to_full_precision(processing_tenant: str) -> None:
     """The counter and the ledger must agree on a cost carrying more than 8dp.
 
@@ -508,6 +515,21 @@ async def test_month_spend_counter_keeps_the_ledger_cost_to_full_precision(proce
         conversation_id=conversation_id,
         usage_event_key=usage_event_key,
     )
+
+    async with database.async_session_factory() as session:
+        event = LlmUsageOutboxPayload.decode(payload)
+        await seed_settled_reporting_attempt(
+            session,
+            key=event.usage_event_key,
+            digest=event.usage_event_digest,
+            tenant=processing_tenant,
+            subject=canonical_budget_subject_key(tenant_budget_context(processing_tenant)),
+            period=event.created_at.date().replace(day=1),
+            provider=event.provider,
+            model=event.model_name,
+            total=event.total_cost_usd,
+        )
+        await session.commit()
 
     await _create_conversation(
         conversation_id=conversation_id,
@@ -570,18 +592,23 @@ async def test_month_spend_counter_keeps_the_ledger_cost_to_full_precision(proce
     assert -row["counter_cost_usd"].as_tuple().exponent > 8
 
 
-@pytest.mark.asyncio
-async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(processing_tenant: str) -> None:
+async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(
+    processing_tenant: str, funded_processing_tenant
+) -> None:
+    from framework.budget.funder_admission import admit_prepared_attempt
+    from tests.fixtures.provider_prices import captured_chat_price_snapshot
+
+    context, fence, authority = funded_processing_tenant
     usage_event_key = f"usage_dispatch_lifecycle_{uuid4().hex}"
     dispatch_evidence = {
         "funding": {
             "tenant_id": processing_tenant,
             "captured_at": datetime.now(timezone.utc).isoformat(),
-            "context": None,
+            "context": context.model_dump(mode="json", by_alias=True),
             "principal_type": "system",
         },
         "provider": "openai",
-        "model_name": "openai/gpt-5.4",
+        "model_name": "openai/gpt-5.4-mini",
         "operation": "chat_completion",
         "provider_request_id": "request-dispatch-lifecycle",
         "installation_id": "installation-dispatch-lifecycle",
@@ -590,6 +617,7 @@ async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(p
         "rate_card_id": "rate-card-dispatch-lifecycle",
         "principal_type": "user",
         "reservation_ceiling_usd": "1.00000000",
+        "price_snapshot": captured_chat_price_snapshot(ceiling="1").to_payload(),
         "request_digest": "a" * 64,
     }
     attempt = await arm_provider_dispatch_attempt(
@@ -608,7 +636,7 @@ async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(p
             )
 
     assert await phase() == "pre_dispatch"
-    await mark_provider_dispatch_attempt_dispatchable(attempt)
+    await admit_prepared_attempt(database.async_session_factory, authority, attempt, fence)
     assert await phase() == "dispatchable"
 
     # A dispatched attempt requires explicit no-spend proof; it is never erased.
@@ -627,187 +655,91 @@ async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(p
         )
 
 
-@pytest.mark.asyncio
-async def test_openrouter_response_receipt_flows_through_runtime_outbox_and_database(
-    processing_tenant: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def _record_funded_response(tenant, funding, context, user_id, model, response, plan, key):
     from framework.context.tool_context import current_auth_principal
 
-    # Keep this test on the explicit worker path. Otherwise the normal inline
-    # optimization can win the race after the pending-row assertion and make
-    # the subsequent drain count timing-dependent.
-    monkeypatch.setattr("framework.services.outbox_service.schedule_outbox_apply", lambda *_args: None)
-    database = await get_database()
-    suffix = uuid4().hex
-    conversation_id = f"conv_openrouter_runtime_{suffix}"
-    user_id = canonical_test_user_id("auth0|provider-runtime-test")
-    await _create_conversation(
-        conversation_id=conversation_id,
-        owner_user_id=user_id,
-        title="OpenRouter runtime receipt integration test",
+    token = current_auth_principal.set(
+        authenticated_principal_fixture(user_id=user_id, tenant_name=tenant, runtime_budget_context=funding)
     )
+    try:
+        attempt = await litellm_service_module.arm_provider_dispatch_accounting(
+            tenant_id=tenant,
+            model=model,
+            usage_event_key=key,
+            charge_plan=plan,
+            context=context,
+            request_params={"messages": [{"role": "user", "content": "Hello"}], "max_tokens": 200},
+        )
+        assert attempt is not None
+        await record_raw_chat_completion_usage(
+            tenant_id=tenant,
+            context=context,
+            model=model,
+            response=response,
+            duration_ms=321,
+            usage_event_key=key,
+            provider_dispatch_attempt=attempt,
+            charge_plan=plan,
+        )
+    finally:
+        current_auth_principal.reset(token)
 
-    response = SimpleNamespace(
-        model="poolside/laguna-s-2.1",
-        usage=SimpleNamespace(
-            prompt_tokens=100,
-            completion_tokens=200,
-            cost=str(PROVIDER_REPORTED_COST),
-        ),
-    )
+
+@pytest.mark.parametrize(
+    ("model", "receipt", "expected", "source"),
+    [
+        (OPENROUTER_MODEL, {"cost": str(PROVIDER_REPORTED_COST)}, PROVIDER_REPORTED_COST, "usage.cost"),
+        ("xai/grok-4", {"cost_in_usd_ticks": 123_456_789}, Decimal("0.0123456789"), "usage.cost_in_usd_ticks"),
+    ],
+)
+async def test_recovered_provider_receipt_settles_exactly(
+    processing_tenant, funded_processing_tenant, monkeypatch, model, receipt, expected, source
+):
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
+    suffix = uuid4().hex
+    conversation_id = f"conv_recovered_{suffix}"
+    user_id = canonical_test_user_id("auth0|provider-runtime-test")
+    await _create_conversation(conversation_id=conversation_id, owner_user_id=user_id, title="Recovered receipt")
     context = SimpleNamespace(
         conversation_id=conversation_id,
-        call_id=f"call_openrouter_runtime_{suffix}",
+        call_id=f"call_{suffix}",
         agent_id="agent_provider_runtime_test",
         agent_name="MainAgent",
     )
-    principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id="auth0|provider-runtime-test", tenant_name=processing_tenant)
+    response = SimpleNamespace(model=model, usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20, **receipt))
+    response.service_tier = "default"
+    await _record_funded_response(
+        processing_tenant,
+        funded_processing_tenant[0],
+        context,
+        user_id,
+        model,
+        response,
+        _receipt_charge_plan(model),
+        f"usage_{suffix}",
     )
-    try:
-        await record_raw_chat_completion_usage(
-            tenant_id=processing_tenant,
-            context=context,
-            model="openrouter/poolside/laguna-s-2.1",
-            response=response,
-            duration_ms=321,
-            charge_plan=_receipt_charge_plan("openrouter/poolside/laguna-s-2.1"),
-        )
-    finally:
-        current_auth_principal.reset(principal_token)
-
-    async with database.async_session_factory() as session:
-        pending = (
-            (
-                await session.execute(
-                    sa.text(
-                        "SELECT usage_total_cost_usd, payload -> 'pricing_basis' AS pricing_basis "
-                        "FROM persistence_outbox WHERE payload ->> 'conversation_id' = :conversation_id"
-                    ),
-                    {"conversation_id": conversation_id},
-                )
-            )
-            .mappings()
-            .one()
-        )
-    assert pending["usage_total_cost_usd"] == PROVIDER_REPORTED_COST
-    assert pending["pricing_basis"]["provider_reported_cost_source"] == "usage.cost"
-
     assert await drain_outbox(limit=1) == 1
-    async with database.async_session_factory() as session:
-        persisted = (
-            (
-                await session.execute(
-                    sa.text(
-                        "SELECT total_cost_usd, pricing_basis FROM llm_usage_events "
-                        "WHERE conversation_id = :conversation_id"
-                    ),
-                    {"conversation_id": conversation_id},
-                )
-            )
-            .mappings()
-            .one()
-        )
-        conversation_total = await session.scalar(
-            sa.text("SELECT total_cost_usd FROM conversations WHERE id = :conversation_id"),
-            {"conversation_id": conversation_id},
-        )
-
-    assert persisted["total_cost_usd"] == PROVIDER_REPORTED_COST
-    assert persisted["pricing_basis"]["cost_source"] == "provider_reported_total"
-    assert conversation_total == PROVIDER_REPORTED_COST
-
-
-@pytest.mark.asyncio
-async def test_xai_tick_receipt_flows_exactly_through_runtime_outbox_and_database(
-    processing_tenant: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.context.tool_context import current_auth_principal
-
-    monkeypatch.setattr("framework.services.outbox_service.schedule_outbox_apply", lambda *_args: None)
     database = await get_database()
-    suffix = uuid4().hex
-    conversation_id = f"conv_xai_runtime_{suffix}"
-    user_id = canonical_test_user_id("auth0|xai-runtime-test")
-    await _create_conversation(
-        conversation_id=conversation_id,
-        owner_user_id=user_id,
-        title="xAI runtime tick receipt integration test",
-    )
-    exact_cost = Decimal("0.0123456789")
-    response = SimpleNamespace(
-        model="grok-4",
-        usage=SimpleNamespace(
-            prompt_tokens=100,
-            completion_tokens=20,
-            cost_in_usd_ticks=123_456_789,
-        ),
-    )
-    context = SimpleNamespace(
-        conversation_id=conversation_id,
-        call_id=f"call_xai_runtime_{suffix}",
-        agent_id="agent_xai_runtime_test",
-        agent_name="MainAgent",
-    )
-    principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id="auth0|xai-runtime-test", tenant_name=processing_tenant)
-    )
-    try:
-        await record_raw_chat_completion_usage(
-            tenant_id=processing_tenant,
-            context=context,
-            model="xai/grok-4",
-            response=response,
-            duration_ms=321,
-            charge_plan=_receipt_charge_plan("xai/grok-4"),
-        )
-    finally:
-        current_auth_principal.reset(principal_token)
-
     async with database.async_session_factory() as session:
-        pending = (
+        row = (
             (
                 await session.execute(
                     sa.text(
-                        "SELECT usage_total_cost_usd, payload -> 'pricing_basis' AS pricing_basis "
-                        "FROM persistence_outbox WHERE payload ->> 'conversation_id' = :conversation_id"
+                        "SELECT e.total_cost_usd, e.pricing_basis, c.total_cost_usd AS conversation_total "
+                        "FROM llm_usage_events e JOIN conversations c ON c.id = e.conversation_id WHERE c.id = :id"
                     ),
-                    {"conversation_id": conversation_id},
+                    {"id": conversation_id},
                 )
             )
             .mappings()
             .one()
         )
-    assert pending["usage_total_cost_usd"] == exact_cost
-    assert pending["pricing_basis"]["provider_reported_cost_source"] == "usage.cost_in_usd_ticks"
-
-    assert await drain_outbox(limit=1) == 1
-    async with database.async_session_factory() as session:
-        persisted = (
-            (
-                await session.execute(
-                    sa.text(
-                        "SELECT total_cost_usd, pricing_basis FROM llm_usage_events "
-                        "WHERE conversation_id = :conversation_id"
-                    ),
-                    {"conversation_id": conversation_id},
-                )
-            )
-            .mappings()
-            .one()
-        )
-        conversation_total = await session.scalar(
-            sa.text("SELECT total_cost_usd FROM conversations WHERE id = :conversation_id"),
-            {"conversation_id": conversation_id},
-        )
-    assert persisted["total_cost_usd"] == exact_cost
-    assert persisted["pricing_basis"]["provider_reported_cost_source"] == "usage.cost_in_usd_ticks"
-    assert conversation_total == exact_cost
+    assert row["total_cost_usd"] == row["conversation_total"] == expected
+    assert row["pricing_basis"]["provider_reported_cost_source"] == source
+    assert row["pricing_basis"]["service_tier_source"] == "provider"
+    assert row["pricing_basis"]["actual_service_tier"] == "default"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "model"),
     [
@@ -819,14 +751,14 @@ async def test_xai_tick_receipt_flows_exactly_through_runtime_outbox_and_databas
 )
 async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and_database(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
     model: str,
 ) -> None:
     """Every direct-provider runtime path must persist the captured card, exact lines, and exact total."""
-    from framework.context.tool_context import current_auth_principal
 
-    monkeypatch.setattr("framework.services.outbox_service.schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
     suffix = uuid4().hex
     conversation_id = f"conv_{provider}_rate_card_{suffix}"
     usage_event_key = f"usage_{provider}_rate_card_{suffix}"
@@ -846,21 +778,16 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
         agent_id=f"agent_{provider}_rate_card_test",
         agent_name="MainAgent",
     )
-    principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=f"auth0|{provider}-rate-card-test", tenant_name=processing_tenant)
+    await _record_funded_response(
+        processing_tenant,
+        funded_processing_tenant[0],
+        context,
+        user_id,
+        model,
+        response,
+        _rate_card_charge_plan(provider=provider, model=model),
+        usage_event_key,
     )
-    try:
-        await record_raw_chat_completion_usage(
-            tenant_id=processing_tenant,
-            context=context,
-            model=model,
-            response=response,
-            duration_ms=321,
-            usage_event_key=usage_event_key,
-            charge_plan=_rate_card_charge_plan(provider=provider, model=model),
-        )
-    finally:
-        current_auth_principal.reset(principal_token)
 
     assert await drain_outbox(limit=1) == 1
     database = await get_database()
@@ -897,7 +824,11 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
 
 
 def _recorded_response(name: str) -> str:
-    return (_RECORDED_PROVIDER_RESPONSES / name).read_text()
+    body = (_RECORDED_PROVIDER_RESPONSES / name).read_text()
+    # Text captures retain the terminal data line. SSE dispatches it at the following blank line.
+    if name.endswith(".sse") and body.endswith("data: [DONE]\n"):
+        return body + "\n"
+    return body
 
 
 def _recorded_terminal_usage(body: str) -> tuple[str, dict]:
@@ -918,7 +849,7 @@ async def _replay_provider_http(
     stream: bool,
     provider: Literal["openai", "openrouter"] = "openrouter",
 ) -> list[dict]:
-    """Serve one recorded provider body at the HTTP boundary; LiteLLM parses it for real."""
+    """Replay a recorded HTTP response through the selected provider transport."""
     sent: list[dict] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -927,13 +858,12 @@ async def _replay_provider_http(
         content = body.encode() if isinstance(body, str) else body
         return httpx.Response(200, headers={"content-type": content_type}, content=content)
 
-    handler = AsyncHTTPHandler()
-    await handler.close()
-    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    # The actual LiteLLM adapters have distinct client protocols. Keep both
-    # provider SDKs real and replace only their HTTP transport.
-    client = AsyncOpenAI(api_key="test-openai-key", http_client=handler.client) if provider == "openai" else handler
-    monkeypatch.setattr(litellm_service_module, "_install_shared_http_client_for_request", lambda **_: client)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    if provider == "openrouter":
+        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+    else:
+        sdk_client = AsyncOpenAI(api_key="test-openai-key", http_client=client)
+        monkeypatch.setattr(litellm_transport, "shared_request_client", lambda **_: sdk_client)
     monkeypatch.setenv(f"{provider.upper()}_API_KEY", f"test-{provider}-key")
     return sent
 
@@ -995,7 +925,6 @@ async def _run_recorded_openrouter_turn(
     return conversation_id, usage_event_key, sent
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("fixture", "stream", "close_after_first_chunk", "receipt_source"),
     [
@@ -1052,18 +981,161 @@ async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
     )
 
 
-@pytest.mark.asyncio
+async def test_query_embedding_charges_only_for_new_provider_sends(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    import litellm
+    from litellm.caching.caching import Cache
+
+    from config.settings import settings
+    from framework.context.tool_context import current_auth_principal, current_tenant_id
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    model = "openai/text-embedding-3-small"
+    user_id = "auth0|embedding-receipt-test"
+    monkeypatch.setattr(settings, "PLATFORM_LLM_API_KEY_SOURCE", "environment")
+    monkeypatch.setenv("OPENAI_API_KEY", "local-only")
+    sent = []
+    vector = [0.125] * 1536
+    query = "persisted query embedding"
+
+    async def respond(request):
+        sent.append(request.headers["X-Client-Request-Id"])
+        if len(sent) > 1:
+            return httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "model": "text-embedding-3-small",
+                    "data": [{"object": "embedding", "index": 0, "embedding": vector}],
+                    "usage": {"prompt_tokens": 100, "total_tokens": 100},
+                },
+            )
+        return httpx.Response(503, json={"error": {"type": "service_unavailable", "message": "unavailable"}})
+
+    principal = authenticated_principal_fixture(
+        user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+    )
+    actor = current_auth_principal.set(principal)
+    tenant = current_tenant_id.set(processing_tenant)
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            monkeypatch.setattr("framework.llm.http_client.get_shared_http_client", lambda: client)
+            # A host application may independently install an SDK response cache.
+            monkeypatch.setattr(litellm, "cache", Cache(type="local", supported_call_types=["aembedding"]))
+            first = LiteLLMEmbedder(model=model)
+            with pytest.raises(litellm.exceptions.ServiceUnavailableError):
+                await first.embed_query(query)
+            assert len(sent) == 1
+            assert await first.embed_query(query) == vector
+            assert await first.embed_query(query) == vector
+            assert len(sent) == 2
+            assert await LiteLLMEmbedder(model=model).embed_query(query) == vector
+            assert not client.is_closed
+    finally:
+        current_tenant_id.reset(tenant)
+        current_auth_principal.reset(actor)
+    assert len(sent) == len(set(sent)) == 3
+    await drain_background_tasks(timeout=5)
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        attempts = (
+            await session.execute(
+                sa.text(
+                    "SELECT evidence->'dispatch_evidence'->>'provider_request_id' AS request_id, "
+                    "phase, reserved_ceiling_usd FROM provider_attempt_evidence "
+                    "WHERE evidence->'dispatch_evidence'->>'provider_request_id' = ANY(:request_ids)"
+                ),
+                {"request_ids": sent},
+            )
+        ).all()
+    assert len(attempts) == 3
+    by_id = {row.request_id: row for row in attempts}
+    assert by_id[sent[1]].phase == by_id[sent[2]].phase == "settled"
+    attempt = by_id[sent[0]]
+    assert attempt.phase == "unknown"
+    assert attempt.reserved_ceiling_usd > 0
+    _, fence, authority = funded_processing_tenant
+    assert (await authority.read(fence)).reserved_usd == attempt.reserved_ceiling_usd
+
+
+async def test_concurrent_batch_returns_and_settles_each_items_own_receipt(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.policy import exact_usd
+    from framework.context.tool_context import current_auth_principal
+
+    suffix = uuid4().hex
+    conversation_id = f"conv_batch_{suffix}"
+    user_id = "auth0|provider-batch-test"
+    keys = [f"usage_batch_{i}_{suffix}" for i in range(2)]
+    charges = [Decimal("0.0000200732"), Decimal("0.0000490179")]
+    await _create_conversation(
+        conversation_id=conversation_id, owner_user_id=canonical_test_user_id(user_id), title="Concurrent receipts"
+    )
+    await _prepare_real_runtime_governance(tenant_id=processing_tenant, updated_by=user_id, monkeypatch=monkeypatch)
+    body = _recorded_response("openrouter_deepseek_v4_flash_nonstream_tool_call.json")
+    original_id, usage = _recorded_terminal_usage(body)
+    second_arrived = asyncio.Event()
+
+    async def respond(request: httpx.Request):
+        index = int(json.loads(request.content)["messages"][-1]["content"])
+        if index == 0:
+            await asyncio.wait_for(second_arrived.wait(), timeout=5)
+        else:
+            second_arrived.set()
+        receipt = body.replace(original_id, f"{original_id}-{index}").replace(str(usage["cost"]), str(charges[index]))
+        return httpx.Response(200, headers={"Content-Type": "application/json"}, content=receipt)
+
+    context = SimpleNamespace(
+        conversation_id=conversation_id, call_id=f"call_batch_{suffix}", agent_id="agent_batch", agent_name="MainAgent"
+    )
+    principal = authenticated_principal_fixture(
+        user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+        token = current_auth_principal.set(principal)
+        try:
+            results = await _runtime_service().create_batch_completion(
+                [[{"role": "user", "content": str(i)}] for i in range(2)],
+                model=OPENROUTER_MODEL,
+                max_concurrent=2,
+                max_tokens=300,
+                context=context,
+                tenant_id=processing_tenant,
+                usage_event_keys=keys,
+            )
+        finally:
+            current_auth_principal.reset(token)
+    assert [(r["success"], r["cost"]) for r in results] == [(True, cost) for cost in charges]
+    await drain_background_tasks(timeout=5)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa.text("SELECT usage_event_key, total_cost_usd FROM llm_usage_events WHERE conversation_id = :id"),
+            {"id": conversation_id},
+        )
+        assert dict(rows.all()) == dict(zip(keys, charges, strict=True))
+        assert await session.scalar(
+            sa.text("SELECT total_cost_usd FROM conversations WHERE id = :id"), {"id": conversation_id}
+        ) == sum(charges)
+    _, fence, authority = funded_processing_tenant
+    await deliver_funder_events(db.async_session_factory, authority, tenant_id=processing_tenant)
+    state = await authority.read(fence)
+    assert state.settled_usd == sum(map(exact_usd, charges))
+    assert state.reserved_usd == state.active_attempts == 0
+
+
 async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and_exact_hold(
     processing_tenant: str,
     funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An interrupted priced stream never turns its estimate into measured spend.
-
-    Real provider parsing, admission, writer and persistence must retain the
-    admitted hold. The durable reason distinguishes this writer branch from
-    streams that never produced enough evidence to construct an estimate.
-    """
+    """Incomplete counters survive interruption without inventing a cost ceiling from unobserved work."""
     from framework.budget.funder_delivery import deliver_funder_events
     from framework.budget.policy import exact_usd
     from framework.context.tool_context import current_auth_principal
@@ -1110,6 +1182,16 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
         agent_id="agent_partial_estimate_test",
         agent_name="MainAgent",
     )
+    service = LiteLLMService()
+    accounting_results = []
+    original_accounting = service._record_stream_usage_accounting
+
+    async def capture_accounting(**kwargs):
+        result = await original_accounting(**kwargs)
+        accounting_results.append(result)
+        return result
+
+    monkeypatch.setattr(service, "_record_stream_usage_accounting", capture_accounting)
     principal_token = current_auth_principal.set(
         authenticated_principal_fixture(
             user_id=user_id,
@@ -1118,8 +1200,10 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
         )
     )
     try:
-        with pytest.raises(MidStreamFallbackError, match="controlled partial provider disconnect"):
-            stream = await LiteLLMService().create_chat_completion(
+        from framework.llm.providers.errors import ProviderAcceptedStreamError
+
+        with pytest.raises(ProviderAcceptedStreamError):
+            stream = await service.create_chat_completion(
                 messages=[{"role": "user", "content": "Explain the accounting invariant."}],
                 model=model,
                 temperature=0.0,
@@ -1179,7 +1263,7 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
     assert attempt["phase"] == "unknown"
     assert [(row["phase"], row["payload"].get("reason")) for row in transitions] == [
         ("dispatchable", None),
-        ("unknown", "estimated_charge_not_measured"),
+        ("unknown", "stream_ended_without_charge_evidence"),
     ]
     ceiling = exact_usd(attempt["reserved_ceiling_usd"])
     assert ceiling > 0
@@ -1188,8 +1272,25 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
     assert usage_payloads == 0
     assert conversation_total == 0
 
+    observed = transitions[-1]["payload"]["observed_usage"]
+    assert set(observed) == {
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "cache_write_tokens",
+        "reasoning_tokens",
+        "source",
+        "complete",
+    }
+    assert observed["complete"] is False and observed["source"] == "local_estimate"
+    assert observed["input_tokens"] > 0 and observed["output_tokens"] > 0
+    assert observed["cached_tokens"] == observed["cache_write_tokens"] == observed["reasoning_tokens"] == 0
+    assert len(accounting_results) == 1
+    assert accounting_results[0].total_cost is None
+    assert accounting_results[0].input_cost is None and accounting_results[0].output_cost is None
+    assert "USD for the observed tokens" not in caplog.text
 
-@pytest.mark.asyncio
+
 async def test_recorded_openrouter_turn_without_its_receipt_is_an_unknown_charge_that_keeps_its_hold(
     processing_tenant: str,
     funded_processing_tenant,
@@ -1247,7 +1348,6 @@ async def test_recorded_openrouter_turn_without_its_receipt_is_an_unknown_charge
     assert attempt_phase == "unknown"
 
 
-@pytest.mark.asyncio
 async def test_recorded_openrouter_stream_that_stalls_before_its_receipt_stays_unknown_without_a_usage_row(
     processing_tenant: str,
     funded_processing_tenant,
@@ -1378,9 +1478,9 @@ async def _drain_and_read_tts_charge(conversation_id: str) -> sa.RowMapping:
         )
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_charge_lands_in_llm_usage_events(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A paid TTS segment must settle its exact character charge, not vanish.
@@ -1392,10 +1492,7 @@ async def test_xai_tts_charge_lands_in_llm_usage_events(
     """
     from framework.context.tool_context import current_auth_principal
 
-    monkeypatch.setattr("framework.services.outbox_service.schedule_outbox_apply", lambda *_args: None)
-    # Arming the dispatch attempt is the control database's concern and is
-    # covered by the crash-boundary tests; this pins settlement.
-    monkeypatch.setattr(xai_tts_service, "arm_provider_dispatch_accounting", AsyncMock(return_value=None))
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
 
     suffix = uuid4().hex
     conversation_id = f"conv_xai_tts_{suffix}"
@@ -1412,7 +1509,11 @@ async def test_xai_tts_charge_lands_in_llm_usage_events(
     }
 
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id="auth0|xai-tts-test", tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id="auth0|xai-tts-test",
+            tenant_name=processing_tenant,
+            runtime_budget_context=funded_processing_tenant[0],
+        )
     )
     try:
         audio = await synthesize_xai_tts_segment(
@@ -1442,21 +1543,15 @@ async def test_xai_tts_charge_lands_in_llm_usage_events(
     assert persisted["metadata"][XAI_TTS_METER] == 1000
 
 
-@pytest.mark.asyncio
-async def test_xai_tts_records_a_ceiling_when_a_billed_response_cannot_be_metered(
+async def test_xai_tts_holds_unmetered_response_for_estimated_settlement(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 200 means xAI has been paid, whether or not we can read the response.
-
-    The ceiling is the submitted text: a grapheme cluster never spans fewer
-    code points than one, so `len(text)` cannot under-count what was sent. The
-    tool error still surfaces, but only after the charge is durable.
-    """
+    """Unreadable provider usage preserves the full hold for the 24-hour estimator."""
     from framework.context.tool_context import current_auth_principal
 
-    monkeypatch.setattr("framework.services.outbox_service.schedule_outbox_apply", lambda *_args: None)
-    monkeypatch.setattr(xai_tts_service, "arm_provider_dispatch_accounting", AsyncMock(return_value=None))
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
 
     suffix = uuid4().hex
     conversation_id = f"conv_xai_tts_ceiling_{suffix}"
@@ -1467,10 +1562,14 @@ async def test_xai_tts_records_a_ceiling_when_a_billed_response_cannot_be_metere
         title="xAI TTS ceiling integration test",
     )
     plan = _xai_tts_execution_plan()
-    submitted_text = "b" * 800
+    submitted_text = "A🌊e\N{COMBINING ACUTE ACCENT}" * 200
 
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id="auth0|xai-tts-ceiling-test", tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id="auth0|xai-tts-ceiling-test",
+            tenant_name=processing_tenant,
+            runtime_budget_context=funded_processing_tenant[0],
+        )
     )
     try:
         with pytest.raises(ToolError, match="omitted authoritative character metering"):
@@ -1478,6 +1577,7 @@ async def test_xai_tts_records_a_ceiling_when_a_billed_response_cannot_be_metere
                 _StubTTSClient({"audio": "not-base64!!", "audio_timestamps": {}}),
                 api_key=plan.api_key,
                 text=submitted_text,
+                usage_event_key=suffix,
                 voice_id="ara",
                 language="en",
                 tenant_id=processing_tenant,
@@ -1491,10 +1591,27 @@ async def test_xai_tts_records_a_ceiling_when_a_billed_response_cannot_be_metere
     finally:
         current_auth_principal.reset(principal_token)
 
-    persisted = await _drain_and_read_tts_charge(conversation_id)
-    # 800 characters at $15 per 1,000,000 characters.
-    assert persisted["total_cost_usd"] == Decimal("0.012")
-    assert persisted["success"] is False
-    assert persisted["error_type"] == "XAITTSResponseUnreadable"
-    assert persisted["pricing_basis"]["cost_source"] == "submitted_text_ceiling"
-    assert persisted["metadata"][XAI_TTS_METER] == len(submitted_text)
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        row = (
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT phase, reserved_ceiling_usd FROM provider_attempt_evidence WHERE usage_event_key=:key"
+                    ),
+                    {"key": suffix},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM llm_usage_events WHERE conversation_id=:id"), {"id": conversation_id}
+            )
+            == 0
+        )
+    assert row["phase"] == "unknown"
+    assert row["reserved_ceiling_usd"] == Decimal("0.024")
+    _, fence, authority = funded_processing_tenant
+    assert (await authority.read(fence)).reserved_usd == Decimal("0.024")

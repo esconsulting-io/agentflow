@@ -230,7 +230,7 @@ async def fetch_image_bytes_concurrent(
     size_limit = max_image_bytes if max_image_bytes is not None else MAX_EMBEDDED_IMAGE_BYTES
 
     async def _safe_fetch(fid: str) -> tuple[str, bytes]:
-        if conversation_id and not await _attachment_allowed_for_conversation(
+        if not conversation_id or not await _attachment_allowed_for_conversation(
             fid,
             tenant=tenant,
             conversation_id=conversation_id,

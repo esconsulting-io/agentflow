@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "wire_sha256": "bbb99e7548b85570c4eb63d5beaac096bfccca000ac1b5a55a18151b2e09d919",
+  "sources": [
+    {
+      "consumer": "Sdk",
+      "path": "src/resources/skills.ts",
+      "sha256": "abc616b37d57175f35250709d5e720c4f65903e8ba6de8308fb08bd59c1a5f09"
+    },
+    {
+      "consumer": "Sdk",
+      "path": "src/resources/tools.ts",
+      "sha256": "7b03547b54d6d1a3f860cd65707f66c4d5fce7099388efafba52c719cb410f98"
+    },
+    {
+      "consumer": "Sdk",
+      "path": "src/resources/artifacts.ts",
+      "sha256": "462fc6327274750f6e12922c16eb99e19fead534bf85b50bccd6df7841ecaad1"
+    },
+    {
+      "consumer": "Sdk",
+      "path": "src/resources/conversations.ts",
+      "sha256": "bb3e36a086c0e29c01abd5d0d477080b9c162a72187bd26188a738aaa1bf7027"
+    },
+    {
+      "consumer": "Sdk",
+      "path": "src/resources/prompt_blocks.ts",
+      "sha256": "da37c646da7494c97e45ae87d18f7225feaed9957925c106fab3d97beff89cdb"
+    },
+    {
+      "consumer": "Sdk",
+      "path": "src/resources/approvals.ts",
+      "sha256": "171320ab335cabff4a8f9aa1e0f0f94294306fb170c3952b0975c6c0bd5cf84a"
+    },
+    {
+      "consumer": "Sdk",
+      "path": "src/types.ts",
+      "sha256": "dda9ec33b79518810a522568fc92d550823ce4e762f1bc9451c22bf0aae6d344"
+    },
+    {
+      "consumer": "Sdk",
+      "path": "src/models.ts",
+      "sha256": "b8577ca9263c3321fdbc5722517e252d95a397ddd1f8ea29d30a834a6625bb12"
+    },
+    {
+      "consumer": "Spa",
+      "path": "src/features/agentflow/services/api.chat.ts",
+      "sha256": "289c8a27d9512e35858481ce66cb37842a14ec2efc5f836257fd04d3786bbdca"
+    },
+    {
+      "consumer": "Spa",
+      "path": "src/features/agentflow/services/api.skills.ts",
+      "sha256": "c99d0b4a9e997c5e8263f1c4bb5ef55985ebe686afac846941334bd43533e507"
+    },
+    {
+      "consumer": "Spa",
+      "path": "src/features/agentflow/services/api.tools.ts",
+      "sha256": "918ef5bfb912f2d2489aef55b2e6017a414793e7ee49b8e915c52d80856300c0"
+    },
+    {
+      "consumer": "Spa",
+      "path": "src/features/agentflow/services/api.artifact-types.ts",
+      "sha256": "ed0c1f92745be4d24b4c93ac88dd71690d05428f79db227726c19b895160ee30"
+    },
+    {
+      "consumer": "Spa",
+      "path": "src/features/agentflow/services/api.prompts.ts",
+      "sha256": "9d6ab8978651c822c03c207b2a441f96fcc9846983dc1b0e4aec3c5459561f5e"
+    },
+    {
+      "consumer": "Spa",
+      "path": "src/features/agentflow/services/api.approvals.ts",
+      "sha256": "bb909f5826f6edbf6114fc39ae3a7604ef3dc1fdbb02a50dc1c3a3c488e6415a"
+    }
+  ]
+}

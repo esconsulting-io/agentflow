@@ -51,7 +51,6 @@ class ApprovalThenSuccessTool:
         )
 
 
-@pytest.mark.asyncio
 async def test_process_tool_job_persists_approval_and_completion_segments(mocked_worker_persistence):
     tool = ApprovalThenSuccessTool()
     seq_counter = {"value": 10}
@@ -99,7 +98,6 @@ async def test_process_tool_job_persists_approval_and_completion_segments(mocked
     assert finalize_job.await_args.kwargs["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_process_tool_job_continues_when_interaction_projection_fails(mocked_worker_persistence):
     tool = ApprovalThenSuccessTool()
 
@@ -138,7 +136,6 @@ async def test_process_tool_job_continues_when_interaction_projection_fails(mock
     assert finalize_job.await_args.kwargs["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fails(mocked_worker_persistence):
     tool = ApprovalThenSuccessTool()
 
@@ -175,7 +172,6 @@ async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fai
     assert finalize_job.await_args.kwargs["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_background_sub_agent_question_required_creates_needs_reply_marker():
     event = Event(
         type=EventType.QUESTION_REQUIRED,
@@ -210,7 +206,6 @@ async def test_background_sub_agent_question_required_creates_needs_reply_marker
     resolve_marker.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_background_sub_agent_approval_terminal_event_resolves_marker():
     event = Event(
         type=EventType.APPROVAL_APPROVED,
@@ -242,7 +237,6 @@ async def test_background_sub_agent_approval_terminal_event_resolves_marker():
     assert marker_id.startswith("cm_needs_approval_")
 
 
-@pytest.mark.asyncio
 async def test_background_sub_agent_approval_escalated_keeps_marker_active():
     event = Event(
         type=EventType.APPROVAL_ESCALATED,
@@ -283,7 +277,6 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
     resolve_marker.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation(mocked_worker_persistence):
     from framework.extensions import register_tool_runtime_policy
     from framework.extensions.contributions import extension_contribution_registry

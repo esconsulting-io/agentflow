@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import os
 
@@ -12,10 +13,13 @@ from framework.batch.job_store import (
     defer_processing_job,
     get_pending_jobs,
     get_status,
+    mark_completed,
     mark_processing,
     recover_stale_batch_jobs,
 )
 from framework.database.connection import get_database
+from framework.workers import batch_worker
+from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -121,3 +125,25 @@ async def test_stale_claim_cannot_defer_a_replacement_attempt() -> None:
         async with db.async_session_factory() as session:
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
             await session.commit()
+
+
+async def test_interactive_wake_passes_full_bulk_page_and_next_slot_goes_to_oldest(processing_tenant, monkeypatch):
+    worker = batch_worker.BatchJobWorker(processing_tenant, background_capacity=BatchJobBackgroundCapacity(1))
+    owner = canonical_test_user_id("batch-poll-priority")
+    started = []
+
+    async def finish(*, job_id, **kwargs):
+        claim = await mark_processing(job_id)
+        assert claim and await mark_completed(claim)
+        started.append(job_id)
+
+    monkeypatch.setattr(batch_worker, "process_batch_job", finish)
+    monkeypatch.setattr(batch_worker, "process_async_job", finish)
+    for index in range(14):
+        operation = "completion" if index < 12 else "goal_check_now"
+        await create_job(f"dispatch-{index}", owner, [], JobMetadata(operation=operation, tenant_id=processing_tenant))
+
+    for expected in (["dispatch-12"], ["dispatch-12", "dispatch-0"], ["dispatch-12", "dispatch-0", "dispatch-13"]):
+        await worker.poll()
+        await asyncio.gather(*worker._async_job_tasks.values())
+        assert started == expected

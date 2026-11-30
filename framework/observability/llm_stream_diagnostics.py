@@ -58,7 +58,7 @@ def summarize_llm_stream_diagnostics(diagnostics: Any) -> list[dict[str, Any]]:
     for attempt in diagnostics[-4:]:
         if not isinstance(attempt, dict):
             continue
-        record = {
+        record: dict[str, str | int | bool | dict[str, str | int | bool]] = {
             key: value
             for key, value in attempt.items()
             if key in {"turn", "content_characters", "reasoning_characters", "tool_call_count", "finish_reason"}

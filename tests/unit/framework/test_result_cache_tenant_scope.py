@@ -10,8 +10,6 @@ from framework.database.connection import set_current_tenant
 from framework.tools import result_cache
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _clear_tenant_context():

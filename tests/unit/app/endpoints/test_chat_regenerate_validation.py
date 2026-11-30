@@ -1,8 +1,8 @@
 """Validator-path coverage for the chat regenerate handler.
 
 Exercises the four HTTP error paths (404 missing, 404 wrong conversation,
-400 wrong part type, 409 already-replaced) and the new-conversation 404
-path without needing a real database. The chat endpoint's
+400 wrong part type, 409 already-replaced) and early rejection of a regeneration
+without a target conversation, without needing a real database. The chat endpoint's
 ``_ensure_and_rebuild_history`` runs the validator inline, so the test
 mocks just enough of the upstream pipeline (auth, init, conversation
 fetch, part fetch) to reach it.
@@ -24,13 +24,10 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
+from app import agent_start_service as execution_module
 from app.asgi import app
-from app.endpoints import (
-    cancellation,
-    chat_configuration_events,
-    chat_preparation as prep_mod,
-    execution as execution_module,
-)
+from app.endpoints import cancellation, chat_configuration_events, chat_preparation as prep_mod
+from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import cancellation as cancellation_registry
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
@@ -53,9 +50,6 @@ from tests.fixtures.request_lock import grant_request_lock
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 _TENANT = "test-tenant"
 _USER_ID = canonical_test_user_id("auth0|regenerate-tester")
@@ -121,12 +115,13 @@ def test_checkpoint_window_reads_any_stored_checkpoint_and_ignores_legacy_messag
         }
     )
 
-    min_seq, checkpoint = prep_mod._resolve_checkpoint_window(conversation)
-    assert min_seq == 12 and checkpoint is not None and checkpoint.summary_text == "summary"
+    checkpoint = prep_mod.root_history_checkpoint(conversation)
+    assert checkpoint is not None and checkpoint.covered_until_seq == 12 and checkpoint.summary_text == "summary"
 
     # A checkpoint written before fingerprints existed still windows history as written.
     conversation.metadata[ConversationService.MEMORY_CHECKPOINT_METADATA_KEY].pop("fingerprint")
-    assert prep_mod._resolve_checkpoint_window(conversation)[0] == 12
+    checkpoint = prep_mod.root_history_checkpoint(conversation)
+    assert checkpoint is not None and checkpoint.covered_until_seq == 12
 
 
 class _StubAgent(SimpleNamespace):
@@ -324,6 +319,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _stub_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
     monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "core_memory_withdrawal_revision", AsyncMock(return_value=0))
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", _stub_recall_archival)
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", _stub_recall_conversations)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _stub_fetch_user_profile)
@@ -337,6 +333,14 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(request_dedup_module, "_release_lock", _stub_release_request_lock)
     monkeypatch.setattr(execution_module.agent_chat_runtime, "start_conversation_run", _stub_start_conversation_run)
     patch_root_turn_ownership(monkeypatch, execution_module)
+    from tests.fixtures.root_turn import owned_root_turn
+
+    monkeypatch.setattr("framework.execution.root_turn.hold_root_turn", owned_root_turn)
+
+    async def conversation_for_truncation(_conversation_id):
+        return _make_conversation(metadata=captured["conversation_metadata"])
+
+    monkeypatch.setattr(ConversationService, "get_conversation", staticmethod(conversation_for_truncation))
     monkeypatch.setattr(
         execution_module.agent_chat_runtime,
         "settle_conversation_run",
@@ -382,9 +386,14 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     previous_user = app.dependency_overrides.get(get_current_user)
     app.dependency_overrides[get_current_principal] = _override_principal
     app.dependency_overrides[get_current_user] = _override_principal
+    from framework.database.connection import get_current_tenant, set_current_tenant
+
+    previous_tenant = get_current_tenant()
+    set_current_tenant(_TENANT)
     try:
         yield TestClient(app), captured
     finally:
+        set_current_tenant(previous_tenant)
         if previous_principal is None:
             app.dependency_overrides.pop(get_current_principal, None)
         else:
@@ -448,39 +457,32 @@ def test_regenerate_returns_409_when_target_is_already_replaced(regenerate_clien
     assert "Regenerate target has already been replaced" in response.text
 
 
-def test_regenerate_returns_404_in_new_conversation(regenerate_client, monkeypatch) -> None:
+def test_regenerate_without_target_conversation_is_rejected_before_resolution(regenerate_client, monkeypatch) -> None:
     client, captured = regenerate_client
-
-    async def _resolve_returns_new(*, requested_conversation_id: str | None, **_: Any):
-        # Simulate the "no continuation token → fresh conversation" path,
-        # which the chat handler treats as a new conversation. Regenerate
-        # cannot run there because the target user part does not exist.
-        return execution_module.ConversationResolveResult(
-            was_created=True,
-            conversation=_make_conversation(metadata=captured["conversation_metadata"]),
-        )
-
-    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", _resolve_returns_new)
-
-    # Drop the continuation token so the resolver enters the "create" branch.
+    resolver = AsyncMock(side_effect=AssertionError("invalid regeneration must not resolve or create a conversation"))
+    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", resolver)
     payload = _chat_payload()
     payload.pop("conversation_id")
     response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=payload)
 
-    assert response.status_code == 404
-    assert "Cannot regenerate in a new conversation" in response.text
-    # ``get_conversation_part`` must not be called when the conversation is new.
+    assert response.status_code == 422, response.text
+    assert "regenerate_after_user_part_id" in response.text
+    assert "conversation_id" in response.text
+    resolver.assert_not_awaited()
     assert captured["fetched_part_ids"] == []
+
+
+def test_regeneration_can_retain_an_origin_keyed_conversation_reference() -> None:
+    payload = _chat_payload(origin_id="existing-origin")
+    payload.pop("conversation_id")
+    BaseAgentRequest.model_validate(payload)
 
 
 def test_regenerate_marks_parts_replaced_and_invalidates_checkpoint(regenerate_client) -> None:
     """Happy path: a valid persisted user message triggers the cascade
     replace, and the checkpoint is invalidated when target seq <= covered.
 
-    We assert directly on the captured side-effects rather than the
-    response body — downstream message persistence in the chat endpoint
-    needs a real DB, which is intentionally out of scope for a unit test
-    of the validator block.
+    The atomic checkpoint change is covered by the persisted truncation test.
     """
     client, captured = regenerate_client
     captured["target_part"] = _make_part(seq=5)
@@ -495,7 +497,6 @@ def test_regenerate_marks_parts_replaced_and_invalidates_checkpoint(regenerate_c
 
     assert response.status_code == 200, response.text
     assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
-    assert captured["invalidated_for"] == [_CONVERSATION_ID]
 
 
 @pytest.mark.parametrize(

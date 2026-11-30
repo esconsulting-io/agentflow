@@ -1,5 +1,4 @@
 import ast
-import asyncio
 from collections import Counter
 import contextlib
 from dataclasses import dataclass
@@ -9,6 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+from framework.billing import provider_usage_pricing
+from framework.llm.capacity import ProviderCapacity
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
@@ -20,7 +22,7 @@ class _PaidExit:
     surface: str
     path: str
     boundary: str
-    transport: str
+    transport: str | tuple[str, ...]
     admission: str
     count: int = 1
     # The transport is a branch of another exit's dispatch and reuses that exit's admitted attempt.
@@ -31,28 +33,20 @@ class _PaidExit:
 # silently widening a source-pattern allowlist.
 _PAID_EXITS = (
     _PaidExit(
-        "Chat Completions (stream and non-stream)",
+        "Chat Completions adapters (stream and nonstream)",
         "framework/llm/litellm_service.py",
         "create_chat_completion",
-        "litellm.acompletion",
-        "arm_provider_dispatch_accounting",
+        ("chat_adapter.open_stream", "chat_adapter.complete"),
+        "prepare_chat_attempt",
         count=2,
     ),
     _PaidExit(
         "Responses API (stream and non-stream)",
         "framework/llm/litellm_service.py",
         "create_response",
-        "_litellm_any.aresponses",
-        "arm_provider_dispatch_accounting",
+        "send_response",
+        "prepare_response_attempt",
         count=2,
-    ),
-    _PaidExit(
-        "Responses compaction",
-        "framework/llm/litellm_service.py",
-        "create_response",
-        "_litellm_any.acompact_responses",
-        "arm_provider_dispatch_accounting",
-        shares_admission=True,
     ),
     _PaidExit(
         "Document and query embedding",
@@ -65,7 +59,7 @@ _PAID_EXITS = (
         "Rerank",
         "framework/knowledge/rerankers/litellm_reranker.py",
         "rerank",
-        "litellm.arerank",
+        "send_rerank",
         "arm_provider_dispatch_accounting",
     ),
     _PaidExit(
@@ -87,10 +81,20 @@ _PAID_EXITS = (
 # Every raw paid transport call in these modules, keyed by its enclosing function
 # path. Adding one anywhere else fails until it gets an admission boundary above.
 _RAW_PAID_TRANSPORT_OWNERS = {
-    ("framework/llm/litellm_service.py", "litellm.acompletion"): Counter(
-        {"create_chat_completion/_open_chat_stream": 1, "create_chat_completion": 1}
+    ("framework/llm/litellm_service.py", "chat_adapter.open_stream"): Counter(
+        {"create_chat_completion/_open_chat_stream": 1}
     ),
-    ("framework/llm/litellm_service.py", "_litellm_any.aresponses"): Counter(
+    ("framework/llm/litellm_service.py", "chat_adapter.complete"): Counter({"create_chat_completion": 1}),
+    ("framework/llm/providers/litellm_transport.py", "litellm.acompletion"): Counter({"_dispatch": 1}),
+    ("framework/llm/providers/litellm_transport.py", "send"): Counter({"send_response": 1}),
+    ("framework/llm/providers/litellm_transport.py", "litellm.arerank"): Counter({"send_rerank": 1}),
+    ("framework/llm/litellm_service.py", "arm_provider_dispatch_accounting"): Counter(
+        {
+            "create_response/prepare_response_attempt": 1,
+            "create_chat_completion/prepare_chat_attempt": 1,
+        }
+    ),
+    ("framework/llm/litellm_service.py", "send_response"): Counter(
         {"create_response/_open_responses_stream": 1, "create_response": 1}
     ),
     # Guardrail evaluation and the settings probe dispatch only through the Chat Completions exit above.
@@ -100,13 +104,14 @@ _RAW_PAID_TRANSPORT_OWNERS = {
     ("framework/guardrails/llm_evaluator.py", "llm_service.create_chat_completion"): Counter(
         {"call_guardrail_model": 1}
     ),
-    ("framework/knowledge/embedders/litellm_embedder.py", "litellm.aembedding"): Counter(
-        {"_aembedding_single_attempt": 1, "aembedding_with_exact_provider_receipt": 2}
+    ("framework/knowledge/embedders/litellm_embedder.py", "litellm.aembedding"): Counter(),
+    ("framework/llm/providers/embeddings.py", "litellm.aembedding"): Counter(
+        {"aembedding_with_exact_provider_receipt": 3}
     ),
     ("framework/knowledge/embedders/litellm_embedder.py", "aembedding_with_exact_provider_receipt"): Counter(
         {"_dispatch_embedding": 1}
     ),
-    ("framework/knowledge/rerankers/litellm_reranker.py", "litellm.arerank"): Counter({"rerank": 1}),
+    ("framework/knowledge/rerankers/litellm_reranker.py", "send_rerank"): Counter({"rerank": 1}),
     ("framework/services/xai_tts_service.py", "client.post"): Counter(
         {"synthesize_xai_tts_segment/_dispatch_and_settle": 1}
     ),
@@ -174,7 +179,8 @@ def test_every_paid_provider_exit_admits_a_dispatch_attempt_before_its_transport
     """Fail when a paid transport can move ahead of the attempt that freezes its price and hold."""
     for exit_ in _PAID_EXITS:
         calls = _call_lines(exit_.path, exit_.boundary)
-        transports = [line for name, line in calls if name == exit_.transport]
+        transport_names = (exit_.transport,) if isinstance(exit_.transport, str) else exit_.transport
+        transports = sorted(line for name, line in calls if name in transport_names)
         admissions = [line for name, line in calls if name == exit_.admission]
         assert len(transports) == exit_.count, f"{exit_.surface}: transport inventory changed"
         if exit_.shares_admission:
@@ -245,21 +251,21 @@ def test_redacted_provider_exc_info_sanitizes_observability_exception_value():
 
 
 def test_extract_cache_tokens_rejects_malformed_present_values():
-    from framework.llm import litellm_service
+    from framework.llm.usage_helpers import extract_cache_tokens
 
     with pytest.raises(ValueError, match="cached_tokens"):
-        litellm_service._extract_cache_tokens(SimpleNamespace(prompt_tokens_details={"cached_tokens": 1.5}))
+        extract_cache_tokens(SimpleNamespace(prompt_tokens_details={"cached_tokens": 1.5}))
     with pytest.raises(ValueError, match="prompt_tokens_details"):
-        litellm_service._extract_cache_tokens(SimpleNamespace(prompt_tokens_details=[]))
+        extract_cache_tokens(SimpleNamespace(prompt_tokens_details=[]))
 
 
 def test_extract_reasoning_tokens_rejects_malformed_present_values():
-    from framework.llm import litellm_service
+    from framework.llm.usage_helpers import extract_reasoning_tokens
 
     with pytest.raises(ValueError, match="reasoning_tokens"):
-        litellm_service._extract_reasoning_tokens(SimpleNamespace(completion_tokens_details={"reasoning_tokens": -1}))
+        extract_reasoning_tokens(SimpleNamespace(completion_tokens_details={"reasoning_tokens": -1}))
     with pytest.raises(ValueError, match="completion_tokens_details"):
-        litellm_service._extract_reasoning_tokens(SimpleNamespace(completion_tokens_details=[]))
+        extract_reasoning_tokens(SimpleNamespace(completion_tokens_details=[]))
 
 
 async def test_create_chat_completion_blocks_unpriced_models_before_provider_call():
@@ -268,7 +274,6 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/unpriced-model"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
 
     async def _identity(_tenant_id, model, **_kwargs):
         return SimpleNamespace(model=model)
@@ -305,7 +310,6 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "gemini/gemini-3.1-pro-preview"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
 
     async def _identity(_tenant_id, model, **_kwargs):
         return SimpleNamespace(model=model)
@@ -339,8 +343,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-5.5"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
 
     async def _identity(_tenant_id, model, **_kwargs):
         return SimpleNamespace(model=model)
@@ -351,7 +354,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
             "framework.llm.litellm_service.capture_provider_charge_plan",
             new=AsyncMock(side_effect=ModelPricingMissingError("openai/gpt-5.5")),
         ) as capture_charge_plan,
-        patch("framework.llm.litellm_service._litellm_any.aresponses", new_callable=AsyncMock) as aresponses,
+        patch("framework.llm.providers.litellm_transport.litellm.aresponses", new_callable=AsyncMock) as aresponses,
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_response(
@@ -384,11 +387,9 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
             return False
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/gpt-4o"
+    svc.default_model = "openai/gpt-5.4-mini"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = False
-    svc.enable_token_counting = False
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
     secret = "provider-test-secret"
     span_context = FakeSpanContext()
     dispatches = []
@@ -396,15 +397,15 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_resolved_credentials()),
         ),
         patch("framework.llm.litellm_service.admit_llm_request", new=AsyncMock()),
-        patch("framework.llm.litellm_service.install_shared_http_client"),
-        patch("framework.llm.litellm_service.install_shared_responses_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -415,7 +416,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
         patch("framework.llm.litellm_service.start_span", return_value=span_context),
         patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
         patch(
-            "framework.llm.litellm_service.litellm.acompletion",
+            "framework.llm.providers.litellm_transport.litellm.acompletion",
             new=AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}")),
         ),
         pytest.raises(RuntimeError),
@@ -423,7 +424,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
         await svc.create_chat_completion(
             max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
-            model="openai/gpt-4o",
+            model="openai/gpt-5.4-mini",
             temperature=0.7,
             stream=False,
             tenant_id="tenant-a",
@@ -447,11 +448,9 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
     from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/gpt-4o"
+    svc.default_model = "openai/gpt-5.4-mini"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = False
-    svc.enable_token_counting = False
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
     dispatches = []
     credential_result = AsyncMock(return_value=_resolved_credentials())
     capacity_result = AsyncMock(return_value=None)
@@ -463,12 +462,12 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
         ),
         patch("framework.llm.litellm_service._resolve_cached_litellm_credentials", new=credential_result),
         patch("framework.llm.litellm_service.admit_llm_request", new=capacity_result),
-        patch("framework.llm.litellm_service.install_shared_http_client"),
-        patch("framework.llm.litellm_service.install_shared_responses_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -477,13 +476,13 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.start_span", return_value=contextlib.nullcontext(MagicMock())),
-        patch("framework.llm.litellm_service.litellm.acompletion", new=AsyncMock()) as completion,
+        patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as completion,
         pytest.raises(RuntimeError, match="tenant (key missing|budget exceeded)"),
     ):
         await svc.create_chat_completion(
             max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
-            model="openai/gpt-4o",
+            model="openai/gpt-5.4-mini",
             temperature=0.7,
             stream=False,
             tenant_id="tenant-a",
@@ -522,11 +521,9 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
             return False
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/gpt-4o"
+    svc.default_model = "openai/gpt-5.4-mini"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = False
-    svc.enable_token_counting = False
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
@@ -534,7 +531,7 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -545,8 +542,8 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
             new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
-        patch("framework.llm.litellm_service.install_shared_http_client"),
-        patch("framework.llm.litellm_service.install_shared_responses_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -556,14 +553,14 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.start_span", return_value=span_context),
         patch(
-            "framework.llm.litellm_service.litellm.acompletion",
+            "framework.llm.providers.litellm_transport.litellm.acompletion",
             new=AsyncMock(return_value=raw_stream),
         ) as completion,
     ):
         stream = await svc.create_chat_completion(
             max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
-            model="openai/gpt-4o",
+            model="openai/gpt-5.4-mini",
             temperature=0.7,
             stream=True,
             tenant_id="tenant-a",
@@ -608,11 +605,9 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
             return False
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/gpt-4o"
+    svc.default_model = "openai/gpt-5.4-mini"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = False
-    svc.enable_token_counting = False
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
@@ -620,7 +615,7 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -634,8 +629,8 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
             "framework.llm.litellm_service.record_provider_attempt_failure",
             new=AsyncMock(side_effect=RuntimeError("settlement failed")),
         ),
-        patch("framework.llm.litellm_service.install_shared_http_client"),
-        patch("framework.llm.litellm_service.install_shared_responses_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -645,12 +640,12 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.start_span", return_value=span_context),
         patch("framework.llm.litellm_service.logger.error") as log_error,
-        patch("framework.llm.litellm_service.litellm.acompletion", new=AsyncMock(return_value=raw_stream)),
+        patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock(return_value=raw_stream)),
     ):
         stream = await svc.create_chat_completion(
             max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
-            model="openai/gpt-4o",
+            model="openai/gpt-5.4-mini",
             temperature=0.7,
             stream=True,
             tenant_id="tenant-a",
@@ -694,9 +689,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-5.4"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = False
-    svc.enable_token_counting = False
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
@@ -715,8 +708,8 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
             new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
-        patch("framework.llm.litellm_service.install_shared_http_client"),
-        patch("framework.llm.litellm_service.install_shared_responses_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
+        patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -726,7 +719,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.start_span", return_value=span_context),
         patch("framework.llm.litellm_service.get_model_context_window", return_value=128_000),
-        patch("framework.llm.litellm_service._litellm_any.aresponses", new=AsyncMock(return_value=raw_stream)),
+        patch("framework.llm.providers.litellm_transport.litellm.aresponses", new=AsyncMock(return_value=raw_stream)),
     ):
         stream = await svc.create_response(
             max_tokens=16384,
@@ -780,7 +773,7 @@ def test_cost_breakdown_rejects_missing_request_time_charge_plan():
     from framework.llm import litellm_service
 
     with pytest.raises(litellm_service.ModelPricingMissingError):
-        litellm_service._cost_breakdown_for_exact_model(
+        provider_usage_pricing.cost_breakdown_for_exact_model(
             model_name="openai/gpt-4o-drifted",
             requested_model_name="openai/gpt-4o",
             input_tokens=10,
@@ -800,7 +793,6 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-4o-mini"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
 
     async def _byo_remap(_tenant_id, _model, **_kwargs):
         # Tenant policy rewrites a priced request to an unpriced BYO target.
@@ -836,7 +828,6 @@ async def test_create_chat_completion_checks_pricing_for_pre_resolved_model():
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "custom/byo-unpriced"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
     resolved_model = ResolvedTenantModel(
         model="custom/byo-unpriced",
         policy=TenantModelPolicy("byo", frozenset({"custom"}), frozenset({"custom/byo-unpriced"})),
@@ -870,7 +861,6 @@ async def test_create_response_checks_pricing_for_pre_resolved_model():
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "custom/byo-unpriced"
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
     resolved_model = ResolvedTenantModel(
         model="custom/byo-unpriced",
         policy=TenantModelPolicy("byo", frozenset({"custom"}), frozenset({"custom/byo-unpriced"})),
@@ -878,7 +868,7 @@ async def test_create_response_checks_pricing_for_pre_resolved_model():
 
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock) as resolve_model,
-        patch("framework.llm.litellm_service._litellm_any.aresponses", new_callable=AsyncMock) as aresponses,
+        patch("framework.llm.providers.litellm_transport.litellm.aresponses", new_callable=AsyncMock) as aresponses,
         patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
         pytest.raises(ModelPricingMissingError),
     ):
@@ -905,7 +895,6 @@ async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_mod
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = model
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
 
     policy = TenantModelPolicy("byo", frozenset({"bedrock"}), frozenset({model}))
 
@@ -926,7 +915,7 @@ async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_mod
                 )
             ),
         ),
-        patch("framework.llm.litellm_service.litellm.acompletion", new=AsyncMock()) as acompletion,
+        patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as acompletion,
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_chat_completion(
@@ -949,7 +938,6 @@ async def test_create_chat_completion_rejects_missing_bedrock_region_before_netw
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = model
     svc.request_timeout = 60
-    svc.enable_cost_tracking = True
     policy = TenantModelPolicy("platform", frozenset({"bedrock"}), frozenset({model}))
     capture_plan = AsyncMock()
 
@@ -971,7 +959,7 @@ async def test_create_chat_completion_rejects_missing_bedrock_region_before_netw
             ),
         ),
         patch("framework.llm.litellm_service.capture_provider_charge_plan", new=capture_plan),
-        patch("framework.llm.litellm_service.litellm.acompletion", new=AsyncMock()) as acompletion,
+        patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as acompletion,
         pytest.raises(LLMUsageAccountingError, match="source_region"),
     ):
         await svc.create_chat_completion(
@@ -987,28 +975,25 @@ async def test_create_chat_completion_rejects_missing_bedrock_region_before_netw
     acompletion.assert_not_awaited()
 
 
-async def test_create_batch_completion_returns_success_when_provider_returns_drifted_model_name():
-    """``create_batch_completion`` runs ``create_chat_completion`` per item,
-    so the pricing preflight against the resolved model already passed by
-    the time the batch's local ``compute_cost`` call runs. If the provider
-    returns a versioned variant (e.g. ``gpt-4o-2024-08-06`` for a ``gpt-4o``
-    request) that isn't in the local pricing table, the batch must still
-    return ``success=True`` with ``cost=None`` — discarding a successful
-    provider response just because of name drift would silently drop work
-    for which the spend was already recorded inside ``create_chat_completion``."""
-    from framework.llm.litellm_service import LiteLLMService
+@pytest.mark.parametrize("exact_charge", [None, "0.125"])
+async def test_create_batch_completion_requires_exact_charge_and_preserves_mapping_usage(exact_charge):
+    """A provider response without an exact execution charge must fail closed."""
+    from decimal import Decimal
+
+    from framework.llm.litellm_service import _LAST_EXECUTION_COST_USD, LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-4o"
-    svc.enable_cost_tracking = True
 
     drifted_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
         model="gpt-4o-2024-08-06",  # versioned variant the local pricing table doesn't know
     )
 
     async def _create_chat_completion(**_kwargs):
+        if exact_charge is not None:
+            _LAST_EXECUTION_COST_USD.set(Decimal(exact_charge))
         return drifted_response
 
     with patch.object(svc, "create_chat_completion", side_effect=_create_chat_completion):
@@ -1018,25 +1003,106 @@ async def test_create_batch_completion_returns_success_when_provider_returns_dri
             temperature=0.7,
         )
 
-    assert len(results) == 1
-    result = results[0]
-    assert result["success"] is True
-    assert result["error"] is None
-    assert result["content"] == "ok"
-    assert result["cost"] is None  # graceful degradation for unknown model name
-    assert result["model"] == "gpt-4o-2024-08-06"
+    if exact_charge is not None:
+        assert results == [
+            {
+                "success": True,
+                "content": "ok",
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                "cost": Decimal(exact_charge),
+                "model": "gpt-4o-2024-08-06",
+                "error": None,
+            }
+        ]
+        return
+    assert results == [
+        {
+            "success": False,
+            "content": None,
+            "usage": None,
+            "cost": None,
+            "model": "openai/gpt-4o",
+            "error": "Successful batch item omitted its exact execution charge",
+        }
+    ]
+
+
+@pytest.mark.parametrize("max_concurrent", [0, -1, False, 1.5])
+async def test_batch_rejects_invalid_concurrency_without_waiting_or_dispatching(max_concurrent, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from framework.llm.litellm_service import LiteLLMService
+
+    service = LiteLLMService()
+    dispatch = AsyncMock(side_effect=AssertionError("Invalid batch cannot reach provider work"))
+    monkeypatch.setattr(service, "create_chat_completion", dispatch)
+    with pytest.raises(ValueError, match="positive integer"):
+        await asyncio.wait_for(
+            service.create_batch_completion(
+                message_sets=[[{"role": "user", "content": "local concurrency probe"}]],
+                model="openai/gpt-5.4",
+                max_concurrent=max_concurrent,
+            ),
+            timeout=0.1,
+        )
+    dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("keys", [["a", "a"], ["valid", " padded "], ["valid", ""]])
+async def test_batch_rejects_invalid_item_identity_before_any_paid_work(keys):
+    from framework.llm.litellm_service import LiteLLMService
+
+    service = LiteLLMService()
+    with (
+        patch.object(service, "create_chat_completion", new_callable=AsyncMock) as dispatch,
+        pytest.raises(ValueError, match="usage_event_key"),
+    ):
+        await service.create_batch_completion(
+            [[{"role": "user", "content": "first"}], [{"role": "user", "content": "second"}]],
+            model="openai/gpt-5.4",
+            usage_event_keys=keys,
+        )
+    dispatch.assert_not_awaited()
+
+
+async def test_cancelled_fanout_item_preserves_cancellation_after_siblings_settle(monkeypatch):
+    import asyncio
+
+    from framework.llm.litellm_service import LiteLLMService
+
+    service = LiteLLMService()
+    settled = []
+
+    async def complete(*, messages, **kwargs):
+        if messages[0]["content"] == "cancel":
+            raise asyncio.CancelledError()
+        await asyncio.sleep(0)
+        settled.append("completed")
+        return {"content": "completed sibling", "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+    monkeypatch.setattr(service, "create_chat_completion", complete)
+    with pytest.raises(asyncio.CancelledError):
+        await service.create_batch_completion(
+            message_sets=[[{"role": "user", "content": value}] for value in ["cancel", "complete"]],
+            model="openai/gpt-5.4",
+            max_concurrent=2,
+        )
+    assert settled == ["completed"]
 
 
 async def test_create_batch_completion_forwards_usage_event_keys_to_chat_calls():
-    from framework.llm.litellm_service import LiteLLMService
+    from decimal import Decimal
+
+    from framework.llm.litellm_service import _LAST_EXECUTION_COST_USD, LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-4o"
-    svc.enable_cost_tracking = False
     calls = []
 
     async def _create_chat_completion(**kwargs):
         calls.append(kwargs)
+        _LAST_EXECUTION_COST_USD.set(Decimal("0"))
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
             usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0),
@@ -1055,25 +1121,24 @@ async def test_create_batch_completion_forwards_usage_event_keys_to_chat_calls()
     assert [call["usage_event_key"] for call in calls] == ["usage-a", "usage-b"]
 
 
-async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
+async def test_stream_usage_diagnostic_includes_prompt_cache_tokens(stream_pricing_stub):
     from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.enable_cost_tracking = False
-    svc.enable_token_counting = False
     response_metadata = {
+        "_provider_response_metadata": {},
         "_usage": {
             "input_tokens": 1000,
             "output_tokens": 25,
             "cache_read_tokens": 750,
             "cache_creation_tokens": 0,
             "reasoning_tokens": 3,
-        }
+        },
     }
 
     with (
-        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         await svc._record_stream_usage_accounting(
@@ -1088,7 +1153,6 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
             context=None,
             reasoning_fields={"reasoning_mode": "effort", "reasoning_effort": "low", "reasoning_budget_tokens": None},
             requested_service_tier=None,
-            actual_service_tier=None,
             provider_reported_service_tier=None,
             llmobs_operation="responses_api",
             tenant_id="tenant-a",
@@ -1112,7 +1176,6 @@ async def test_create_batch_completion_redacts_provider_error_details():
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-4o"
-    svc.enable_cost_tracking = False
     secret = "provider-test-secret"
 
     async def _create_chat_completion(**_kwargs):
@@ -1158,3 +1221,6 @@ def test_join_completion_text_counts_tool_call_name_once_and_arguments():
 @pytest.fixture(autouse=True)
 def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
     monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)
+
+
+pytestmark = pytest.mark.usefixtures("litellm_chat_transport")

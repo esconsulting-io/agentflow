@@ -5,8 +5,6 @@ import pytest
 
 from framework.logging.enhanced_logger import DatadogHandler
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_get_tenant_returns_value_when_connection_module_provides_getter(monkeypatch: pytest.MonkeyPatch):
     fake_connection = types.ModuleType("framework.database.connection")

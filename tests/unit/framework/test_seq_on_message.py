@@ -15,16 +15,13 @@ design safe:
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import pytest
-
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
-
-pytestmark = pytest.mark.unit
+from tests.fixtures.agent_chat import model_turn_inputs
 
 
 def test_strip_seq_keys_removes_reserved_key_only():
@@ -46,7 +43,6 @@ def test_strip_seq_keys_removes_reserved_key_only():
     assert stripped[1] is messages[1]
 
 
-@pytest.mark.asyncio
 async def test_pruning_preserves_message_seq_with_zero_remap(monkeypatch):
     """A message surviving compaction keeps its ``_seq`` — no remap step."""
     manager = ConversationMemoryManager(
@@ -86,7 +82,6 @@ async def test_pruning_preserves_message_seq_with_zero_remap(monkeypatch):
     assert message_seq(notice) is None
 
 
-@pytest.mark.asyncio
 async def test_seq_key_never_reaches_llm_request(monkeypatch):
     """``_seq`` must be stripped from the messages handed to ``create_response``."""
     captured: dict[str, list[dict]] = {}
@@ -110,11 +105,14 @@ async def test_seq_key_never_reaches_llm_request(monkeypatch):
     ]
 
     async for _event, _payload in agent.chat(
-        messages=messages,
-        context=context,
-        params=LLMCallOverrides(model="openai/gpt-5.4"),
-        tools=[],
-        system_messages=[],
+        **model_turn_inputs(
+            agent,
+            messages=messages,
+            context=context,
+            params=LLMCallOverrides(model="openai/gpt-5.4"),
+            tools=[],
+            system_messages=[],
+        )
     ):
         pass
 
@@ -141,7 +139,6 @@ def test_summarizer_input_excludes_seq_key():
     assert formatted == ["User: question", "Assistant: answer"]
 
 
-@pytest.mark.asyncio
 async def test_checkpoint_coverage_counts_seqs_from_messages():
     """Checkpoint coverage counting reads seqs from the message dicts and
     matches the pre-refactor count over a representative history."""

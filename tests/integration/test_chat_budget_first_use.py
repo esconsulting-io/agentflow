@@ -17,7 +17,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from app.asgi import app as production_app
-from app.endpoints import execution as execution_endpoint, shared as shared_endpoint
+from app.endpoints import execution as execution_routes, shared as shared_endpoint
 from config import settings as config
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.budget.funder_runtime import runtime_authority
@@ -34,11 +34,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def first_chat(first_use_agent_runtime):
     state = first_use_agent_runtime
     app = FastAPI()
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
     for exc_class, handler in production_app.exception_handlers.items():
         app.add_exception_handler(exc_class, handler)
     principals = {"user": authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)}
-    app.dependency_overrides[execution_endpoint.get_current_principal] = lambda: principals["user"]
+    app.dependency_overrides[execution_routes.get_current_principal] = lambda: principals["user"]
     try:
         previous_registry = shared_endpoint.get_agent_registry()
     except RuntimeError:

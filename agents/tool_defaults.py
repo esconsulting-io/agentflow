@@ -64,7 +64,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "edit_settings",
         "get_url_context",
         "list_models",
-        "model_council",
         "planning",
         "python_analysis",
         "read_settings",
@@ -98,12 +97,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "update_artifact",
         }
     ),
-    # The council is an internal tool implementation, not a normal delegated
-    # worker. Keep its catalog exactly aligned with its read-only prompt;
-    # knowledge-base tools come from the dependency graph once a KB is assigned
-    # to it, and the baseline ``get_cached_result`` reads truncated
-    # ``get_url_context`` results back.
-    "ModelCouncilAgent": frozenset({"get_url_context", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "get_url_context",
@@ -112,6 +105,12 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     },
     "SlackAgent": _DOMAIN_AGENT_TOOLS,
 }
+
+
+def register_system_agent_tool_defaults() -> None:
+    """Contribute this package's assignments through the shared composition registry."""
+    for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items():
+        extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
 
 
 def get_system_agent_tool_defaults() -> dict[str, frozenset[str]]:

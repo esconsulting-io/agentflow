@@ -72,7 +72,7 @@ async def _fetch_user_profile() -> RequestUserProfile | None:
         profile = await provider()
         if profile is not None and not isinstance(profile, RequestUserProfile):
             raise TypeError("request user-profile providers must return RequestUserProfile or None")
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - request profile enrichment is optional and provider failures are logged
         logger.debug("Failed to load user profile", exc_info=True)
         return None
     return profile

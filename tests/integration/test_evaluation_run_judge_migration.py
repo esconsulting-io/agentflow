@@ -181,7 +181,7 @@ async def test_historical_references_survive_turn_migration_and_read_but_cannot_
     chat = AsyncMock(side_effect=AssertionError("Historical absence must not dispatch a provider"))
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", enqueue)
     monkeypatch.setattr(agent_lab_evaluations.lab, "create_agent_lab_session", create_lab)
-    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat)
+    monkeypatch.setattr(evals, "execute_agent_chat", chat)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         read = await client.get(f"/api/v1/evals/runs/{run_id}")
         assert read.status_code == 200, read.text

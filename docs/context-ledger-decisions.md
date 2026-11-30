@@ -8,7 +8,7 @@ deployment.
 
 | Item | Outcome |
 |---|---|
-| A1 | Measured. A seven-turn attributed run on 2026-08-23 against `890554a0d`, model `anthropic/claude-haiku-4-5-20251001`, driven through `LiteLLMService.create_chat_completion` (script `scripts/experiments/a1_history_cache_attribution.py` at commit `f5afb7dc39`; the raw capture is not checked in, the numbers below are the record). Two arms of 14 requests each, differing only in whether the trailing runtime-context system message is rebuilt per request. With the per-request datetime (production behaviour) `cache_read_input_tokens` was 10,325 on all 14 requests — exactly the tools plus static `system[0]` prefix — while `cache_creation_input_tokens` rose from 473 to 1,422 as history accumulated. With the trailing message byte-frozen, reads grew 10,325 → 10,798 → 10,982 → 11,130 → 11,290 → 11,461 → 11,597 on the post-tool-result request, and 10,325 for four turns then 11,242 → 11,409 → 11,570 on the turn-opening request, which is where the prior-turn anchor becomes eligible after four completed user turns. Per-block attribution puts the first divergence between consecutive requests at `system[1]` — the hoisted `<request_context><datetime/></request_context>` block — on 11 of 13 consecutive pairs in the per-request arm; the remaining 2 pairs fell inside the same wall-clock second, diverged in the message tail instead, and still read nothing beyond the static prefix. All 13 divergences in the frozen arm were in the message tail. The trailing runtime datetime therefore defeats cross-turn history-cache reads while leaving the tools and static-system breakpoints intact. |
+| A1 | Measured. A seven-turn attributed run on 2026-08-23 against `890554a0d`, model `anthropic/claude-haiku-4-5-20251001`, driven through `LiteLLMService.create_chat_completion` (script [a1_history_cache_attribution.py](https://github.com/esconsulting-io/agentflow/blob/f5afb7dc39f3d87303e00677d286aefe35283feb/scripts/experiments/a1_history_cache_attribution.py) at commit `f5afb7dc39`; the raw capture is not checked in, the numbers below are the record). Two arms of 14 requests each, differing only in whether the trailing runtime-context system message is rebuilt per request. With the per-request datetime (production behaviour) `cache_read_input_tokens` was 10,325 on all 14 requests — exactly the tools plus static `system[0]` prefix — while `cache_creation_input_tokens` rose from 473 to 1,422 as history accumulated. With the trailing message byte-frozen, reads grew 10,325 → 10,798 → 10,982 → 11,130 → 11,290 → 11,461 → 11,597 on the post-tool-result request, and 10,325 for four turns then 11,242 → 11,409 → 11,570 on the turn-opening request, which is where the prior-turn anchor becomes eligible after four completed user turns. Per-block attribution puts the first divergence between consecutive requests at `system[1]` — the hoisted `<request_context><datetime/></request_context>` block — on 11 of 13 consecutive pairs in the per-request arm; the remaining 2 pairs fell inside the same wall-clock second, diverged in the message tail instead, and still read nothing beyond the static prefix. All 13 divergences in the frozen arm were in the message tail. The trailing runtime datetime therefore defeats cross-turn history-cache reads while leaving the tools and static-system breakpoints intact. |
 | A2 | Unevidenced observation: repeated OpenRouter calls reportedly changed routes for DeepSeek and Qwen with no cache read, retained a Modal route for Kimi with a 15,680-token cache read, and retained an AWS route for Claude with no cache read. No supporting artifact is checked in; routing and cache usage must be measured together before relying on this conclusion. |
 | A3 | Source-audited limitation, without a checked-in telemetry capture: existing staging telemetry exposes cache reads by model, but not transport, reasoning-field bytes, compaction decisions, evicted-then-refetched results, or tools assigned versus called. It cannot currently supply C1's rollback signal. |
 | A4 | First-party and route-published pricing was reconciled into the model catalog. Unpublished cache operations remain `None` internally and fail closed if usage reports them. The model-options API exposes only published numeric rates. |
@@ -93,9 +93,9 @@ model that the newest anchor is the current time.
 The three-arm rerun measures the fix on the same model and settings: arm A
 (pre-fix) stays flat, arm B (byte-frozen control) grows, and arm S (the new
 production shape) tracks arm B rather than arm A. Reproduce with
-`scripts/experiments/a1_history_cache_attribution.py` at commit `f5afb7dc39`; the per-request counters
+[a1_history_cache_attribution.py](https://github.com/esconsulting-io/agentflow/blob/f5afb7dc39f3d87303e00677d286aefe35283feb/scripts/experiments/a1_history_cache_attribution.py) at commit `f5afb7dc39`; the per-request counters
 it measured are recorded in
-`scripts/experiments/fixtures/a1-measured-arms-2026-08-23.json` at the same commit.
+[a1-measured-arms-2026-08-23.json](https://github.com/esconsulting-io/agentflow/blob/f5afb7dc39f3d87303e00677d286aefe35283feb/scripts/experiments/fixtures/a1-measured-arms-2026-08-23.json) at the same commit.
 
 **The wiki listing moved into the cached prefix.** `available_wiki` is catalog
 state, not per-turn context: it changes only when the wiki changes, so it now
@@ -306,3 +306,69 @@ off.
 - [Google Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing)
 - [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/)
 - [OpenRouter model catalog](https://openrouter.ai/api/v1/models)
+
+### Authorized resource changes after a prompt freezes
+
+The frozen system bytes remain unchanged. Newly frozen prompts record content-free catalog baseline hashes in
+reserved `resource_catalog:*` runtime components of the existing provenance receipt, including empty catalogs.
+This keeps the receipt JSON shape readable by existing consumers. Only selected, system-placed, Core-managed
+skill, artifact and KB catalog blocks qualify; custom bodies, base/extension replacements, disabled blocks and
+user placement retain their existing contracts. Older receipts without these explicit baselines remain unknown.
+
+Each later run compares fresh authorized catalog material against those exact receipt-attested frozen catalog
+bytes. Skills and artifacts reuse the bound resource graph. KB metadata uses one authorized bulk read when its
+scope is nonempty; no per-resource lookup or embedding call is added, and the existing prompt SQL budget applies.
+Only changed/new entries and withdrawn identities enter the current turn's reminders. Withdrawals precede large
+additions. Each update is escaped data bounded to 4,096 characters; incomplete previews explicitly mark omitted
+changes unknown. Runtime tool authorization remains authoritative. A refresh failure reports unknown availability
+instead of silently treating the catalog as empty.
+
+These are ephemeral reminders, following the existing replay contract; this does not rewrite stored prompts,
+prior trace bytes or historical turn inputs. A child removes its parent's updates and derives its own under its
+own assignment and scope. Catalog changes do not enable a disabled/custom teaching block or widen a caller's
+resource ceiling. This is local source/fixture qualification, not hosted inventory or deployment evidence.
+
+### Correcting or forgetting an already frozen core memory
+
+Migration `0405_core_memory_withdrawals` adds content-free namespace counters. An UPDATE or DELETE of an existing
+core fact increments its old owner/partition/user-or-agent namespace in the same transaction. Core-to-archival
+moves and scope changes withdraw from the old namespace; inserts and unrelated additions preserve frozen bytes.
+No-op metadata updates leave counters unchanged. A rollback also rolls back the counter.
+
+Chat preparation captures applicable revisions before rendering, with one bounded bulk query for at most the user
+and agent namespaces. Stored scope keys and existing memory-access provenance bind that captured revision. Children
+capture their own namespace; bare wakes reject stale prompts. Queued payloads never supply this DB-owned revision.
+After a correction or forget, a later chat or wake renders current core memory instead of resending the stale frozen
+fact. Historical frozen prompts, exact use links and traces remain retained; this is future prompt invalidation,
+not retrospective erasure of transcripts or a rewrite of explicit authoring/replay inputs. Already running turns
+keep their admitted snapshot. New deployments rebuild legacy prompt scopes on next use.
+
+Apply 0405 before deploying readers. Legacy writers are covered by the DB trigger; legacy readers still reuse old
+scopes, so drain those readers before relying on this behavior. Populated downgrade refuses to discard withdrawal
+evidence. Rollback requires a reviewed forward-compatible reader, not dropping the counters. This receipt covers
+local disposable PostgreSQL and scripted model requests, not hosted adoption.
+
+### Explicit Prompt Builder edits replace the authoritative prompt
+
+Selected system definitions now have a content-free configuration hash captured from the same authorized bulk
+metadata snapshot used to render them. The hash includes ordered selected bodies and placement/ownership, not
+changing catalog contents, memory additions, description text or builder output. An explicit body edit, selection
+change or removal gets a fresh full system prompt; the old prompt remains stored for historical use links and
+explicit replay. A large edited block uses the existing full-prompt validation and context fitting. It is never
+truncated into an overlay above contradictory removed instructions.
+
+Root chat adds no metadata reads. Delegated agents derive their own hash from their scoped rows. Bare wakes read
+current effective configurations and authorized prompt rows once, before deciding whether the latest stored prompt
+still applies; a mismatch renders current definitions using the existing unattended-run semantics. Queued input
+cannot supply the captured hash. Legacy receipts without this attestation refresh on next use. Changes to runtime
+company/profile data and arbitrary dynamic builder output are separate from explicit Prompt Builder edits and do
+not claim a live configuration refresh through this mechanism.
+
+Prompt publication validates the complete prospective catalog before saving definitions or the selection. A newly
+created static block placed after a dynamic lane is refused before any row changes; corrected placement can retry
+with the same expected revision. This shares the existing preview row projection and canonical slot rules.
+
+Bootstrap snapshot convergence selects this release's known system agents and active tenant-created agents before
+acquiring locks. Preserved system agents from other releases/extensions remain untouched and cannot block this
+release's convergence merely by holding their row or agent advisory lock. Supported publication locks for selected
+agents are retained. This narrows lock ownership; it does not eliminate contention among agents being converged.

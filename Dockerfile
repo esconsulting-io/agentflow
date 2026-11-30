@@ -79,7 +79,7 @@ RUN python -I scripts/fetch_pyodide_assets.py /build/pyodide
 
 FROM build AS production-dependencies
 
-RUN uv sync --locked --no-default-groups --no-install-project
+RUN uv sync --locked --no-default-groups --extra brand --no-install-project
 
 FROM build AS development-dependencies
 
@@ -119,6 +119,8 @@ RUN mkdir -p /app/uploads/knowledge_bases \
     && mkdir -p /app/logs \
     && chown -R agentflow:agentflow /app
 
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
+
 USER agentflow
 
 EXPOSE 8000
@@ -152,6 +154,8 @@ RUN mkdir -p /app/uploads/knowledge_bases \
     && mkdir -p /app/uploads/attachments \
     && mkdir -p /app/logs \
     && chown -R agentflow:agentflow /app
+
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
 USER agentflow
 

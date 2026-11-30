@@ -21,8 +21,6 @@ from framework.services.tenant_llm_service import ResolvedModelPricing, TenantMo
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 
-pytestmark = [pytest.mark.component, pytest.mark.regression, pytest.mark.mock_only]
-
 
 async def _admin_principal():
     return authenticated_principal_fixture(

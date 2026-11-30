@@ -241,6 +241,7 @@ async def _submitted_job_response(
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Queue a durable knowledge-base refresh",
     responses=api_error_responses(400, 403, 404, 409, 500, 503),
+    openapi_extra={"x-agentflow-heavy-route": True},
 )
 async def refresh_knowledge_base(
     request: Request,
@@ -280,6 +281,7 @@ async def refresh_knowledge_base(
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Queue a durable knowledge-base reindex from stored source files",
     responses=api_error_responses(400, 403, 404, 409, 500, 503),
+    openapi_extra={"x-agentflow-heavy-route": True},
 )
 async def reindex_knowledge_base(
     request: Request,

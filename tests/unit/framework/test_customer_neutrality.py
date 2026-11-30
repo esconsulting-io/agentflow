@@ -6,8 +6,6 @@ import sys
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _import_locations(package: str) -> set[Path]:
     """Every directory a finder on ``sys.meta_path`` searches for ``<package>.*`` submodules."""

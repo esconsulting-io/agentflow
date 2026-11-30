@@ -42,7 +42,7 @@ from tests.integration.conftest import (
     processing_tenant as processing_tenant,
 )
 
-pytestmark = [pytest.mark.performance, pytest.mark.slow, pytest.mark.database, pytest.mark.timeout(1200)]
+pytestmark = [pytest.mark.performance, pytest.mark.database, pytest.mark.timeout(1200)]
 
 _ROWS = 1_000_000
 _LIMIT = 50

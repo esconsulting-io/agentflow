@@ -83,7 +83,7 @@ def consent_page(
         "<ul><li>read this agent's prompt and skills</li>"
         "<li>search and read the knowledge bases this agent can use</li>"
         + (
-            "<li><strong>run this agent as you</strong>: it uses its own tools with your Syncly permissions, "
+            "<li><strong>run this agent as you</strong>: it uses its own tools with your permissions, "
             "so it can create and change records on your behalf</li>"
             if can_run_agent
             else ""

@@ -34,11 +34,11 @@ from framework.llm._prompt_cache import (
     _supports_anthropic_prompt_cache,
     resolve_anthropic_cache_ttls,
 )
-from framework.llm.litellm_service import LiteLLMService, _strip_runtime_context_marker
+from framework.llm.litellm_service import _strip_runtime_context_marker
+from framework.llm.providers import responses
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, ExecutionType
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-
-pytestmark = pytest.mark.unit
+from tests.fixtures.process_settings import configure_process_settings
 
 # An agent-static prefix and a per-user session-static remainder. The joined
 # string is what ``_build_system_messages`` emits as ``content``; the sidecar
@@ -82,11 +82,13 @@ def _short_ttl(monkeypatch):
     """Pin short-TTL marker so assertions on ``{"type": "ephemeral"}`` stay
     deterministic regardless of the project-wide default flipping.
     """
-    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "5m")
+    configure_process_settings(monkeypatch, ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL="5m")
     yield
 
 
-def test_supports_anthropic_prompt_cache_matches_provider_prefix():
+def test_supports_anthropic_prompt_cache_follows_registered_route():
+    assert not _supports_anthropic_prompt_cache("anthropic/claude-not-in-catalog")
+    assert not _supports_anthropic_prompt_cache("openrouter/anthropic/claude-not-in-catalog")
     assert _supports_anthropic_prompt_cache("anthropic/claude-sonnet-4-5-20250929") is True
     assert _supports_anthropic_prompt_cache("anthropic/claude-haiku-4-5-20251001") is True
     assert _supports_anthropic_prompt_cache("openrouter/anthropic/claude-sonnet-4.6") is True
@@ -448,7 +450,7 @@ def test_strip_is_noop_when_no_sidecar_present():
 def test_responses_path_carries_sidecar_onto_developer_item():
     # The conversion preserves the offset on the developer item so the Anthropic
     # split can read it; the developer content is the plain string.
-    api_input = LiteLLMService._messages_to_responses_input(
+    api_input = responses.messages_to_responses_input(
         [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
         model="anthropic/claude-sonnet-4-5-20250929",
     )
@@ -459,7 +461,7 @@ def test_responses_path_carries_sidecar_onto_developer_item():
 
 def test_responses_path_carries_runtime_context_marker_onto_developer_item():
     model = "anthropic/claude-sonnet-4-5-20250929"
-    api_input = LiteLLMService._messages_to_responses_input(
+    api_input = responses.messages_to_responses_input(
         [
             _system_message_with_sidecar(),
             {"role": "user", "content": "hi"},
@@ -481,7 +483,7 @@ def test_responses_path_anthropic_breaks_at_agent_static_developer_part():
     # On the Responses path for Anthropic, the split lands on the first
     # (agent-static) part and the sidecar is stripped before dispatch.
     model = "anthropic/claude-sonnet-4-5-20250929"
-    api_input = LiteLLMService._messages_to_responses_input(
+    api_input = responses.messages_to_responses_input(
         [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
         model=model,
     )
@@ -500,7 +502,7 @@ def test_responses_path_non_anthropic_developer_item_is_a_plain_string():
     # Non-Anthropic Responses dispatch: the cache helper is a no-op, the strip
     # removes the sidecar, and the developer item content stays a plain string.
     model = "openai/gpt-5.4"
-    api_input = LiteLLMService._messages_to_responses_input(
+    api_input = responses.messages_to_responses_input(
         [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
         model=model,
     )

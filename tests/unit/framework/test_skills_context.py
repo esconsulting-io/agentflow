@@ -18,8 +18,6 @@ from framework.context.tool_context import (
     set_skills,
 )
 
-pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
-
 
 @pytest.fixture(autouse=True)
 def _isolate_context():
@@ -52,7 +50,6 @@ class TestSetGet:
 
 
 class TestConcurrencyIsolation:
-    @pytest.mark.asyncio
     async def test_concurrent_tasks_see_their_own_scope(self):
         """Two parallel agent invocations with different skill scopes must
         each render their own narrowed catalog without crosstalk.

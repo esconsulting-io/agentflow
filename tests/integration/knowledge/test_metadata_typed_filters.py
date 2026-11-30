@@ -13,7 +13,7 @@ from framework.knowledge.metadata_filters import (
     validate_metadata_filters,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 ROWS = {
     "missing": {},
@@ -59,7 +59,6 @@ async def connection():
         await conn.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "filters,expected",
     [
@@ -114,7 +113,6 @@ async def test_exact_chunk_ids_for_typed_filters(connection, filters, expected):
     assert {key for key, metadata in ROWS.items() if matches_metadata_filters(metadata, filters)} == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "filters,expected",
     [
@@ -144,7 +142,6 @@ async def test_literal_date_field_does_not_search_creation_or_modification_dates
     assert {key for key, metadata in (ROWS | rows).items() if matches_metadata_filters(metadata, filters)} == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("session_timezone", ["UTC", "America/New_York"])
 async def test_timestamp_strings_retain_offsets_and_do_not_assume_a_timezone(connection, session_timezone):
     rows = {

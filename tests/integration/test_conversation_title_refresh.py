@@ -11,7 +11,8 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import conversation_title_generation as jobs, conversations, execution
+from app import agent_start_service as execution
+from app.endpoints import conversations
 from app.endpoints.chat_preparation import ChatRunPreparation
 from framework.database.connection import (
     close_database,
@@ -21,7 +22,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.execution.runtime_context import RuntimeContext
-from framework.services import conversation_title_store as store
+from framework.services import conversation_title_generation as jobs, conversation_title_store as store
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -122,6 +123,7 @@ async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat
         should_auto_title=True,
         schedule_memory=False,
         initial_seq=51,
+        seq_block_end=51 + 65535,
         user_seq=50,
     )
     execution._schedule_auto_title_if_needed(
@@ -454,3 +456,36 @@ async def test_idle_stream_closes_after_an_abandoned_title_claim_expires(chat):
             )
         ]
     assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
+
+
+@pytest.mark.integration
+async def test_concurrent_snapshot_writes_only_fill_missing_conversation_metadata(owned_tenant):
+    import asyncio
+
+    from app.endpoints.chat_preparation import _persist_conversation_start_prompt_snapshots
+    from framework.services.conversation_service import ConversationService
+
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=canonical_test_user_id("snapshot-owner"), metadata={"source": "retained"}
+    )
+    key = "llm_prompt_snapshot_account"
+    await asyncio.gather(
+        *(
+            _persist_conversation_start_prompt_snapshots(conversation_id=conversation.id, metadata={key: content})
+            for content in ("first", "second")
+        )
+    )
+    stored = await ConversationService.get_conversation(conversation.id)
+    assert stored is not None
+    winner = stored.metadata[key]
+    assert winner in {"first", "second"}
+    await _persist_conversation_start_prompt_snapshots(
+        conversation_id=conversation.id, metadata={key: "late", "llm_prompt_snapshot_region": "EMEA"}
+    )
+    stored = await ConversationService.get_conversation(conversation.id)
+    assert stored is not None
+    assert (stored.metadata[key], stored.metadata["source"], stored.metadata["llm_prompt_snapshot_region"]) == (
+        winner,
+        "retained",
+        "EMEA",
+    )

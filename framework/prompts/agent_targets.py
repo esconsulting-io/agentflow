@@ -70,8 +70,6 @@ def prompt_block_targets_runtime_agent(
 
     validated_role = validate_agent_execution_role(role)
     if validated_role is None:
-        if agent_name == "default":
-            return False
         raise PromptBlockContractError(
             f"role is required to evaluate role-targeted prompt block {getattr(reg, 'name', '<unknown>')!r}"
         )

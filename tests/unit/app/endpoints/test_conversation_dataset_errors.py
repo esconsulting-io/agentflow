@@ -9,8 +9,6 @@ from app.endpoints import conversations
 from framework.services.dataset_service import DatasetNotDeclaredError, DatasetSourceMismatchError
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 CACHE_ID = "cr_123456789abc"
 
 

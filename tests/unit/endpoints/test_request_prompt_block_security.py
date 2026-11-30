@@ -14,7 +14,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _principal(

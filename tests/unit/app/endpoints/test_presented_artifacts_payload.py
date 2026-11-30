@@ -4,7 +4,7 @@ import pytest
 
 from app.endpoints import shared
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _CONV_ID = "conv_payload"
 

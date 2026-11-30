@@ -28,8 +28,6 @@ from framework.agents.history_rebuilder import stamp_user_message
 from framework.agents.hydration_retention import _build_stub
 from framework.agents.message_seq import SEQ_KEY
 
-pytestmark = pytest.mark.unit
-
 ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-6"
 OPENAI_MODEL = "openai/gpt-5.4"
 DEEPSEEK_MODEL = "openrouter/deepseek/deepseek-v4-pro"
@@ -133,12 +131,11 @@ def _old_accounting_total(messages: list[dict[str, Any]], tools: list[dict[str, 
     base = conv_memory._count_message_tokens([], model)
     per_message = [conv_memory._count_message_tokens([message], model) for message in messages]
     total = sum(per_message) - base * (len(messages) - 1) if messages else base
-    with_tools = conv_memory._litellm_token_counter(model=model, messages=[], tools=tools)
+    with_tools = conv_memory.count_local_tokens(model=model, messages=[], tools=tools)
     return total + with_tools - base
 
 
 @pytest.mark.parametrize("model", [ANTHROPIC_MODEL, OPENAI_MODEL, DEEPSEEK_MODEL])
-@pytest.mark.asyncio
 async def test_memoized_totals_match_fresh_and_bulk_counts_for_every_message_shape(model):
     """Fails when a memo entry is reused for a message that counts differently.
 
@@ -165,7 +162,7 @@ async def test_memoized_totals_match_fresh_and_bulk_counts_for_every_message_sha
     # ever drifts, compaction triggers move under the same inputs.
     base = conv_memory._count_message_tokens([], model)
     bulk = conv_memory._count_message_tokens(messages, model)
-    tools_delta = conv_memory._litellm_token_counter(model=model, messages=[], tools=TOOLS) - base
+    tools_delta = conv_memory.count_local_tokens(model=model, messages=[], tools=TOOLS) - base
     assert first == bulk + tools_delta
 
 
@@ -189,9 +186,9 @@ class TokenizerCallLog:
 
 @pytest.fixture
 def tokenizer_calls(monkeypatch):
-    """Record every ``_litellm_token_counter`` entry, still counting for real."""
+    """Record every ``count_local_tokens`` entry, still counting for real."""
     log = TokenizerCallLog()
-    original = conv_memory._litellm_token_counter
+    original = conv_memory.count_local_tokens
 
     def counting(*, model: str, messages: list[dict] | None = None, text: str | None = None, tools=None) -> int:
         if messages:
@@ -203,11 +200,10 @@ def tokenizer_calls(monkeypatch):
             log.base += 1
         return original(model=model, messages=messages, text=text, tools=tools)
 
-    monkeypatch.setattr(conv_memory, "_litellm_token_counter", counting)
+    monkeypatch.setattr(conv_memory, "count_local_tokens", counting)
     return log
 
 
-@pytest.mark.asyncio
 async def test_second_guard_pass_over_unchanged_history_tokenizes_nothing(tokenizer_calls):
     """Fails when the guard re-tokenizes a tool result or tool-call turn.
 
@@ -241,7 +237,6 @@ async def test_second_guard_pass_over_unchanged_history_tokenizes_nothing(tokeni
     assert third > second
 
 
-@pytest.mark.asyncio
 async def test_changing_one_message_recounts_only_that_message(tokenizer_calls):
     """Fails when a mutated counted form keeps serving its stale token count.
 
@@ -267,7 +262,6 @@ async def test_changing_one_message_recounts_only_that_message(tokenizer_calls):
     )
 
 
-@pytest.mark.asyncio
 async def test_memo_eviction_keeps_totals_exact():
     """Fails when the bounded memo either grows without limit or corrupts totals."""
     manager = ConversationMemoryManager()
@@ -292,7 +286,6 @@ async def test_memo_eviction_keeps_totals_exact():
     assert isinstance(manager._token_count_memo, OrderedDict)
 
 
-@pytest.mark.asyncio
 async def test_the_memo_is_scoped_to_the_exact_model() -> None:
     """Fails when one model's count is served for another.
 
@@ -317,3 +310,75 @@ async def test_the_memo_is_scoped_to_the_exact_model() -> None:
         messages, tools=TOOLS, model=OPENAI_MODEL, replay_scope=None
     )
     assert {model for model, _digest in manager._token_count_memo} == {ANTHROPIC_MODEL, OPENAI_MODEL}
+
+
+@pytest.mark.parametrize(
+    ("model", "block"),
+    [
+        (
+            "bedrock/anthropic.claude-sonnet-5-5",
+            {"type": "thinking", "thinking": "replayed context " * 1500, "signature": "opaque-sig"},
+        ),
+        (
+            "openrouter/anthropic/claude-sonnet-4.6",
+            {"type": "reasoning.encrypted", "data": "replayed context " * 1500, "format": "anthropic-claude-v1"},
+        ),
+    ],
+)
+async def test_native_replay_tokens_evict_oversized_tool_turn_and_recount_warm_memo(model, block, monkeypatch):
+    import copy
+
+    import litellm
+
+    from framework.agents.conversation_memory import MemoryConfig, SummaryRequest
+    from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+    from framework.llm.reasoning import ReasoningReplayScope, reasoning_provenance
+    from framework.llm.usage_helpers import count_local_tokens
+    from tests.unit.framework.test_conversation_memory_compaction import _FakeLLMService
+    from tests.unit.framework.test_sub_agent_scoped_history_rebuild import (
+        _tool_request_part,
+        _tool_response_part,
+        _user_part,
+    )
+
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {}}}}]
+    provenance = reasoning_provenance(model=model, provider_account="billing-scope-a", tools=tools)
+    scope = ReasoningReplayScope(model, "billing-scope-a", provenance["tools_digest"])
+    monkeypatch.setattr(litellm, "disable_hf_tokenizer_download", True)
+    request = _tool_request_part(2, call_id="call-replay", tool_name="lookup", args={})
+    parts = [
+        _user_part(1, "Look it up."),
+        request,
+        _tool_response_part(3, call_id="call-replay", tool_name="lookup", output={"found": True}),
+        _user_part(4, "Continue."),
+    ]
+    summarizer = _FakeLLMService()
+    manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=1), llm_service=summarizer)
+    messages = build_sub_agent_scoped_history(parts)
+    before = await manager.count_outbound_context_tokens(messages, tools=tools, model=model, replay_scope=scope)
+    request.extra_metadata["reasoning_artifact"] = {"provenance": provenance, "thinking_blocks": [block]}
+    messages = build_sub_agent_scoped_history(parts)
+    saved = copy.deepcopy(messages)
+    after = await manager.count_outbound_context_tokens(messages, tools=tools, model=model, replay_scope=scope)
+    assert before < 1024 < after
+    assert after == await ConversationMemoryManager().count_outbound_context_tokens(
+        messages, tools=tools, model=model, replay_scope=scope
+    )
+    assert count_local_tokens(model=model, messages=messages) > 1024
+    # H compacts old turns into a handoff; it no longer drops a recent-tail slice.
+    tail = await manager.compact_history(
+        messages,
+        request=SummaryRequest(model=model),
+        conversation_id=None,
+        persist_checkpoint=False,
+        trigger_reason="token_budget",
+    )
+    assert tail[-1] == messages[-1]
+    assert not [message for message in tail if message["role"] in {"assistant", "tool"}]
+    assert len(summarizer.prompts) == 1
+    assert await manager.count_outbound_context_tokens(tail, tools=tools, model=model, replay_scope=scope) < 1024
+    assert messages == saved, "Sizing and compaction cannot rewrite persisted replay blocks"
+
+    request.extra_metadata["reasoning_artifact"]["provenance"] = {**provenance, "account": "billing-scope-b"}
+    switched = build_sub_agent_scoped_history(parts)
+    assert await manager.count_outbound_context_tokens(switched, tools=tools, model=model, replay_scope=scope) == before

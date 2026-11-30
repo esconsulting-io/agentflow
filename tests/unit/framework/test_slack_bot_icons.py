@@ -3,9 +3,7 @@ from io import BytesIO
 from PIL import Image
 import pytest
 
-from framework.services.slack_app_provisioning_service import prepare_slack_icon
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from framework.slack.app_provisioning import prepare_slack_icon
 
 
 @pytest.mark.parametrize(

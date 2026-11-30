@@ -47,23 +47,25 @@ venv.bak/
 .gitignore
 .gitattributes
 
-# Documentation and markdown files (exclude from production builds)
+# Project metadata needed by the dependency build. Runtime prompts and skills
+# live in their own directories and are included with their companion assets.
 *.md
 !README.md
-!CLAUDE.md
-# Runtime content primitives are loaded from Markdown at startup.
-!prompts/**/PROMPT.md
-!skills/**/SKILL.md
-!skills/**/*.md
-!knowledge_bases/**/KB.yaml
-!knowledge_bases/**/*.yml
-!knowledge_bases/**/*.md
-!knowledge_bases/**/*.txt
+
+# Development-only inputs have no runtime consumer.
+.agents/
+.claude/
+.cursor/
+.scratch/
+Claude outputs/
+verification/
+docs/
 CHANGELOG*
 LICENSE*
 
 # Testing and development files
 tests/
+benchmarks/
 test_*
 *_test.py
 pytest.ini

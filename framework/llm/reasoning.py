@@ -6,6 +6,8 @@ from typing import Any, Literal, Self, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from framework.artifacts.json_contract import canonical_json_hash
+from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.model_registry import (
     REASONING_EFFORT_ORDER,
     REASONING_EFFORT_RANK,
@@ -162,6 +164,11 @@ class ReasoningDecision:
     config: ReasoningConfig
     reason: str
     effective_effort: str | None = None
+
+    @property
+    def dispatch_effort(self) -> str | None:
+        """The reviewed effort wire value; unsupported disable intents stay omitted."""
+        return "none" if self.reason == "disabled" else self.effective_effort
 
 
 def _reasoning_is_explicit(config: ReasoningConfig) -> bool:
@@ -399,3 +406,64 @@ def encode_openrouter_reasoning_visibility(
     if spec.provider != OPENROUTER_PROVIDER_ID:
         raise ValueError(f"OpenRouter reasoning visibility received non-OpenRouter model '{spec.name}'")
     return {"exclude": not include_reasoning}
+
+
+@dataclass(frozen=True)
+class ReasoningReplayScope:
+    """The model, provider account and tool set of one request, as the reasoning-artifact fence sees it."""
+
+    model: str
+    provider_account: str | None
+    tools_digest: str
+
+
+def reasoning_tools_digest(tools: list[dict[str, Any]] | None) -> str:
+    """Digest of the tool set a request carries, recorded with the reasoning it produces."""
+    return canonical_json_hash(tools or [], coerce_unserializable=True)
+
+
+def reasoning_provenance(
+    *, model: str, provider_account: str | None, tools: list[dict[str, Any]] | None
+) -> dict[str, str | None]:
+    """The model, provider account and tool set a response's reasoning artifacts are bound to."""
+    return {"model": model, "account": provider_account, "tools_digest": reasoning_tools_digest(tools)}
+
+
+def reasoning_artifacts_replay_to(
+    message: dict[str, Any], *, target_model: str, provider_account: str | None, tools_digest: str | None
+) -> bool:
+    """Whether ``message``'s reasoning artifacts may be sent to ``target_model`` on ``provider_account``.
+
+    Artifacts replay verbatim only to the model and provider account that produced them: encrypted
+    items and signatures fail to decrypt or are dropped anywhere else. A model whose provider rejects
+    earlier reasoning produced under a different tool set receives none produced under another one.
+    """
+    provenance = message.get(REASONING_PROVENANCE_KEY)
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("model") != target_model
+        or provenance.get("account") != provider_account
+    ):
+        return False
+    spec = get_model_spec(target_model)
+    if spec is None or spec.reasoning_artifact == "none":
+        return False
+    return not (spec.rejects_prefix_change and provenance.get("tools_digest") != tools_digest)
+
+
+def native_compaction_replays_to(message: dict[str, Any], *, target_model: str, provider_account: str | None) -> bool:
+    """Whether ``message``'s compaction items may stand in for the history they replaced, for ``target_model``.
+
+    Compaction items are opaque provider state: only the model and provider account that produced them read them.
+    """
+    record = message.get(NATIVE_COMPACTION_KEY)
+    if not isinstance(record, dict):
+        return False
+    provenance = record["provenance"]
+    spec = get_model_spec(target_model)
+    return (
+        spec is not None
+        and spec.native_compaction != "none"
+        and provenance.get("model") == target_model
+        and provenance.get("account") == provider_account
+    )

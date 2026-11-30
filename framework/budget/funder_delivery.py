@@ -363,8 +363,8 @@ async def deliver_funder_events(
                     row["budget_charge_usd"],
                 )
             elif row["kind"] in {"settle", "expire"}:
-                # An expiry closes the hold at zero charge; the attempt stays
-                # unknown durably and a late outcome corrects this zero.
+                # An expiry settles the recorded estimate. A later receipt or
+                # rejection corrects that amount by its predecessor digest.
                 await authority.settle(
                     fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"], row["budget_charge_usd"]
                 )
@@ -456,32 +456,45 @@ async def deliver_funder_events(
 
 
 async def recover_funder_reservations(sessions: SessionFactory, *, tenant_id: str, limit: int = MAX_BATCH) -> int:
-    """Park interrupted dispatches as unknown; their hold stays until outcome or expiry.
-
-    Pre-dispatch attempts are also retained: a paused owner could still dispatch.
-    Known no-spend transitions use the ordinary terminal hook and delivery lane.
-    ``expire_unknown_holds`` bounds how long an unknown hold survives.
-    """
+    """Fence stale pre-dispatch owners and retain exposure for dispatches with unknown outcomes."""
     require_tenant(tenant_id)
     require_batch(limit)
+    rejection = {"reason": "admission_expired_before_dispatch"}
     async with bounded_session(sessions) as session:
         result = await session.execute(
             sa.text("""
             WITH candidates AS (
-                SELECT p.attempt_id FROM provider_attempt_evidence p
+                SELECT p.attempt_id, p.phase, b.subject_key, b.period_start FROM provider_attempt_evidence p
                 JOIN funder_attempt_bindings b USING(attempt_id)
-                WHERE p.tenant_name=:tenant AND p.phase='dispatchable'
+                WHERE p.tenant_name=:tenant AND p.phase IN ('pre_dispatch','dispatchable')
                   AND p.created_at < now()-make_interval(secs => :grace)
                 ORDER BY p.created_at, p.attempt_id LIMIT :limit FOR UPDATE OF p SKIP LOCKED
+            ), fenced AS (
+                SELECT c.attempt_id, c.phase
+                FROM candidates c JOIN funder_authorities a USING(subject_key, period_start)
+                ORDER BY c.subject_key, c.period_start FOR SHARE OF a
             ), evidence AS (
                 INSERT INTO provider_attempt_transitions(attempt_id, phase, payload)
-                SELECT attempt_id, 'unknown', '{"reason":"interrupted_dispatch_requires_outcome"}'::jsonb
-                FROM candidates RETURNING attempt_id
+                SELECT attempt_id, CASE phase WHEN 'pre_dispatch' THEN 'rejected' ELSE 'unknown' END,
+                    CASE phase WHEN 'pre_dispatch' THEN CAST(:rejection AS jsonb)
+                        ELSE '{"reason":"interrupted_dispatch_requires_outcome"}'::jsonb END
+                FROM fenced RETURNING attempt_id, phase
+            ), releases AS (
+                INSERT INTO funder_delivery_events
+                    (event_id, attempt_id, kind, transition_phase, outcome_digest, budget_charge_usd)
+                SELECT gen_random_uuid(), attempt_id, 'release', 'rejected', :digest, 0
+                FROM evidence WHERE phase='rejected'
             )
-            UPDATE provider_attempt_evidence p SET phase='unknown' FROM evidence WHERE p.attempt_id=evidence.attempt_id
-            RETURNING p.attempt_id
+            UPDATE provider_attempt_evidence p SET phase=e.phase
+            FROM evidence e WHERE p.attempt_id=e.attempt_id RETURNING p.attempt_id
         """),
-            {"tenant": tenant_id, "limit": limit, "grace": STALE_AGE_SECONDS},
+            {
+                "tenant": tenant_id,
+                "limit": limit,
+                "grace": STALE_AGE_SECONDS,
+                "rejection": json.dumps(rejection),
+                "digest": canonical_json_digest({"phase": "rejected", "payload": rejection, "budget_charge_usd": "0"}),
+            },
         )
         count = len(result.all())
         await session.commit()
@@ -533,19 +546,22 @@ async def expire_unknown_holds(
         for row in rows:
             inserted = await session.execute(
                 sa.text("""
-                INSERT INTO funder_delivery_events(event_id, attempt_id, kind, outcome_digest, budget_charge_usd)
-                VALUES (:id, :attempt, 'expire', :digest, 0)
+                INSERT INTO funder_delivery_events
+                    (event_id, attempt_id, kind, outcome_digest, budget_charge_usd, estimated_ceiling)
+                VALUES (:id, :attempt, 'expire', :digest, :ceiling, true)
                 ON CONFLICT (attempt_id) WHERE kind = 'expire' DO NOTHING
                 RETURNING attempt_id
             """),
                 {
                     "id": uuid.uuid4(),
                     "attempt": row["attempt_id"],
+                    "ceiling": row["ceiling_usd"],
                     "digest": canonical_json_digest(
                         {
                             "kind": "expire",
                             "attempt_id": str(row["attempt_id"]),
-                            "reason": "hold_expired_charge_unresolved",
+                            "charge_source": "estimated_ceiling",
+                            "ceiling_usd": str(row["ceiling_usd"]),
                             "hold_seconds": row["hold_seconds"],
                         }
                     ),
@@ -556,12 +572,13 @@ async def expire_unknown_holds(
         await session.commit()
     for row in expired:
         logger.warning(
-            "Budget hold expired while the provider charge is still unknown; cap protection for this call ended",
+            "Unresolved provider charge estimated at the reserved ceiling",
             event="budget_hold_expired_charge_unresolved",
             data={
                 "tenant_id": tenant_id,
                 "attempt_id": str(row["attempt_id"]),
-                "released_hold_usd": str(row["ceiling_usd"]),
+                "charge_source": "estimated_ceiling",
+                "budget_charge_usd": str(row["ceiling_usd"]),
                 "hold_seconds": row["hold_seconds"],
             },
         )

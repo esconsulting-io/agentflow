@@ -142,7 +142,6 @@ def test_conversation_compression_result_fails_when_no_checkpoint_persisted():
     assert "could not be saved" in result["message"]
 
 
-@pytest.mark.asyncio
 async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     async def _allow_access(conversation_id: str, user_id: str, **kwargs) -> None:
         assert conversation_id == "conv-manual"
@@ -298,7 +297,6 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     assert failed_jobs == []
 
 
-@pytest.mark.asyncio
 async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeypatch):
     async def _allow_access(conversation_id: str, user_id: str, **kwargs) -> None:
         assert conversation_id == "conv-manual"
@@ -338,7 +336,6 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
     assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:existing-job"
 
 
-@pytest.mark.asyncio
 async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_creation(monkeypatch):
     async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
         return None
@@ -358,7 +355,7 @@ async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_cr
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod.ConversationService, "get_conversation", AsyncMock(return_value=lane))
-    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_conversation", guard)
+    monkeypatch.setattr("app.agent_lab_sessions.require_writable_agent_lab_conversation", guard)
     monkeypatch.setattr(exec_mod, "prepare_manual_compression_job", prepare_job)
 
     current_user = authenticated_principal_fixture(
@@ -380,7 +377,6 @@ async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_cr
     prepare_job.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_fails(monkeypatch):
     async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
         return None
@@ -441,7 +437,6 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
     assert failed_jobs == [(saved_results[0][0], "agent unavailable")]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("marker_failure_type", "marker_failure_message"),
     [(RuntimeError, "job store unavailable"), (asyncio.CancelledError, "job store cancelled")],
@@ -535,7 +530,6 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     assert failed_job_error == "summary failed"
 
 
-@pytest.mark.asyncio
 async def test_fail_manual_compression_job_best_effort_suppresses_cancelled_error(monkeypatch):
     ownership = make_batch_job_ownership("manual_conversation_compression:job")
 
@@ -548,7 +542,6 @@ async def test_fail_manual_compression_job_best_effort_suppresses_cancelled_erro
     await jobs_mod.fail_manual_compression_job_best_effort(ownership, RuntimeError("boom"))
 
 
-@pytest.mark.asyncio
 async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(monkeypatch):
     async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
         return None
@@ -602,7 +595,6 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
     assert failed_jobs == [(saved_results[0][0], "503: Server at streaming capacity")]
 
 
-@pytest.mark.asyncio
 async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(monkeypatch):
     async def _find_job_by_idempotency_key(**_kwargs):
         return {"id": "manual_conversation_compression:existing-job", "status": "processing"}
@@ -627,7 +619,6 @@ async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(m
     assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:existing-job"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("deletion", ["deleted", "protected_writes", "requeued"])
 async def test_prepare_manual_compression_job_retries_after_terminal_create_race(monkeypatch, deletion):
     create_calls = 0
@@ -675,7 +666,6 @@ async def test_prepare_manual_compression_job_retries_after_terminal_create_race
     assert deleted_jobs == ["manual_conversation_compression:finished-job"]
 
 
-@pytest.mark.asyncio
 async def test_prepare_manual_compression_job_maps_retry_create_race_to_existing_job(monkeypatch):
     find_calls = 0
     create_calls = 0

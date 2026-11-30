@@ -6,12 +6,9 @@ import pytest
 
 from framework.knowledge.upload_staging import resolve_kb_upload_dir
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _KB_ID = "11111111-1111-1111-1111-111111111111"
 
 
-@pytest.mark.asyncio
 async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -34,7 +31,6 @@ async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
     assert not (tmp_path / "escaped.txt").exists()
 
 
-@pytest.mark.asyncio
 async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing_inputs(tmp_path, monkeypatch):
     from framework.knowledge import upload_staging
 
@@ -68,7 +64,6 @@ async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing
     assert retained.read_bytes() == b"Existing input"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("prefix", "suffix"), [("../escape_", ".txt"), ("kb_", "/escape.txt")])
 async def test_save_temp_file_rejects_path_components(prefix: str, suffix: str) -> None:
     from framework.knowledge.upload_staging import save_temp_file

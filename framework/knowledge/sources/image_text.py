@@ -235,13 +235,8 @@ def _detail_image_views(image: bytes) -> list[bytes]:
 
 async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, tenant_id: str) -> ImageTextResult:
     """Reject refusals, truncated or unreadable output instead of indexing partial evidence."""
-    from framework.llm.litellm_service import (
-        BudgetEnforcementUnavailable,
-        BudgetLimitReached,
-        LiteLLMService,
-        LLMRateLimitExceeded,
-        RunBudgetReached,
-    )
+    from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+    from framework.llm.litellm_service import LiteLLMService, LLMRateLimitExceeded
     from framework.llm.reasoning import background_reasoning_for_model
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
     from framework.services import ServiceRegistry
@@ -249,9 +244,11 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
 
     images = [image]
     if isinstance(config, PdfDetailRegionImageTextConfig):
-        from framework.utils.timeout_utils import run_with_timeout
+        from framework.document_parsing.native_parser import run_native_parser_bytes
 
-        images = await run_with_timeout(_detail_image_views, image, wrap_errors=False)
+        images = await run_native_parser_bytes("image_detail", image, wall_seconds=60)
+        if not isinstance(images, list) or not images or any(not isinstance(view, bytes) for view in images):
+            raise ImageTextExtractionError("The PDF image detail parser returned invalid views")
     image_parts = []
     for pixels in images:
         image_part = create_image_content(

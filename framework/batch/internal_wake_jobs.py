@@ -1,8 +1,8 @@
 """One lifecycle for durable internal jobs that wake a root agent.
 
-Covers background completion follow-ups and child-to-parent message wakes:
-claim, cancellation registration, lease heartbeat, outcome classification and
-deregistration. Deferral never consumes retry attempts; only real failures do.
+Background completion, child-message, goal and artifact/question
+follow-ups share claim, cancellation, heartbeat, bounded execution and terminal
+classification. Deferral never consumes retry attempts.
 """
 
 from __future__ import annotations
@@ -42,13 +42,13 @@ def _result(success: bool, result: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"index": 0, "success": success, "result": result, "error": None if success else str(result)}]
 
 
-async def _defer(ownership: BatchJobOwnership, reason: str, *, role: str) -> None:
+async def _defer(ownership: BatchJobOwnership, reason: str, *, role: str, delay_seconds: float) -> None:
     logger.info(
         "Internal wake job deferred",
         event="internal_wake_job.deferred",
         data={"job_id": ownership.job_id, "role": role, "reason": reason},
     )
-    await defer_processing_job(ownership, reason, delay_seconds=INTERNAL_WAKE_DEFER_SECONDS)
+    await defer_processing_job(ownership, reason, delay_seconds=delay_seconds)
 
 
 async def run_internal_wake_job(
@@ -57,9 +57,15 @@ async def run_internal_wake_job(
     tenant_id: str,
     user_id: str,
     role: str,
-    work: Callable[[BatchJobOwnership], Awaitable[str]],
+    work: Callable[[BatchJobOwnership], Awaitable[str | dict[str, Any]]],
+    defer_seconds: float = INTERNAL_WAKE_DEFER_SECONDS,
+    max_attempts: int = INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
 ) -> None:
-    """Run ``work`` under this job's claim; ``work`` returns the saved status ("completed" or "skipped")."""
+    """Run work under a cancellable, bounded claim and persist its status or structured receipt."""
+    if type(max_attempts) is not int or max_attempts <= 0:
+        raise ValueError("max_attempts must be a positive integer")
+    if defer_seconds <= 0:
+        raise ValueError("defer_seconds must be positive")
     ownership = await mark_processing(job_id)
     if ownership is None:
         logger.info("Skipping internal wake job because it is not queued", data={"job_id": job_id, "role": role})
@@ -68,7 +74,12 @@ async def run_internal_wake_job(
     try:
         cancellation_token = await register_call(call_id, tenant=tenant_id, user_id=user_id, require_distributed=True)
     except Exception as exc:  # noqa: BLE001 - registration is transient infrastructure; the job stays durable
-        await _defer(ownership, f"Cancellation registration failed: {type(exc).__name__}", role=role)
+        await _defer(
+            ownership,
+            f"Cancellation registration failed: {type(exc).__name__}",
+            role=role,
+            delay_seconds=defer_seconds,
+        )
         return
     try:
         try:
@@ -89,10 +100,11 @@ async def run_internal_wake_job(
                         ownership,
                         interval_seconds=ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
                     )
-            await save_results(ownership, _result(True, {"status": status}))
+            result = {"status": status} if isinstance(status, str) else status
+            await save_results(ownership, _result(True, result))
             await mark_completed(ownership)
         except BackgroundTurnDeferred as exc:
-            await _defer(ownership, str(exc), role=role)
+            await _defer(ownership, str(exc), role=role, delay_seconds=defer_seconds)
         except BatchJobClaimLost:
             return
         except OperationCancelled as exc:
@@ -100,16 +112,16 @@ async def run_internal_wake_job(
                 await mark_cancelled(job_id, f"{role} cancelled ({exc.terminal_outcome})")
             elif exc.terminal_outcome == TERMINAL_OUTCOME_INCOMPLETE:
                 # Cancellation state was unverifiable; never run, never count it as a failure.
-                await _defer(ownership, "Cancellation state is unavailable", role=role)
+                await _defer(ownership, "Cancellation state is unavailable", role=role, delay_seconds=defer_seconds)
             else:
-                await _fail_or_retry(ownership, exc, role=role)
-        except Exception as exc:  # noqa: BLE001 - every other outcome is a recorded, retryable failure
-            await _fail_or_retry(ownership, exc, role=role)
+                await _fail_or_retry(ownership, exc, role=role, max_attempts=max_attempts)
+        except Exception as exc:  # noqa: BLE001 - real failures follow the operation's finite attempt policy
+            await _fail_or_retry(ownership, exc, role=role, max_attempts=max_attempts)
     finally:
         await deregister_call(call_id)
 
 
-async def _fail_or_retry(ownership: BatchJobOwnership, exc: Exception, *, role: str) -> None:
+async def _fail_or_retry(ownership: BatchJobOwnership, exc: Exception, *, role: str, max_attempts: int) -> None:
     error_type = type(exc).__name__
     if isinstance(exc, OperationCancelled):
         error_message = f"{role} stopped ({exc.terminal_outcome})"
@@ -120,7 +132,7 @@ async def _fail_or_retry(ownership: BatchJobOwnership, exc: Exception, *, role: 
     outcome = await retry_processing_job(
         ownership,
         error_message,
-        max_attempts=INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
+        max_attempts=max_attempts,
         retry_backoff_seconds=INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
     )
     if outcome is RetryProcessingOutcome.CLAIM_LOST:

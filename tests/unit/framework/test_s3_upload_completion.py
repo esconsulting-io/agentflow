@@ -9,8 +9,6 @@ import pytest
 from framework.services import s3_service as module
 from framework.services.s3_service import S3Service
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 async def test_file_upload_timeout_does_not_cancel_executor_completion(tmp_path) -> None:
     started = threading.Event()

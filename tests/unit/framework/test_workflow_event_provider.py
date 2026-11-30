@@ -12,8 +12,6 @@ from framework.extensions.workflow_events import (
     WorkflowEventWaitRequest,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _Provider:
     async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:

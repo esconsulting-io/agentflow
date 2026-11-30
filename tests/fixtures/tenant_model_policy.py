@@ -14,7 +14,7 @@ import pytest
 from framework.context import tool_context
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import get_model_provider
-from framework.services import bedrock_identity
+from framework.llm.providers import bedrock_identity
 from framework.services.secrets_manager import _PLATFORM_PROVIDER_API_KEY_ENV_NAMES, SecretsManagerService
 from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
 

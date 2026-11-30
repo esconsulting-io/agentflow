@@ -5,14 +5,14 @@ import json
 import time
 from typing import Any
 
-import litellm
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from framework.budget.errors import BudgetLimitReached, RunBudgetReached
 from framework.conversation_topics import store
 from framework.conversation_topics.models import Classification, classification_format
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.litellm_service import BudgetLimitReached, LiteLLMService, RunBudgetReached
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import (
     get_model_context_window,
     get_model_spec,
@@ -24,6 +24,7 @@ from framework.llm.reasoning import (
     background_reasoning_for_model,
     resolve_reasoning,
 )
+from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.observability.usage_context import LLMUsageContext
@@ -106,8 +107,8 @@ async def classify_one(
                 ),
             },
         ]
-        input_tokens = litellm.token_counter(model=model.model, messages=messages)
-        input_tokens += litellm.token_counter(model=model.model, text=json.dumps(schema))
+        input_tokens = count_local_tokens(model=model.model, messages=messages)
+        input_tokens += count_local_tokens(model=model.model, text=json.dumps(schema))
         context_window = get_model_context_window(model.model)
         if context_window is None:
             raise ValueError("Configured model has no known context limit.")

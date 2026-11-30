@@ -269,7 +269,6 @@ def test_build_tenant_url_routing_isolates_tenants(monkeypatch):
     assert url_a.drivername == url_b.drivername
 
 
-@pytest.mark.asyncio
 async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
     monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
     monkeypatch.setenv("AURORA_USERNAME", "admin")
@@ -309,7 +308,6 @@ async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
     assert make_url(created_configs[0].connection_string).database == "acme"
 
 
-@pytest.mark.asyncio
 async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monkeypatch):
     monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
     monkeypatch.setenv("AURORA_USERNAME", "admin")
@@ -348,7 +346,11 @@ async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monk
     failures = [result for result in results if isinstance(result, RuntimeError)]
     assert len(successes) == 1
     assert len(failures) == 1
-    assert "Tenant database instance cache is at capacity" in str(failures[0])
+    from framework.database.errors import DatabaseBusyError
+
+    assert isinstance(failures[0], DatabaseBusyError)
+    assert failures[0].scope == "instance"
+    assert failures[0].retry_after_seconds == 1
     assert len(created_configs) == 1
     assert successes[0].initialized is True
 
@@ -412,7 +414,6 @@ def test_parse_healthcheck_database_config_uses_single_connection_pool(monkeypat
     assert cfg.pool_timeout == 30
 
 
-@pytest.mark.asyncio
 async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bound(monkeypatch):
     monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
     monkeypatch.setenv("AURORA_USERNAME", "admin")
@@ -453,7 +454,6 @@ async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bou
     assert instances[0].config.max_overflow == 0
 
 
-@pytest.mark.asyncio
 async def test_health_check_database_reports_sqlalchemy_failures_unhealthy(monkeypatch):
     async def broken_get_database():
         raise SQLAlchemyError("connection pool unavailable")
@@ -463,7 +463,6 @@ async def test_health_check_database_reports_sqlalchemy_failures_unhealthy(monke
     assert await connection_module.health_check_database() is False
 
 
-@pytest.mark.asyncio
 async def test_health_check_database_propagates_capacity_runtimeerror(monkeypatch):
     """A capacity fault must surface — not be masked as transient unhealthiness."""
 
@@ -476,7 +475,6 @@ async def test_health_check_database_propagates_capacity_runtimeerror(monkeypatc
         await connection_module.health_check_database()
 
 
-@pytest.mark.asyncio
 async def test_health_check_database_propagates_misconfiguration_runtimeerror(monkeypatch):
     """A missing-DATABASE_URL misconfiguration must surface, not return False."""
 
@@ -489,7 +487,6 @@ async def test_health_check_database_propagates_misconfiguration_runtimeerror(mo
         await connection_module.health_check_database()
 
 
-@pytest.mark.asyncio
 async def test_check_migrations_current_propagates_misconfiguration_runtimeerror(monkeypatch):
     """Migration readiness must not report a hard config fault as merely out-of-date."""
 
@@ -543,7 +540,7 @@ def test_parse_database_url_preserves_special_password():
 def test_parse_database_url_holds_a_small_pool_floor_with_burst_overflow():
     """Base pool slots are held while idle, so the floor stays small; burst
     capacity lives in overflow, which closes on return. The admission limit
-    (12) must fit inside pool + overflow — pinned in the registry tests."""
+    (5) must fit inside pool + overflow — pinned in the registry tests."""
     cfg = parse_database_url("postgresql://u:p@h:5432/db")
 
     assert cfg.pool_size == database_base.DB_POOL_SIZE_DEFAULT
@@ -602,3 +599,46 @@ def test_parse_database_url_rejects_malformed_pool_config(monkeypatch, env_name,
 
     with pytest.raises(ValueError, match=expected_error):
         parse_database_url("postgresql://u:p@h:5432/db")
+
+
+@pytest.mark.parametrize("mode", ["aurora", "url", "postgres"])
+def test_runtime_migrations_and_provisioning_share_one_endpoint(monkeypatch, mode):
+    from framework.database.tenant_provisioning import TenantProvisioner
+    from framework.tenant_discovery import build_tenant_database_url
+
+    for key in ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    if mode == "url":
+        monkeypatch.setenv("DATABASE_URL", "postgresql://user:p%2Bss%20word@db.internal:6543/template?sslmode=require")
+    else:
+        prefix = "AURORA" if mode == "aurora" else "POSTGRES"
+        monkeypatch.setenv(prefix + ("_ENDPOINT" if mode == "aurora" else "_HOST"), "db.internal")
+        monkeypatch.setenv(prefix + ("_USERNAME" if mode == "aurora" else "_USER"), "user")
+        monkeypatch.setenv(prefix + "_PASSWORD", "p+ss word@:/#")
+        monkeypatch.setenv(prefix + "_PORT", "6543")
+    runtime = make_url(_build_tenant_database_url("customer-one"))
+    migrations = make_url(build_tenant_database_url("customer-one"))
+    provisioner = TenantProvisioner()
+    provisioned = make_url(provisioner._get_tenant_connection_string("customer-one"))
+    assert runtime == provisioned == migrations.set(drivername="postgresql+asyncpg")
+    assert runtime.database == "customer-one"
+    assert runtime.host == "db.internal"
+    assert runtime.username == "user"
+    assert runtime.port == 6543
+    assert runtime.password == ("p+ss word" if mode == "url" else "p+ss word@:/#")
+
+
+@pytest.mark.parametrize("builder", ["runtime", "migration", "provisioning"])
+def test_conflicting_legacy_provisioning_override_fails_before_any_connection(monkeypatch, builder):
+    from framework.database.tenant_provisioning import TenantProvisioner
+    from framework.tenant_discovery import build_tenant_database_url
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@runtime.internal/customer")
+    monkeypatch.setenv("POSTGRES_HOST", "different.internal")
+    operations = {
+        "runtime": lambda: _build_tenant_database_url("customer"),
+        "migration": lambda: build_tenant_database_url("customer"),
+        "provisioning": TenantProvisioner,
+    }
+    with pytest.raises(ValueError, match="POSTGRES_HOST conflicts with the runtime database endpoint"):
+        operations[builder]()

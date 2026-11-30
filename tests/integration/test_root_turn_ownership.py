@@ -12,14 +12,14 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import conversation_title_generation
-from app.endpoints.execution import _schedule_auto_title_if_needed
+from app.agent_start_service import _schedule_auto_title_if_needed
 from framework.database.connection import get_async_session, get_database
 from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.run_callback_registry import read_run_callback, register_run_callback
 from framework.models.agent_models import AgentConfig
-from framework.services import root_agent_follow_up_service
+from framework.models.executable import Event, EventMetadata
+from framework.services import conversation_title_generation, root_agent_follow_up_service
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_root_turn_service import (
     RootTurnAuthorityLost,
@@ -93,14 +93,23 @@ async def test_takeover_reaps_dead_owner_run_through_service_settlement(
 ):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
+    from framework.services import conversation_root_turn_service
+
+    # Both recorded ownership claims survive the holder. Neither teardown runs.
+    monkeypatch.setattr(root_turn, "ROOT_TURN_LEASE_SECONDS", 1)
+    monkeypatch.setattr(conversation_root_turn_service, "ROOT_TURN_LEASE_SECONDS", 1)
     run_id = await _start_run(conversation, "dead-owner")
+    dead_key = root_turn._LegacyTurnKey(processing_tenant, conversation.id)
+    assert await dead_key.claim()
+    redis = await redis_pool.get_shared_redis()
+    assert 0 < await redis.pttl(dead_key.key) <= 1000
     grant = await acquire_root_turn(conversation.id, "dead-owner", run_id=run_id)
     assert grant is not None
     assert await register_run_callback(run_id, url="https://callbacks.example.test/run", secret="callback-secret")
     assert await read_run_callback(run_id) is not None
-    await _expire(conversation.id)
-
-    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+    async with hold_root_turn(
+        tenant_id=processing_tenant, conversation_id=conversation.id, acquisition_timeout_seconds=4
+    ) as lease:
         assert lease.authority.generation == grant.authority.generation + 1
         reaped = await ConversationService.get_run(run_id)
 
@@ -523,6 +532,57 @@ async def _follow_up(conversation, run_id: str, turn) -> AgentFollowUpResult:
         root_agent_follow_up_service._run_follow_up_turn = original
 
 
+@pytest.mark.parametrize(
+    ("outcome", "expected_status", "expected_error"),
+    [
+        ("execution_timeout", "failed", "ExecutionTimeout"),
+        ("user_stopped", "cancelled", "OperationCancelled"),
+        ("error", "failed", "ChatError"),
+    ],
+)
+async def test_hidden_turn_settles_unsuccessful_events_without_acknowledging_receipt(
+    conversation, monkeypatch, outcome, expected_status, expected_error
+):
+    from framework.agents.agent_factory import AgentFactory
+
+    run_id = await _start_run(conversation, "hidden-terminal")
+    run = await ConversationService.get_run(run_id)
+
+    async def events(*, call_id, **_kwargs):
+        if outcome == "error":
+            yield Event.error(call_id=call_id, error_message="fixture failure", error_type="ChatError")
+        else:
+            yield Event.end(call_id, metadata=EventMetadata().with_terminal_outcome(outcome))
+
+    monkeypatch.setattr(
+        AgentFactory,
+        "create_from_db",
+        AsyncMock(
+            return_value=SimpleNamespace(run=events, config=AgentConfig(id=conversation.agent_id, name="Fixture"))
+        ),
+    )
+    after_turn = AsyncMock()
+    result = await trigger_agent_follow_up(
+        conversation_id=conversation.id,
+        prompt="Continue the requested work.",
+        seed_part_id=RealTestDataFactory.create_unique_id("terminal-seed"),
+        trigger_type="goal_started",
+        trigger_display="Goal started",
+        call_id_prefix="goal_start",
+        conversation_run_id=run_id,
+        root_call_id=run.root_call_id,
+        run_user_id=OWNER,
+        after_turn=after_turn,
+        receipt=True,
+    )
+    assert result.error["error_type"] == expected_error
+    after_turn.assert_not_awaited()
+    assert await _run_status(run_id) == expected_status
+    seed = await ConversationService.get_conversation_part(result.seed_part_id, conversation_id=conversation.id)
+    persisted = await ConversationService.get_conversation(conversation.id)
+    assert seed is not None and seed.seq in persisted.metadata["unconsumed_receipt_seqs"]
+
+
 @pytest.fixture
 def status_at_release(monkeypatch):
     observed: list[str] = []
@@ -696,8 +756,7 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
 async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
     conversation, processing_tenant, shared_redis, monkeypatch
 ):
-    _fast_renewal(monkeypatch)
-    monkeypatch.setattr(root_turn, "_LEGACY_TURN_KEY_TTL_MS", 300)
+    _fast_renewal(monkeypatch, lease_seconds=0.3)
     redis = await redis_pool.get_shared_redis()
     key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
     async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id):
@@ -708,6 +767,21 @@ async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
         assert await redis.get(key) == token
         assert 0 < await redis.pttl(key) <= 300
     assert await redis.get(key) is None
+
+
+async def test_lost_bridge_token_stops_the_turn_without_deleting_the_successor(
+    conversation, processing_tenant, shared_redis, monkeypatch
+):
+    _fast_renewal(monkeypatch)
+    redis = await redis_pool.get_shared_redis()
+    key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
+    with pytest.raises(RootTurnAuthorityLost):
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+            with bind_root_turn(lease):
+                await redis.set(key, "redis-only-owner", px=5000)
+                await asyncio.wait_for(asyncio.Event().wait(), timeout=2)
+    assert await redis.get(key) == "redis-only-owner"
+    await redis.delete(key)
 
 
 @pytest.mark.parametrize("terminal_outcome", [None, "user_stopped", "blocked"])
@@ -809,7 +883,7 @@ async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner
         lease = current_root_turn()
         assert lease is not None and lease.run_id is not None
         run = await ConversationService.get_run(lease.run_id)
-        assert run is not None and run.message_id is None
+        assert run is not None and run.message_id == (kwargs["seed_part_id"] if background else None)
         assert (run.user_id, run.conversation_id, run.root_call_id) == (OWNER, conversation.id, kwargs["run_call_id"])
         assert run.metadata[EXECUTION_KIND_KEY] == ("background" if background else "foreground")
         await ExecutionService.record_agent_text_segment(

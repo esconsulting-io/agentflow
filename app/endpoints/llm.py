@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictInt,
     ValidationError,
     field_validator,
     model_serializer,
@@ -83,23 +84,7 @@ from framework.llm.provider_model_access import (
     resolve_scope_provider_access,
     validate_candidate_provider_credentials,
 )
-from framework.llm.reasoning import (
-    ReasoningConfig,
-    ReasoningNotSupportedError,
-    background_reasoning_for_model,
-    reasoning_capability_payload,
-    supported_reasoning_efforts_payload,
-)
-from framework.llm.response_formats import strict_json_schema
-from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
-from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
-from framework.personalization import validate_verbosity
-from framework.services import ServiceRegistry
-from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS, classify_agent_chat_error
-from framework.services.bedrock_llm import (
+from framework.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
@@ -111,6 +96,23 @@ from framework.services.bedrock_llm import (
     validate_bedrock_region,
     validate_bedrock_secret_value,
 )
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    background_reasoning_for_model,
+    reasoning_capability_payload,
+    supported_reasoning_efforts_payload,
+)
+from framework.llm.response_formats import strict_json_schema
+from framework.llm.usage_helpers import usage_field
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
+from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.observability.metrics import safe_histogram, safe_increment
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.personalization import validate_verbosity
+from framework.services import ServiceRegistry
+from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS, classify_agent_chat_error
 from framework.services.image_generation_service import (
     available_image_generation_models,
 )
@@ -120,6 +122,7 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.services.tenant_llm_service import (
     ModelAccessReferenced,
+    ResolvedTenantModel,
     TenantLLMService,
     TenantModelPolicyError,
     TenantProviderConfigurationSnapshot,
@@ -133,6 +136,7 @@ from framework.services.tenant_llm_service import (
 )
 from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import create_sse_response
+from framework.streaming.run_contract import RUN_SSE_MEDIA
 from framework.utils.kwargs_utils import build_call_id
 
 # Router with authentication required for all routes
@@ -420,7 +424,7 @@ class LLMChatRequest(BaseModel):
 
     # Advanced params
     tools: list[dict[str, Any]] | None = None
-    tool_choice: str | None = "auto"
+    tool_choice: Literal["auto", "required", "none"] | None = "auto"
     response_format: dict[str, Any] | None = None
     top_p: float | None = Field(default=None, ge=0.0, le=1.0)
     frequency_penalty: float | None = None
@@ -472,7 +476,19 @@ def _extract_finish_reason(chunk: Any) -> str | None:
     return chunk.choices[0].finish_reason
 
 
-@router.post("/chat")
+class LLMChatTokenUsage(BaseModel):
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    total_tokens: int | None
+
+
+class LLMChatResponse(BaseModel):
+    content: str | None
+    model: str | None
+    usage: LLMChatTokenUsage | None
+
+
+@router.post("/chat", responses={200: {"model": LLMChatResponse, "content": {"text/event-stream": RUN_SSE_MEDIA}}})
 async def llm_chat(
     request: LLMChatRequest,
     http_request: Request,
@@ -497,7 +513,6 @@ async def llm_chat(
     # Extract tenant_name from the authenticated principal for multi-tenant API key management.
     tenant_id = current_user.tenant_name
     observability_source = request.helper
-    resolved = None
     if request.helper is not None:
         resolved = await get_tenant_llm_service().resolve_helper_model(
             tenant_id,
@@ -508,7 +523,7 @@ async def llm_chat(
             return JSONResponse(content={"content": None, "model": None, "usage": None})
     else:
         response_format_type = request.response_format.get("type") if request.response_format else None
-        model = await _resolve_request_model(
+        resolved = await _resolve_request_model(
             tenant_id=tenant_id,
             model=request.model,
             task="LLM chat",
@@ -517,8 +532,7 @@ async def llm_chat(
             require_json_object=response_format_type == "json_object",
             require_json_schema=response_format_type == "json_schema",
         )
-    if resolved is not None:
-        model = resolved.model
+    model = resolved.model
     try:
         max_tokens = MemoryConfig().output_token_limit_for(model, request.max_tokens)
     except ModelOutputLimitUnavailableError as exc:
@@ -546,7 +560,7 @@ async def llm_chat(
                 temperature=request.temperature,
                 stream=False,
                 tools=request.tools,
-                tool_choice=request.tool_choice or "auto",
+                tool_choice="auto" if request.tool_choice is None else request.tool_choice,
                 response_format=request.response_format,
                 max_tokens=max_tokens,
                 top_p=request.top_p,
@@ -599,11 +613,7 @@ async def llm_chat(
         content: str | None = result.choices[0].message.content if result.choices else None
         usage: dict[str, Any] | None = None
         if result.usage:
-            usage = {
-                "prompt_tokens": result.usage.prompt_tokens,
-                "completion_tokens": result.usage.completion_tokens,
-                "total_tokens": result.usage.total_tokens,
-            }
+            usage = {key: usage_field(result.usage, key) for key in LLMChatTokenUsage.model_fields}
         total_ms = (time.perf_counter() - handler_start) * 1000.0
         _emit_llm_chat_completion_observability(
             source=observability_source,
@@ -650,7 +660,7 @@ async def llm_chat(
                 temperature=request.temperature,
                 stream=True,
                 tools=request.tools,
-                tool_choice=request.tool_choice or "auto",
+                tool_choice="auto" if request.tool_choice is None else request.tool_choice,
                 response_format=request.response_format,
                 max_tokens=max_tokens,
                 top_p=request.top_p,
@@ -804,7 +814,18 @@ class LLMRecommendRequest(BaseModel):
     agent_id: str | None = None
 
 
-@router.post("/recommend")
+class RecommendationChoice(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    index: StrictInt
+    reason: str
+
+
+class LLMRecommendationResponse(RecommendationChoice):
+    model: str
+
+
+@router.post("/recommend", response_model=LLMRecommendationResponse)
 async def llm_recommend(
     request: LLMRecommendRequest,
     http_request: Request,
@@ -815,12 +836,14 @@ async def llm_recommend(
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
 
-    model = await _resolve_request_model(
+    resolved = await _resolve_request_model(
         tenant_id=current_user.tenant_name,
         model=None,
         task="candidate recommendation",
         principal=current_user,
+        require_json_schema=True,
     )
+    model = resolved.model
     max_tokens = request.max_tokens if request.max_tokens is not None else RECOMMEND_MAX_TOKENS
     system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
 
@@ -883,6 +906,7 @@ async def llm_recommend(
             reasoning=background_reasoning_for_model(model),
             max_tokens=max_tokens,
             response_format=recommend_schema,
+            _resolved_model=resolved,
             tenant_id=current_user.tenant_name,
             allow_model_policy_fallback=False,
             context=_utility_usage_context(agent_id, budget_context=current_user.runtime_budget_context),
@@ -909,19 +933,13 @@ async def llm_recommend(
     except json.JSONDecodeError as e:
         raise HTTPException(status_code=500, detail="LLM returned non-JSON despite schema constraint") from e
 
-    parsed_index = obj.get("index") if isinstance(obj.get("index"), int) else None
-    parsed_reason = obj.get("reason") if isinstance(obj.get("reason"), str) else None
-
-    if parsed_index is None or not (0 <= parsed_index < len(request.candidates)):
+    try:
+        choice = RecommendationChoice.model_validate(obj)
+    except ValidationError as exc:
+        raise HTTPException(status_code=500, detail="LLM returned an invalid recommendation") from exc
+    if not 0 <= choice.index < len(request.candidates):
         raise HTTPException(status_code=500, detail="LLM returned an out-of-range index")
-
-    return JSONResponse(
-        content={
-            "index": parsed_index,
-            "reason": parsed_reason,
-            "model": model,
-        }
-    )
+    return LLMRecommendationResponse(index=choice.index, reason=choice.reason, model=model)
 
 
 @router.post("/autocomplete", response_model=AutocompleteResponse)
@@ -1772,9 +1790,9 @@ async def _resolve_request_model(
     require_tools: bool = False,
     require_json_object: bool = False,
     require_json_schema: bool = False,
-) -> str:
+) -> ResolvedTenantModel:
     """A requested model must pass the tenant policy as is; without one the model waterfall picks it."""
-    resolved = await get_tenant_llm_service().resolve_model(
+    return await get_tenant_llm_service().resolve_model(
         tenant_id,
         model,
         task=task,
@@ -1784,7 +1802,6 @@ async def _resolve_request_model(
         require_json_object=require_json_object,
         require_json_schema=require_json_schema,
     )
-    return resolved.model
 
 
 @router.post("/config", response_model=LLMConfigResponse)
@@ -2130,7 +2147,21 @@ async def discover_llm_model_options(
     )
 
 
-@router.post("/config/test-key")
+class CredentialTestResponse(BaseModel):
+    valid: bool
+    error: str | None
+    tested_models: list[str] | None = None
+    error_code: str | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+@router.post(
+    "/config/test-key",
+    response_model=CredentialTestResponse,
+    response_model_exclude_unset=True,
+    openapi_extra={"x-agentflow-heavy-route": True},
+)
 async def test_api_key(
     request: TestAPIKeyRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
 ):
@@ -2227,7 +2258,11 @@ def _model_access_conflict(error: ModelAccessReferenced) -> HTTPException:
     )
 
 
-@internal_router.get("/config/resolve-key/{provider}")
+class ResolvedLLMKeyResponse(BaseModel):
+    api_key: str | None
+
+
+@internal_router.get("/config/resolve-key/{provider}", response_model=ResolvedLLMKeyResponse)
 async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """Resolve the effective API key for a provider inside the current tenant scope."""
     require_scoped_machine_principal(

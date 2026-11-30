@@ -28,7 +28,7 @@ from framework.llm.embedding_dimensions import EmbeddingDimensionError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import ranked_chunks, tenant_asyncpg_dsn
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 _STORAGE_DIM = 1536
 # Bedrock Titan v2 returns 1024-dimension vectors.

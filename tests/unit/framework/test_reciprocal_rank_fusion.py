@@ -14,8 +14,6 @@ from framework.knowledge.base import Document
 from framework.knowledge.mixins.result_fusion import reciprocal_rank_fusion
 from framework.knowledge.search_config import get_fusion_config
 
-pytestmark = [pytest.mark.unit]
-
 RRF_K = get_fusion_config("reciprocal_rank_fusion").k_parameter
 
 

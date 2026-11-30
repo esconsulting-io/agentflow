@@ -19,6 +19,7 @@ from framework.batch.provider_batches import (
 )
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.llm.model_registry import temperature_range_error
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 
 MAX_RESULTS_LIMIT = 10_000
@@ -97,6 +98,13 @@ async def submit_async_operation(
                 status=existing["status"],
                 total_items=existing["total_items"],
             )
+
+    if (
+        request.model is not None
+        and request.temperature is not None
+        and (error := temperature_range_error(request.model, request.temperature))
+    ):
+        raise HTTPException(status_code=422, detail=error)
 
     job_id = str(uuid.uuid4())
     items_serialized = request.serialized_items()

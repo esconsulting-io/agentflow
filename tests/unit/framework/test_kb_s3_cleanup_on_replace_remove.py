@@ -1,8 +1,7 @@
-"""``replace_files`` cleans up the chunks and S3 objects of documents it no longer indexes.
+"""Source-path publication must follow successful rebuild and atomic cleanup admission.
 
-``replace_files`` rebuilds the vector DB from new ``source_paths`` and then
-deletes the chunks and S3 source objects of every document the rebuild did not
-re-index, the same cleanup the KB and per-document DELETE routes perform.
+Real PostgreSQL cleanup receipts, SDK failure/retry and object-reference preservation
+are qualified in test_kb_object_purge; this file retains source-state failure contracts.
 """
 
 from __future__ import annotations
@@ -13,8 +12,6 @@ import pytest
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _FakeVectorDB:
@@ -27,27 +24,17 @@ class _FakeVectorDB:
     async def list_documents(self) -> list[dict[str, Any]]:
         return [dict(doc) for doc in self._documents]
 
-    async def delete_document_chunks(self, document_id: str) -> int:
-        self.deleted_document_ids.append(document_id)
-        # Drop matching docs so a follow-up list_documents reflects the change.
+    async def delete_document_chunks_many(self, document_ids: list[str]) -> int:
+        self.deleted_document_ids.extend(document_ids)
         before = len(self._documents)
-        self._documents = [d for d in self._documents if d.get("document_id") != document_id]
+        self._documents = [d for d in self._documents if d.get("document_id") not in document_ids]
         return before - len(self._documents)
 
 
 _KB_ID = "00000000-0000-4000-8000-000000000123"
 
 
-class _FakeS3Service:
-    def __init__(self):
-        self.delete_calls: list[dict[str, Any]] = []
-
-    async def delete_kb_files(self, kb_id: str, s3_keys: list[str] | None = None) -> int:
-        self.delete_calls.append({"kb_id": kb_id, "s3_keys": list(s3_keys) if s3_keys else None})
-        return len(s3_keys) if s3_keys else 0
-
-
-def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_service: _FakeS3Service) -> KnowledgeBase:
+def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB) -> KnowledgeBase:
     """Construct a KB with ``build_or_load`` simulated to return the doc IDs
     derived from the current ``source_paths`` (basename stem) — matching how
     the real KB indexes plain files."""
@@ -71,15 +58,9 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
     monkeypatch.setattr(kb, "build_or_load", _fake_build_or_load)
     monkeypatch.setattr(kb, "_create_source", lambda: None)
 
-    # The s3 service factory returns our stub.
-    monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service",
-        lambda _tenant: s3_service,
-    )
     return kb
 
 
-@pytest.mark.asyncio
 async def test_replace_files_persists_source_paths_for_db_backed_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     """``replace_files`` must persist its source paths on a DB-backed KB so
     the new ``source_paths`` (and ``updated_at``) actually land in
@@ -94,8 +75,7 @@ async def test_replace_files_persists_source_paths_for_db_backed_kb(monkeypatch:
             {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/keep.pdf"},
         ]
     )
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
+    kb = _make_kb(monkeypatch, vector_db)
     kb._db_backed = True
     save_mock = AsyncMock(return_value=kb._id)
     monkeypatch.setattr(kb, "_write_source_paths", save_mock)
@@ -106,7 +86,6 @@ async def test_replace_files_persists_source_paths_for_db_backed_kb(monkeypatch:
     assert kb.source_paths == ["/uploads/keep.pdf", "/uploads/new.pdf"]
 
 
-@pytest.mark.asyncio
 async def test_replace_files_skips_save_when_not_db_backed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Non-DB-backed KBs (legacy / in-memory) must not attempt to persist
     — the ``_db_backed`` gate keeps them functional without a tenant DB.
@@ -114,8 +93,7 @@ async def test_replace_files_skips_save_when_not_db_backed(monkeypatch: pytest.M
     from unittest.mock import AsyncMock
 
     vector_db = _FakeVectorDB(documents=[{"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": None}])
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
+    kb = _make_kb(monkeypatch, vector_db)
     save_mock = AsyncMock()
     monkeypatch.setattr(kb, "_write_source_paths", save_mock)
 
@@ -124,7 +102,6 @@ async def test_replace_files_skips_save_when_not_db_backed(monkeypatch: pytest.M
     save_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_replace_files_preserves_published_documents_when_rebuild_is_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -138,8 +115,7 @@ async def test_replace_files_preserves_published_documents_when_rebuild_is_empty
         }
     ]
     vector_db = _FakeVectorDB(documents=original_documents)
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
+    kb = _make_kb(monkeypatch, vector_db)
     original_paths = list(kb.source_paths)
     original_source = kb._source
     kb._db_backed = True
@@ -154,16 +130,14 @@ async def test_replace_files_preserves_published_documents_when_rebuild_is_empty
     assert kb._source is original_source
     assert vector_db.deleted_document_ids == []
     assert await vector_db.list_documents() == original_documents
-    assert s3.delete_calls == []
     save_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_replace_files_restores_previous_source_state_when_rebuild_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     vector_db = _FakeVectorDB(documents=[])
-    kb = _make_kb(monkeypatch, vector_db, _FakeS3Service())
+    kb = _make_kb(monkeypatch, vector_db)
     original_paths = list(kb.source_paths)
     original_source = object()
     kb._source = original_source
@@ -181,119 +155,6 @@ async def test_replace_files_restores_previous_source_state_when_rebuild_raises(
     assert kb._source is original_source
 
 
-@pytest.mark.asyncio
-async def test_replace_files_drops_orphan_chunks_and_s3_objects(monkeypatch: pytest.MonkeyPatch) -> None:
-    vector_db = _FakeVectorDB(
-        documents=[
-            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/keep.pdf"},
-            {
-                "document_id": "drop_one",
-                "source_file": "/uploads/drop_one.pdf",
-                "s3_key": f"knowledge_bases/{_KB_ID}/drop_one.pdf",
-            },
-            {
-                "document_id": "drop_two",
-                "source_file": "/uploads/drop_two.pdf",
-                "s3_key": f"knowledge_bases/{_KB_ID}/drop_two.pdf",
-            },
-        ]
-    )
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
-
-    await kb.replace_files(["/uploads/keep.pdf", "/uploads/new.pdf"])
-
-    # The new path's document_id ("new") doesn't appear in pre-snapshot, so only
-    # drop_one / drop_two are orphaned. keep.pdf survives.
-    assert sorted(vector_db.deleted_document_ids) == ["drop_one", "drop_two"]
-    assert len(s3.delete_calls) == 1
-    call = s3.delete_calls[0]
-    assert call["kb_id"] == _KB_ID
-    assert sorted(call["s3_keys"]) == [
-        f"knowledge_bases/{_KB_ID}/drop_one.pdf",
-        f"knowledge_bases/{_KB_ID}/drop_two.pdf",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_replace_files_preserves_s3_object_reused_by_reindexed_document(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    shared_s3_key = f"knowledge_bases/{_KB_ID}/playbook.md"
-    vector_db = _FakeVectorDB(
-        documents=[
-            {"document_id": "old-checkout-id", "source_file": "/old/playbook.md", "s3_key": shared_s3_key},
-        ]
-    )
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
-
-    async def _reindex_current_source(*, force_rebuild: bool = False) -> set[str]:  # noqa: ARG001
-        vector_db._documents.append(
-            {"document_id": "current-checkout-id", "source_file": "/new/playbook.md", "s3_key": shared_s3_key}
-        )
-        return {"current-checkout-id"}
-
-    monkeypatch.setattr(kb, "build_or_load", _reindex_current_source)
-
-    await kb.replace_files(["/new/playbook.md"])
-
-    assert vector_db.deleted_document_ids == ["old-checkout-id"]
-    assert s3.delete_calls == []
-
-
-@pytest.mark.asyncio
-async def test_replace_files_no_op_when_no_orphans(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When the new paths cover every existing doc, nothing should be cleaned up."""
-    vector_db = _FakeVectorDB(
-        documents=[
-            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/keep.pdf"},
-        ]
-    )
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
-
-    await kb.replace_files(["/uploads/keep.pdf", "/uploads/new.pdf"])
-
-    assert vector_db.deleted_document_ids == []
-    assert s3.delete_calls == []
-
-
-@pytest.mark.asyncio
-async def test_replace_files_swallows_botocore_client_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A ``botocore.exceptions.ClientError`` from S3 (e.g. AccessDenied,
-    NoSuchBucket) must not crash ``replace_files`` after the vector DB
-    rebuild already succeeded. The cleanup is best-effort.
-
-    ``ClientError`` inherits from ``Exception`` (via ``BotoCoreError``) and
-    is *not* a subclass of ``ConnectionError``/``TimeoutError``/``OSError``,
-    so the broad-except is the only thing that prevents propagation.
-    """
-    from botocore.exceptions import ClientError
-
-    vector_db = _FakeVectorDB(
-        documents=[
-            {"document_id": "drop", "source_file": "/uploads/drop.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/drop.pdf"},
-        ]
-    )
-
-    class _BadS3Service(_FakeS3Service):
-        async def delete_kb_files(self, kb_id: str, s3_keys: list[str] | None = None) -> int:  # noqa: ARG002
-            raise ClientError(
-                error_response={"Error": {"Code": "AccessDenied", "Message": "forbidden"}},
-                operation_name="DeleteObjects",
-            )
-
-    s3 = _BadS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
-
-    # Must not raise — orphan chunks were deleted, only the S3 step failed and was logged.
-    await kb.replace_files(["/uploads/keep.pdf"])
-
-    assert vector_db.deleted_document_ids == ["drop"]
-
-
-@pytest.mark.asyncio
 async def test_replace_files_preserves_zip_extracted_documents(monkeypatch: pytest.MonkeyPatch) -> None:
     """A kept zip path must NOT cause its extracted documents to be flagged
     as orphans.
@@ -320,8 +181,7 @@ async def test_replace_files_preserves_zip_extracted_documents(monkeypatch: pyte
             },
         ]
     )
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
+    kb = _make_kb(monkeypatch, vector_db)
 
     # Replace the build_or_load fake with one that mirrors how a zip source
     # would behave: kept zip in source_paths re-indexes its extracted docs.
@@ -346,4 +206,39 @@ async def test_replace_files_preserves_zip_extracted_documents(monkeypatch: pyte
 
     # Only the unrelated stale doc should be cleaned up — extracted docs survive.
     assert vector_db.deleted_document_ids == ["stale"]
-    assert s3.delete_calls == [{"kb_id": _KB_ID, "s3_keys": [f"knowledge_bases/{_KB_ID}/stale.pdf"]}]
+
+
+@pytest.mark.parametrize("failure", ["snapshot", "chunk_delete", "persist"])
+async def test_replace_files_surfaces_storage_failure_without_publishing_source_claim(monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    documents = [
+        {"document_id": "keep", "s3_key": f"knowledge_bases/{_KB_ID}/keep.pdf"},
+        {"document_id": "drop", "s3_key": f"knowledge_bases/{_KB_ID}/drop.pdf"},
+    ]
+    vector_db = _FakeVectorDB(documents)
+    kb = _make_kb(monkeypatch, vector_db)
+    previous_paths = list(kb.source_paths)
+    previous_source = object()
+    kb._source = previous_source
+    kb._db_backed = True
+    persist = AsyncMock(side_effect=RuntimeError("storage unavailable") if failure == "persist" else None)
+    monkeypatch.setattr(kb, "_write_source_paths", persist)
+    build = AsyncMock(wraps=kb.build_or_load)
+    monkeypatch.setattr(kb, "build_or_load", build)
+    if failure == "snapshot":
+        monkeypatch.setattr(vector_db, "list_documents", AsyncMock(side_effect=RuntimeError("storage unavailable")))
+    elif failure == "chunk_delete":
+        monkeypatch.setattr(
+            vector_db, "delete_document_chunks_many", AsyncMock(side_effect=RuntimeError("storage unavailable"))
+        )
+    with pytest.raises(RuntimeError, match="storage unavailable"):
+        await kb.replace_files(["/uploads/keep.pdf"])
+    assert kb.source_paths == previous_paths
+    assert kb._source is previous_source
+    if failure == "snapshot":
+        build.assert_not_awaited()
+    if failure == "persist":
+        persist.assert_awaited_once()
+    else:
+        persist.assert_not_awaited()

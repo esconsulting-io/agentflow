@@ -11,9 +11,6 @@ from app.endpoints import slack_admin
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-
 _ADMIN_SUBJECT = "auth0|admin"
 _ADMIN_IDENTITY = PrincipalRef(
     provider="auth0", issuer="https://tenant.auth0.test", subject=_ADMIN_SUBJECT, kind="human"
@@ -105,7 +102,6 @@ def _app_settings(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", [None, "created"])
 async def test_slack_settings_returns_tenant_app_status_and_callback_urls(
     monkeypatch: pytest.MonkeyPatch, stage
@@ -138,7 +134,6 @@ async def test_slack_settings_returns_tenant_app_status_and_callback_urls(
     )
 
 
-@pytest.mark.asyncio
 async def test_save_slack_settings_updates_tenant_app_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict] = []
 
@@ -171,7 +166,6 @@ async def test_save_slack_settings_updates_tenant_app_credentials(monkeypatch: p
     ]
 
 
-@pytest.mark.asyncio
 async def test_slack_health_includes_install_event_and_test_readiness(monkeypatch: pytest.MonkeyPatch) -> None:
     latest_event = SimpleNamespace(
         received_at=datetime(2026, 1, 4, tzinfo=timezone.utc),
@@ -213,7 +207,6 @@ async def test_slack_health_includes_install_event_and_test_readiness(monkeypatc
     assert result.last_test_error is None
 
 
-@pytest.mark.asyncio
 async def test_slack_health_reports_socket_mode_from_tenant_app_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -238,7 +231,6 @@ async def test_slack_health_reports_socket_mode_from_tenant_app_token(
     assert result.status == "ok"
 
 
-@pytest.mark.asyncio
 async def test_slack_health_includes_latest_event_error_when_latest_event_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -277,7 +269,6 @@ async def test_slack_health_includes_latest_event_error_when_latest_event_failed
     assert result.last_event_error == "Delivery failed"
 
 
-@pytest.mark.asyncio
 async def test_slack_installation_test_returns_connection_result(monkeypatch: pytest.MonkeyPatch) -> None:
     tested_at = datetime(2026, 1, 5, tzinfo=timezone.utc)
 
@@ -305,7 +296,6 @@ async def test_slack_installation_test_returns_connection_result(monkeypatch: py
     assert result.team == "Example"
 
 
-@pytest.mark.asyncio
 async def test_oauth_install_url_persists_server_state(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSlackService:
         async def create_oauth_state(self, *, tenant_id, admin_user_id, redirect_uri):
@@ -331,7 +321,6 @@ async def test_oauth_install_url_persists_server_state(monkeypatch: pytest.Monke
     assert "state=slack_state" in result.install_url
 
 
-@pytest.mark.asyncio
 async def test_oauth_install_url_rejects_invalid_redirect_uri(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSlackService:
         async def create_oauth_state(self, **_kwargs):
@@ -352,7 +341,6 @@ async def test_oauth_install_url_rejects_invalid_redirect_uri(monkeypatch: pytes
     assert exc_info.value.detail == "redirect_uri must use http or https"
 
 
-@pytest.mark.asyncio
 async def test_oauth_exchange_consumes_state_and_keeps_user_linking_separate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -407,7 +395,6 @@ async def test_oauth_exchange_consumes_state_and_keeps_user_linking_separate(
     assert result.slack_team_id == "T123"
 
 
-@pytest.mark.asyncio
 async def test_oauth_exchange_rejects_invalid_state(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSlackService:
         async def consume_oauth_state(self, **_kwargs):

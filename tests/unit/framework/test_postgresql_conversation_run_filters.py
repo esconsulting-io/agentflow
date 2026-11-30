@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
@@ -34,7 +32,6 @@ class _SessionContext:
         return None
 
 
-@pytest.mark.asyncio
 async def test_list_conversation_runs_filters_to_exact_saved_message_ids() -> None:
     database = make_postgresql_db()
     session = _CapturingSession()

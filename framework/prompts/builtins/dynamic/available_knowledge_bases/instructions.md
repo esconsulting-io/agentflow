@@ -1,0 +1,1 @@
+Search relevant assigned KBs for information, data, policies, procedures, and documentation. Retry keyword search when evidence is incomplete. Ground claims and citations in returned evidence; state gaps. Label advice separately without implying the source prescribes it.

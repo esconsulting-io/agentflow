@@ -15,7 +15,12 @@ _DELEGATED_SEARCH_TIMEOUT_SECONDS = 10.0
 
 
 async def prepare_delegated_knowledge(
-    agent_id: str | None, retrieval_options: KBRetrievalOptions, query: str, context: RuntimeContext
+    agent_id: str | None,
+    retrieval_options: KBRetrievalOptions,
+    query: str,
+    context: RuntimeContext,
+    *,
+    model: str | None = None,
 ) -> None:
     """Narrow ``context.knowledge_bases`` to the KBs this delegated run may read and inject a search over them.
 
@@ -27,6 +32,8 @@ async def prepare_delegated_knowledge(
         return
     records = await readable_run_knowledge_bases(context.knowledge_bases, agent_id=agent_id)
     context.knowledge_bases = [str(record.id) for record in records]
+    if context.retrieval_mode == "tool_calls":
+        return
     knowledge_bases, load_failures = await resolve_knowledge_base_records(records)
     if load_failures:
         context.add_user_prompt_blocks(
@@ -36,7 +43,7 @@ async def prepare_delegated_knowledge(
                 )
             ]
         )
-    if not knowledge_bases or context.retrieval_mode == "tool_calls":
+    if not knowledge_bases:
         return
     options = resolve_agent_retrieval_options(retrieval_options, None)
     try:
@@ -63,13 +70,11 @@ async def prepare_delegated_knowledge(
             ]
         )
     if results is not None and results["results"]:
-        context.add_user_prompt_blocks(
-            prefixes=[
-                named_context_block(
-                    "delegated_knowledge",
-                    build_llm_input_with_context_tags(
-                        message="", kb_results=results, max_kb_results_per_kb=options.context_chunk_limit
-                    ).llm_input,
-                )
-            ]
+        packed = build_llm_input_with_context_tags(
+            message="", model=model, kb_results=results, max_kb_results_per_kb=options.context_chunk_limit
         )
+        if packed.kb_results_included:
+            # The packer escapes each source field. Preserve the framework's nested markup.
+            context.add_user_prompt_blocks(
+                prefixes=[f"<delegated_knowledge>\n{packed.llm_input}\n</delegated_knowledge>"]
+            )

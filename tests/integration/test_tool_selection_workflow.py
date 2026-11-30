@@ -66,7 +66,6 @@ class TestToolSelectionWorkflow:
             self.mock_tools.append(mock_tool)
             self.agent.tool_manager.register_tool(mock_tool)
 
-    @pytest.mark.asyncio
     async def test_agent_uses_filtered_tools_only(self):
         """Test that agent execution uses only selected tools."""
         # Create execution context
@@ -121,7 +120,6 @@ class TestToolSelectionWorkflow:
         assert len(events) > 0
         assert len(captured_calls) == 1
 
-    @pytest.mark.asyncio
     async def test_agent_uses_all_tools_when_none_selected(self):
         """Test that agent uses all tools when selected_tools is None."""
         context = ExecutionContext(
@@ -176,7 +174,6 @@ class TestToolSelectionWorkflow:
         assert len(events) > 0
         assert len(captured_calls) == 1
 
-    @pytest.mark.asyncio
     async def test_agent_handles_empty_tool_selection(self):
         """Test that agent handles empty tool selection gracefully."""
         context = ExecutionContext(
@@ -225,7 +222,6 @@ class TestToolSelectionWorkflow:
         assert len(events) > 0
         assert len(captured_calls) == 1
 
-    @pytest.mark.asyncio
     async def test_agent_filters_by_tool_id(self):
         """Test that agent can filter tools by ID as well as name."""
         context = ExecutionContext(
@@ -278,7 +274,6 @@ class TestToolSelectionWorkflow:
         assert len(events) > 0
         assert len(captured_calls) == 1
 
-    @pytest.mark.asyncio
     async def test_agent_rejects_invalid_tool_selections(self):
         """Test that selected-tool entries outside the registered catalog fail fast."""
         context = ExecutionContext(
@@ -358,7 +353,6 @@ class TestRealToolSelectionScenarios:
         """Set up realistic test environment."""
         self.factory = RealTestDataFactory()
 
-    @pytest.mark.asyncio
     async def test_mixed_internal_and_external_tool_selection(self):
         """Test selection of both internal and external tools."""
         # Create agent with mixed tool types (mimicking real AgentFlow setup)

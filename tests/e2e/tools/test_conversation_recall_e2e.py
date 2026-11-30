@@ -18,9 +18,9 @@ import uuid
 import httpx
 import pytest
 
-from tools.conversations.read_conversation import read_conversation
-from tools.conversations.search_current_conversation import search_current_conversation
-from tools.conversations.search_past_conversations import search_past_conversations
+from framework.tools.builtins.read_conversation import read_conversation
+from framework.tools.builtins.search_current_conversation import search_current_conversation
+from framework.tools.builtins.search_past_conversations import search_past_conversations
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

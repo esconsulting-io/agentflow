@@ -10,8 +10,6 @@ from framework.tools.sandbox.deno_argv import require_deno_executable
 from framework.tools.sandbox.deno_discover import DenoValidationUnavailable, discover_exported_tools_from_source
 from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
 
-pytestmark = pytest.mark.unit
-
 _DENO_DOC_PAYLOAD = {
     "version": 2,
     "nodes": {

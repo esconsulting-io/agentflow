@@ -17,8 +17,6 @@ from tests.unit.framework.eval_environment_test_support import (
     register_test_eval_environment,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _reset_environment_runtime(monkeypatch: pytest.MonkeyPatch):
@@ -37,7 +35,6 @@ async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, 
     return [event async for event in tool.run(input=input, runtime=runtime)]
 
 
-@pytest.mark.asyncio
 async def test_generic_eval_environment_stubs_live_external_research_tools():
     called = False
 
@@ -50,7 +47,6 @@ async def test_generic_eval_environment_stubs_live_external_research_tools():
         name="search_web",
         description="test",
         func=live_search_web,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -63,7 +59,6 @@ async def test_generic_eval_environment_stubs_live_external_research_tools():
     assert events[1].content["sources"][0]["citation"]["title"] == "Anthropic announces Claude 4 research preview"
 
 
-@pytest.mark.asyncio
 async def test_environment_without_live_tools_still_uses_live_external_research_tools():
     called = False
 
@@ -79,7 +74,6 @@ async def test_environment_without_live_tools_still_uses_live_external_research_
         name="search_web",
         description="test",
         func=live_search_web,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -92,7 +86,6 @@ async def test_environment_without_live_tools_still_uses_live_external_research_
     assert events[1].content["results"][0]["title"] == "Live result"
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_still_runs_live_during_environment_eval():
     called = False
 
@@ -105,7 +98,6 @@ async def test_get_cached_result_still_runs_live_during_environment_eval():
         name="get_cached_result",
         description="test",
         func=live_get_cached_result,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -118,7 +110,6 @@ async def test_get_cached_result_still_runs_live_during_environment_eval():
     assert events[1].content["source"] == "cr_test123"
 
 
-@pytest.mark.asyncio
 async def test_search_current_conversation_still_runs_live_during_environment_eval():
     called = False
 
@@ -131,7 +122,6 @@ async def test_search_current_conversation_still_runs_live_during_environment_ev
         name="search_current_conversation",
         description="test",
         func=live_search_current_conversation,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -144,7 +134,6 @@ async def test_search_current_conversation_still_runs_live_during_environment_ev
     assert events[1].content == "live context for Globex"
 
 
-@pytest.mark.asyncio
 async def test_current_conversation_link_still_runs_live_during_environment_eval():
     called = False
 
@@ -157,7 +146,6 @@ async def test_current_conversation_link_still_runs_live_during_environment_eval
         name="get_current_conversation_link",
         description="test",
         func=live_get_current_conversation_link,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -170,7 +158,6 @@ async def test_current_conversation_link_still_runs_live_during_environment_eval
     assert events[1].content == {"label": "Open conversation", "source": "live"}
 
 
-@pytest.mark.asyncio
 async def test_non_live_tool_still_uses_environment_data_when_eval_environment_active():
     called = False
 
@@ -189,7 +176,6 @@ async def test_non_live_tool_still_uses_environment_data_when_eval_environment_a
         name="load_wiki",
         description="test",
         func=live_load_wiki,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -202,7 +188,6 @@ async def test_non_live_tool_still_uses_environment_data_when_eval_environment_a
     assert "Finalize release notes" in events[1].content
 
 
-@pytest.mark.asyncio
 async def test_live_external_tool_scope_persists_through_execute_create_task():
     from framework.evals.context import active_live_tool
 
@@ -216,7 +201,6 @@ async def test_live_external_tool_scope_persists_through_execute_create_task():
         name="search_web",
         description="test",
         func=live_search_web,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -229,7 +213,6 @@ async def test_live_external_tool_scope_persists_through_execute_create_task():
     assert events[1].content["results"][0]["title"] == "scoped"
 
 
-@pytest.mark.asyncio
 async def test_live_external_tool_scope_survives_drive_with_progress_anext_polling():
     """Mirror _drive_with_progress_emission's create_task(__anext__) polling."""
     from framework.evals.context import active_live_tool
@@ -245,7 +228,6 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
         name="search_web",
         description="test",
         func=live_search_web,
-        strict_runtime_contract=True,
     )
     runtime = build_tool_runtime_context(
         call_id="call-anext-poll",
@@ -286,7 +268,6 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
     assert result_events[0].content["results"][0]["title"] == "scoped"
 
 
-@pytest.mark.asyncio
 async def test_live_external_tool_scope_persists_through_stream_consumption():
     from framework.evals.context import active_live_tool
 
@@ -303,7 +284,6 @@ async def test_live_external_tool_scope_persists_through_stream_consumption():
         name="company_news",
         description="test",
         func=streaming_company_news,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,
@@ -317,7 +297,6 @@ async def test_live_external_tool_scope_persists_through_stream_consumption():
     assert events[1].content["account_id"] == "acc-nvidia-001"
 
 
-@pytest.mark.asyncio
 async def test_unmocked_company_news_receives_eval_account_key_unchanged():
     called_with: dict[str, str] = {}
 
@@ -329,7 +308,6 @@ async def test_unmocked_company_news_receives_eval_account_key_unchanged():
         name="company_news",
         description="test",
         func=live_company_news,
-        strict_runtime_contract=True,
     )
     events = await _events(
         tool,

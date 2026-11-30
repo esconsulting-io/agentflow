@@ -212,3 +212,25 @@ async def test_creation_rejects_ambiguous_inputs_or_missing_template_without_sav
         _ = [event async for event in module.create_artifact("report", content, use_template, runtime=runtime)]
     assert error.value.error_type == error_type
     persist.assert_not_awaited()
+
+
+async def test_tool_validation_outage_is_retryable_and_never_saves_draft(creation, monkeypatch):
+    from framework.tools.draft import ToolDraftValidationUnavailableError
+
+    saved, _db, _catalog, persist, runtime = creation
+    monkeypatch.setattr(
+        module.AuthoredArtifactContent,
+        "prepare",
+        AsyncMock(
+            side_effect=(
+                ToolDraftValidationUnavailableError(
+                    "The tool validation service is unavailable. Please try again later."
+                )
+            )
+        ),
+    )
+    with pytest.raises(ToolError) as error:
+        _ = [event async for event in module.create_artifact("report", saved.content, runtime=runtime)]
+    assert error.value.error_type == "ArtifactValidationUnavailable"
+    assert error.value.is_retryable is True
+    persist.assert_not_awaited()

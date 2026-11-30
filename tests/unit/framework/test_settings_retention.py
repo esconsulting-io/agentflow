@@ -6,9 +6,8 @@ import importlib
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-
+@pytest.mark.protected_behavior("security-0451")
 def test_agent_lab_trace_phase_retention_is_independent_from_snapshot_retention(monkeypatch):
     import config.settings as settings_module
 

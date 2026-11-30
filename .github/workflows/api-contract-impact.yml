@@ -58,10 +58,9 @@ jobs:
         env:
           AGENTFLOW_ALLOW_NO_DATABASE: "true"
         run: |
-          # Use the patched verifier with the base's immutable dependency lock,
-          # even when that historical checkout requires an older uv version.
+          # Export the base application with its own exporter and locked dependencies.
           uv sync --frozen --no-config
-          PYTHONPATH=. uv run --frozen --no-config python ../candidate/scripts/export_openapi.py \
+          PYTHONPATH=. uv run --frozen --no-config python scripts/export_openapi.py \
             ../api-contract-impact/base-openapi.json \
             --path-prefix /api/v1
 
@@ -69,11 +68,42 @@ jobs:
         working-directory: candidate
         env:
           AGENTFLOW_ALLOW_NO_DATABASE: "true"
+          PYTHONPATH: .
         run: |
           uv sync --locked
           uv run python scripts/export_openapi.py \
             ../api-contract-impact/candidate-openapi.json \
             --path-prefix /api/v1
+
+      - name: Set up HTTP consumer contract toolchain
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.1"
+
+      - name: Compile first-party HTTP consumer contracts against candidate
+        working-directory: candidate/contracts/http-consumers
+        env:
+          HTTP_CONTRACT_SCHEMA: ${{ github.workspace }}/api-contract-impact/candidate-openapi.json
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+
+      - name: Check the previous consumer contract when fixtures change
+        env:
+          HTTP_CONTRACT_SCHEMA: ${{ github.workspace }}/api-contract-impact/candidate-openapi.json
+        run: |
+          contract=contracts/http-consumers
+          if git -C base cat-file -e "HEAD:$contract"; then
+            old_tree=$(git -C base rev-parse "HEAD:$contract")
+            new_tree=$(git -C candidate rev-parse "HEAD:$contract")
+            if [[ "$old_tree" != "$new_tree" ]]; then
+              mkdir prior-consumers
+              git -C base archive "HEAD:$contract" | tar -x -C prior-consumers
+              cd prior-consumers
+              npm ci --ignore-scripts --no-audit --no-fund
+              npm run check
+            fi
+          fi
 
       - name: Detect potentially destructive contract changes
         id: oasdiff

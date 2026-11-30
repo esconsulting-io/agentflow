@@ -3,7 +3,7 @@
 Reproductions of the 2026-09-26 pricing audit (PR #1592) findings B1, B2 and B3.
 The Anthropic stream is a real recorded response (claude-sonnet-4-5, one request
 whose system prompt carried a 1h and a 5m cache breakpoint), decoded by the
-pinned LiteLLM exactly as production decodes it.
+native Anthropic adapter used in production.
 """
 
 from __future__ import annotations
@@ -14,22 +14,16 @@ from pathlib import Path
 
 import httpx
 import litellm
-from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
 
 from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-from framework.billing.bedrock_exact_usage_adapter import install_bedrock_exact_usage_adapter
+from framework.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.billing.provider_usage_pricing import cost_breakdown_for_exact_model
 from framework.billing.request_price_ceiling import estimate_chat_reservation
-from framework.llm.litellm_service import (
-    ProviderChargePlan,
-    _code_catalog_rate_card,
-    _cost_breakdown_for_exact_model,
-    _extract_cache_tokens,
-)
-from framework.llm.usage_helpers import usage_int
-
-pytestmark = pytest.mark.component
+from framework.llm.providers.anthropic import AnthropicChatAdapter
+from framework.llm.providers.chat import ChatRequest
+from framework.llm.usage_helpers import extract_cache_tokens, usage_int
 
 _CLAUDE = "anthropic/claude-sonnet-4-5-20250929"
 _GEMINI = "gemini/gemini-3.1-pro-preview"
@@ -54,8 +48,8 @@ def _plan(model: str, provider: str, *, rate_card: ProviderRateCard, cache_ttl: 
 
 def _settle(model: str, plan: ProviderChargePlan, usage) -> dict:
     """Provider usage -> AgentFlow meters -> captured card, as stream and non-stream settlement do."""
-    cache = _extract_cache_tokens(usage)
-    breakdown, _ = _cost_breakdown_for_exact_model(
+    cache = extract_cache_tokens(usage)
+    breakdown, _ = cost_breakdown_for_exact_model(
         model_name=model,
         requested_model_name=model,
         input_tokens=usage_int(usage, "prompt_tokens") - cache.cache_read_tokens - cache.cache_creation_tokens,
@@ -72,39 +66,42 @@ def _settle(model: str, plan: ProviderChargePlan, usage) -> dict:
     return breakdown
 
 
-async def _recorded_stream_final_usage():
-    install_bedrock_exact_usage_adapter()
+async def _recorded_stream_final_usage(*, ttl_only: bool):
     recorded = _RECORDED_STREAM.read_bytes()
-    handler = AsyncHTTPHandler()
-    handler.client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _request: httpx.Response(200, content=recorded, headers={"content-type": "text/event-stream"})
+    if ttl_only:
+        # The TTL buckets still identify every cache write without the redundant aggregate.
+        recorded = recorded.replace(b'"cache_creation_input_tokens":5911,', b"")
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(200, content=recorded, headers={"content-type": "text/event-stream"})
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        request = ChatRequest(
+            _CLAUDE,
+            {
+                "messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+                "api_key": "recorded-response",
+                "max_tokens": 16,
+            },
+            client,
         )
-    )
-    stream = await litellm.acompletion(
-        model=_CLAUDE,
-        messages=[{"role": "user", "content": "Reply with the single word: ok"}],
-        stream=True,
-        stream_options={"include_usage": True},
-        api_key="recorded-response",
-        max_tokens=16,
-        num_retries=0,
-        client=handler,
-    )
-    final_usage = None
-    async for chunk in stream:
-        if getattr(chunk, "usage", None):
-            final_usage = chunk.usage
-    return final_usage
+        stream = await AnthropicChatAdapter().open_stream(request)
+        try:
+            receipts = [chunk.usage async for chunk in stream if chunk.usage is not None]
+        finally:
+            await stream.aclose()
+    return receipts[-1]
 
 
-async def test_streamed_anthropic_cache_writes_are_priced_at_each_recorded_ttl():
+@pytest.mark.parametrize("ttl_only", [False, True])
+async def test_streamed_anthropic_cache_writes_are_priced_at_each_recorded_ttl(ttl_only):
     """B1: a streamed turn that wrote 2955 5m and 2956 1h cache tokens is charged 1.25x and 2x input for them.
 
     Anthropic sends the TTL split only on message_start; LiteLLM's stream usage merge dropped it, so every
     streamed write was priced at the request's priciest marker and still recorded as an exact rate-card charge.
     """
-    usage = await _recorded_stream_final_usage()
+    usage = await _recorded_stream_final_usage(ttl_only=ttl_only)
+    if ttl_only:
+        assert "cache_creation_input_tokens" not in usage
     plan = _plan(
         _CLAUDE,
         "anthropic",

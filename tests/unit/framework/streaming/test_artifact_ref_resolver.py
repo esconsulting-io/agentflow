@@ -35,8 +35,6 @@ from framework.streaming.artifact_middleware import (
 # resolve real artifact types (draft_email, magazine, etc.) below.
 load_artifact_defaults()
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _artifact(
     *,

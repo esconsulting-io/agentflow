@@ -7,6 +7,8 @@ from typing import Annotated, Any, Literal, NoReturn
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.citations.handles import WikiCitation
+from framework.citations.read_pages import cited_read_page, source_text_sha256
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
@@ -38,6 +40,7 @@ from framework.wiki import (
     validate_wiki_expected_updated_at,
     validate_wiki_search_limit,
 )
+from framework.wiki.citation import wiki_citation_locator
 from framework.wiki.history_service import WIKI_PAGE_VERSION_RETENTION_DAYS
 
 WikiLoadAction = Literal["read", "list", "search"]
@@ -240,7 +243,7 @@ async def load_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    inputs = {"action": action, "path": path, "query": query, "cursor": cursor, "limit": limit}
+    inputs: dict[str, object] = {"action": action, "path": path, "query": query, "cursor": cursor, "limit": limit}
     _validate_load_wiki_arguments(inputs)
     rows = limit if limit is not None else WIKI_DEFAULT_ROWS
 
@@ -254,7 +257,12 @@ async def load_wiki(
                 _raise_wiki_error(
                     "load_wiki", "WIKI_PAGE_NOT_FOUND", f"Wiki page not found: {read_path}. {_FIND_PAGE_HINT}", inputs
                 )
-            return f"path: {page.path}\nupdated_at: {page.updated_at.isoformat()}\n\n{page.content}"
+            rendered = f"path: {page.path}\nupdated_at: {page.updated_at.isoformat()}\n\n{page.content}"
+            return await cited_read_page(
+                rendered,
+                WikiCitation(wiki_citation_locator(page.path, page.updated_at, source_text_sha256(page.content))),
+                runtime=runtime,
+            )
         if action == "list":
             tree_page = await list_wiki_tree_page(
                 user_id, directory=path, cursor=cursor, limit=rows, partition=partition
@@ -321,7 +329,7 @@ async def write_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    inputs = {"path": path, "content": content, "expected_updated_at": expected_updated_at}
+    inputs: dict[str, object] = {"path": path, "content": content, "expected_updated_at": expected_updated_at}
     user_id = require_runtime_user_id(runtime, "write_wiki")
     partition = _personal_partition("write_wiki", inputs)
     try:
@@ -401,7 +409,7 @@ async def edit_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    inputs = {
+    inputs: dict[str, object] = {
         "path": path,
         "old_text": old_text,
         "new_text": new_text,
@@ -476,7 +484,7 @@ async def move_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    inputs = {
+    inputs: dict[str, object] = {
         "source_path": source_path,
         "destination_path": destination_path,
         "expected_updated_at": expected_updated_at,
@@ -537,7 +545,7 @@ async def delete_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    inputs = {"path": path, "expected_updated_at": expected_updated_at}
+    inputs: dict[str, object] = {"path": path, "expected_updated_at": expected_updated_at}
     user_id = require_runtime_user_id(runtime, "delete_wiki")
     partition = _personal_partition("delete_wiki", inputs)
     try:

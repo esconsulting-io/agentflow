@@ -9,8 +9,6 @@ from framework.knowledge.chunking import BaseChunker, ChunkingOverrides, get_doc
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
-pytestmark = pytest.mark.unit
-
 
 class _EmptySource(BaseKnowledgeSource):
     async def load(self):

@@ -20,7 +20,10 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.conversations import _build_conversation_stream_snapshot
+from app.endpoints.conversations import (
+    _build_conversation_stream_snapshot,
+    _conversation_stream_snapshot_or_update_event,
+)
 from framework.artifacts.child_drafts import (
     ArtifactAuthoringScope,
     artifact_authoring_scope,
@@ -246,6 +249,7 @@ async def _assert_diagnostic_visibility(
     assert retained.messages_hash == original_hash
 
 
+@pytest.mark.protected_behavior("security-0025")
 async def test_a_child_artifact_is_hidden_from_every_user_read_until_the_root_presents_it(calls: Calls) -> None:
     draft = await _create_report(calls.child)
 
@@ -300,7 +304,14 @@ async def test_user_reads_keep_structured_tool_data_that_reuses_artifact_field_n
     await ExecutionService.complete_execution_part(
         build_execution_part_id(calls.conversation_id, lookup_call_id), output_data=lookup
     )
-    snapshot = json.dumps(await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER), default=str)
+    snapshot = json.dumps(
+        _conversation_stream_snapshot_or_update_event(
+            "conversation_snapshot",
+            calls.conversation_id,
+            await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER),
+        ),
+        default=str,
+    )
     public = withhold_drafts_from_parts(
         await ConversationService.get_conversation_parts(calls.conversation_id),
         await load_artifact_privacy_context(calls.conversation_id),
@@ -317,6 +328,7 @@ async def test_user_reads_keep_structured_tool_data_that_reuses_artifact_field_n
     assert outputs[lookup_call_id] == lookup
 
 
+@pytest.mark.protected_behavior("security-0030")
 async def test_conversation_messages_withhold_historical_child_snapshot_and_keep_published_root_item(
     calls: Calls, bootstrapped_tenant: str
 ) -> None:
@@ -359,6 +371,7 @@ async def test_conversation_messages_withhold_historical_child_snapshot_and_keep
     assert _SECRET not in response.text
 
 
+@pytest.mark.protected_behavior("security-0029")
 async def test_an_unpresented_draft_stays_hidden_and_kept_while_its_sibling_is_published(calls: Calls) -> None:
     presented = await _create_report(calls.child, "presented body")
     kept = await _create_report(calls.child, "kept body")
@@ -373,6 +386,7 @@ async def test_an_unpresented_draft_stays_hidden_and_kept_while_its_sibling_is_p
     assert kept.id not in await _user_visible_ids(calls.conversation_id)
 
 
+@pytest.mark.protected_behavior("security-0027")
 async def test_a_nested_draft_reaches_the_root_only_through_its_manager(calls: Calls) -> None:
     draft = await _create_report(calls.grandchild)
     assert draft.draft.publisher_call_id == calls.child.agent_call_id
@@ -394,6 +408,7 @@ async def test_a_nested_draft_reaches_the_root_only_through_its_manager(calls: C
     assert draft.id in await _user_visible_ids(calls.conversation_id)
 
 
+@pytest.mark.protected_behavior("security-0026")
 async def test_a_child_edit_of_a_published_artifact_updates_it_in_place_when_presented(calls: Calls) -> None:
     original = await _create_report(calls.root, "version one")
     assert original.draft is None
@@ -424,6 +439,7 @@ async def test_a_child_edit_of_a_published_artifact_updates_it_in_place_when_pre
     assert await ArtifactService.get_artifact(revision.id) is None
 
 
+@pytest.mark.protected_behavior("security-0032")
 async def test_presenting_a_child_revision_after_the_user_edited_the_artifact_is_a_conflict(calls: Calls) -> None:
     original = await _create_report(calls.root, "version one")
     with artifact_authoring_scope(calls.child):
@@ -448,6 +464,7 @@ async def test_presenting_a_child_revision_after_the_user_edited_the_artifact_is
     assert (await (await get_database()).get_artifact(revision.id)).content["content"] == "child version"
 
 
+@pytest.mark.protected_behavior("security-0031")
 @pytest.mark.parametrize(
     ("kind", "change"),
     [("new", "content"), ("new", "state"), ("revision", "content"), ("revision", "state"), ("nested", "owner")],
@@ -519,6 +536,7 @@ async def test_presentation_rejects_a_draft_changed_after_selection(
         assert current.state["review_value"] is True
 
 
+@pytest.mark.protected_behavior("security-0035")
 @pytest.mark.parametrize("state_only", [False, True])
 async def test_selected_unchanged_revision_publishes_content_and_state(calls: Calls, state_only: bool) -> None:
     original = await _create_report(calls.root, "published")
@@ -539,10 +557,12 @@ async def test_selected_unchanged_revision_publishes_content_and_state(calls: Ca
     assert published.state["review_value"] == 1
 
 
+@pytest.mark.protected_behavior("security-0028")
 async def test_an_approval_requested_by_a_child_stays_visible(calls: Calls) -> None:
     request = ApprovalRequest(
         tool_id="create_artifact",
         tool_name="create_artifact",
+        user_id=_OWNER,
         arguments={"artifact_type": "report", "content": {"title": "Plan", "content": _SECRET}},
         conversation_id=calls.conversation_id,
         call_id=f"call_tool_{uuid.uuid4().hex[:8]}",
@@ -563,6 +583,7 @@ async def test_an_approval_requested_by_a_child_stays_visible(calls: Calls) -> N
     assert event_to_public_dict(event)["content"] == request.model_dump(mode="json")
 
 
+@pytest.mark.protected_behavior("security-0037")
 async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholder(
     calls: Calls, bootstrapped_tenant: str
 ) -> None:
@@ -611,7 +632,11 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
         output_data={"result": "Private result", "artifact_ids": [draft.id]},
     )
 
-    snapshot = await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER)
+    snapshot = _conversation_stream_snapshot_or_update_event(
+        "conversation_snapshot",
+        calls.conversation_id,
+        await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER),
+    )["content"]
 
     serialized = json.dumps(snapshot, default=str)
     assert _SECRET not in serialized
@@ -666,7 +691,13 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
     await _present(calls.root, draft.id)
 
     assert await withholder.project(event_to_public_dict(queued_event)) == projected
-    published_snapshot = json.dumps(await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER))
+    published_snapshot = json.dumps(
+        _conversation_stream_snapshot_or_update_event(
+            "conversation_snapshot",
+            calls.conversation_id,
+            await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER),
+        )
+    )
     assert draft.id in published_snapshot
     assert _SECRET not in published_snapshot
     assert (await ArtifactService.get_artifact(draft.id)).content["content"] == "SELECTED-PUBLIC-BODY"
@@ -705,6 +736,7 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
     )
 
 
+@pytest.mark.protected_behavior("security-0034")
 async def test_root_tool_writes_publish_directly(calls: Calls) -> None:
     artifact = await _create_report(calls.root)
 
@@ -783,6 +815,7 @@ async def test_a_private_root_revision_cannot_overwrite_a_change_made_during_rev
     assert await ArtifactService.get_artifact(selected.id) is None
 
 
+@pytest.mark.protected_behavior("security-0036")
 @pytest.mark.parametrize("delegated", [False, True])
 async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_parent(
     calls: Calls, bootstrapped_tenant: str, delegated: bool
@@ -839,6 +872,7 @@ async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_p
     assert _SECRET not in json.dumps(projected_end)
 
 
+@pytest.mark.protected_behavior("security-0033")
 async def test_private_child_snapshot_pages_keep_their_source_but_published_artifacts_remain_public(
     calls: Calls, bootstrapped_tenant: str
 ) -> None:
@@ -847,9 +881,9 @@ async def test_private_child_snapshot_pages_keep_their_source_but_published_arti
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
     from framework.context.tool_context import get_tools, set_tools
     from framework.models.executable import ExecutionContext, reserve_owned_seq_block
+    from framework.tools.builtins.cached_result import _wait_for_execution_response
     from framework.tools.result_cache import get_result_cache
     from tests.fixtures.principals import set_full_context_fixture
-    from tools.internal.cached_result import _wait_for_execution_response
 
     db = await get_database()
     main = next(agent for agent in await db.list_agents(limit=None) if agent.name == "MainAgent")

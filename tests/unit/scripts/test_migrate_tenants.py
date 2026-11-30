@@ -18,9 +18,6 @@ migrate_tenants = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(migrate_tenants)
 
 
-pytestmark = [pytest.mark.unit]
-
-
 class _FakeCursor:
     def __init__(self, existing: bool, rows: list[tuple[str]] | None = None) -> None:
         self._existing = existing
@@ -401,80 +398,11 @@ def test_build_admin_database_url_respects_override() -> None:
     assert url.endswith("/agentflow_admin")
 
 
-def test_ensure_tenant_database_creates_when_missing() -> None:
-    connector = _FakeAdminConnector(existing=False)
-    created = migrate_tenants.ensure_tenant_database("Acme", env=_aurora_env(), connector=connector)
-    assert created is True
-    assert connector.urls[0].endswith("/postgres")
-    statements = [stmt for stmt, _ in connector.executed]
-    assert any("SELECT 1 FROM pg_database" in stmt for stmt in statements)
-    assert any("CREATE DATABASE" in stmt and '"acme"' in stmt for stmt in statements)
+def test_failed_migration_does_not_register_or_create_a_database(monkeypatch):
+    from subprocess import CompletedProcess
 
-
-def test_ensure_tenant_database_skips_when_present() -> None:
-    connector = _FakeAdminConnector(existing=True)
-    created = migrate_tenants.ensure_tenant_database("tenant-a", env=_aurora_env(), connector=connector)
-    assert created is False
-    statements = [stmt for stmt, _ in connector.executed]
-    # Must probe pg_database but must NOT issue CREATE DATABASE when the DB exists.
-    assert any("SELECT 1 FROM pg_database" in stmt for stmt in statements)
-    assert not any("CREATE DATABASE" in stmt for stmt in statements)
-
-
-def test_ensure_tenant_database_rejects_invalid_name() -> None:
-    connector = _FakeAdminConnector(existing=False)
-    with pytest.raises(ValueError):
-        migrate_tenants.ensure_tenant_database("has spaces", env=_aurora_env(), connector=connector)
-
-
-def test_run_tenant_migration_calls_ensure_before_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[str] = []
-
-    def _ensure(tenant: str, _env: object) -> bool:
-        calls.append(f"ensure:{tenant}")
-        return True
-
-    class _Result:
-        returncode = 0
-
-    def _fake_run(*_args: object, **_kwargs: object) -> _Result:
-        calls.append("subprocess")
-        return _Result()
-
-    monkeypatch.setattr(migrate_tenants.subprocess, "run", _fake_run)
-
-    ok = migrate_tenants.run_tenant_migration("acme", env=_aurora_env(), database_ensurer=_ensure)
-    assert ok is True
-    assert calls == ["ensure:acme", "subprocess"]
-
-
-def test_run_tenant_migration_returns_false_when_ensure_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _ensure(_tenant: str, _env: object) -> bool:
-        raise RuntimeError("no createdb grant")
-
-    subprocess_called = False
-
-    def _fake_run(*_args: object, **_kwargs: object) -> object:
-        nonlocal subprocess_called
-        subprocess_called = True
-        raise AssertionError("subprocess should not run if ensure_tenant_database failed")
-
-    monkeypatch.setattr(migrate_tenants.subprocess, "run", _fake_run)
-
-    ok = migrate_tenants.run_tenant_migration("acme", env=_aurora_env(), database_ensurer=_ensure)
-    assert ok is False
-    assert subprocess_called is False
-
-
-def test_run_tenant_migration_honours_skip_ensure_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _ensure(_tenant: str, _env: object) -> bool:
-        raise AssertionError("ensure should be skipped when SKIP_ENSURE_DATABASE=true")
-
-    class _Result:
-        returncode = 0
-
-    monkeypatch.setattr(migrate_tenants.subprocess, "run", lambda *_a, **_k: _Result())
-
-    env = {**_aurora_env(), "SKIP_ENSURE_DATABASE": "true"}
-    ok = migrate_tenants.run_tenant_migration("acme", env=env, database_ensurer=_ensure)
-    assert ok is True
+    monkeypatch.setattr(migrate_tenants.subprocess, "run", lambda *_args, **_kwargs: CompletedProcess([], 1))
+    monkeypatch.setattr(
+        migrate_tenants, "register_migrated_tenant", lambda *_: pytest.fail("registered failed migration")
+    )
+    assert not migrate_tenants.run_tenant_migration("missing-tenant", env={**_aurora_env(), "TENANT": "missing-tenant"})

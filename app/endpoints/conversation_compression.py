@@ -5,7 +5,11 @@ import contextlib
 from typing import Any
 
 from fastapi import Depends, Path, Request
+from fastapi.responses import StreamingResponse
 
+from app import agent_lab_sessions
+from app.agent_start_service import MANUAL_COMPRESSION_MAX_WAIT_SECONDS, MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS
+from app.conversation_access import require_conversation_access
 from app.endpoints.conversation_compression_jobs import (
     conversation_compression_result,
     fail_manual_compression_job,
@@ -15,11 +19,7 @@ from app.endpoints.conversation_compression_jobs import (
     manual_compression_job_payload,
     prepare_manual_compression_job,
 )
-from app.endpoints.execution import (
-    MANUAL_COMPRESSION_MAX_WAIT_SECONDS,
-    MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS,
-    router,
-)
+from app.endpoints.execution import router
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -27,17 +27,20 @@ from framework.agents.conversation_memory import SummaryRequest
 from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import redact_text
-from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import load_latest_root_system_prompt
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.streaming.capacity import acquire_sse_slot_or_503
-from framework.streaming.response import create_sse_response
+from framework.streaming.response import SSE_RESPONSE, create_sse_response
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 
 
-@router.post("/agents/{agent_id}/conversations/{conversation_id}/compress")
+@router.post(
+    "/agents/{agent_id}/conversations/{conversation_id}/compress",
+    response_class=StreamingResponse,
+    responses=SSE_RESPONSE,
+)
 async def compress_conversation_history(
     http_request: Request,
     id: str = Path(..., alias="agent_id", description="The agent id"),
@@ -59,9 +62,7 @@ async def compress_conversation_history(
     current_user = await get_execution_principal(http_request, current_user)
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is not None:
-        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
-
-        await _require_writable_agent_lab_conversation(conversation)
+        await agent_lab_sessions.require_writable_agent_lab_conversation(conversation)
     background_job_id = manual_compression_job_id(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,

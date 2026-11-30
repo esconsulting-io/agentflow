@@ -14,7 +14,7 @@ from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
 from framework.decorators.exceptions import InvalidDefinitionError
-from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
@@ -34,7 +34,6 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 from tests.utils.agent_dispatch import execute_agent_tool
 
 # Mark all tests in this module as unit tests
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +54,7 @@ class TestToolDecorator:
     def test_basic_tool_creation(self, isolated_service_registry):  # noqa: ARG002
         """Test basic tool creation with @tool decorator."""
 
-        @tool(name="basic_test_tool")
+        @tool(name="basic_test_tool", parallel_safe=True)
         async def basic_function(message: str):
             """A basic test tool."""
             return f"Processed: {message}"
@@ -64,7 +63,7 @@ class TestToolDecorator:
 
         assert tool_instance.name == "basic_test_tool"
         assert tool_instance.description == "A basic test tool."
-        assert hasattr(tool_instance, "run")
+        assert tool_instance.parallel_safe is True
 
     def test_docstring_long_description_reaches_generated_schema_without_args_section(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="multi_paragraph_docstring_tool")
@@ -628,6 +627,11 @@ class TestGlobalToolRegistry:
 
     @pytest.mark.asyncio
     async def test_approval_workflow_emits_escalation_before_final_timeout(self, monkeypatch):
+        from framework.database.connection import set_current_tenant
+        from tests.fixtures.principals import set_full_context_fixture
+
+        set_full_context_fixture(None, "tenant-a", "user-approval")
+        set_current_tenant("tenant-a")
         manager = ApprovalManager()
         handle_timeout = manager._handle_request_timeout
 
@@ -741,8 +745,8 @@ class TestGlobalToolRegistry:
         assert exc_info.value.details["valid_fields"] == ["query", "limit"]
 
     def test_openai_schema_tool_rejects_unknown_argument_name(self):
-        def schema_tool(**kwargs):
-            return kwargs
+        def schema_tool(query: str, limit: int = 10):
+            return {"query": query, "limit": limit}
 
         instance = Tool(
             name="strict_openai_schema_tool",
@@ -770,23 +774,19 @@ class TestGlobalToolRegistry:
         assert "Optional parameters" in message
         assert exc_info.value.details["valid_fields"] == ["query", "limit"]
 
-    def test_var_kwargs_tool_rejects_undeclared_business_argument(self):
+    def test_var_kwargs_tool_is_rejected_at_construction(self):
         def schema_tool(query: str, **kwargs) -> dict[str, object]:
             return {"query": query, **kwargs}
 
-        instance = Tool(name="strict_var_kwargs_extra_tool", description="schema", func=schema_tool)
-
-        with pytest.raises(ToolValidationError) as exc_info:
-            instance._parse_and_validate_input(
-                runtime=build_tool_runtime_context(call_id="call_test"),
-                input={"query": "status", "extra_business_arg": "surprise"},
-            )
-
-        assert "Unknown parameter 'extra_business_arg'" in exc_info.value.message
+        with pytest.raises(MalformedSchemaError, match=r"\*\*kwargs"):
+            Tool(name="strict_var_kwargs_extra_tool", description="schema", func=schema_tool)
 
     def test_tool_execution_policy_validates_auth_and_async_contract(self):
         def schema_tool(query: str) -> str:
             return query
+
+        with pytest.raises(ValueError, match="parallel_safe must be a boolean"):
+            Tool(name="bad_parallel_policy", description="schema", func=schema_tool, parallel_safe="true")  # type: ignore[arg-type]
 
         with pytest.raises(ValueError, match="Invalid auth"):
             Tool(name="bad_auth_tool", description="schema", func=schema_tool, auth="m2m")  # type: ignore[arg-type]

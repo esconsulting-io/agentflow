@@ -25,6 +25,7 @@ from app.endpoints.agent_assignment_routes import (
     agent_assignment_router,
     load_assignment_agent,
 )
+from app.endpoints.catalog_scope import bind_catalog_scope
 from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, is_tenant_admin_principal, principal_has_scope
 from app.endpoints.prompt_block_scope import prompt_block_scope_invalid, prompt_block_scope_unavailable
@@ -36,6 +37,7 @@ from app.endpoints.shared import (
     validate_resource_uuid_ids,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from config.settings import DEFAULT_MAX_TURNS
 from framework.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -45,15 +47,26 @@ from framework.agent_request_options import (
 )
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.configuration_errors import (
+    AgentConfigurationConflict,
+    AgentConfigurationTargetMissing,
+    AgentNotAssignableError,
+)
+from framework.agents.configuration_service import (
+    AgentConfigurationService,
+    InvalidPromptCompositionError,
+    InvalidToolAssignmentsError,
+)
 from framework.agents.identity import is_main_agent
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
+from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     merge_runtime_effective_model_policy,
     runtime_resource_decisions,
 )
-from framework.knowledge.retrieval_mode import RetrievalMode
+from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import (
     build_llm_config,
     validate_llm_config_update,
@@ -62,6 +75,7 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
 from framework.mentions.catalog import list_mention_types
+from framework.models.agent_models import DEFAULT_KEEP_MESSAGES
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
@@ -69,22 +83,17 @@ from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_styl
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
-from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_catalog_access import AgentCatalogAccessDenied
 from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.prompt_block_ownership import PromptBlockOwnershipError
-from framework.services.subagent_service import (
-    InvalidPromptCompositionError,
-    InvalidToolAssignmentsError,
-    SubAgentService,
-)
-from framework.services.tenant_config_service import set_agent_display_name_override
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     get_tenant_llm_service,
     resolved_agent_llm_config,
 )
 from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
+from framework.tools.assignment import ToolAssignmentOverrides
 
 router = APIRouter(tags=["agents"])
 
@@ -164,9 +173,12 @@ class AgentSummary(CatalogResourceBase):
 class AgentDetail(AgentSummary):
     """One agent with its complete configuration."""
 
+    revision: int
+
     tenant_configurable_llm: bool
     additional_context: dict[str, Any] | None
     max_turns: int
+    keep_messages: int
     voice: str
     style: str
     verbosity: str
@@ -234,13 +246,26 @@ class AgentCreateRequest(_AgentSettings):
     description: str = Field(..., min_length=1)
     llm_config: dict[str, Any] | None = None
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
-    retrieval_mode: RetrievalMode = "both"
+    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE
     icon: str = "group"
     icon_type: str | None = Field(default=None, description="Accepted and ignored; it has no effect.")
     icon_color: str | None = None
     animation_type: str | None = None
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     require_approval: StrictBool = False
+    available: StrictBool = True
+    max_turns: int = Field(default=DEFAULT_MAX_TURNS, strict=True, ge=0, le=2_147_483_647)
+    keep_messages: int = Field(
+        default=DEFAULT_KEEP_MESSAGES,
+        strict=True,
+        ge=0,
+        le=2_147_483_647,
+        description="Recent user messages retained verbatim at compaction; 0 retains none.",
+    )
+    additional_context: dict[str, Any] | None = None
+    locked_arguments: dict[str, Any] = Field(default_factory=dict)
+    sub_agent_ids: list[str] = Field(default_factory=list)
+    tool_assignment_overrides: dict[str, ToolAssignmentOverrides] = Field(default_factory=dict)
     voice: str = "default"
     style: str = "default"
     verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY
@@ -301,7 +326,7 @@ class AgentCreateRequest(_AgentSettings):
         )
         return validate_resource_uuid_ids(value, info.field_name, max_items=maximum) if value is not None else None
 
-    @field_validator("guardrail_ids", "mention_type_ids", "parent_ids")
+    @field_validator("guardrail_ids", "mention_type_ids", "parent_ids", "sub_agent_ids")
     @classmethod
     def validate_exact_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
         return _validate_unique_ids(value, cast(str, info.field_name)) if value is not None else None
@@ -339,6 +364,7 @@ class AgentUpdateRequest(_AgentSettings):
     ``prompt_chips: null`` restores the defaults.
     """
 
+    expected_revision: int | None = Field(default=None, strict=True, ge=1, le=2_147_483_647)
     available: StrictBool | SkipJsonSchema[None] = None
     name: str | SkipJsonSchema[None] = None
     label: Annotated[str, Field(max_length=255)] | SkipJsonSchema[None] = None
@@ -403,7 +429,9 @@ class AgentUpdateRequest(_AgentSettings):
 
     def updates(self) -> dict[str, Any]:
         """The agent fields to write."""
-        return self.model_dump(include=self.model_fields_set - {"display_name_override", "icon_type"})
+        return self.model_dump(
+            include=self.model_fields_set - {"display_name_override", "icon_type", "expected_revision"}
+        )
 
 
 # =============================================================================
@@ -422,7 +450,7 @@ async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
 
 async def _require_updater(current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> None:
     """Tenant admins update every field; the agent-identity scope alone updates ``display_name_override``."""
-    if request.model_fields_set == {"display_name_override"} and principal_has_scope(
+    if request.model_fields_set - {"expected_revision"} == {"display_name_override"} and principal_has_scope(
         current_user, AGENT_IDENTITY_WRITE_SCOPE
     ):
         return
@@ -466,7 +494,7 @@ async def _invalidate_runtime_caches(*agent_ids: str) -> None:
 
 
 async def _catalog(
-    current_user: AuthenticatedPrincipal, *, include_unavailable: bool
+    current_user: AuthenticatedPrincipal, *, include_unavailable: bool, detail_agent_id: str | None = None
 ) -> tuple[dict[str, tuple[Any, dict[str, Any]]], dict[str, list[str]]]:
     """Every agent the caller may see, by id, plus the active parent ids of each agent.
 
@@ -474,7 +502,7 @@ async def _catalog(
     disables.
     """
     registry = get_agent_registry()
-    entries = await list_agent_catalog(registry)
+    entries = await list_agent_catalog(registry, detail_agent_id=detail_agent_id)
     decisions = runtime_resource_decisions(current_user)
     catalog: dict[str, tuple[Any, dict[str, Any]]] = {}
     parents: dict[str, list[str]] = {}
@@ -552,7 +580,7 @@ def _requires_delegation_approval(config: Any) -> bool:
 
 
 async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentDetail:
-    catalog, parents = await _catalog(current_user, include_unavailable=True)
+    catalog, parents = await _catalog(current_user, include_unavailable=True, detail_agent_id=agent_id)
     if agent_id not in catalog:
         raise _not_found(agent_id)
     entry, payload = catalog[agent_id]
@@ -567,9 +595,11 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
             is_admin=is_admin,
             model_policy=await _tenant_model_policy(current_user),
         ),
+        revision=config.revision,
         tenant_configurable_llm=config.is_system_agent,
         additional_context=config.additional_context,
         max_turns=config.max_turns,
+        keep_messages=config.keep_messages,
         voice=config.voice,
         style=config.style,
         verbosity=config.verbosity,
@@ -654,7 +684,19 @@ async def _mention_type_keys(mention_type_ids: list[str]) -> list[str]:
     responses=api_error_responses(403, 409, 422, 503),
 )
 async def create_agent(request: AgentCreateRequest, http_request: Request, current_user: CurrentUser) -> AgentDetail:
+    return await _create_agent(request, http_request, current_user)
+
+
+async def _create_agent(
+    request: AgentCreateRequest,
+    http_request: Request,
+    current_user: AuthenticatedPrincipal,
+    *,
+    expected_tool_ids: list[str] | None = None,
+    prior_disabled_tool_ids: list[str] | None = None,
+) -> AgentDetail:
     await _require_admin(current_user)
+    current_user = await bind_catalog_scope(http_request, current_user)
     db = await get_database()
     template = (
         await build_new_agent_template(db)
@@ -671,8 +713,9 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
     )
     parent_ids = request.parent_ids if request.parent_ids is not None else _template(template).parent_ids
     try:
-        created = await SubAgentService.create_agent(
+        created = await AgentConfigurationService.create_agent(
             user_id=current_user.user_id,
+            audit_principal=current_user,
             name=request.name,
             description=request.description,
             parent_ids=parent_ids,
@@ -697,6 +740,15 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
             animation_type=request.animation_type,
             kb_retrieval_options=request.kb_retrieval_options,
             require_approval=request.require_approval,
+            available=request.available,
+            max_turns=request.max_turns,
+            keep_messages=request.keep_messages,
+            additional_context=request.additional_context,
+            locked_arguments=request.locked_arguments,
+            sub_agent_ids=request.sub_agent_ids,
+            tool_assignment_overrides=request.tool_assignment_overrides,
+            expected_tool_ids=expected_tool_ids,
+            prior_disabled_tool_ids=prior_disabled_tool_ids,
             voice=request.voice,
             style=request.style,
             verbosity=request.verbosity,
@@ -710,18 +762,20 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
             else None,
             authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
         )
-    except LookupError as exc:
+    except AgentConfigurationTargetMissing as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
+    except AgentCatalogAccessDenied as exc:
+        raise ApiError(403, "permission_denied", str(exc)) from exc
     except PromptBlockOwnershipError:
         raise prompt_block_scope_invalid() from None
     except (InvalidToolAssignmentsError, InvalidPromptCompositionError) as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
     except PluginProviderUnavailableError:
         raise prompt_block_scope_unavailable() from None
-    except ValueError as exc:
+    except (AgentConfigurationConflict, RequiredToolError) as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
     assert created.id is not None
-    await _invalidate_runtime_caches(created.id, *parent_ids)
+    await _invalidate_runtime_caches(created.id, *parent_ids, *request.sub_agent_ids)
     return await _detail(created.id, current_user)
 
 
@@ -743,6 +797,17 @@ async def get_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> AgentDe
     responses=api_error_responses(403, 404, 409, 422),
 )
 async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, current_user: CurrentUser) -> AgentDetail:
+    return await _update_agent(agent_id, request, current_user)
+
+
+async def _update_agent(
+    agent_id: str,
+    request: AgentUpdateRequest,
+    current_user: AuthenticatedPrincipal,
+    *,
+    restored_from_revision: int | None = None,
+    clear_definition_fields: frozenset[str] = frozenset(),
+) -> AgentDetail:
     await _require_updater(current_user, request)
     agent = await load_assignment_agent(agent_id, current_user)
     if request.available is False and is_main_agent(agent):
@@ -752,11 +817,26 @@ async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, curre
             f"{agent.name} is always available.",
             {"agent_id": agent_id},
         )
-    before = await _detail(agent_id, current_user)
     updates = request.updates()
+    if "display_name_override" in request.model_fields_set:
+        updates["display_name_override"] = request.display_name_override
     if updates:
         try:
-            updated = await SubAgentService.update_agent(agent_id, updates)
+            updated = await AgentConfigurationService.update_agent(
+                agent_id,
+                updates,
+                expected_revision=request.expected_revision,
+                audit_principal=current_user,
+                restored_from_revision=restored_from_revision,
+                clear_definition_fields=clear_definition_fields,
+            )
+        except AgentDefinitionRevisionConflict as exc:
+            raise ApiError(
+                409,
+                "agent_revision_conflict",
+                "The agent changed. Reload before saving.",
+                {"current_revision": exc.current_revision},
+            ) from exc
         except PermissionError as exc:
             raise ApiError(status.HTTP_409_CONFLICT, "agent_system_readonly", str(exc), {"agent_id": agent_id}) from exc
         except ReasoningNotSupportedError:
@@ -769,24 +849,9 @@ async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, curre
             raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
         if updated is None:
             raise _not_found(agent_id)
-    if "display_name_override" in request.model_fields_set:
-        await set_agent_display_name_override(
-            agent.name, request.display_name_override, updated_by=current_user.user_id
-        )
-    parents = (await SubAgentService.list_active_parent_ids_by_child([agent_id])).get(agent_id, [])
+    parents = (await AgentConfigurationService.list_active_parent_ids_by_child([agent_id])).get(agent_id, [])
     await _invalidate_runtime_caches(agent_id, *parents)
-    after = await _detail(agent_id, current_user)
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
-        action="agent.update",
-        resource_type="agent",
-        resource_id=agent_id,
-        before=before.model_dump(mode="json"),
-        after=after.model_dump(mode="json"),
-    )
-    return after
+    return await _detail(agent_id, current_user)
 
 
 @router.delete(
@@ -797,19 +862,10 @@ async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, curre
     responses=api_error_responses(403, 404, 409),
 )
 async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Response:
-    """A tenant agent's creator or a tenant admin may delete it. Code-defined agents cannot be deleted."""
+    """Tenant admins can delete active, workspace-created agents."""
+    await _require_admin(current_user)
     db = await get_database()
     config = await db.get_agent(agent_id)
-    is_admin = await _is_admin(current_user)
-    is_creator = (
-        config is not None
-        and config.created_by_user_id is not None
-        and (config.created_by_user_id == current_user.user_id)
-    )
-    if not is_admin and not is_creator:
-        raise ApiError(
-            status.HTTP_403_FORBIDDEN, "permission_denied", "Only an agent's creator or a tenant admin may delete it."
-        )
     if config is None or not config.is_active:
         raise _not_found(agent_id)
     if config.is_system_agent:
@@ -819,8 +875,12 @@ async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Resp
             f"Code-defined agent '{config.name}' cannot be deleted.",
             {"agent_id": agent_id},
         )
-    parents = (await SubAgentService.list_active_parent_ids_by_child([agent_id])).get(agent_id, [])
-    if not await SubAgentService.delete_agent(agent_id):
+    parents = (await AgentConfigurationService.list_active_parent_ids_by_child([agent_id])).get(agent_id, [])
+    try:
+        deleted = await AgentConfigurationService.delete_agent(agent_id, audit_principal=current_user)
+    except PermissionError as exc:
+        raise ApiError(409, "agent_system_readonly", "Code-defined agents cannot be deleted.") from exc
+    if not deleted:
         raise _not_found(agent_id)
     await _invalidate_runtime_caches(agent_id, *parents)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -864,18 +924,18 @@ async def _assign_sub_agent(agent: Any, sub_agent_id: str, current_user: Authent
     child = await load_assignment_agent(sub_agent_id, current_user)
     db = await get_database()
     child_config = await db.get_agent(sub_agent_id)
-    assert child_config is not None
-    if is_main_agent(child_config):
-        raise ApiError(
-            status.HTTP_409_CONFLICT,
-            "agent_not_assignable",
-            f"{child.name} cannot be assigned as a sub-agent.",
-            {"sub_agent_id": sub_agent_id},
-        )
+    if child_config is None or not child_config.is_active:
+        raise _not_found(sub_agent_id)
     if not child_config.available:
         raise _unavailable(sub_agent_id, child.name)
     try:
-        await SubAgentService.assign_sub_agent(agent.id, sub_agent_id)
+        await AgentConfigurationService.assign_sub_agent(agent.id, sub_agent_id)
+    except AgentNotAssignableError as exc:
+        raise ApiError(
+            status.HTTP_409_CONFLICT, "agent_not_assignable", str(exc), {"sub_agent_id": sub_agent_id}
+        ) from exc
+    except AgentConfigurationTargetMissing as exc:
+        raise _not_found(sub_agent_id) from exc
     except RequiredToolError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
     except ValueError as exc:
@@ -888,7 +948,7 @@ async def _assign_sub_agent(agent: Any, sub_agent_id: str, current_user: Authent
 
 async def _unassign_sub_agent(agent: Any, sub_agent_id: str, current_user: AuthenticatedPrincipal) -> None:
     await load_assignment_agent(sub_agent_id, current_user)
-    await SubAgentService.unassign_sub_agent(agent.id, sub_agent_id)
+    await AgentConfigurationService.unassign_sub_agent(agent.id, sub_agent_id)
     await _invalidate_runtime_caches(agent.id, sub_agent_id)
 
 

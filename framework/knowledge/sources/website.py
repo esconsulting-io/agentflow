@@ -2,17 +2,19 @@ import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 import ipaddress
-from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 import aiohttp
 from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
+from framework.document_parsing.native_parser import run_native_parser_bytes
+from framework.document_parsing.text_readers import extract_website_links
 from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
 from framework.knowledge.chunking import ChunkingConfig
-from framework.knowledge.sources.html_text import extract_html_text
-from framework.knowledge.sources.url_safety import (
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
+from framework.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
     UrlHostResolutionError,
@@ -20,8 +22,6 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
-from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
 
 # The bare stdlib module logger never reaches output under the app's logging
 # config (only uvicorn.* loggers get handlers; everything else inherits the
@@ -236,27 +236,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
     def _extract_links(self, soup: BeautifulSoup, base_url: str) -> list[str]:
         """Extract normalized same-page links from already-fetched HTML."""
-        links: list[str] = []
-        seen: set[str] = set()
-
-        for link in soup.find_all("a", href=True):
-            href = link.get("href")
-            if not isinstance(href, str) or not href.strip():
-                continue
-
-            full_url = urljoin(base_url, href)
-            parsed = urlparse(full_url)
-            # Cloudflare decodes these email links inline; they are not crawlable content pages.
-            if parsed.path == "/cdn-cgi/l/email-protection":
-                continue
-            clean_url = parsed._replace(fragment="", query="").geturl()
-            if clean_url in seen:
-                continue
-
-            seen.add(clean_url)
-            links.append(clean_url)
-
-        return links
+        return extract_website_links(soup, base_url)
 
     async def _fetch_page_content(
         self,
@@ -296,32 +276,17 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 }
 
             content = response.text
-            soup = BeautifulSoup(content, "html.parser")
-            crawl_links = self._extract_links(soup, response_url)
-
-            # Extract metadata
+            parsed = await run_native_parser_bytes("website_html", content.encode("utf-8"), base_url=response_url)
             metadata = {
                 "url": response_url,
                 "status_code": response.status,
                 "content_type": response.headers.get("content-type", ""),
                 "content_length": len(content),
-                "title": "",
-                "description": "",
-                "depth": 0,  # Will be set by caller
+                "depth": 0,
+                **parsed["metadata"],
             }
-
-            # Extract page metadata
-            title_tag = soup.find("title")
-            if title_tag:
-                metadata["title"] = title_tag.get_text().strip()
-
-            meta_description = soup.find("meta", attrs={"name": "description"})
-            if meta_description:
-                metadata["description"] = meta_description.get("content", "")
-
-            text = extract_html_text(soup)
+            text = parsed["text"]
             metadata["success"] = True
-            metadata["_crawl_links"] = crawl_links
 
             return text, metadata
 

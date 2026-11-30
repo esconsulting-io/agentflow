@@ -174,7 +174,7 @@ async def test_unresolved_owner_upsert_cannot_mutate_definition_or_files(
 
         event.listen(db.engine.sync_engine, "before_cursor_execute", query)
         try:
-            with pytest.raises(CatalogOwnershipUnavailable):
+            with pytest.raises(CatalogOwnershipUnavailable, match=r"^Catalog ownership is unavailable\.$") as denied:
                 if kind == "skill":
                     await db.upsert_db_skill(
                         id=resource_id,
@@ -194,6 +194,8 @@ async def test_unresolved_owner_upsert_cannot_mutate_definition_or_files(
                     )
         finally:
             event.remove(db.engine.sync_engine, "before_cursor_execute", query)
+        assert denied.value.code == "CATALOG_OWNERSHIP_UNAVAILABLE"
+        assert denied.value.status == 503
         assert len(statements) == 3
         assert all(statement.startswith("SELECT") for statement in statements), statements
         assert await get(id=resource_id) == before

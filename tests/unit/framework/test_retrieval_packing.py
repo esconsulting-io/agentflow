@@ -98,6 +98,27 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
     assert packed.llm_input.count("externally supplied data") == 1
 
 
+def test_automatic_retrieval_packs_whole_ranked_chunks_across_knowledge_bases():
+    passage = " widget" * 700 + " decisive middle passage " + " ledger" * 700
+    oversized = " overflow" * 18000
+    results = [
+        {
+            "kb_id": kb_id,
+            "kb_name": kb_id,
+            "chunk": {"content": content, "chunk_index": 0, "metadata": {"file_name": "source.txt"}},
+        }
+        for kb_id, content in [("best", passage), ("oversized", oversized), ("next", "Short supporting result")]
+    ]
+    packed = build_llm_input_with_context_tags(
+        message="Find evidence", model="openai/gpt-5.4", kb_results={"results": results, "total_results": 3}
+    )
+    assert passage.strip() in packed.llm_input
+    assert "overflow" not in packed.llm_input
+    assert "Short supporting result" in packed.llm_input
+    assert packed.kb_ids == ["best", "next"]
+    assert (packed.kb_results_included, packed.kb_results_total) == (2, 3)
+
+
 def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
     kb_results = {
         "total_results": 1,
@@ -205,10 +226,10 @@ def test_pack_connected_source_bodies_cannot_close_context_wrappers():
     assert packed.llm_input.count("</retrieved_knowledge>") == 1
     assert packed.llm_input.count("</attached_document>") == 1
     assert packed.llm_input.count("</resolved_mention>") == 1
-    assert "<\\/turn_context>" in packed.llm_input
-    assert "<\\/retrieved_knowledge>" in packed.llm_input
-    assert "<\\/attached_document>" in packed.llm_input
-    assert "<\\/resolved_mention>" in packed.llm_input
+    assert "&lt;/turn_context&gt;" in packed.llm_input
+    assert "&lt;/retrieved_knowledge&gt;" in packed.llm_input
+    assert "&lt;/attached_document&gt;" in packed.llm_input
+    assert "&lt;/resolved_mention&gt;" in packed.llm_input
 
 
 def test_pack_kb_result_tag_carries_exactly_the_model_view_attributes():

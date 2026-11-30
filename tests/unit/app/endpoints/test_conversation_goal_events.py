@@ -15,8 +15,6 @@ from framework.goals.feature_policy import GoalFeatureDisabledError
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _now() -> datetime:
     return datetime(2026, 7, 27, 12, 0, 0)
@@ -96,6 +94,7 @@ def _enable_goal_events(monkeypatch: pytest.MonkeyPatch, events: list[GoalEventD
         )
 
     monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant_name: None)
+    monkeypatch.setattr(conversations.database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(conversations, "require_conversation_access", require_access)
     monkeypatch.setattr(
         conversations.ConversationService,

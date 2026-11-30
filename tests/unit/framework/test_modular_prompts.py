@@ -7,12 +7,11 @@ import pytest
 from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
-from framework.prompts.block_registry import PromptBlockRegistration
+from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 from framework.prompts.builder import PromptBuilder
+from framework.prompts.errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.utils.tool_defaults import code_tools_for_agent
-
-pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
 
 class TestBuildPrompt:
@@ -24,6 +23,19 @@ class TestBuildPrompt:
 
         assert "role" in result.blocks_used
         assert "communication" in result.blocks_used
+
+    def test_unnamed_prompt_does_not_inherit_a_named_agents_blocks(self, monkeypatch):
+        reg = PromptBlockRegistration(
+            name="private_default_agent_block", agents=["default"], content="Agent-specific instructions"
+        )
+        monkeypatch.setitem(prompt_block_registry._blocks, reg.name, reg)
+        root = PromptBlockRegistration(name="root_only_probe", roles=["agent"], content="Root instructions")
+        monkeypatch.setitem(prompt_block_registry._blocks, root.name, root)
+        assert {root.name, reg.name}.isdisjoint(build_prompt().blocks_used)
+        assert root.name in build_prompt(role=ExecutionType.AGENT).blocks_used
+        assert reg.name in build_prompt(agent_name="default", role=ExecutionType.AGENT).blocks_used
+        with pytest.raises(PromptBlockContractError, match="role is required"):
+            build_prompt(agent_name="default")
 
     def test_action_guidance_block_registered_and_used_for_main_agent(self):
         """Regression: action_guidance must be imported and render in MainAgent's prompt.
@@ -83,23 +95,11 @@ class TestBuildPrompt:
 class TestPromptBuilder:
     """Test the PromptBuilder class."""
 
-    def test_init_sorts_blocks_canonically_even_if_registry_returns_unsorted(self, monkeypatch):
-        # PromptBuilder's render order (``self.blocks`` iteration order) is the
-        # provider prompt-cache key, so it must not depend on the order
-        # ``get_agent_blocks`` returns.
-        from framework.prompts import agent_blocks
-
-        real = agent_blocks.get_agent_blocks
-        monkeypatch.setattr(
-            "framework.prompts.builder.prompt_builder.get_agent_blocks",
-            lambda name, **kwargs: list(reversed(real(name, **kwargs))),
-        )
-        builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
-        got = list(builder.blocks.keys())
-        expected = real("MainAgent", role=ExecutionType.AGENT)
-        assert got == expected, (
-            "PromptBuilder must sort so get_agent_blocks order doesn't leak into the cache-bearing self.blocks sequence"
-        )
+    def test_registration_order_does_not_change_the_rendered_prompt(self, monkeypatch):
+        expected = PromptBuilder("MainAgent", role=ExecutionType.AGENT).build()
+        monkeypatch.setattr(prompt_block_registry, "_blocks", dict(reversed(prompt_block_registry._blocks.items())))
+        rendered = PromptBuilder("MainAgent", role=ExecutionType.AGENT).build()
+        assert rendered == expected
 
     def test_set_selected_blocks_rejects_unknown_static_ids(self):
         builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)

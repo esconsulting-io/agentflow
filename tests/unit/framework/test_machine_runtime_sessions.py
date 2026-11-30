@@ -6,8 +6,6 @@ import pytest
 from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def machine_request(**changes):
     values = {
@@ -50,7 +48,6 @@ def test_machine_input_rejects_missing_or_malformed_authority(changes):
         machine_request(**changes)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["partition", "tenant", "config", "budget", "persistence"])
 async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure):
     from contextlib import asynccontextmanager

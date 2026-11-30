@@ -16,6 +16,7 @@ import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import current_auth_principal
+from framework.database.connection import require_resolved_tenant_name
 from framework.knowledge import multi_kb_search
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
@@ -30,7 +31,6 @@ from tests.fixtures.vector_store import new_knowledge_base_id
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.knowledge,
     pytest.mark.database,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
@@ -139,7 +139,7 @@ async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k(
             current_auth_principal.set(
                 authenticated_principal_fixture(
                     user_id=canonical_test_user_id(str(uuid.uuid4())),
-                    tenant_name="tenant-a",
+                    tenant_name=require_resolved_tenant_name(),
                     runtime_provider="external",
                     runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
                     runtime_context={

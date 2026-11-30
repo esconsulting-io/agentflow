@@ -36,9 +36,8 @@ async def prepare_attempt_in_session(
     usage_event_key: str,
     evidence: dict[str, Any],
     created_at: datetime,
-    dispatchable: bool,
 ) -> str:
-    """Commit one prepared identity, optionally already safe for provider dispatch.
+    """Persist one pre-dispatch identity. Admission grants permission to send.
 
     Reusing an attempt key must not permit a second provider dispatch. Outcomes
     can be replayed, but callers must generate a new key for a new paid retry.
@@ -60,7 +59,7 @@ async def prepare_attempt_in_session(
                 provider, model_name, budget_provider, budget_subject_key,
                 attribution_subject_key, budget_period_start, reserved_ceiling_usd, evidence, evidence_digest
             ) VALUES (
-                :id, :tenant, :key, :created, :phase, :provider, :model, :budget_provider,
+                :id, :tenant, :key, :created, 'pre_dispatch', :provider, :model, :budget_provider,
                 :funder, :attribution, :period, :ceiling, CAST(:evidence AS jsonb), :digest
             )
         """),
@@ -69,7 +68,6 @@ async def prepare_attempt_in_session(
             "tenant": tenant_id,
             "key": usage_event_key,
             "created": created_at,
-            "phase": "dispatchable" if dispatchable else "pre_dispatch",
             "provider": dispatch["provider"],
             "model": dispatch["model_name"],
             "budget_provider": context.provider if context is not None else None,
@@ -87,14 +85,6 @@ async def prepare_attempt_in_session(
             "digest": hashlib.sha256(encoded.encode()).hexdigest(),
         },
     )
-    if dispatchable:
-        await session.execute(
-            sa.text(
-                "INSERT INTO provider_attempt_transitions(attempt_id, phase, payload) "
-                "VALUES (:id, 'dispatchable', '{}'::jsonb)"
-            ),
-            {"id": uuid.UUID(attempt_id)},
-        )
     return attempt_id
 
 

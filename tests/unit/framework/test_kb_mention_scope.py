@@ -6,11 +6,9 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context, set_auth_principal
-from framework.knowledge_bases import KnowledgeBase
+from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.mentions.providers import get_provider
 from framework.plugins.contracts import ScopeRef
-
-pytestmark = pytest.mark.unit
 
 
 def _scoped_principal(*, allowed_id: str | None = None) -> SimpleNamespace:
@@ -46,7 +44,6 @@ def _provider_module():
     return sys.modules[get_provider("knowledge_base").__class__.__module__]
 
 
-@pytest.mark.asyncio
 async def test_kb_mention_search_hides_signed_scope_denials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         _provider_module(), "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
@@ -56,7 +53,7 @@ async def test_kb_mention_search_hides_signed_scope_denials(monkeypatch: pytest.
     monkeypatch.setattr(
         _provider_module(),
         "list_knowledge_bases",
-        AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Denied", description="Secret")]),
+        AsyncMock(return_value=[KnowledgeBaseCatalogEntry(id=kb_id, name="Denied", description="Secret")]),
     )
 
     results = await get_provider("knowledge_base").search(
@@ -68,7 +65,6 @@ async def test_kb_mention_search_hides_signed_scope_denials(monkeypatch: pytest.
     assert results == []
 
 
-@pytest.mark.asyncio
 async def test_kb_mention_search_keeps_a_kb_inside_signed_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         _provider_module(), "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
@@ -80,7 +76,7 @@ async def test_kb_mention_search_keeps_a_kb_inside_signed_scope(monkeypatch: pyt
         "list_knowledge_bases",
         AsyncMock(
             return_value=[
-                KnowledgeBase(
+                KnowledgeBaseCatalogEntry(
                     id=kb_id,
                     name="Allowed",
                     description=None,
@@ -99,7 +95,6 @@ async def test_kb_mention_search_keeps_a_kb_inside_signed_scope(monkeypatch: pyt
     assert [result.id for result in results] == [kb_id]
 
 
-@pytest.mark.asyncio
 async def test_kb_mention_hydration_hides_signed_scope_denials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         _provider_module(), "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
@@ -111,7 +106,7 @@ async def test_kb_mention_hydration_hides_signed_scope_denials(monkeypatch: pyte
     monkeypatch.setattr(
         _provider_module(),
         "list_knowledge_bases",
-        AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Denied", description=None)]),
+        AsyncMock(return_value=[KnowledgeBaseCatalogEntry(id=kb_id, name="Denied", description=None)]),
     )
     try:
         result = await get_provider("knowledge_base").hydrate(_definition(), ref_id=kb_id)
@@ -121,13 +116,12 @@ async def test_kb_mention_hydration_hides_signed_scope_denials(monkeypatch: pyte
     assert result is None
 
 
-@pytest.mark.asyncio
 async def test_kb_mention_search_and_hydration_apply_owner_projection(monkeypatch: pytest.MonkeyPatch) -> None:
     local_id = str(uuid.uuid4())
     foreign_id = str(uuid.uuid4())
     catalog = [
-        KnowledgeBase(id=local_id, name="Local", description=None),
-        KnowledgeBase(id=foreign_id, name="Foreign policy", description="Secret"),
+        KnowledgeBaseCatalogEntry(id=local_id, name="Local", description=None),
+        KnowledgeBaseCatalogEntry(id=foreign_id, name="Foreign policy", description="Secret"),
     ]
     project = AsyncMock(side_effect=lambda ids: [kb_id for kb_id in ids if kb_id == local_id])
     monkeypatch.setattr(_provider_module(), "get_database", AsyncMock(return_value=object()))
@@ -148,13 +142,12 @@ async def test_kb_mention_search_and_hydration_apply_owner_projection(monkeypatc
     assert project.await_args_list[1].args[0] == [foreign_id]
 
 
-@pytest.mark.asyncio
 async def test_kb_mention_bulk_hydration_batches_catalog_and_owner_projection(monkeypatch: pytest.MonkeyPatch) -> None:
     local_id = str(uuid.uuid4())
     foreign_id = str(uuid.uuid4())
     catalog = [
-        KnowledgeBase(id=local_id, name="Local", description=None),
-        KnowledgeBase(id=foreign_id, name="Foreign", description=None),
+        KnowledgeBaseCatalogEntry(id=local_id, name="Local", description=None),
+        KnowledgeBaseCatalogEntry(id=foreign_id, name="Foreign", description=None),
     ]
     list_kbs = AsyncMock(return_value=catalog)
     project = AsyncMock(return_value=[local_id])

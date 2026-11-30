@@ -18,7 +18,8 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import conversations, execution
+from app import agent_start_service as execution
+from app.endpoints import conversations
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.agent import Agent
@@ -37,6 +38,7 @@ from framework.services.response_write_fences import bind_response_root, standal
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,
@@ -95,7 +97,7 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
 
     conversation_ids: list[str] = []
     for index in range(2):
-        response = await execution._chat_with_agent_impl(
+        response = await execution.execute_agent_chat(
             request=BaseAgentRequest(message=_QUESTION, message_id=f"message_{index}_{uuid4().hex}", stream=False),
             id=agent.id,
             current_user=principal,
@@ -196,14 +198,14 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
     )
 
     message_ids = [f"message_{index}_{uuid4().hex}" for index in range(2)]
-    first = await execution._chat_with_agent_impl(
+    first = await execution.execute_agent_chat(
         request=BaseAgentRequest(message=_QUESTION, message_id=message_ids[0], stream=False),
         id=agent.id,
         current_user=principal,
         credentials=None,
     )
     conversation_id = first["conversation_id"]
-    await execution._chat_with_agent_impl(
+    await execution.execute_agent_chat(
         request=BaseAgentRequest(
             message=_QUESTION, message_id=message_ids[1], conversation_id=conversation_id, stream=False
         ),
@@ -237,7 +239,7 @@ async def test_repeated_provider_call_id_runs_every_conversations_background_too
     """Fails when a later conversation's non-blocking dispatch with a repeated provider call id is handed the earlier
     conversation's background job (so none of its own rows are written), or when the two background jobs cannot run
     side by side because their cancellation handles are keyed by the provider call id."""
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+    configure_test_internal_proxy(monkeypatch)
     principal = set_full_context_fixture(
         bearer_token=None,
         tenant_id=os.environ["TENANT"],

@@ -3,10 +3,8 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-import pytest
 
 
-@pytest.mark.unit
 def test_upgrade_records_stopped_question_revision_without_backfilling_markers() -> None:
     root = Path(__file__).resolve().parents[3]
     output = StringIO()

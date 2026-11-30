@@ -1,9 +1,6 @@
 from bs4 import BeautifulSoup
-import pytest
 
 from framework.knowledge.sources.html_text import extract_html_text
-
-pytestmark = pytest.mark.unit
 
 
 def _extract(html: str) -> str:

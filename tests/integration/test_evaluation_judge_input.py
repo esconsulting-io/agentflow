@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 import json
 import os
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
+    seed_settled_reporting_attempt,
 )
 
 pytestmark = [
@@ -96,7 +98,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
     judge_messages: list[str] = []
     question_set_ids: list[str] = []
 
-    async def provider_chat(*, request, id, experiment_id, **_kwargs):  # noqa: A002
+    async def provider_chat(*, request, id, evaluation, **_kwargs):  # noqa: A002
         conversation_id = f"conv_{uuid4().hex[:12]}"
         conversation_ids.append(conversation_id)
         async with database.async_session_factory() as session, session.begin():
@@ -107,7 +109,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
                     title=request.title,
                     extra_metadata={},
                     origin_type="experiment",
-                    origin_id=experiment_id,
+                    origin_id=evaluation.experiment_id,
                 )
             )
         if request.response_format is not None:
@@ -146,7 +148,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
         ),
     )
     monkeypatch.setattr(evals_endpoint, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_chat)
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", provider_chat)
     app = FastAPI()
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
@@ -202,6 +204,12 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
             )
             assert await mark_completed(ownership)
 
+        finished = await EvaluationRunService.get_run(run_id=run_id)
+        assert len(judge_messages) == 2, [
+            (attempt.status, attempt.error)
+            for question in finished.questions
+            for attempt in question.candidate_attempts
+        ]
         sections_by_environment = {}
         for message in judge_messages:
             lines = message.split("\n")
@@ -277,6 +285,19 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
                 )
             ):
                 created_at = started + timedelta(seconds=index)
+                event_key = f"judge-trace-{uuid4().hex}"
+                charge = canonical_usage_params(tenant_name=tenant, created_at=created_at, total_cost_usd=cost)
+                await seed_settled_reporting_attempt(
+                    session,
+                    key=event_key,
+                    digest=charge["usage_event_digest"],
+                    tenant=tenant,
+                    subject=charge["budget_subject_key"],
+                    period=charge["budget_period_start"],
+                    provider="openai",
+                    model="openai/gpt-5.4-mini",
+                    total=Decimal(cost),
+                )
                 await session.execute(
                     text(
                         f"""
@@ -295,11 +316,11 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
                         "created_at": created_at,
                         "tenant_name": tenant,
                         "total_cost_usd": cost,
-                        "usage_event_key": f"judge-trace-{uuid4().hex}",
+                        "usage_event_key": event_key,
                         "conversation_id": conversation_id,
                         "call_id": call_id,
                         "agent_name": agent_name,
-                        **canonical_usage_params(tenant_name=tenant, created_at=created_at, total_cost_usd=cost),
+                        **charge,
                     },
                 )
         # This reader consumes an already completed candidate transcript, not a live producer.
@@ -398,6 +419,11 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
             ),
         )
 
+        focused = await get_conversation_trace(conversation_id, call_ids=[root_call_id], min_seq=49, max_seq=50)
+        assert [call["call_id"] for call in focused["calls"]] == [root_call_id, root_call_id]
+        assert [(part["seq"], part["content"]) for call in focused["calls"] for part in call["child_parts"]] == [
+            (50, "Let me ask RecordsAgent.")
+        ]
         trace = curated_judge_trace(await get_conversation_trace(conversation_id), [], ["Who owns Acme Corp?"])
 
         events = [{key: value for key, value in event.items() if key != "duration_ms"} for event in trace["events"]]

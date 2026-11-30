@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from redis.asyncio import Redis
+from sqlalchemy import delete
 
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
@@ -119,3 +120,75 @@ async def test_competing_decisions_keep_the_first_payload(approval_redis):
         assert 0 < await approval_redis.ttl(coordinator.response_key(request.id, tenant)) <= 300
     finally:
         await coordinator.delete_state(request.id)
+
+
+async def test_shared_poller_routes_durable_decisions_to_each_owned_tenant(
+    approval_redis, processing_tenant, disposable_processing_tenant, monkeypatch
+):
+    from framework.context.tool_context import service_principal_context
+    from framework.database.connection import get_database, tenant_context
+    from framework.database.migration_models import Conversation
+    from framework.models.approval_models import ApprovalResponse
+    from framework.services import approval_manager as manager_module
+    from framework.services.approval_manager import ApprovalManager
+    from framework.services.artifact_service import ArtifactService
+
+    manager = ApprovalManager()
+
+    async def get_redis():
+        return approval_redis
+
+    monkeypatch.setattr(manager_module, "get_shared_redis", get_redis)
+    monkeypatch.setattr(manager.redis_coordination, "start", lambda: None)
+    requests = []
+    futures = []
+    for tenant in (processing_tenant, disposable_processing_tenant):
+        request = ApprovalRequest(
+            id=str(uuid4()),
+            tool_id="fixture-read",
+            tool_name="fixture_read",
+            arguments={},
+            conversation_id=str(uuid4()),
+            user_id=str(uuid4()),
+            timeout_seconds=None,
+        )
+        async with tenant_context(tenant):
+            with service_principal_context(tenant):
+                db = await get_database()
+                async with db.async_session_factory() as session:
+                    session.add(
+                        Conversation(
+                            id=request.conversation_id,
+                            origin_type="user_chat",
+                            owner_user_id=request.user_id,
+                            title="Owned approval routing proof",
+                        )
+                    )
+                    await session.commit()
+                futures.append(await manager.register_pending_request(request))
+        requests.append((request, tenant))
+        response = ApprovalResponse(request_id=request.id, status=ApprovalStatus.APPROVED, approver=request.user_id)
+        await approval_redis.set(
+            manager.redis_coordination.response_key(request.id, tenant), response.model_dump_json(), ex=60
+        )
+    try:
+        async with tenant_context(processing_tenant):
+            with service_principal_context(processing_tenant):
+                await asyncio.wait_for(manager.redis_coordination.run(), timeout=10)
+        assert [future.result().status for future in futures] == [ApprovalStatus.APPROVED] * 2
+        for request, tenant in requests:
+            async with tenant_context(tenant):
+                with service_principal_context(tenant):
+                    stored = await ArtifactService.get_approval_response(request.id)
+                    assert stored is not None and stored.status == ApprovalStatus.APPROVED
+                    other = next(candidate for candidate, owner in requests if owner != tenant)
+                    assert await ArtifactService.get_approval_request(other.id) is None
+    finally:
+        for request, tenant in requests:
+            async with tenant_context(tenant):
+                with service_principal_context(tenant):
+                    await manager.cleanup_request(request.id)
+                    db = await get_database()
+                    async with db.async_session_factory() as session:
+                        await session.execute(delete(Conversation).where(Conversation.id == request.conversation_id))
+                        await session.commit()

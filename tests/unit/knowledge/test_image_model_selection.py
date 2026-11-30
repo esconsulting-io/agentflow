@@ -16,7 +16,6 @@ OPENAI = "openai/gpt-5.4-mini"
 ANTHROPIC = "anthropic/claude-sonnet-4-6"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["byo", "platform"])
 @pytest.mark.parametrize("openai_access", [False, None, True])
 async def test_default_pins_verified_vision_model_from_exact_tenant_scope(monkeypatch, mode, openai_access):
@@ -44,7 +43,6 @@ async def test_default_pins_verified_vision_model_from_exact_tenant_scope(monkey
     assert probe.await_args.kwargs["credential_mode"] == mode
 
 
-@pytest.mark.asyncio
 async def test_disabled_model_is_not_probed_and_unknown_access_cannot_be_default(monkeypatch):
     policy = TenantModelPolicy(
         mode="byo",
@@ -69,7 +67,6 @@ def test_persisted_image_policy_requires_pinned_model():
     assert exc.value.errors()[0]["type"] == "missing"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("accessible", [False, True])
 async def test_bedrock_only_tenant_uses_exact_verified_inference_target(monkeypatch, accessible):
     target = "bedrock/anthropic.claude-sonnet-5-5"
@@ -98,7 +95,6 @@ async def test_bedrock_only_tenant_uses_exact_verified_inference_target(monkeypa
     assert discovery.await_args.kwargs["credential_mode"] == "byo"
 
 
-@pytest.mark.asyncio
 async def test_no_enabled_vision_models_fails_without_provider_io(monkeypatch):
     policy = TenantModelPolicy(
         mode="platform",

@@ -27,8 +27,6 @@ from framework.vision.slide_context import AutomaticSlideContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.attachments.view_file import view_file as _view_file
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 async def view_pages(source, pages):
     return await _view_file(
@@ -50,7 +48,7 @@ class ObjectStore:
         assert len(value) <= max_bytes
         return value
 
-    async def upload_bytes_if_absent(self, content, key, *, content_type):
+    async def upload_bytes_if_absent(self, content, key, *, content_type, expected_kb_created_at=None):
         self.writes.append((key, content_type))
         if key in self.objects:
             return False
@@ -113,7 +111,6 @@ def authorized_deck(monkeypatch):
     clear_context()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("source_kind", ["attachment", "kb"])
 @pytest.mark.parametrize("checksum", [None, "", "g" * 64, "A" * 64])
 async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
@@ -143,12 +140,11 @@ async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
     assert authorized_deck.store.reads == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "source", ["attached_document:899fc198-e411-428f-bac2-a3a21470e851", " file ", "kb://bad/path/extra"]
 )
 async def test_malformed_slide_source_is_a_nonretryable_validation_error(authorized_deck, source):
-    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func, strict_runtime_contract=True)
+    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func)
     events = [
         event
         async for event in tool.run(
@@ -165,10 +161,9 @@ async def test_malformed_slide_source_is_a_nonretryable_validation_error(authori
     assert authorized_deck.store.reads == []
 
 
-@pytest.mark.asyncio
 async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_context(authorized_deck):
     crop = slide_deck.SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0)
-    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func, strict_runtime_contract=True)
+    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func)
     events = [
         event
         async for event in tool.run(
@@ -225,9 +220,8 @@ async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_conte
     assert len(authorized_deck.store.reads) == 1
 
 
-@pytest.mark.asyncio
 async def test_invalid_zoom_geometry_is_rejected_before_any_source_read(authorized_deck):
-    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func, strict_runtime_contract=True)
+    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func)
     events = [
         event
         async for event in tool.run(
@@ -248,7 +242,6 @@ async def test_invalid_zoom_geometry_is_rejected_before_any_source_read(authoriz
     assert authorized_deck.store.reads == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["none", "checkpoint"])
 async def test_first_provider_request_has_relevant_slides_without_a_tool_call(authorized_deck, recovery, monkeypatch):
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -306,7 +299,6 @@ async def test_first_provider_request_has_relevant_slides_without_a_tool_call(au
     assert restored.for_child_agent().slide_context is None
 
 
-@pytest.mark.asyncio
 async def test_automatic_slide_pixels_do_not_bypass_revoked_attachment_access(authorized_deck):
     authorized_deck.metadata["uploaded_by_user_id"] = "other-owner"
     messages = await file_views.append_view_images(
@@ -320,7 +312,6 @@ async def test_automatic_slide_pixels_do_not_bypass_revoked_attachment_access(au
     assert authorized_deck.store.reads == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["none", "checkpoint", "checkpoint_revoked", "checkpoint_oversized"])
 async def test_selected_slide_reaches_provider_and_not_durable_history(authorized_deck, recovery, monkeypatch):
     result = await view_pages(authorized_deck.source, [2])
@@ -434,7 +425,6 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
         )
 
 
-@pytest.mark.asyncio
 async def test_attachment_permission_is_rechecked_before_cached_pixels(authorized_deck):
     result = await view_pages(authorized_deck.source, [1])
     authorized_deck.metadata["uploaded_by_user_id"] = "different-owner"
@@ -449,7 +439,6 @@ async def test_attachment_permission_is_rechecked_before_cached_pixels(authorize
     assert authorized_deck.store.reads == []
 
 
-@pytest.mark.asyncio
 async def test_kb_text_and_slide_reads_share_signed_scope_denial(monkeypatch):
     clear_context()
     set_full_context_fixture(
@@ -467,7 +456,6 @@ async def test_kb_text_and_slide_reads_share_signed_scope_denial(monkeypatch):
     clear_context()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("member", ["manifest.json", "slides.pdf"])
 async def test_cached_archive_rejects_duplicate_members(authorized_deck, member):
     key = slide_deck.asset_key(authorized_deck.key, "a" * 64)
@@ -480,7 +468,6 @@ async def test_cached_archive_rejects_duplicate_members(authorized_deck, member)
         await slide_deck.load_slide_deck(authorized_deck.tenant, authorized_deck.key, "a" * 64)
 
 
-@pytest.mark.asyncio
 async def test_assets_are_tenant_bound_and_checksum_checked(authorized_deck):
     assert (
         await slide_deck.load_slide_deck("other-tenant", authorized_deck.key, authorized_deck.metadata["content_hash"])
@@ -503,7 +490,6 @@ async def test_assets_are_tenant_bound_and_checksum_checked(authorized_deck):
     assert deck.manifest.slides[1].ocr_text == "SCREENSHOT SECRET 7391"
 
 
-@pytest.mark.asyncio
 async def test_native_and_ocr_publish_in_their_physical_slide_chunks(authorized_deck, tmp_path, monkeypatch):
     from pptx import Presentation
     from pptx.util import Inches
@@ -541,7 +527,6 @@ async def test_native_and_ocr_publish_in_their_physical_slide_chunks(authorized_
     assert "SCREENSHOT SECRET 7391" in knowledge_source.get_source_document("deck.pptx").content
 
 
-@pytest.mark.asyncio
 async def test_large_native_evidence_still_supplies_requested_pixels(authorized_deck, monkeypatch):
     from framework.tools.result_bounding import fit_tool_message_content
 
@@ -570,7 +555,6 @@ async def test_large_native_evidence_still_supplies_requested_pixels(authorized_
     assert sum(part["type"] == "image_url" for part in request[-1]["content"]) == 1
 
 
-@pytest.mark.asyncio
 async def test_text_only_model_reports_missing_visuals_instead_of_claiming_to_view(authorized_deck, monkeypatch):
     result = await view_pages(authorized_deck.source, [2])
     messages = [
@@ -595,7 +579,6 @@ async def test_text_only_model_reports_missing_visuals_instead_of_claiming_to_vi
     assert authorized_deck.store.reads == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["completed", "deleted", "failed"])
 async def test_durable_worker_dispatches_decks_and_records_terminal_outcome(authorized_deck, monkeypatch, outcome):
     from framework.services import slide_deck_jobs
@@ -637,7 +620,6 @@ async def test_durable_worker_dispatches_decks_and_records_terminal_outcome(auth
     assert authorized_deck.store.writes == []
 
 
-@pytest.mark.asyncio
 async def test_warm_view_remote_io_is_independent_of_selected_slide_count(authorized_deck):
     authorized_deck.store.objects[
         slide_deck.asset_key(authorized_deck.key, authorized_deck.metadata["content_hash"])

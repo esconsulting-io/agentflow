@@ -58,7 +58,6 @@ def test_direct_run_routes_declare_agent_chat_scope() -> None:
         assert get_current_user not in dependency_calls
 
 
-@pytest.mark.asyncio
 async def test_direct_subagent_rejects_machine_without_agent_chat_scope() -> None:
     request = direct_run_mod.SubAgentCallRequest(
         message="Run the specialist",

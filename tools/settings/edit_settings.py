@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
@@ -18,17 +19,20 @@ from framework.agent_request_options import (
 )
 from framework.agents import shared_registry
 from framework.agents.access import agent_is_accessible
+from framework.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
 from framework.agents.identity import is_main_agent
+from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.connection import get_database
+from framework.database.migration_models import Agent, ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
 from framework.exceptions import ToolError
 from framework.extensions.registry import extension_registry
 from framework.llm.llm_config import (
     apply_llm_config_update,
     validate_llm_config_update,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.models.approval_models import RequiredApproval
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
 from framework.personalization import validate_style, validate_verbosity, validate_voice
@@ -44,6 +48,7 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
+from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     runtime_visible_knowledge_base_ids,
@@ -58,9 +63,14 @@ from framework.services.prompt_config_service import (
     get_prompt_config_service,
 )
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
-from framework.services.subagent_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
 from framework.tools.clean_validation import AppliesWhen
 from tools.settings._agent_values import agent_base_values
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from framework.database.postgresql import PostgreSQLDatabase
+
 
 _TOOL_NAME = "edit_settings"
 _MAX_CHANGES = 8
@@ -166,8 +176,6 @@ _AGENT_FIELD_BY_PATH = {
 _MEMORY_POLICY_ADAPTER = TypeAdapter(MemoryPolicy)
 _PROMPT_CHIPS_ADAPTER = TypeAdapter(Annotated[list[PromptChip], Field(max_length=PROMPT_CHIP_MAX_ITEMS)])
 
-logger = get_logger()
-
 
 def _error(message: str, error_type: str, *, retryable: bool = False) -> ToolError:
     return ToolError(message, tool_name=_TOOL_NAME, error_type=error_type, is_retryable=retryable)
@@ -204,6 +212,17 @@ def _validate_resource_ids(value: JsonValue, *, path: str) -> list[str]:
         seen.add(canonical_id)
         validated.append(canonical_id)
     return validated
+
+
+def _string_list(value: JsonValue) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError("Setting value must be a list of strings")
+    values: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("Setting value must be a list of strings")
+        values.append(item)
+    return values
 
 
 def _validate_agent_change_value(path: str, value: JsonValue) -> JsonValue:
@@ -244,9 +263,9 @@ def _validate_agent_change_value(path: str, value: JsonValue) -> JsonValue:
         block_ids = validate_prompt_block_ids(value, field_name=path)
         if len(block_ids) > _MAX_PROMPT_BLOCK_IDS:
             raise ValueError(f"{path} cannot contain more than {_MAX_PROMPT_BLOCK_IDS} entries")
-        return block_ids
+        return list[JsonValue](block_ids)
     if path in _RESOURCE_FIELD_BY_PATH:
-        return _validate_resource_ids(value, path=path)
+        return list[JsonValue](_validate_resource_ids(value, path=path))
     raise ValueError(f"Unknown agent settings path: {path}")
 
 
@@ -374,26 +393,47 @@ async def _update_settings(
         raise _error("Unable to update current settings.", "SETTINGS_UPDATE_FAILED", retryable=True) from exc
 
 
-async def _load_agent_resource_values(db: Any, agent_id: str, paths: set[str]) -> dict[str, JsonValue]:
-    loaders: dict[str, Awaitable[Any]] = {}
+async def _load_agent_resource_values(
+    db: PostgreSQLDatabase, agent_id: str, paths: set[str], *, session: AsyncSession | None = None
+) -> dict[str, list[str]]:
+    async def tool_ids() -> list[str]:
+        assignments = (await get_active_agent_tool_assignments(db, [agent_id], session=session)).get(agent_id)
+        if assignments is None:
+            raise RuntimeError("active agent tool assignments are unavailable")
+        return list(assignments.tool_ids)
+
+    async def resource_ids(loader: Awaitable[dict[str, list[str]]]) -> list[str]:
+        return (await loader)[agent_id]
+
+    loaders: dict[str, Awaitable[list[str]]] = {}
     if "resources.toolIds" in paths:
-        loaders["resources.toolIds"] = get_active_agent_tool_assignments(db, [agent_id])
+        loaders["resources.toolIds"] = tool_ids()
     if "resources.knowledgeBaseIds" in paths:
-        loaders["resources.knowledgeBaseIds"] = db.get_knowledge_bases(agent_id)
+        loaders["resources.knowledgeBaseIds"] = (
+            db.get_knowledge_bases(agent_id)
+            if session is None
+            else resource_ids(db.get_knowledge_bases_by_agent_ids([agent_id], session=session))
+        )
     if "resources.skillIds" in paths:
-        loaders["resources.skillIds"] = db.get_skills(agent_id)
+        loaders["resources.skillIds"] = (
+            db.get_skills(agent_id)
+            if session is None
+            else resource_ids(db.get_skills_by_agent_ids([agent_id], session=session))
+        )
     if "resources.artifactIds" in paths:
-        loaders["resources.artifactIds"] = db.get_artifacts(agent_id)
+        loaders["resources.artifactIds"] = (
+            db.get_artifacts(agent_id)
+            if session is None
+            else resource_ids(db.get_artifacts_by_agent_ids([agent_id], session=session))
+        )
     if not loaders:
         return {}
 
-    loaded = dict(zip(loaders, await asyncio.gather(*loaders.values()), strict=True))
-    assignments_by_agent_id = loaded.get("resources.toolIds")
-    if assignments_by_agent_id is not None:
-        assignments = assignments_by_agent_id.get(agent_id)
-        if assignments is None:
-            raise RuntimeError("active agent tool assignments are unavailable")
-        loaded["resources.toolIds"] = list(assignments.tool_ids)
+    loaded = (
+        {path: await loader for path, loader in loaders.items()}
+        if session is not None
+        else dict(zip(loaders, await asyncio.gather(*loaders.values()), strict=True))
+    )
     knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
     if knowledge_base_ids is not None:
         loaded["resources.knowledgeBaseIds"] = await runtime_visible_knowledge_base_scope(
@@ -403,7 +443,7 @@ async def _load_agent_resource_values(db: Any, agent_id: str, paths: set[str]) -
 
 
 async def _validate_resource_updates(
-    db: Any,
+    db: PostgreSQLDatabase,
     agent_id: str,
     raw_resources: dict[str, list[str]],
     authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
@@ -439,7 +479,7 @@ def _agent_updates(
     raw_resources: dict[str, list[str]] = {}
     for change in changes:
         if change.path in _RESOURCE_FIELD_BY_PATH:
-            raw_resources[_RESOURCE_FIELD_BY_PATH[change.path]] = list(change.value)
+            raw_resources[_RESOURCE_FIELD_BY_PATH[change.path]] = _string_list(change.value)
             continue
         field = _AGENT_FIELD_BY_PATH[change.path]
         updates[field] = change.value
@@ -454,24 +494,13 @@ def _agent_updates(
 
 
 async def _invalidate_agent_runtime(agent_id: str, *, tools: bool) -> None:
-    if tools:
-        try:
-            tool_registry.invalidate_tenant_state()
-        except Exception as exc:  # noqa: BLE001 - the database mutation already committed.
-            logger.warning(
-                f"Failed to invalidate tool state after edit_settings: {redact_text(str(exc))}",
-                event="edit_settings.cache_invalidation_failed",
-                data={"agent_id": agent_id, "cache": "tools"},
-            )
-    try:
-        registry = shared_registry.get_agent_registry()
-        await registry.invalidate_cache(agent_id)
-    except Exception as exc:  # noqa: BLE001 - the database mutation already committed.
-        logger.warning(
-            f"Failed to invalidate agent state after edit_settings: {redact_text(str(exc))}",
-            event="edit_settings.cache_invalidation_failed",
-            data={"agent_id": agent_id, "cache": "agent"},
-        )
+    await invalidate_runtime_caches_after_commit(
+        agent_id,
+        tools=tools,
+        operation="edit_settings",
+        tool_state=tool_registry,
+        registry_factory=shared_registry.get_agent_registry,
+    )
 
 
 async def _record_agent_settings_audit(
@@ -533,7 +562,7 @@ async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> 
             raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
         paths = [change.path for change in changes]
         if paths == ["prompts.blockIds"]:
-            role = await _prompt_role(agent, list(changes[0].value))
+            role = await _prompt_role(agent, _string_list(changes[0].value))
             return _AgentEdit(
                 agent=agent, updates={}, resources={}, raw_resources={}, authorize_kb_assignment=None, prompt_role=role
             )
@@ -595,8 +624,60 @@ async def _check_edit(
     return await _check_agent_edit(_validate_agent_id(resolved_agent_id), changes)
 
 
-async def _check_before_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> None:
-    await _check_edit(**arguments, runtime=runtime)
+async def _check_before_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> RequiredApproval | None:
+    edit = await _check_edit(**arguments, runtime=runtime)
+    if edit is None:
+        return None
+    paths = {change.path for change in arguments["changes"]} & set(_RESOURCE_FIELD_BY_PATH)
+    if not paths:
+        return None
+    agent_id = edit.agent.id
+    if agent_id is None:
+        raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
+    db = await get_database()
+    models = {
+        "resources.toolIds": ToolModel,
+        "resources.knowledgeBaseIds": KnowledgeBaseModel,
+        "resources.skillIds": SkillModel,
+        "resources.artifactIds": ArtifactModel,
+    }
+    changes = []
+    async with db.async_session_factory() as session:
+        before = await _load_agent_resource_values(db, agent_id, paths, session=session)
+        for path in sorted(paths):
+            current = set(before[path])
+            proposed = set(edit.resources[_RESOURCE_FIELD_BY_PATH[path]])
+            model = models[path]
+            names = {
+                str(identifier): name
+                for identifier, name in (
+                    await session.execute(select(model.id, model.name).where(model.id.in_(current | proposed)))
+                ).all()
+            }
+            if set(names) != current | proposed:
+                raise _error("An assigned resource is unavailable; refresh the agent settings.", "RESOURCE_NOT_FOUND")
+            changes.append(
+                {
+                    "path": path,
+                    "added": [{"id": value, "name": names[value]} for value in sorted(proposed - current)],
+                    "removed": [{"id": value, "name": names[value]} for value in sorted(current - proposed)],
+                    "before_count": len(current),
+                    "after_count": len(proposed),
+                }
+            )
+    return RequiredApproval(
+        preview={
+            "kind": "agent_settings_update",
+            "agent_id": agent_id,
+            "agent_name": edit.agent.name,
+            "changes": changes,
+        },
+        server_evidence={
+            "kind": "agent_settings_update",
+            "agent_id": agent_id,
+            "resources": {path: sorted(before[path]) for path in sorted(paths)},
+        },
+    )
 
 
 async def _update_prompt_composition(
@@ -608,6 +689,11 @@ async def _update_prompt_composition(
 ) -> EditAgentPromptSettingsResult:
     agent = edit.agent
     assert agent.id is not None
+    if edit.prompt_role is None:
+        raise RuntimeError("prompt composition requires a validated agent execution role")
+    actor_user_id = runtime.identity.user_id
+    if actor_user_id is None or runtime.identity.tenant_id is None:
+        raise RuntimeError("agent settings audit requires tenant and user context")
     prompt_config_service = await get_prompt_config_service()
     before_row = await prompt_config_service.get_tenant_prompt_config(agent_id=agent.id)
     if before_row is None:
@@ -617,8 +703,7 @@ async def _update_prompt_composition(
         agent_name=agent.name,
         role=edit.prompt_role,
         block_ids=block_ids,
-        custom_instructions=before_row.custom_instructions,
-        actor_user_id=runtime.identity.user_id,
+        actor_user_id=actor_user_id,
         expected_revision=expected_revision,
         block_mutations=[],
     )
@@ -634,7 +719,7 @@ async def _update_prompt_composition(
         agent_id=agent.id,
         agent_name=agent.name,
         revision=persisted.revision,
-        values=[SettingValue(path="prompts.blockIds", value=persisted.block_ids)],
+        values=[SettingValue(path="prompts.blockIds", value=list[JsonValue](persisted.block_ids))],
     )
 
 
@@ -649,13 +734,15 @@ async def _update_agent_settings(
     agent_id = agent.id
     assert agent_id is not None
     try:
+        if runtime.identity.user_id is None or runtime.identity.tenant_id is None:
+            raise RuntimeError("agent settings audit requires tenant and user context")
         paths = [change.path for change in changes]
         if paths == ["prompts.blockIds"]:
             assert expected_revision is not None
             return await _update_prompt_composition(
                 runtime=runtime,
                 edit=edit,
-                block_ids=list(changes[0].value),
+                block_ids=_string_list(changes[0].value),
                 expected_revision=expected_revision,
             )
 
@@ -663,7 +750,12 @@ async def _update_agent_settings(
         validated_resources = dict(edit.resources)
         resource_paths = set(paths) & set(_RESOURCE_FIELD_BY_PATH)
         before_values = agent_base_values(agent)
-        before_values.update(await _load_agent_resource_values(db, agent_id, resource_paths))
+        before_values.update(
+            {
+                path: list[JsonValue](identifiers)
+                for path, identifiers in (await _load_agent_resource_values(db, agent_id, resource_paths)).items()
+            }
+        )
 
         async with db.async_session_factory() as session:
             await lock_catalog_resource_assignments(
@@ -673,6 +765,20 @@ async def _update_agent_settings(
                 artifact_ids=validated_resources.get("artifact_ids"),
                 tool_ids=validated_resources.get("tool_ids"),
             )
+            evidence = runtime.execution.approved_evidence
+            if resource_paths and evidence is not None:
+                await acquire_locks(session, [agent_lock_key(agent_id)])
+                await session.execute(select(Agent.id).where(Agent.id == agent_id).with_for_update())
+                current = await _load_agent_resource_values(db, agent_id, resource_paths, session=session)
+                if evidence.value != {
+                    "kind": "agent_settings_update",
+                    "agent_id": agent_id,
+                    "resources": {path: sorted(current[path]) for path in sorted(resource_paths)},
+                }:
+                    raise _error(
+                        "Agent resources changed while approval was pending. Request a new preview and approval.",
+                        "APPROVAL_SCOPE_CHANGED",
+                    )
             if "kb_ids" in validated_resources:
                 validated_resources["kb_ids"] = await validate_knowledge_base_ids(
                     db,
@@ -697,14 +803,23 @@ async def _update_agent_settings(
 
         after_values = agent_base_values(updated_agent)
         if "tool_ids" in validated_resources:
-            after_values.update(await _load_agent_resource_values(db, agent_id, {"resources.toolIds"}))
+            after_values.update(
+                {
+                    path: list[JsonValue](identifiers)
+                    for path, identifiers in (
+                        await _load_agent_resource_values(db, agent_id, {"resources.toolIds"})
+                    ).items()
+                }
+            )
         if "kb_ids" in validated_resources:
             visible_kb_ids = await runtime_visible_knowledge_base_scope(validated_resources["kb_ids"])
-            after_values["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(visible_kb_ids)
+            after_values["resources.knowledgeBaseIds"] = list[JsonValue](
+                runtime_visible_knowledge_base_ids(visible_kb_ids)
+            )
         if "skill_ids" in validated_resources:
-            after_values["resources.skillIds"] = validated_resources["skill_ids"]
+            after_values["resources.skillIds"] = list[JsonValue](validated_resources["skill_ids"])
         if "artifact_ids" in validated_resources:
-            after_values["resources.artifactIds"] = validated_resources["artifact_ids"]
+            after_values["resources.artifactIds"] = list[JsonValue](validated_resources["artifact_ids"])
 
         await _invalidate_agent_runtime(agent_id, tools=bool(validated_resources))
         await _record_agent_settings_audit(

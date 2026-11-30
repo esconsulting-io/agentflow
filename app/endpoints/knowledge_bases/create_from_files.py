@@ -37,6 +37,7 @@ from app.endpoints.knowledge_bases.processors import (
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
 from framework.knowledge.creation_runtime import (
     create_kb_instance,
     generate_and_persist_kb_description,
@@ -59,12 +60,7 @@ from framework.knowledge.upload_staging import (
     save_uploaded_files,
     validate_uploaded_files,
 )
-from framework.llm.litellm_service import (
-    BudgetEnforcementUnavailable,
-    BudgetLimitReached,
-    LLMRateLimitExceeded,
-    RunBudgetReached,
-)
+from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
@@ -177,6 +173,7 @@ def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
     status_code=status.HTTP_202_ACCEPTED,
     response_model=KnowledgeBaseCreateJobResponse,
     responses=api_error_responses(400, 422, 503),
+    openapi_extra={"x-agentflow-heavy-route": True},
 )
 async def create_kb_from_files(
     request: Request,
@@ -386,7 +383,10 @@ async def create_kb_from_files(
                 media_type=mimetypes.guess_type(filename)[0],
             )
             stored_key = await storage.upload_kb_file(
-                kb_id=kb.id, local_file_path=path, original_filename=source.original_filename
+                kb_id=kb.id,
+                local_file_path=path,
+                original_filename=source.original_filename,
+                expected_kb_created_at=kb.created_at,
             )
             if stored_key != source.object_key:
                 raise ValueError("Source storage returned a different object identity")

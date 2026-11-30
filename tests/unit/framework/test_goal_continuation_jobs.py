@@ -11,7 +11,7 @@ import framework.services.goal_continuation_jobs as continuation_jobs
 from framework.services.goal_service import GoalContinuationRequestRecord
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _record() -> GoalContinuationRequestRecord:

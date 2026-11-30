@@ -28,8 +28,6 @@ from framework.vision import analyzer as analyzer_module
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,7 +73,6 @@ def tenant_funding() -> BudgetContext:
     )
 
 
-@pytest.mark.asyncio
 async def test_analyze_image_from_bytes_uses_tool_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """A successful image analysis must actually send the original pixels."""
     calls: list[dict] = []
@@ -124,7 +121,6 @@ async def test_analyze_image_from_bytes_uses_tool_model(monkeypatch: pytest.Monk
     ]
 
 
-@pytest.mark.asyncio
 async def test_analyze_image_rejects_text_only_formatter_output(monkeypatch: pytest.MonkeyPatch) -> None:
     completion = AsyncMock(
         return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="A false description."))])
@@ -140,7 +136,6 @@ async def test_analyze_image_rejects_text_only_formatter_output(monkeypatch: pyt
     completion.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_image_parser_resolves_configured_tenant_funding_at_paid_boundary(image_request, image_owner):
     path, completion = image_request
     resolutions = []
@@ -177,7 +172,6 @@ async def test_image_parser_resolves_configured_tenant_funding_at_paid_boundary(
     assert get_auth_principal() is image_owner
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("trusted", ["ambient", "sealed", "scoped", "background"])
 async def test_image_parser_preserves_trusted_funding_without_resolution(image_request, image_owner, trusted):
     path, completion = image_request
@@ -212,7 +206,6 @@ async def test_image_parser_preserves_trusted_funding_without_resolution(image_r
     assert completion.await_args.kwargs["context"].budget_context is context
 
 
-@pytest.mark.asyncio
 async def test_image_parser_without_extension_keeps_core_tenant_and_actor(image_request, image_owner):
     path, completion = image_request
     await ImageParser().parse(str(path))
@@ -224,7 +217,6 @@ async def test_image_parser_without_extension_keeps_core_tenant_and_actor(image_
     assert context.guardrail_identity.user_id == image_owner.user_id
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["none", "malformed", "unavailable", "invalid", "identity"])
 async def test_image_funding_failure_prevents_completion_and_propagates_to_ingestion(image_request, failure):
     path, completion = image_request
@@ -293,7 +285,6 @@ def stored_original(monkeypatch):
     return rows, uploaded
 
 
-@pytest.mark.asyncio
 async def test_image_ingestion_retains_original_as_unavailable_on_funding_failure(image_request, stored_original):
     path, completion = image_request
     rows, uploaded = stored_original
@@ -321,7 +312,6 @@ async def test_image_ingestion_retains_original_as_unavailable_on_funding_failur
     completion.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("unpaid", ["text", "chart_png", "oversize", "invalid_image", "no_service"])
 async def test_unpaid_ingestion_does_not_resolve_image_funding(image_request, stored_original, monkeypatch, unpaid):
     path, completion = image_request
@@ -368,7 +358,6 @@ async def test_unpaid_ingestion_does_not_resolve_image_funding(image_request, st
     completion.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["principal", "tenant", "missing_tenant", "sealed", "scoped", "ambient"])
 async def test_image_analysis_rejects_missing_or_inconsistent_trusted_identity(image_request, image_owner, failure):
     path, completion = image_request
@@ -403,7 +392,6 @@ async def test_image_analysis_rejects_missing_or_inconsistent_trusted_identity(i
     completion.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_cancelled_image_funding_resolution_never_reaches_completion(image_request):
     path, completion = image_request
 

@@ -99,7 +99,6 @@ def _speed_up_retry_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(RetryManager, "configure_retry", staticmethod(fast_configure))
 
 
-@pytest.mark.asyncio
 async def test_build_embeds_contents_and_multi_vector_fields_in_one_call(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -113,7 +112,6 @@ async def test_build_embeds_contents_and_multi_vector_fields_in_one_call(
     assert embedder.calls[0] == ["chunk zero", "chunk one", "chunk two", "Title A", "Title C", "Description A"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("returned_vectors", [[], [[0.0]] * 7], ids=["short", "extra"])
 async def test_embedding_count_mismatch_fails_before_index_write(
     monkeypatch: pytest.MonkeyPatch, tmp_path, returned_vectors: list[list[float]]
@@ -128,7 +126,6 @@ async def test_embedding_count_mismatch_fails_before_index_write(
     fake_vector_db.add_document_chunks.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_multi_vector_result_shape_preserves_none_gaps(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Equivalence guard: per-chunk vectors and optional-field None positions match
     the pre-consolidation contract. This test passes on both the fan-out baseline
@@ -150,7 +147,6 @@ async def test_multi_vector_result_shape_preserves_none_gaps(monkeypatch: pytest
     assert kwargs["additional_field_embeddings"] == {"description": [embedder.vector_for("Description A"), None, None]}
 
 
-@pytest.mark.asyncio
 async def test_transient_embedding_error_is_retried_and_build_succeeds(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -167,7 +163,6 @@ async def test_transient_embedding_error_is_retried_and_build_succeeds(
     fake_vector_db.add_document_chunks.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [

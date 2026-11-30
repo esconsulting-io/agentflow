@@ -14,9 +14,9 @@ from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation
 from framework.services.artifact_review_markers import artifact_review_marker_projection
-from framework.streaming.artifact_middleware import supersede_streamed_artifacts
+from framework.services.artifact_service import ArtifactService
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest_asyncio.fixture
@@ -92,7 +92,7 @@ async def test_rejected_artifact_cleanup_continues_after_database_io_failure(rev
 
     event.listen(db.engine.sync_engine, "before_cursor_execute", fail_once)
     try:
-        await supersede_streamed_artifacts([artifact.id for artifact in artifacts])
+        await ArtifactService.supersede_streamed_artifacts([artifact.id for artifact in artifacts])
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", fail_once)
 
@@ -104,7 +104,7 @@ async def test_rejected_artifact_cleanup_continues_after_database_io_failure(rev
     assert markers[failed_id] == "active"
     assert all(markers.get(artifact.id) != "active" for artifact in (artifacts[0], artifacts[2]))
 
-    await supersede_streamed_artifacts([artifact.id for artifact in artifacts])
+    await ArtifactService.supersede_streamed_artifacts([artifact.id for artifact in artifacts])
     retried = [await db.get_artifact(artifact.id) for artifact in artifacts]
     assert all(artifact.state["stream_status"] == "error" for artifact in retried)
     assert not any(marker.state == "active" for marker in await db.list_conversation_markers(conversation_ids[0]))
@@ -126,7 +126,7 @@ async def test_rejected_artifact_cleanup_propagates_cancellation(review_store, f
     event.listen(db.engine.sync_engine, "before_cursor_execute", cancel_first)
     try:
         with pytest.raises(type(failure)) as raised:
-            await supersede_streamed_artifacts([artifact.id for artifact in artifacts])
+            await ArtifactService.supersede_streamed_artifacts([artifact.id for artifact in artifacts])
         assert raised.value is failure
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", cancel_first)

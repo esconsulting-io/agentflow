@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
+from framework.database import clock as database_clock
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLDatabase
@@ -81,8 +82,11 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = {"now": datetime(2026, 7, 1, 12, 0, 0)}
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", lambda: clock["now"])
-    monkeypatch.setattr(reconciliation, "utc_now_naive", lambda: clock["now"])
+
+    async def controlled_database_clock(_session=None):
+        return clock["now"]
+
+    monkeypatch.setattr(database_clock, "utc_now_naive", controlled_database_clock)
     monkeypatch.setattr("framework.database.postgresql.utc_now_naive", lambda: clock["now"])
 
     async with _goal_database(monkeypatch) as (database, conversation_id):

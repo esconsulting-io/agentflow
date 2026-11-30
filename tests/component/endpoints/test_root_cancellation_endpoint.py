@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, call, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 
 from app.endpoints import cancellation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -43,12 +42,12 @@ class _FakeDb:
             )
         ]
 
-    async def get_conversation_parts(self, conversation_id: str, limit=None, include_replaced: bool = False):
+    async def get_conversation_parts(self, conversation_id: str, *, root_call_id: str, include_replaced: bool):
         assert conversation_id == "conv_1"
         # Cancellation passes ``include_replaced=True`` so it can flip cancel
         # tokens on rows whose turn was just cascade-replaced by a regenerate.
         assert include_replaced is True
-        return [
+        parts = [
             SimpleNamespace(
                 id="tool_call_1",
                 call_id="tool_call_1",
@@ -76,9 +75,9 @@ class _FakeDb:
                 status="running",
             ),
         ]
+        return [part for part in parts if part.root_call_id == root_call_id]
 
 
-@pytest.mark.core
 def test_cancel_execution_reports_retryable_when_child_settlement_is_unavailable():
     """A delivered cancellation signal is not proof of durable child settlement."""
     app = _build_test_app()

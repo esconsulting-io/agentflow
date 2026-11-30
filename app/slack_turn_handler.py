@@ -10,7 +10,7 @@ from typing import Any, Literal, cast, get_args, overload
 import httpx
 from slack_sdk.errors import SlackApiError
 
-from app.slack_runtime import AgentFlowSlackRuntimeService
+from app.channel_runtime import AgentFlowChannelRuntimeService
 from config import settings as deployment_settings
 from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.markers import iter_artifact_markers
@@ -27,7 +27,6 @@ from framework.services.slack_integration_service import (
     SlackUserLinkAssignmentConflictError,
     get_slack_integration_service,
 )
-from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
 from framework.slack.agent_bridge import (
     SLACK_CONVERSATION_ORIGIN_TYPE,
     SlackAgentBridge,
@@ -55,7 +54,7 @@ from framework.slack.follow_up_prompts import (
     build_slack_follow_up_messages,
     generate_slack_follow_up_prompts,
 )
-from framework.slack.identity import slack_bot_identity
+from framework.slack.identity import SLACK_BOT_PROVIDER, slack_bot_identity
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ALREADY_UPDATED_TEXT,
@@ -74,6 +73,7 @@ from framework.slack.stream_sink import (
     post_slack_message,
     update_slack_blocks_message,
 )
+from framework.slack.workspace_access import SlackWorkspaceAccessService
 from framework.utils.conversation_links import conversation_url
 
 logger = get_logger()
@@ -242,8 +242,10 @@ class SlackAgentTurnHandler:
             charged_principal_id=charged_principal_id,
         )
 
-    def _build_runtime(self, context: _ResolvedTurnContext) -> AgentFlowSlackRuntimeService:
-        return AgentFlowSlackRuntimeService(
+    def _build_runtime(self, context: _ResolvedTurnContext) -> AgentFlowChannelRuntimeService:
+        return AgentFlowChannelRuntimeService(
+            bot_provider=SLACK_BOT_PROVIDER,
+            budget_source_version="slack-workspace-access/v1",
             tenant_id=self._tenant_id,
             principal_user_id=_require_mapped(context.principal_user_id),
             email=context.email,
@@ -435,7 +437,7 @@ class SlackAgentTurnHandler:
         self,
         turn: SlackTurn,
         context: _ResolvedTurnContext,
-        runtime: AgentFlowSlackRuntimeService,
+        runtime: AgentFlowChannelRuntimeService,
         *,
         progress_ts: str | None = None,
     ):

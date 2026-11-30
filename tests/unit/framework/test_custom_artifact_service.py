@@ -12,8 +12,6 @@ from framework.services import custom_artifact_service
 from framework.streaming.artifact_parsers import parse_artifact_xml
 from framework.tools.result_bounding import dumps_tool_message
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _SCORECARD_SOURCE = (
     "@surface renewal-scorecard catalog=basic\n\n"
     "@root\n"
@@ -111,7 +109,6 @@ def _patch_session(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
     monkeypatch.setattr(custom_artifact_service, "get_async_session", _get_async_session)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("correct_details", [False, True])
 async def test_finalize_uses_authoritative_conversation_metadata(
     monkeypatch: pytest.MonkeyPatch,
@@ -197,7 +194,6 @@ async def test_finalize_uses_authoritative_conversation_metadata(
         }
 
 
-@pytest.mark.asyncio
 async def test_finalize_reports_invalid_authoring_details_without_touching_the_draft(monkeypatch) -> None:
     context = {"label": "Account snapshot", "description": "x" * 1025}
     draft = SimpleNamespace(
@@ -270,7 +266,6 @@ def test_custom_artifact_authoring_context_defaults_to_available() -> None:
     assert context.available is True
 
 
-@pytest.mark.asyncio
 async def test_finalize_rejects_legacy_renderer_drafts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -324,7 +319,6 @@ async def test_finalize_rejects_legacy_renderer_drafts(
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("catalog_active", [False, True])
 async def test_finalize_retry_returns_existing_catalog_row(
     monkeypatch: pytest.MonkeyPatch,
@@ -356,7 +350,6 @@ async def test_finalize_retry_returns_existing_catalog_row(
     assert session.executed == []
 
 
-@pytest.mark.asyncio
 async def test_finalize_rejects_drafts_outside_artifact_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

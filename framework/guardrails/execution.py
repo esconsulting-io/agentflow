@@ -40,6 +40,7 @@ from framework.guardrails.definitions import get_guardrail_definition
 from framework.guardrails.llm_evaluator import evaluate_guardrail_policies
 from framework.guardrails.review import build_guardrail_evaluation_record
 from framework.guardrails.validation import validate_guardrail_check_every_n_messages, validate_guardrail_on_violation
+from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
 
 if TYPE_CHECKING:
@@ -315,6 +316,11 @@ async def record_guardrail_run_evaluation(
     ``flagged``: a background check replaces nothing by itself, so only the step that replaces an answer records
     that it did.
     """
+    if status in (GuardrailEvaluationStatus.FAILED_OPEN, GuardrailEvaluationStatus.FAILED_CLOSED):
+        safe_increment(
+            "guardrails.evaluation_failed",
+            tags=[f"stage:{stage}", f"execution_mode:{execution_mode}", f"outcome:{status}"],
+        )
     if run_id is None:
         return
     if status is None:

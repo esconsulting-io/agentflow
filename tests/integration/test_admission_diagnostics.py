@@ -17,7 +17,7 @@ from config import settings as config
 from framework.budget import funder_runtime
 from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.funder_rebuild import initialize_funder
+from framework.budget.funder_enrollment import enroll_funder
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.policy_store import append_budget_policy_version_in_session, get_active_budget_policy_in_session
 from framework.budget.user_reconciliation import reconcile_users
@@ -26,7 +26,6 @@ from framework.identity.principal import canonical_principal_id
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_durable_attempt_evidence import record, scope
 from tests.integration.test_funder_admission import prepared
-from tests.integration.test_funder_cutover import historical_event
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -44,13 +43,19 @@ def api(monkeypatch, context, authority, *, admin=True):
     app = FastAPI()
     app.include_router(usage.router)
     app.include_router(budget.router)
-    app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+    app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://qa")
 
 
 async def test_diagnostics_equal_admission_across_funders_legacy_users_and_live_pages(monkeypatch):
     """A selected funder is not the sum of tenant-wide user counters; pages survive ordinary reservations."""
-    async with recovery_stack(monkeypatch, user_cap=Decimal("7")) as (sessions, database, context, fence, authority):
+    async with recovery_stack(monkeypatch, user_cap=Decimal("7"), opening_amounts=(("0.4", "legacy-only"),)) as (
+        sessions,
+        database,
+        context,
+        fence,
+        authority,
+    ):
         async with database.begin() as conn:
             migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
 
@@ -67,9 +72,10 @@ async def test_diagnostics_equal_admission_across_funders_legacy_users_and_live_
         other = scope(uuid.uuid4().hex, independent=True)
         other_fence = replace(fence, subject_key=canonical_budget_subject_key(other), generation=uuid.uuid4())
         try:
-            await initialize_funder(sessions, authority, other_fence, actor="qa", reason="second independent pool")
+            other_fence = await enroll_funder(
+                sessions, authority, other_fence, context=other, actor="qa", reason="second independent pool"
+            )
             await admit_prepared_attempt(sessions, authority, await prepared(other), other_fence)
-            await historical_event(sessions, fence, "0.4", user_id="legacy-only")
             # Historical overrides for nonhuman canonical identities must not become human roster rows.
             async with sessions() as session:
                 await session.execute(
@@ -94,9 +100,9 @@ async def test_diagnostics_equal_admission_across_funders_legacy_users_and_live_
                     )
                     assert response.status_code == 200, response.text
                     first = response.json()
-                assert first["primary_budget"]["settled_usd_exact"] == "0.25"
+                assert first["primary_budget"]["settled_usd_exact"] == "0.65"
                 assert first["primary_budget"]["reserved_usd_exact"] == "1"
-                assert first["primary_budget"]["authorized_usd_exact"] == "1.25"
+                assert first["primary_budget"]["authorized_usd_exact"] == "1.65"
                 assert first["primary_budget"]["cap_usd_exact"] == "1000"
                 assert first["principals"][0]["principal_id"] == "legacy-only"
                 assert first["principals"][0]["settled_usd_exact"] == "0.4"

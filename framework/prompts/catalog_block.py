@@ -32,13 +32,11 @@ def tools_available(*tool_names: str) -> bool:
     """Whether every ``tool_name`` is callable for this turn.
 
     Single source of truth for tool-gated prompt blocks: reads the
-    bound-tool contextvar directly (the same source ``PromptContext.current``
-    snapshots), never a caller-supplied copy. An unbound catalog (``None``)
-    means the agent's full catalog is available, so gating passes; a bound
-    catalog must contain every name.
+    bound-tool contextvar directly. Until an entry point resolves the agent's
+    actual catalog, it cannot advertise tool-dependent capabilities.
     """
     available = get_tools()
-    return available is None or all(name in available for name in tool_names)
+    return available is not None and all(name in available for name in tool_names)
 
 
 def make_tool_scope_key(*tool_names: str) -> Callable[[], str]:

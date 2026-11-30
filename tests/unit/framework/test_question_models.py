@@ -6,8 +6,6 @@ import pytest
 from framework.models.question_models import QuestionItem, QuestionOption, QuestionResponse
 from framework.services.question_manager import validate_question_answers
 
-pytestmark = [pytest.mark.unit]
-
 
 def test_question_item_allows_freeform_without_options():
     question = QuestionItem(id=" account ", prompt=" Account name? ", allow_freeform=True)

@@ -16,16 +16,21 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
 from framework.budget.deployment_activation import provision_deployment_recovery_role
 from framework.budget.funder_admission import admit_prepared_attempt
-from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_reconciliation import reconcile_users
 from framework.budget.user_redis import UserCounter
 from framework.database.migration_models import LLMUsageEvent, PersistenceOutbox
-from tests.integration.test_durable_attempt_evidence import arm, isolated_attempts, record, scope
+from tests.integration.test_durable_attempt_evidence import (
+    arm,
+    isolated_attempts,
+    record,
+    scope,
+    upgrade_opening_ledger,
+)
 from tests.integration.test_funder_admission import prepared
-from tests.integration.test_funder_cutover import cutover_stack
+from tests.integration.test_funder_enrollment import enrollment_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -108,16 +113,18 @@ async def seed_conflict(sessions):
 
 async def test_parked_estimate_no_longer_blocks_enrollment_and_saved_outcome_is_unchanged(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test-" + uuid.uuid4().hex)
-    async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
+    async with enrollment_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, _, authority):
         await provision_deployment_recovery_role(sessions)
         row_id, _ = await seed_conflict(sessions)
         async with sessions() as session:
             before = await session.scalar(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u"))
             original = await session.scalar(sa.text("SELECT to_jsonb(o) FROM persistence_outbox o"))
-        with pytest.raises(AuthorityUnavailable, match="Pending tenant accounting"):
-            await reconcile_missing_tenant_budget(sessions, authority)
+        with pytest.raises(sa.exc.DBAPIError, match="Drain the usage outbox"):
+            async with database.begin() as conn:
+                await conn.run_sync(upgrade_opening_ledger)
         async with database.begin() as conn:
             await conn.run_sync(upgrade)
+            await conn.run_sync(upgrade_opening_ledger)
         current = await reconcile_missing_tenant_budget(sessions, authority)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0

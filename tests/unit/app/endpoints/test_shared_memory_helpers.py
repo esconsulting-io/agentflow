@@ -9,8 +9,8 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints.shared import _add_memory_recall_to_turn, _resolve_agent_db_id
+from framework.memory.conversation_records import CONVERSATION_SECTION_HEADER_PREFIX
 from framework.memory.recall import MemoryRecallMatch
-from tools.conversations._render import CONVERSATION_SECTION_HEADER_PREFIX
 
 RECALL_OWNER_USER_ID = "auth0|memory-owner"
 
@@ -206,4 +206,4 @@ def test_add_memory_recall_to_turn_escapes_closing_tag_in_archival_content():
     rendered = prompt_reminders[0]
     assert rendered.count("</archival_memory>") == 1
     assert rendered.endswith("</archival_memory>")
-    assert "<\\/archival_memory>" in rendered
+    assert "&lt;/archival_memory&gt;" in rendered

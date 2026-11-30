@@ -1,12 +1,14 @@
 """LLM replay retains every cursor row without loading unused diagnostic blobs."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime
 import json
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, event, update
+from sqlalchemy import delete, event, select, text, update
 
 from config import settings as config_settings
 from framework.agents import history_rebuilder
@@ -18,8 +20,10 @@ from framework.database.migration_models import (
     Conversation,
     ConversationPart,
 )
+from framework.observability.trace_payloads import encode_trace_phase_payload
 from framework.services.conversation_service import ConversationService
-from framework.services.trace_phase_payloads import encode_trace_phase_payload
+from framework.services.execution_service import ExecutionService
+from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
     fit_tool_messages_to_model,
@@ -29,7 +33,6 @@ from framework.tools.result_serialization import tool_result_storage_metadata, t
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.shared_cache import SharedCache
-from tools.internal.cached_result import get_cached_result
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -271,3 +274,78 @@ async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_rea
             assert "".join(chunks) == output[0]["result"]
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+
+
+@pytest.mark.parametrize("cancel_active", [False, True])
+async def test_trace_burst_queues_before_leases_and_drains_after_cancellation(traced_conversation, cancel_active):
+    db, conversation_id, _ = traced_conversation
+    original_factory = db.async_session_factory
+    entered = asyncio.Event()
+    entries = 0
+
+    @asynccontextmanager
+    async def observed_factory():
+        nonlocal entries
+        entries += 1
+        entered.set()
+        async with original_factory() as session:
+            yield session
+
+    async def write_phase(index):
+        return await ExecutionService.record_trace_phase(
+            conversation_id=conversation_id,
+            call_id=f"trace-burst-{index}",
+            parent_call_id=None,
+            root_call_id=None,
+            phase_name="burst",
+            label="Burst",
+            seq=100 + index * 2,
+            started_at=datetime(2026, 11, 28),
+            completed_at=datetime(2026, 11, 28, 0, 0, 1),
+            input_data={"index": index},
+            output_data={"complete": True},
+        )
+
+    tasks = []
+    try:
+        async with original_factory() as blocker:
+            await blocker.execute(
+                text("SELECT id FROM conversations WHERE id = :id FOR UPDATE"), {"id": conversation_id}
+            )
+            db.install_session_factory(observed_factory)
+            tasks = [asyncio.create_task(write_phase(index)) for index in range(8)]
+            await asyncio.wait_for(entered.wait(), 5)
+            await asyncio.sleep(0)
+            assert entries == 1
+            async with original_factory() as foreground:
+                assert await foreground.scalar(text("SELECT 1")) == 1
+            cancelled = 0 if cancel_active else 7
+            tasks[cancelled].cancel()
+            # Release the deliberately held database row before awaiting driver cleanup.
+            await blocker.rollback()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(tasks[cancelled], 5)
+        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 15)
+        assert sum(isinstance(result, asyncio.CancelledError) for result in results) == 1
+        assert all(not isinstance(result, BaseException) for index, result in enumerate(results) if index != cancelled)
+        async with original_factory() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(ConversationPart).where(
+                            ConversationPart.conversation_id == conversation_id,
+                            ConversationPart.part_type.in_(["phase_request", "phase_response"]),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert len(rows) == 14
+        assert {row.call_id for row in rows} == {f"trace-burst-{index}" for index in range(8) if index != cancelled}
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        db.install_session_factory(original_factory)

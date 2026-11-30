@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
-import pytest
-
 from framework.services.tenant_config_service import _run_brand_autofill
 from framework.services.website_to_brand import (
     BrandAssetSuggestion,
@@ -14,8 +12,6 @@ from framework.services.website_to_brand import (
     DesignTokensSuggestion,
     WebsiteSuggestion,
 )
-
-pytestmark = pytest.mark.unit
 
 
 async def _run_autofill_with(
@@ -29,7 +25,7 @@ async def _run_autofill_with(
             new=AsyncMock(return_value=suggestion),
         ),
         patch(
-            "framework.services.brand_profile_service.get_brand_profile",
+            "framework.services.brand_profile_service.get_persisted_brand_profile",
             new=AsyncMock(return_value=current_profile),
         ),
         patch("framework.services.brand_profile_service.update_brand_profile", new=AsyncMock()) as mock_update_profile,
@@ -51,7 +47,6 @@ async def _run_autofill_with(
     return mock_update_profile
 
 
-@pytest.mark.asyncio
 async def test_brand_autofill_only_writes_empty_profile_fields() -> None:
     """A manually entered company_name should not block or be overwritten by autofill."""
     suggestion = WebsiteSuggestion(
@@ -87,7 +82,6 @@ async def test_brand_autofill_only_writes_empty_profile_fields() -> None:
     assert "company_name" not in fields
 
 
-@pytest.mark.asyncio
 async def test_brand_autofill_treats_whitespace_values_as_empty() -> None:
     suggestion = WebsiteSuggestion(
         profile=BrandSuggestion(company_name="LLM Name", overview="Generated overview."),

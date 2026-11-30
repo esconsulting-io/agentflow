@@ -1324,6 +1324,29 @@ def validate_component_values(
     ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``). Waterfall and
     beeswarm charts keep their own fixed ceilings instead.
     """
+    if name in {"Text", "List"} and attributes.get("required", "false") not in {"true", "false"}:
+        raise ValueError(f"{name}.required must be true or false")
+    if name == "Text" and attributes.get("required") == "true" and "value" not in attributes:
+        raise ValueError("Required Text requires a value")
+    if name == "Text" and "value" in attributes:
+        value = resolve_component_value(attributes["value"], data)
+        if not isinstance(value, str) or (attributes.get("required") == "true" and not value.strip()):
+            raise ValueError("Text.value must be a string, non-empty when required")
+    if name == "List" and attributes.get("required") == "true":
+        if "items" not in attributes:
+            raise ValueError("Required List requires items")
+        items = _bound_array(attributes, "items", data, name)
+        if not items or any(not isinstance(item, str) or not item.strip() for item in items):
+            raise ValueError("Required List items must be non-empty strings")
+    if name == "Text" and attributes.get("preserve_whitespace", "false") not in {"true", "false"}:
+        raise ValueError("Text.preserve_whitespace must be true or false")
+    if name == "Text" and "format" in attributes:
+        if attributes["format"] != "date" or attributes.get("date_style", "medium") not in {"short", "medium", "long"}:
+            raise ValueError("Text date display requires format=date and date_style=short, medium, or long")
+        value = resolve_component_value(attributes.get("value", ""), data)
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError("Text date value must be YYYY-MM-DD")
+        date.fromisoformat(value)
     allowed = COMPONENT_ATTRIBUTES.get(name)
     if allowed is None:
         return
@@ -1350,20 +1373,36 @@ def validate_component_values(
     elif name == "Image":
         _validate_image(attributes, data)
     elif name == "Grid":
-        if attributes.get("columns", "2") not in {"1", "2", "3", "4"}:
-            raise ValueError("Grid.columns must be 1, 2, 3, or 4")
+        if attributes.get("columns", "2") not in {"1", "2", "3", "4", "auto"}:
+            raise ValueError("Grid.columns must be 1, 2, 3, 4, or auto")
         if attributes.get("gap", "md") not in GAPS:
             raise ValueError("Grid.gap must be none, xs, sm, md, or lg")
     elif name == "Metric":
         _string(resolve_component_value(attributes["label"], data), "Metric.label")
         format_name = attributes.get("format", "text")
         _format(format_name, attributes.get("currency"), "Metric")
+        if "decimal_places" in attributes and attributes["decimal_places"] not in {"0", "1", "2", "3", "4"}:
+            raise ValueError("Metric.decimal_places must be an integer from 0 through 4")
+        if attributes.get("locale", "en-US") not in {"en-US", "browser"}:
+            raise ValueError("Metric.locale must be en-US or browser")
+        if attributes.get("percent_scale", "fraction") not in {"fraction", "whole"}:
+            raise ValueError("Metric.percent_scale must be fraction or whole")
+        if "percent_scale" in attributes and format_name != "percent":
+            raise ValueError("Metric.percent_scale requires format=percent")
         if "rows" in attributes:
             _validate_metric_aggregate(attributes, data)
         else:
             if "value" not in attributes or {"aggregate", "field"} & attributes.keys():
                 raise ValueError("Metric requires value or rows with aggregate")
             _scalar(resolve_component_value(attributes["value"], data), format_name, "Metric.value")
+        if {"min", "max"} & attributes.keys():
+            if "rows" in attributes:
+                raise ValueError("Metric bounds require a direct numeric value")
+            numeric = _number(resolve_component_value(attributes["value"], data), "Metric.value")
+            minimum = _numeric_attribute(attributes["min"], data, "Metric.min") if "min" in attributes else -math.inf
+            maximum = _numeric_attribute(attributes["max"], data, "Metric.max") if "max" in attributes else math.inf
+            if not minimum <= numeric <= maximum:
+                raise ValueError("Metric.value must be within its bounds")
         if attributes.get("tone", "neutral") not in {"neutral", "positive", "warning", "critical"}:
             raise ValueError("Metric.tone must be neutral, positive, warning, or critical")
     elif name == "Filter":
@@ -1389,7 +1428,24 @@ def validate_component_values(
         key = "label" if name in {"Tabs", "Steps"} else "title"
         _string(resolve_component_value(attributes[key], data), f"{name}.{key}")
     elif name in {"Status", "Progress"}:
-        _string(resolve_component_value(attributes["label"], data), f"{name}.label")
+        label = resolve_component_value(attributes["label"], data)
+        _string(label, f"{name}.label")
+        if name == "Status" and "options" in attributes:
+            options = _bound_array(attributes, "options", data, name)
+            seen = set()
+            for option in options:
+                if not isinstance(option, dict) or set(option) != {"value", "label", "tone"}:
+                    raise ValueError("Status options require value, label, and tone")
+                value = _string(option["value"], "Status option value")
+                _string(option["label"], "Status option label")
+                _tone(option["tone"], "Status option")
+                if value in seen:
+                    raise ValueError("Status options must have unique values")
+                seen.add(value)
+            if label not in seen:
+                raise ValueError("Status.label must match an available option value")
+            if "tone" in attributes:
+                raise ValueError("Status options own their tones")
         _tone(resolve_component_value(attributes.get("tone", "neutral"), data), name)
         if name == "Progress":
             value = _numeric_attribute(attributes["value"], data, "Progress.value")

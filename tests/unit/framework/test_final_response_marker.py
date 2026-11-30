@@ -29,8 +29,6 @@ from framework.models.executable import ExecutionContext
 from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
 
-pytestmark = pytest.mark.unit
-
 
 def _turn_result(content: str = "final answer") -> ChatTurnResult:
     return ChatTurnResult(
@@ -84,12 +82,11 @@ def _capture_agent() -> tuple[Agent, dict]:
     async def _fake_complete(**kwargs):
         captured_metadata.update(kwargs.get("extra_metadata") or {})
 
-    agent._record_agent_reasoning_segment_safe = AsyncMock()
+    agent._record_agent_reasoning_segment = AsyncMock()
     agent._complete_or_record_turn_text = _fake_complete
     return agent, captured_metadata
 
 
-@pytest.mark.asyncio
 async def test_final_phase_sets_final_response_marker_in_extra_metadata():
     agent, captured_metadata = _capture_agent()
 
@@ -105,7 +102,6 @@ async def test_final_phase_sets_final_response_marker_in_extra_metadata():
     assert captured_metadata.get("final_response") is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("response_format", "expected_kind"),
     [
@@ -147,7 +143,6 @@ async def test_final_workflow_response_persists_output_contract(response_format,
     }
 
 
-@pytest.mark.asyncio
 async def test_final_user_chat_response_does_not_persist_workflow_output_contract():
     agent, captured_metadata = _capture_agent()
 
@@ -163,7 +158,6 @@ async def test_final_user_chat_response_does_not_persist_workflow_output_contrac
     assert "workflow_output" not in captured_metadata
 
 
-@pytest.mark.asyncio
 async def test_parent_message_reply_phase_does_not_set_final_response_marker():
     agent, captured_metadata = _capture_agent()
 
@@ -179,7 +173,6 @@ async def test_parent_message_reply_phase_does_not_set_final_response_marker():
     assert "final_response" not in captured_metadata
 
 
-@pytest.mark.asyncio
 async def test_final_no_tools_phase_sets_final_response_marker():
     """``final_no_tools`` is the max_turns wrap-up — still the run's final answer."""
     agent, captured_metadata = _capture_agent()
@@ -196,7 +189,6 @@ async def test_final_no_tools_phase_sets_final_response_marker():
     assert captured_metadata.get("final_response") is True
 
 
-@pytest.mark.asyncio
 async def test_empty_turn_text_skips_agent_text_persistence(monkeypatch):
     agent = Agent(name="MarkerAgent")
     checkpoint = AsyncMock()

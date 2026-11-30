@@ -95,10 +95,12 @@ class AgentFlowExtension:
     version: str
     register: Callable[[], None] | None = None
     content_root: Path | None = None
-    api_version: int = EXTENSION_API_VERSION
+    # Unversioned installed descriptors were authored against v1, regardless of the host release.
+    api_version: int = 1
     migrations: ExtensionMigrationSet | None = None
     tenant_chat_settings: bool = False
     evaluation_question_sets: tuple[EvaluationQuestionSetContribution, ...] = ()
+    internal_proxy_available: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         if type(self.tenant_chat_settings) is not bool:
@@ -109,6 +111,8 @@ class AgentFlowExtension:
             raise InvalidExtensionError("extension version must be a semantic version such as 1.2.3")
         if not isinstance(self.api_version, int) or isinstance(self.api_version, bool):
             raise InvalidExtensionError("extension api_version must be an integer")
+        if self.internal_proxy_available is not None and not callable(self.internal_proxy_available):
+            raise InvalidExtensionError("internal_proxy_available must be callable")
         if self.register is not None and not callable(self.register):
             raise InvalidExtensionError("extension register must be callable")
         if self.content_root is not None and not isinstance(self.content_root, Path):
@@ -125,8 +129,15 @@ class AgentFlowExtension:
             raise InvalidExtensionError("extension evaluation question-set ids must be unique")
         if self.evaluation_question_sets and self.content_root is None:
             raise InvalidExtensionError("extension evaluation question sets require a content_root")
-        if self.register is None and self.content_root is None and self.migrations is None:
-            raise InvalidExtensionError("extension must define register, content_root, migrations, or a combination")
+        if (
+            self.register is None
+            and self.content_root is None
+            and self.migrations is None
+            and self.internal_proxy_available is None
+        ):
+            raise InvalidExtensionError(
+                "extension must define register, content_root, migrations, or internal_proxy_available"
+            )
 
 
 __all__ = [

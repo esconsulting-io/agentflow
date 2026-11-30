@@ -50,6 +50,7 @@ _SUMMARY_FIELDS = {
     "on_violation",
     "customized",
     "can_delete",
+    "catalog_unavailable_reason",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "policy",
@@ -78,6 +79,7 @@ _ASSIGNMENT_FIELDS = {
 }
 _ADMIN_DENIAL = {
     "code": "permission_denied",
+    "request_id": "guardrail-contract",
     "message": "Tenant admin permission required for guardrail changes.",
     "details": None,
 }
@@ -112,7 +114,9 @@ async def client() -> AsyncIterator[AsyncClient]:
     set_current_tenant(os.environ["TENANT"])
     await close_database()
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers={"X-Request-ID": "guardrail-contract"}
+        ) as http_client:
             yield http_client
     finally:
         app.dependency_overrides.pop(get_current_user, None)
@@ -163,7 +167,6 @@ async def restore_tenant_setting(client: AsyncClient) -> AsyncIterator[None]:
         assert restored.status_code == 200, restored.text
 
 
-@pytest.mark.asyncio
 async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
     _act_as(_member())
     listed = await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})
@@ -201,13 +204,13 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
         404,
         {
             "code": "guardrail_not_found",
+            "request_id": "guardrail-contract",
             "message": "Guardrail 'not_a_guardrail' not found.",
             "details": {"guardrail_id": "not_a_guardrail"},
         },
     )
 
 
-@pytest.mark.asyncio
 async def test_writes_authorize_before_loading(client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, _name = agent
     _act_as(_member())
@@ -222,7 +225,6 @@ async def test_writes_authorize_before_loading(client: AsyncClient, agent: tuple
         assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
 
 
-@pytest.mark.asyncio
 async def test_partial_update_keeps_unchanged_settings(client: AsyncClient, restore_tenant_setting: None) -> None:
     _act_as(_admin())
     before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
@@ -262,7 +264,6 @@ async def test_partial_update_keeps_unchanged_settings(client: AsyncClient, rest
     assert (bad_config.status_code, bad_config.json()["code"]) == (422, "guardrail_invalid")
 
 
-@pytest.mark.asyncio
 async def test_agent_assignment_is_idempotent_assign_or_update(
     client: AsyncClient, agent: tuple[str, str], restore_tenant_setting: None
 ) -> None:
@@ -377,7 +378,6 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     assert (no_agent.status_code, no_agent.json()["code"]) == (404, "agent_not_found")
 
 
-@pytest.mark.asyncio
 async def test_custom_guardrail_keeps_its_assignment_until_reset(
     client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -481,7 +481,6 @@ async def _workspace_guardrail(created_by: str) -> str:
     return setting["id"]
 
 
-@pytest.mark.asyncio
 async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creator(
     client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -548,6 +547,7 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
             409,
             {
                 "code": "guardrail_built_in",
+                "request_id": "guardrail-contract",
                 "message": f"Guardrail '{_SLUG}' is built in and cannot be deleted.",
                 "details": {"guardrail_id": _SLUG},
             },
@@ -580,3 +580,71 @@ def test_no_built_in_slug_is_shadowed_by_a_guardrail_sub_path() -> None:
     }
     assert "models" in segments
     assert not segments & {definition.slug for definition in load_guardrail_definitions()}
+
+
+async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned_guards(
+    client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No eligible evaluator must not turn the admin catalog into a 500 or disable existing guards."""
+    from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+    from framework.guardrails.constants import ROOST_OPEN_SAFETY_GUARDRAIL_ID
+    from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+    _act_as(_admin())
+    db = await get_database()
+    retained = (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID)
+    before = {slug: await db.get_db_guardrail(slug) for slug in retained}
+    missing = ROOST_OPEN_SAFETY_GUARDRAIL_ID
+    try:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM guardrails WHERE slug = :slug"), {"slug": missing})
+            await session.execute(
+                text("UPDATE guardrails SET execution_mode = 'blocking' WHERE slug = :slug"),
+                {"slug": ADHERENCE_GUARDRAIL_ID},
+            )
+            await session.commit()
+        for slug in retained:
+            await guardrail_catalog.assign_agent_guardrail(agent[0], slug, settings=None, updated_by=_admin().user_id)
+        instances = {slug: await db.get_agent_guardrail_instance(agent[0], slug) for slug in retained}
+        plan = await resolve_guardrail_execution_plan(agent[0])
+        assert {item.slug for item in plan.prompt_blocking} == {ADHERENCE_GUARDRAIL_ID}
+        assert {item.slug for item in plan.prompt_background} == {PII_GUARDRAIL_ID}
+        with monkeypatch.context() as policy_patch:
+            use_tenant_model_policy(policy_patch, platform_model_policy(enabled=set()))
+            assert await _sync_guardrail_catalog(db, os.environ["TENANT"]) == 0
+            listed = await client.get("/api/v1/guardrails?include_unavailable=true")
+            assert listed.status_code == 200, listed.text
+            rows = {row["id"]: row for row in listed.json()}
+            assert rows[missing]["catalog_unavailable_reason"] == "not_initialized"
+            assert rows[missing]["available"] is False
+            assert rows[missing]["editable"] is False
+            assert rows[missing]["model"] is None
+            detail = await client.get(f"/api/v1/guardrails/{missing}")
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["catalog_unavailable_reason"] == "no_evaluator_model"
+            assert detail.json()["available_models"] == []
+            assert detail.json()["created_at"] is None
+            rejected = await client.patch(f"/api/v1/guardrails/{missing}", json={"available": True})
+            assert rejected.status_code == 409, rejected.text
+            assert rejected.json()["code"] == "guardrail_unavailable"
+            assert await db.get_db_guardrail(missing) is None  # GET/PATCH cannot initialize or invent a model.
+            assert await resolve_guardrail_execution_plan(agent[0]) == plan
+            for slug in retained:
+                assert rows[slug]["available"] == before[slug]["available"]
+                assert rows[slug]["model"] == before[slug]["model"]
+                assert await db.get_agent_guardrail_instance(agent[0], slug) == instances[slug]
+        # Explicit normal convergence after the operator repairs model configuration restores the catalog entry.
+        await _sync_guardrail_catalog(db, os.environ["TENANT"])
+        recovered = await client.get(f"/api/v1/guardrails/{missing}")
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["catalog_unavailable_reason"] is None
+        assert recovered.json()["model"] in recovered.json()["available_models"]
+        assert recovered.json()["available"] is True
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE guardrails SET execution_mode = :mode WHERE slug = :slug"),
+                {"slug": ADHERENCE_GUARDRAIL_ID, "mode": before[ADHERENCE_GUARDRAIL_ID]["execution_mode"]},
+            )
+            await session.commit()
+        await _sync_guardrail_catalog(db, os.environ["TENANT"])

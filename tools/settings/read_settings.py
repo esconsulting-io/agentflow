@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Awaitable, Literal
+from typing import TYPE_CHECKING, Annotated, Awaitable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy.exc import SQLAlchemyError
@@ -24,6 +24,10 @@ from framework.services.settings_service import (
 )
 from framework.tools.clean_validation import AppliesWhen
 from tools.settings._agent_values import agent_base_values
+
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
+
 
 _TOOL_NAME = "read_settings"
 _MAX_SECTION_SELECTORS = 3
@@ -333,9 +337,9 @@ def _paths_for_sections(
 ) -> tuple[str, ...]:
     paths_by_section: dict[str, tuple[str, ...]]
     if scope == "user":
-        paths_by_section = _USER_SETTING_PATHS_BY_SECTION
+        paths_by_section = {**_USER_SETTING_PATHS_BY_SECTION}
     else:
-        paths_by_section = _visible_agent_paths_by_section(is_tenant_admin=is_tenant_admin)
+        paths_by_section = {**_visible_agent_paths_by_section(is_tenant_admin=is_tenant_admin)}
     selected_paths = tuple(path for section in sections for path in paths_by_section[section])
     if len(selected_paths) > _MAX_SECTION_RESULT_VALUES:
         raise ToolError(
@@ -355,10 +359,18 @@ def _build_user_values_result(settings: SettingsDocument, paths: tuple[str, ...]
     return ReadUserSettingsValuesResult(values=values)
 
 
-async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[str, ...]) -> dict[str, JsonValue]:
-    loaders: dict[str, Awaitable[object]] = {}
+async def _load_agent_resource_values(
+    db: PostgreSQLDatabase, agent_id: str, paths: tuple[str, ...]
+) -> dict[str, JsonValue]:
+    async def tool_ids() -> list[str]:
+        assignments = (await get_active_agent_tool_assignments(db, [agent_id])).get(agent_id)
+        if assignments is None:
+            raise RuntimeError("active agent tool assignments are unavailable")
+        return list(assignments.tool_ids)
+
+    loaders: dict[str, Awaitable[list[str]]] = {}
     if "resources.toolIds" in paths:
-        loaders["resources.toolIds"] = get_active_agent_tool_assignments(db, [agent_id])
+        loaders["resources.toolIds"] = tool_ids()
     if "resources.knowledgeBaseIds" in paths:
         loaders["resources.knowledgeBaseIds"] = db.get_knowledge_bases(agent_id)
     if "resources.skillIds" in paths:
@@ -369,12 +381,6 @@ async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[st
         return {}
 
     loaded = dict(zip(loaders, await asyncio.gather(*loaders.values()), strict=True))
-    assignments_by_agent_id = loaded.get("resources.toolIds")
-    if assignments_by_agent_id is not None:
-        assignments = assignments_by_agent_id.get(agent_id)
-        if assignments is None:
-            raise RuntimeError("active agent tool assignments are unavailable")
-        loaded["resources.toolIds"] = list(assignments.tool_ids)
     knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
     if knowledge_base_ids is not None:
         knowledge_base_ids = await runtime_visible_knowledge_base_scope(knowledge_base_ids)
@@ -384,7 +390,7 @@ async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[st
             loaded["resources.knowledgeBaseIds"] = [kb_id for kb_id in knowledge_base_ids if kb_id in scoped_ids]
         else:
             loaded["resources.knowledgeBaseIds"] = knowledge_base_ids
-    return loaded
+    return {path: list[JsonValue](identifiers) for path, identifiers in loaded.items()}
 
 
 async def _load_agent_prompt_values(agent_id: str, paths: tuple[str, ...]) -> dict[str, JsonValue]:

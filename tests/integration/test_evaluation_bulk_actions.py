@@ -19,7 +19,7 @@ from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.database.connection import get_current_tenant, get_database, tenant_context
-from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
 from framework.services import ServiceRegistry
 from framework.services.evaluation_run_service import EvaluationRunService
@@ -181,7 +181,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
     )
     agent = await database.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     ServiceRegistry.register("llm_service", provider)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-bulk-{uuid4().hex}"), tenant_name=tenant, runtime_budget_context=context

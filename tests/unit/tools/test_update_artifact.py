@@ -273,7 +273,7 @@ async def test_generated_revision_prepares_attachments_only_for_current_snapshot
         "size": 3,
     }
     export = AsyncMock(return_value=file)
-    monkeypatch.setattr("tools.attachments.save_as_file.materialize_artifact_attachment", export)
+    monkeypatch.setattr("framework.attachments.artifact_export.materialize_artifact_attachment", export)
     monkeypatch.setattr(
         "framework.artifacts.authored_content.search_attachment_files",
         AsyncMock(
@@ -366,3 +366,31 @@ async def test_failed_batch_through_registered_tool_cannot_save_partial_candidat
     assert error.content["error_type"] == "ArtifactEditInvalid"
     storage.save.assert_not_awaited()
     assert current.content["title"] == "Original"
+
+
+async def test_tool_validation_outage_is_retryable_and_preserves_saved_draft(revision, monkeypatch):
+    from framework.tools.draft import ToolDraftValidationUnavailableError
+    import tools.internal.update_artifact as module
+
+    current, storage, runtime = revision
+    monkeypatch.setattr(
+        module.AuthoredArtifactContent,
+        "prepare",
+        AsyncMock(
+            side_effect=(
+                ToolDraftValidationUnavailableError(
+                    "The tool validation service is unavailable. Please try again later."
+                )
+            )
+        ),
+    )
+    with pytest.raises(ToolError) as error:
+        _ = [
+            event
+            async for event in update_artifact(
+                current.id, canonical_json_hash(current.content), current.content, runtime=runtime
+            )
+        ]
+    assert error.value.error_type == "ArtifactValidationUnavailable"
+    assert error.value.is_retryable is True
+    storage.save.assert_not_awaited()

@@ -44,10 +44,9 @@ class ChatTurnResult:
     citation_invocation: "CitationInvocation | None" = dataclasses.field(default=None, repr=False, compare=False)
     # Public JSON projection, populated only by the existing final schema gate.
     canonical_structured_response: str | None = None
-    # Provider-native reasoning blocks (Anthropic extended thinking). Each
-    # block carries a signature required for round-trip on continuation
-    # turns with tool_use; passing the plain ``reasoning`` text alone loses
-    # the signature and silently downgrades extended thinking on turn 2+.
+    # Provider-native replay sequence (signed thinking or OpenRouter reasoning details).
+    # None means absent; [] can be an explicit provider state required on continuation.
+    # The producing model's provenance fences reuse; display text is not a substitute.
     thinking_blocks: list[dict[str, Any]] | None = None
     # OpenAI encrypted reasoning payload for this turn
     # (``ResponseMetadata["reasoning_items"]``): replayed next to the turn's
@@ -185,28 +184,18 @@ class TurnState:
     # any turn that produces output (content or tool calls), so the cap bounds
     # consecutive empty blips rather than accumulating run-wide.
     empty_response_retries: int = 0
+    # Transient provider stream failures that happen before client-visible
+    # assistant text escaped. Refunded like empty responses because the failed
+    # turn made no user-visible progress.
+    turn_stream_retries: int = 0
+    total_turn_stream_retries: int = 0
+    turn_stream_started_at: float | None = None
+    turn_stream_retry_started_at: float | None = None
     # A reply that presents an artifact the run cannot resolve gets one repair
     # turn with the contract error as feedback; a second violation fails the run.
     artifact_contract_repaired: bool = False
     continue_after_parent_message_reply: bool = False
-    # Last non-empty assistant text the agent streamed to the user this run
-    # (pre-tool preamble before a tool call). Used as the forced-final
-    # fallback so a long, productive run that ends on an empty wrap-up turn
-    # still delivers the agent's last substantive answer instead of a bare
-    # ``MaxTurnsExhaustedError``.
-    last_assistant_content: str = ""
     completed_assistant_turn: ChatTurnResult | None = None
-    last_assistant_citations: "CitationInvocation | None" = dataclasses.field(default=None, repr=False, compare=False)
-    # Durable ``conversation_parts`` part id that ``last_assistant_content``
-    # was already persisted under (the streaming row id for a root agent).
-    # The forced-final fallback reuses it as the persistence idempotency
-    # key so surfacing the already-streamed answer checkpoints that row
-    # instead of writing a duplicate ``agent_text`` row.
-    last_assistant_part_id: str | None = None
-    last_assistant_finish_reason: str | None = None
-    # False when a response gate buffered and suppressed the pre-tool text from the
-    # client stream. The forced-final fallback must emit it before persisting.
-    last_assistant_content_streamed: bool = True
     turn_budget_warning_injected: bool = False
     forced_final_attempts: int = 0
     forced_final_attempt_limit: int = 0
@@ -246,9 +235,9 @@ class RuntimeContextInvariants:
     """Per-``_do()`` memo of the runtime-context injection inputs that derive
     purely from ``request_context``.
 
-    ``request_context`` is built once in ``_prepare_run`` and never mutated
-    mid-run, so the injected prefixes, reminders, and context
-    blocks are invariant for the whole run and are resolved once here. The
+    Prompt-bearing context is prepared once in ``_prepare_run``; run-owned
+    diagnostics may still accumulate. The injected prefixes, reminders and
+    context blocks are invariant for the run and resolved once here. The
     injection target (latest user message) is not memoized because
     compaction/recovery can replace history between turns.
     """
@@ -356,7 +345,7 @@ class _RunState:
     execution_start: float
     guardrail_execution_plan: GuardrailExecutionPlan = dataclasses.field(default_factory=GuardrailExecutionPlan)
     guardrail_run_id: str | None = None
-    max_response_guardrail_retries: int = 2
+    max_response_guardrail_retries: dataclasses.InitVar[int] = 2
     trace_events: list["Event"] = dataclasses.field(default_factory=list)
     context_usage_snapshot_tasks: list[asyncio.Task[Any]] = dataclasses.field(default_factory=list)
     resolved_tenant_model: "ResolvedTenantModel | None" = None
@@ -380,10 +369,10 @@ class _RunState:
     resumed_final_answer: str | None = None
     turn_budget: TurnBudget = dataclasses.field(init=False)
 
-    def __post_init__(self, max_turns: int) -> None:
+    def __post_init__(self, max_turns: int, max_response_guardrail_retries: int) -> None:
         self.turn_budget = TurnBudget(
             base_max_turns=max_turns,
-            response_guardrail_extension_limit=self.max_response_guardrail_retries,
+            response_guardrail_extension_limit=max_response_guardrail_retries,
         )
 
     def capture_turn_budget_checkpoint(self) -> dict[str, int | bool]:
@@ -430,7 +419,9 @@ class _RunState:
             value = checkpoint[name]
             if type(value) is not expected_type or (expected_type is int and value < 0):
                 raise ValueError("Invalid native turn-state counter")
-        if version not in (1, 2, 3, 4, 5) or checkpoint["turn"] < 1:
+        # Ordinary delegated checkpoints use v5 to retain a first-round pre-output refund at turn zero.
+        # Native wait writers retain v4 for mixed-worker compatibility; historical formats still require turn >= 1.
+        if version not in (1, 2, 3, 4, 5) or (checkpoint["turn"] == 0 and version != 5):
             raise ValueError("Invalid native turn-budget checkpoint version or model round")
         reflection_turns = 0
         # A legacy base cap absorbs its granted reflection turns, so the fields derived from the stored base differ.
@@ -466,6 +457,5 @@ class _RunState:
     def restore_turn_budget_checkpoint(self, checkpoint: Mapping[str, int | bool]) -> None:
         budget, state = self.parse_turn_budget_checkpoint(checkpoint)
         self.turn_budget = budget
-        self.max_response_guardrail_retries = budget.response_guardrail_extension_limit
         for name, value in state.items():
             setattr(self.turn_state, name, value)

@@ -5,11 +5,12 @@ import pytest
 
 from app import lifespan as lifespan_module
 from framework.slack import http_dispatcher
+from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
 @pytest.mark.parametrize("environment", ["dev", "development", "test", "testing", "local"])
 def test_worker_mode_defaults_to_both_only_in_local_development(monkeypatch, environment):
-    monkeypatch.delenv("WORKER_MODE", raising=False)
+    reset_process_settings(monkeypatch, "WORKER_MODE")
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
 
     assert lifespan_module.resolve_worker_mode() == "both"
@@ -18,7 +19,7 @@ def test_worker_mode_defaults_to_both_only_in_local_development(monkeypatch, env
 @pytest.mark.parametrize("environment", ["dev-next", "stage", "staging", "prod", "production", "qa"])
 def test_worker_mode_is_required_outside_local_development(monkeypatch, environment):
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
-    monkeypatch.delenv("WORKER_MODE", raising=False)
+    reset_process_settings(monkeypatch, "WORKER_MODE")
 
     with pytest.raises(RuntimeError, match="WORKER_MODE must be explicitly set"):
         lifespan_module.resolve_worker_mode()
@@ -27,8 +28,8 @@ def test_worker_mode_is_required_outside_local_development(monkeypatch, environm
 @pytest.mark.parametrize("configured_value", ["", "   "])
 def test_blank_worker_mode_is_not_an_explicit_production_role(monkeypatch, configured_value):
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
-    monkeypatch.setenv("WORKER_MODE", configured_value)
 
+    configure_process_settings(monkeypatch, WORKER_MODE=configured_value)
     with pytest.raises(RuntimeError, match="WORKER_MODE must be explicitly set"):
         lifespan_module.resolve_worker_mode()
 
@@ -36,15 +37,14 @@ def test_blank_worker_mode_is_not_an_explicit_production_role(monkeypatch, confi
 def test_worker_mode_accepts_known_modes(monkeypatch):
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
     for mode in ("web", "worker", "both"):
-        monkeypatch.setenv("WORKER_MODE", mode)
+        configure_process_settings(monkeypatch, WORKER_MODE=mode)
         assert lifespan_module.resolve_worker_mode() == mode
 
 
 def test_worker_mode_rejects_unknown_value(monkeypatch):
-    monkeypatch.setenv("WORKER_MODE", "sidecar")
 
-    with pytest.raises(RuntimeError, match="WORKER_MODE"):
-        lifespan_module.resolve_worker_mode()
+    with pytest.raises(ValueError, match="WORKER_MODE"):
+        configure_process_settings(monkeypatch, WORKER_MODE="sidecar")
 
 
 def test_llmobs_disabled_is_noop(monkeypatch):
@@ -164,7 +164,6 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     return FastAPI(), initialize_worker_tenants, worker_loops
 
 
-@pytest.mark.asyncio
 async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
     app, initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
     monkeypatch.setattr(http_dispatcher, "_turn_handler_factory", None)
@@ -183,7 +182,6 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
         initialize_worker_tenants.assert_awaited_once_with()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("control_url", ["", "postgresql://unreachable.invalid/retired"])
 async def test_web_lifespan_skips_background_workers(monkeypatch, control_url):
     monkeypatch.delenv("AGENTFLOW_INSTALLATION_ID", raising=False)

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-import os
 from typing import Literal, cast
 
+from config.settings import settings
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 
@@ -40,30 +40,12 @@ def clear_tenant_service_tier() -> None:
     _tenant_service_tier.set(None)
 
 
-def _resolve_service_tier(env_var: str) -> ServiceTier | None:
-    """Read and validate an AgentFlow service tier env var."""
-    raw = os.environ.get(env_var)
-    if raw is None or raw == "":
-        return None
-    if raw not in _VALID_SERVICE_TIERS:
-        raise ValueError(
-            f"{env_var}={raw!r} is not a supported service_tier; valid values: {sorted(_VALID_SERVICE_TIERS)}"
-        )
-    return cast(ServiceTier, raw)
-
-
-def validate_service_tier_environment() -> None:
-    """Reject an unsupported chat or background service tier in the deployment environment."""
-    _resolve_service_tier("AGENTFLOW_CHAT_SERVICE_TIER")
-    _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
-
-
 def get_chat_service_tier() -> ServiceTier | None:
     """Return the configured service tier for interactive chat calls."""
     tenant_tier = _tenant_service_tier.get()
     if tenant_tier is not None:
         return tenant_tier
-    return _resolve_service_tier("AGENTFLOW_CHAT_SERVICE_TIER")
+    return settings.AGENTFLOW_CHAT_SERVICE_TIER
 
 
 def get_background_service_tier() -> ServiceTier | None:
@@ -71,7 +53,7 @@ def get_background_service_tier() -> ServiceTier | None:
     tenant_tier = _tenant_service_tier.get()
     if tenant_tier is not None:
         return tenant_tier
-    return _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
+    return settings.AGENTFLOW_BACKGROUND_SERVICE_TIER
 
 
 def service_tier_for_model(service_tier: str | None, model: str) -> ServiceTier | None:

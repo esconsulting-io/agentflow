@@ -11,14 +11,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework.database import _conversation_parts_mixin as conversation_parts_mixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin
 from framework.database.base import AGENT_TEXT_PART_TYPE, TRACE_PHASE_REQUEST_PART_TYPE, ConversationPartData
-from framework.services.trace_phase_payloads import (
+from framework.observability.trace_payloads import (
     TracePhasePayloadWrite,
     canonical_trace_phase_payload_bytes,
     decode_trace_phase_payload,
     encode_trace_phase_payload,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _FakeMappings:
@@ -212,29 +210,12 @@ async def test_conversation_part_hydration_skips_lookup_without_phase_parts():
 
 
 @pytest.mark.asyncio
-async def test_conversation_part_hydration_returns_unhydrated_parts_when_sidecar_lookup_fails(monkeypatch):
-    warnings: list[dict[str, Any]] = []
-
-    def _warning(*_args: Any, **kwargs: Any) -> None:
-        warnings.append(kwargs)
-
-    monkeypatch.setattr(conversation_parts_mixin.logger, "warning", _warning)
+async def test_conversation_part_hydration_propagates_sidecar_database_failure():
     phase_part = ConversationPartData(
-        id="phase-1",
-        conversation_id="conv-1",
-        part_type=TRACE_PHASE_REQUEST_PART_TYPE,
-        seq=1,
+        id="phase-1", conversation_id="conv-1", part_type=TRACE_PHASE_REQUEST_PART_TYPE, seq=1
     )
-
-    hydrated = await _ConversationPartsMixin()._hydrate_trace_phase_payloads(_FailingLookupSession(), [phase_part])
-
-    assert hydrated == [phase_part]
-    assert warnings == [
-        {
-            "event": "trace_phase_payload.lookup_failed",
-            "data": {"part_ids": ["phase-1"], "error": "sidecar lookup unavailable"},
-        }
-    ]
+    with pytest.raises(SQLAlchemyError, match="sidecar lookup unavailable"):
+        await _ConversationPartsMixin()._hydrate_trace_phase_payloads(_FailingLookupSession(), [phase_part])
 
 
 @pytest.mark.asyncio

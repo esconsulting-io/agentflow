@@ -18,8 +18,6 @@ from framework.extensions.eval_environments import (
     eval_environment_registry,
 )
 
-pytestmark = [pytest.mark.core, pytest.mark.mock_only]
-
 
 @pytest.fixture
 def owned_environment(tmp_path, monkeypatch):
@@ -68,7 +66,7 @@ async def test_preparation_rejection_closes_lease_before_candidate_entry(owned_e
 
 
 async def test_provider_rejection_prevents_accounting_or_provider_dispatch(owned_environment):
-    from framework.llm.litellm_service import arm_provider_dispatch_accounting
+    from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 
     request, state = owned_environment
     async with prepare_eval_attempt(request):

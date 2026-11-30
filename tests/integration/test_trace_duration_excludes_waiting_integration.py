@@ -28,7 +28,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from typing import Any
 import uuid
 
@@ -46,7 +45,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType
 from framework.services import executable_approval
@@ -81,6 +80,7 @@ async def _principal_context(processing_tenant: str):
     """Bind the principal after the disposable tenant database is live."""
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_TEST_USER_ID)
+    set_current_tenant(processing_tenant)
     try:
         yield
     finally:
@@ -437,7 +437,7 @@ async def _crashed_async_job(
         [{"tool_call_id": call_id, "tool_name": "background_tool", "input": {}}],
         JobMetadata(
             operation="tool_async",
-            tenant_id=os.environ["TENANT"],
+            tenant_id=get_current_tenant(),
             config={
                 "tool_call_id": call_id,
                 "tool_name": "background_tool",
@@ -507,7 +507,7 @@ async def test_recovered_duration_ignores_however_late_the_sweep_ran() -> None:
             item_processed_at=stopped_at,
         )
 
-        assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 1, (
+        assert await recover_stale_async_jobs(tenant_id=get_current_tenant()) == 1, (
             "the sweep recovered nothing, so the assertions below cover nothing"
         )
         row = await _part(conversation_id, call_id)
@@ -552,7 +552,7 @@ async def test_recovered_failure_is_dated_by_the_worker_not_the_sweep(monkeypatc
         return await complete(**kwargs)
 
     monkeypatch.setattr(ExecutionService, "complete_execution_part", staticmethod(settle_recorded_result))
-    assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_async_jobs(tenant_id=get_current_tenant()) == 1
     assert rejected_unrecorded_payload
     row = await _part(conversation_id, call_id)
     assert row.status == "failed"
@@ -580,7 +580,7 @@ async def test_recovery_marks_a_row_it_cannot_date_instead_of_inventing_one() ->
         item_processed_at=None,
     )
 
-    assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_async_jobs(tenant_id=get_current_tenant()) == 1
     db = await get_database()
     response_row = await db.get_conversation_part(
         build_execution_response_part_id(build_execution_part_id(conversation_id, call_id))

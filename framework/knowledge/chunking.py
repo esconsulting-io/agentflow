@@ -289,7 +289,26 @@ class BaseChunker(ABC):
         ``document_metadata`` is extracted once per document by the caller, so every segment
         of a paged document (PDF pages, slides) carries the same document-level values.
         """
-        chunks = await asyncio.to_thread(self.chunk_text, text, metadata)
+        # Only code-owned structural parsers cross the fixed worker protocol; custom chunkers keep their contract.
+        if type(self) in (JsonChunker, HtmlChunker):
+            from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser_bytes
+            from framework.document_parsing.parser_transport import encode_result
+
+            try:
+                result = await run_native_parser_bytes(
+                    "structured_chunks",
+                    text.encode("utf-8"),
+                    config=self.config.model_dump(mode="json"),
+                    metadata=encode_result(metadata),
+                )
+            except (NativeDocumentParseError, TimeoutError) as exc:
+                raise ChunkingError(
+                    "Document chunking exceeded its resource limits or failed. Check the file and retry.",
+                    chunking_strategy=self.config.strategy.value,
+                ) from exc
+            chunks = [EnhancedDocument.model_validate(chunk) for chunk in result]
+        else:
+            chunks = await asyncio.to_thread(self.chunk_text, text, metadata)
 
         for i, chunk in enumerate(chunks):
             if document_metadata is not None:

@@ -1,5 +1,6 @@
 """Ownership validation outages are safe HTTP failures before follow-up work."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
@@ -15,7 +16,7 @@ from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.prompt_block_ownership import PromptBlockOwnershipError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize("seam", ["library", "publication", "agent-creation"])
@@ -31,9 +32,18 @@ async def test_prompt_ownership_failure_has_safe_http_response(
     error_type = PluginProviderUnavailableError if unavailable else PromptBlockOwnershipError
     write = AsyncMock(side_effect=error_type("private-provider-token"))
     followup = AsyncMock(side_effect=AssertionError("No audit or hydration after rejection"))
-    database = SimpleNamespace(get_prompt_block=AsyncMock(return_value=None), create_prompt_block=write)
+
+    @asynccontextmanager
+    async def session_factory():
+        yield SimpleNamespace(commit=AsyncMock())
+
+    database = SimpleNamespace(
+        get_prompt_block=AsyncMock(return_value=None),
+        create_prompt_block=write,
+        async_session_factory=session_factory,
+    )
     monkeypatch.setattr(prompt_blocks, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(prompt_blocks, "record_audit_event", followup)
+    monkeypatch.setattr(prompt_blocks, "record_catalog_mutation", followup)
     monkeypatch.setattr(prompt_blocks, "invalidate_prompt_block_cache", Mock())
     service = SimpleNamespace(
         preview_tenant_prompt_state=AsyncMock(return_value=({"block_ids": [], "custom_instructions": None}, [])),
@@ -53,10 +63,9 @@ async def test_prompt_ownership_failure_has_safe_http_response(
     monkeypatch.setattr(prompts, "_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts, "prompt_catalog_revision", lambda _catalog: "a" * 64)
     monkeypatch.setattr(prompts, "get_prompt_config_service", AsyncMock(return_value=service))
-    monkeypatch.setattr(prompts, "record_audit_event", followup)
     monkeypatch.setattr(prompts, "_load_agent_prompt_blocks", followup)
     monkeypatch.setattr(agents, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(agents.SubAgentService, "create_agent", write)
+    monkeypatch.setattr(agents.AgentConfigurationService, "create_agent", write)
     monkeypatch.setattr(agents, "knowledge_base_assignment_authorizer", AsyncMock(return_value=None))
     monkeypatch.setattr(agents, "_mention_type_keys", AsyncMock(return_value=[]))
     monkeypatch.setattr(agents, "_invalidate_runtime_caches", followup)
@@ -103,6 +112,7 @@ async def test_prompt_ownership_failure_has_safe_http_response(
         response = await client.request(method, path, json=body)
     assert response.status_code == (503 if unavailable else 422), response.text
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "prompt_block_scope_unavailable" if unavailable else "prompt_block_scope_invalid",
         "message": "Prompt-block ownership validation is temporarily unavailable."
         if unavailable

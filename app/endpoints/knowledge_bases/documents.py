@@ -97,7 +97,9 @@ async def upload_kb_documents(
         for file_path, upload in zip(saved_files, files, strict=True):
             key = build_s3_key("knowledge_bases", kb.id, PathLib(file_path).name)
             staged_keys.append(key)
-            await s3_service.upload_kb_file(kb.id, file_path, original_filename=upload.filename)
+            await s3_service.upload_kb_file(
+                kb.id, file_path, original_filename=upload.filename, expected_kb_created_at=kb.created_at
+            )
             with open(file_path, "rb") as original:
                 checksum = hashlib.file_digest(original, "sha256").hexdigest()
             sources.append(

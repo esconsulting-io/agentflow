@@ -7,7 +7,7 @@ import pytest
 from framework.execution import runtime_sessions
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _runtime_principal(*, provider: str = "auth-provider") -> AuthenticatedPrincipal:

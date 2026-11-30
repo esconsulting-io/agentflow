@@ -14,19 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.billing.usage_rows import USAGE_ROWS_CTE
 
+USAGE_SUMMARY_PROJECTION_VERSION = 3
+
 
 def reporting_source_cte(*, bounded: bool) -> str:
     source = USAGE_ROWS_CTE.replace("usage_rows AS (", "ledger_rows AS MATERIALIZED (")
-    # Resolve recorded name-only attribution once while building each bucket.
-    # Historical conversations are deliberately not an attribution source.
+    # Keep only the recorded identity. Catalog names and conversation ownership can change.
     source = source.replace("        event.conversation_id,\n", "")
-    source = source.replace("        event.agent_id,", "        COALESCE(event.agent_id, named_agent.id) AS agent_id,")
-    source = source.replace(
-        "    FROM llm_usage_events event",
-        "    FROM llm_usage_events event\n"
-        "    LEFT JOIN agents named_agent ON event.agent_id IS NULL\n"
-        "        AND lower(named_agent.name) = lower(event.agent_name)",
-    )
     if bounded:
         source = source.replace(
             "adjusted_event.created_at >= :since",
@@ -97,7 +91,7 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
         + f"""
     , coverage AS MATERIALIZED (
         SELECT (
-            COALESCE((SELECT covered_before >= CAST(:today AS date)
+            COALESCE((SELECT covered_before >= (CAST(:today AS timestamptz) AT TIME ZONE 'UTC')::date
                       FROM usage_summary_state WHERE tenant_name = :tenant), FALSE)
             OR NOT EXISTS (SELECT 1 FROM llm_usage_events
                            WHERE tenant_name = :tenant AND created_at < :today LIMIT 1)
@@ -108,19 +102,24 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
                 AND created_at >= :today AND created_at < :hour LIMIT 1)
         ) AND NOT EXISTS (
             SELECT 1 FROM usage_summary_dirty WHERE tenant_name = :tenant
-                AND usage_day >= CAST(:earliest AS date)
+                AND usage_day >= (CAST(:earliest AS timestamptz) AT TIME ZONE 'UTC')::date
                 AND usage_hour < (SELECT tail FROM reporting_window)
         ) AND NOT EXISTS (
             SELECT 1 FROM usage_summary_daily WHERE tenant_name = :tenant
-                AND usage_day >= CAST(:earliest AS date) AND usage_day < CAST(:today AS date)
-                AND projection_version <> 2
+                AND usage_day >= (CAST(:earliest AS timestamptz) AT TIME ZONE 'UTC')::date
+                AND usage_day < (CAST(:today AS timestamptz) AT TIME ZONE 'UTC')::date
+                AND projection_version <> {USAGE_SUMMARY_PROJECTION_VERSION}
+        ) AND NOT EXISTS (
+            SELECT 1 FROM usage_summary_hourly WHERE tenant_name = :tenant
+                AND usage_hour >= :today AND usage_hour < (SELECT tail FROM reporting_window)
+                AND projection_version <> {USAGE_SUMMARY_PROJECTION_VERSION}
         ) AS ready
     ), daily_rows AS MATERIALIZED (
         {DAILY_AGGREGATE_SELECT}
         UNION ALL
         SELECT {DAILY_COLUMNS} FROM usage_summary_daily
-        WHERE tenant_name = :tenant AND usage_day >= CAST(:earliest AS date)
-          AND usage_day < CAST(:today AS date)
+        WHERE tenant_name = :tenant AND usage_day >= (CAST(:earliest AS timestamptz) AT TIME ZONE 'UTC')::date
+          AND usage_day < (CAST(:today AS timestamptz) AT TIME ZONE 'UTC')::date
           {read_scope}
         UNION ALL
         SELECT {DAILY_COLUMNS} FROM usage_summary_hourly
@@ -128,8 +127,7 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
           AND usage_hour < (SELECT tail FROM reporting_window)
           {read_scope}
     ), reporting_rows AS MATERIALIZED (
-        SELECT daily_rows.*, usage_day::timestamp AT TIME ZONE 'UTC' AS created_at,
-               lower(agent_name) AS agent_name_lookup_key
+        SELECT daily_rows.*, usage_day::timestamp AT TIME ZONE 'UTC' AS created_at
         FROM daily_rows WHERE (SELECT ready FROM coverage) {scope_sql}
     )
     """
@@ -182,9 +180,9 @@ async def refresh_usage_summary_day(
         )
         day = min(covered, dirty) if dirty is not None else covered
         obsolete = await session.scalar(
-            sa.text("""
+            sa.text(f"""
             SELECT MIN(usage_day) FROM usage_summary_daily
-            WHERE tenant_name = :tenant AND projection_version <> 2
+            WHERE tenant_name = :tenant AND projection_version <> {USAGE_SUMMARY_PROJECTION_VERSION}
         """),
             params,
         )
@@ -202,7 +200,7 @@ async def refresh_usage_summary_day(
             reporting_source_cte(bounded=True)
             + f"""
             INSERT INTO usage_summary_daily(tenant_name, {DAILY_COLUMNS}, projection_version)
-            SELECT :tenant, day_rows.*, 2 FROM ({DAILY_AGGREGATE_SELECT}) day_rows
+            SELECT :tenant, day_rows.*, {USAGE_SUMMARY_PROJECTION_VERSION} FROM ({DAILY_AGGREGATE_SELECT}) day_rows
         """
         ),
         values,
@@ -282,6 +280,14 @@ async def refresh_usage_summary_hour(
         params,
     )
     target = min(covered, dirty) if dirty is not None else covered
+    obsolete = await session.scalar(
+        sa.text(f"""SELECT MIN(usage_hour) FROM usage_summary_hourly
+        WHERE tenant_name = :tenant AND usage_hour >= :today AND usage_hour < :hour
+          AND projection_version <> {USAGE_SUMMARY_PROJECTION_VERSION}"""),
+        params,
+    )
+    if obsolete is not None:
+        target = min(target, obsolete)
     if target >= hour:
         return None
     values = {"tenant": tenant, "since": target, "until": target + timedelta(hours=1)}
@@ -293,7 +299,7 @@ async def refresh_usage_summary_hour(
             reporting_source_cte(bounded=True)
             + f"""
         INSERT INTO usage_summary_hourly(tenant_name, {DAILY_COLUMNS}, usage_hour, projection_version)
-        SELECT :tenant, hourly.*, :since, 2 FROM ({DAILY_AGGREGATE_SELECT}) hourly
+        SELECT :tenant, hourly.*, :since, {USAGE_SUMMARY_PROJECTION_VERSION} FROM ({DAILY_AGGREGATE_SELECT}) hourly
     """
         ),
         values,

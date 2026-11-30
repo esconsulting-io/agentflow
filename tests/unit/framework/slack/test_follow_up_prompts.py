@@ -18,8 +18,6 @@ from framework.slack.follow_up_prompts import (
     parse_follow_up_suggestions,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 @pytest.fixture
 def helper_model_resolver(monkeypatch):
@@ -101,7 +99,6 @@ def test_follow_up_suggestion_to_slack_prompt_titles_generated_text() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_build_slack_follow_up_messages_uses_persisted_history_and_current_answer(monkeypatch) -> None:
     parts = [
         ConversationPartData(
@@ -154,7 +151,6 @@ async def test_build_slack_follow_up_messages_uses_persisted_history_and_current
     ]
 
 
-@pytest.mark.asyncio
 async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(
     monkeypatch,
     helper_model_resolver,
@@ -224,7 +220,6 @@ async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(
     ]
 
 
-@pytest.mark.asyncio
 async def test_generate_slack_follow_up_prompts_returns_empty_on_invalid_llm_response(
     monkeypatch,
     helper_model_resolver,
@@ -262,7 +257,6 @@ async def test_generate_slack_follow_up_prompts_returns_empty_on_invalid_llm_res
     )
 
 
-@pytest.mark.asyncio
 async def test_generate_slack_follow_up_prompts_skips_provider_when_the_helper_is_off(monkeypatch) -> None:
     resolver = AsyncMock(return_value=None)
     monkeypatch.setattr(

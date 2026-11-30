@@ -20,6 +20,7 @@ from framework.budget.context import BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Conversation
+from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.llm.reasoning import ReasoningConfig
 from framework.services import ServiceRegistry
@@ -60,6 +61,7 @@ class _JudgeWireLLM(MockLLMService):
 async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reported(
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
     """Fails when a run's requested judge model or reasoning is not what every judge call sends (first attempts,
     judge reruns and candidate reruns alike), when an omitted judge does not send the judge agent's configured model
@@ -162,6 +164,42 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
                 "pass",
             )
 
+            assert judge["human_review_available"] is True
+            # A public API snapshot must feed the same offline scorer as the queue, without another judge.
+            from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
+            from scripts.eval import product
+
+            published = await client.get(f"/api/v1/evals/runs/{run_id}")
+            assert published.status_code == 200, published.text
+            snapshot = tmp_path / "product-run.json"
+            snapshot.write_text(json.dumps({"schema_version": 1, "run": published.json()}))
+            score_args = product.parse_args(["score", "--receipt", str(snapshot)])
+            before_scoring = len(llm.judge_calls)
+            score, score_code = product.run(score_args)
+            assert score_code == 0
+            assert score == product_scoring_receipt(
+                ProductRunReceipt.model_validate(published.json()), candidate_position=0
+            ).model_dump(mode="json")
+            assert score["questions"][0]["judge_attempt_id"] == judge["id"]
+            assert score["questions"][0]["verdict"] == "pass"
+            assert len(llm.judge_calls) == before_scoring
+            reviews_url = f"/api/v1/evals/runs/{run_id}/judge-reviews"
+            review_url = f"/api/v1/evals/runs/{run_id}/judge-attempts/{judge['id']}/review"
+            assert (await client.get(reviews_url)).json() == {"labels": []}
+            calibration_url = f"/api/v1/evals/runs/{run_id}/judge-calibration"
+            assert (await client.get(calibration_url)).json() == {"label_count": 0, "groups": []}
+            first_review = {"verdict": "fail", "expected_revision": 0}
+            reviewed = await client.put(review_url, json=first_review)
+            assert reviewed.status_code == 200, reviewed.text
+            assert reviewed.json()["annotator_id"] == user_id and reviewed.json()["revision"] == 1
+            assert (await client.put(review_url, json=first_review)).json() == reviewed.json()
+            assert (await client.put(review_url, json={"verdict": "pass", "expected_revision": 0})).status_code == 409
+            group = (await client.get(calibration_url)).json()["groups"][0]
+            assert group["agreement"] == 0 and group["confusion_matrix"]["judge_pass_human_fail"] == 1
+            corrected = await client.put(review_url, json={"verdict": "pass", "expected_revision": 1})
+            assert corrected.status_code == 200 and corrected.json()["revision"] == 2
+            assert (await client.put(review_url.replace(run_id, "absent-run"), json=first_review)).status_code == 404
+
             judge_rerun = await client.post(
                 f"/api/v1/evals/runs/{run_id}/judge-attempts/{judge['id']}/rerun",
                 headers={"Idempotency-Key": uuid4().hex},
@@ -175,6 +213,19 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
             assert candidate_rerun.status_code == 202, candidate_rerun.text
             rerun = await process_active_job(client, run_id)
 
+            from framework.evals.calibration import HumanJudgeLabels, calibrate_product_judges
+
+            label_response = await client.get(reviews_url)
+            assert label_response.json() == {"labels": [corrected.json()]}
+            calibration = calibrate_product_judges(
+                [ProductRunReceipt.model_validate(rerun)], HumanJudgeLabels.model_validate(label_response.json())
+            )
+            online = await client.get(calibration_url)
+            assert online.status_code == 200, online.text
+            expected = {k: v for k, v in calibration["groups"][0].items() if k != "labels"}
+            assert online.json() == {"label_count": 1, "groups": [expected]}
+            assert expected["count"] == 1 and expected["agreement"] == 1 and expected["cohen_kappa"] is None
+            assert (await client.get(calibration_url.replace(run_id, "absent-run"))).status_code == 404
             default_run = await client.post("/api/v1/evals/runs", headers={"Idempotency-Key": uuid4().hex}, json=body)
             assert default_run.status_code == 202, default_run.text
             default_run_id = default_run.json()["id"]
@@ -191,6 +242,23 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
                 judge for attempt in rerun["questions"][0]["candidate_attempts"] for judge in attempt["judge_attempts"]
             ]
             assert [(judge["model_id"], judge["status"]) for judge in judges] == [("openai/gpt-5.4", "completed")] * 3
+            contracts = [EvaluationJudgeContract.model_validate(judge["judge_contract"]) for judge in judges]
+            assert {contract.instructions for contract in contracts} == {JUDGE_INSTRUCTIONS}
+            assert {contract.serialization_version for contract in contracts} == {JUDGE_SERIALIZATION_VERSION}
+            assert len({contract.sha256 for contract in contracts}) == 1
+            # These are persisted receipts, not a synthesized current version on read.
+            async with db.async_session_factory() as session:
+                retained = (
+                    (
+                        await session.execute(
+                            text("SELECT judge_contract FROM evaluation_judge_attempts WHERE id = ANY(:ids)"),
+                            {"ids": [judge["id"] for judge in judges]},
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert {value["sha256"] for value in retained} == {contracts[0].sha256}
             async with db.async_session_factory() as session:
                 titles = set(
                     await session.scalars(
@@ -200,6 +268,26 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
                     )
                 )
             assert titles == {"Judge · openai/gpt-5.4 · high"}
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    text("UPDATE evaluation_judge_attempts SET judge_contract=NULL WHERE id=:id"),
+                    {"id": judges[0]["id"]},
+                )
+                await session.commit()
+            historical = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
+            old = next(
+                item
+                for question in historical["questions"]
+                for attempt in question["candidate_attempts"]
+                for item in attempt["judge_attempts"]
+                if item["id"] == judges[0]["id"]
+            )
+            assert old["judge_contract"] is None and old["human_review_available"] is False
+            historical_review = await client.put(
+                f"/api/v1/evals/runs/{run_id}/judge-attempts/{old['id']}/review",
+                json={"verdict": "pass", "expected_revision": 0},
+            )
+            assert historical_review.status_code == 409
 
             listed = {run["id"]: run["judge"] for run in (await client.get("/api/v1/evals/runs")).json()["runs"]}
             reports = [

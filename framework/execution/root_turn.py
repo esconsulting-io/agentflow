@@ -48,15 +48,13 @@ _RENEW_RETRY_MAX_SECONDS = 4.0
 _RENEW_EXPIRY_MARGIN_SECONDS = 10.0
 
 
-_LEGACY_TURN_KEY_TTL_MS = 960_000
-
-
 class _LegacyTurnKey:
     """The Redis key that pods on the Redis-only protocol hold for a root turn."""
 
     def __init__(self, tenant_id: str, conversation_id: str) -> None:
         self.key = f"agentflow_conversation_follow_up_lock:{redis_key_segment(tenant_id)}:{conversation_id}"
         self.token = uuid.uuid4().hex
+        self.ttl_ms = int(ROOT_TURN_LEASE_SECONDS * 1000)
         self._redis: Any | None = None
 
     async def claim(self) -> bool:
@@ -65,7 +63,7 @@ class _LegacyTurnKey:
         if redis is None:
             return True
         try:
-            claimed = bool(await redis.set(self.key, self.token, px=_LEGACY_TURN_KEY_TTL_MS, nx=True))
+            claimed = bool(await redis.set(self.key, self.token, px=self.ttl_ms, nx=True))
         except Exception as exc:  # noqa: BLE001 - the PostgreSQL lease alone still orders this protocol's turns
             logger.warning(
                 "Legacy root-turn key unavailable; continuing under the PostgreSQL lease",
@@ -81,21 +79,16 @@ class _LegacyTurnKey:
         """Extend the key only while it still holds this owner's token, so a renewed turn never outlives it."""
         if self._redis is None:
             return
-        try:
-            await self._redis.eval(
-                "if redis.call('get', KEYS[1]) == ARGV[1] then "
-                "return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
-                1,
-                self.key,
-                self.token,
-                _LEGACY_TURN_KEY_TTL_MS,
-            )
-        except Exception as exc:  # noqa: BLE001 - the PostgreSQL lease alone still orders this protocol's turns
-            logger.warning(
-                "Legacy root-turn key renewal failed; continuing under the PostgreSQL lease",
-                event="root_turn.legacy_key_renewal_failed",
-                data={"error_type": type(exc).__name__},
-            )
+        renewed = await self._redis.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then "
+            "return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
+            1,
+            self.key,
+            self.token,
+            self.ttl_ms,
+        )
+        if not renewed:
+            raise RootTurnAuthorityLost("Root-turn compatibility key no longer belongs to this owner")
 
     async def release(self) -> None:
         redis, self._redis = self._redis, None
@@ -132,6 +125,8 @@ async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None
         while True:
             started = time.monotonic()
             try:
+                # Both claims must cover the next local validity window.
+                await legacy_key.renew()
                 await renew_root_turn(lease.authority)
             except RootTurnAuthorityLost as exc:
                 lease.revoke(exc)
@@ -155,7 +150,6 @@ async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None
                 continue
             # Request start is a conservative bound on the database's expiry.
             lease.valid_until = started + ROOT_TURN_LEASE_SECONDS
-            await legacy_key.renew()
             break
 
 
@@ -165,6 +159,8 @@ async def hold_root_turn(
     tenant_id: str,
     conversation_id: str,
     run_id: str | None = None,
+    approval_resume_job_id: str | None = None,
+    continuation_job_id: str | None = None,
     on_wait: Callable[[], Awaitable[None]] | None = None,
     acquisition_timeout_seconds: float | None = None,
 ) -> AsyncIterator[RootTurnLease]:
@@ -195,7 +191,13 @@ async def hold_root_turn(
         grant = None
         if await legacy_key.claim():
             try:
-                grant = await acquire_root_turn(conversation_id, attempt_id, run_id=run_id)
+                grant = await acquire_root_turn(
+                    conversation_id,
+                    attempt_id,
+                    run_id=run_id,
+                    approval_resume_job_id=approval_resume_job_id,
+                    continuation_job_id=continuation_job_id,
+                )
             finally:
                 if grant is None:
                     await legacy_key.release()
@@ -248,6 +250,8 @@ async def hold_root_turn(
 
 async def _release(lease: RootTurnLease) -> None:
     """Release without masking the turn's outcome; a failed release expires with the lease."""
+    if lease.preserved_for_recovery:
+        return  # The exact expired predecessor is the recovery ticket's adoption evidence.
     try:
         # Release even after a local revocation: the database may still name this owner.
         await release_root_turn(lease.authority)

@@ -63,6 +63,30 @@ class WorkflowEventProvider(Protocol):
     async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None: ...
 
 
+@runtime_checkable
+class DurableWorkflowEventProvider(WorkflowEventProvider, Protocol):
+    """Explicit opt-in: exact-request starts retain one identity across terminal states.
+
+    Cancellation must durably prevent later starts of the same accepted request,
+    including delayed requests whose caller lost its processing lease.
+    """
+
+    supports_durable_wait_setup: bool
+
+    async def start_durable_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle: ...
+
+    async def cancel_external_wait_setup(self, request: WorkflowEventWaitRequest) -> None: ...
+
+
+def durable_workflow_event_provider() -> DurableWorkflowEventProvider | None:
+    provider = require_workflow_event_provider()
+    if getattr(provider, "supports_durable_wait_setup", False) is not True:
+        return None
+    if not isinstance(provider, DurableWorkflowEventProvider):
+        raise WorkflowEventProviderError("Durable workflow setup capability is incomplete")
+    return provider
+
+
 class WorkflowEventProviderRegistry(SingleProviderRegistry[WorkflowEventProvider]):
     """Process-wide registry for the single configured workflow-event provider."""
 
@@ -99,6 +123,8 @@ __all__ = [
     "DuplicateWorkflowEventProviderError",
     "GoalWorkflowPrimitiveType",
     "WorkflowEventProvider",
+    "DurableWorkflowEventProvider",
+    "durable_workflow_event_provider",
     "WorkflowEventProviderError",
     "WorkflowEventProviderRegistry",
     "WorkflowEventProviderUnavailableError",

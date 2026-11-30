@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Path, Response
 from pydantic import BaseModel
@@ -14,54 +13,19 @@ from app.endpoints import (
     _podcast_voice_catalog as _voice_catalog,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.artifacts.action_metadata import backend_action_route_metadata_for
+from framework.artifacts.defaults import ArtifactBackendActionMethod
+from framework.artifacts.podcast_audio import REGENERATE_AUDIO_ROUTE
 
 
 @dataclass(frozen=True, slots=True)
 class ArtifactActionRoute:
     artifact_type: str
     action_names: tuple[str, ...]
-    method: Literal["POST", "DELETE"]
+    method: ArtifactBackendActionMethod
     path: str
     endpoint: Callable
     response_model: type[BaseModel]
     summary: str
-
-
-def _route_from_metadata(
-    *,
-    artifact_type: str,
-    action_names: tuple[str, ...],
-    endpoint: Callable,
-    response_model: type[BaseModel],
-    summary: str,
-) -> ArtifactActionRoute:
-    route_metadata = backend_action_route_metadata_for(artifact_type)
-    first = route_metadata.get(action_names[0])
-    if first is None:
-        raise RuntimeError(f"Missing backend action route metadata for {artifact_type}.{action_names[0]}")
-
-    method = first.get("method")
-    full_path = first.get("path")
-    if method not in {"POST", "DELETE"} or not isinstance(full_path, str) or not full_path.startswith("/artifacts/"):
-        raise RuntimeError(f"Invalid backend action route metadata for {artifact_type}.{action_names[0]}")
-
-    for action_name in action_names[1:]:
-        metadata = route_metadata.get(action_name)
-        if metadata is None:
-            raise RuntimeError(f"Missing backend action route metadata for {artifact_type}.{action_name}")
-        if metadata.get("method") != method or metadata.get("path") != full_path:
-            raise RuntimeError(f"Backend action route metadata mismatch for {artifact_type}.{action_name}")
-
-    return ArtifactActionRoute(
-        artifact_type=artifact_type,
-        action_names=action_names,
-        method=method,
-        path=full_path.removeprefix("/artifacts"),
-        endpoint=endpoint,
-        response_model=response_model,
-        summary=summary,
-    )
 
 
 async def regenerate_podcast_episode_audio_from_artifact(
@@ -96,9 +60,11 @@ async def preview_podcast_voice_route(
 
 
 ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
-    _route_from_metadata(
+    ArtifactActionRoute(
         artifact_type="podcast_episode",
         action_names=("regenerate",),
+        method=REGENERATE_AUDIO_ROUTE.method,
+        path=REGENERATE_AUDIO_ROUTE.path.removeprefix("/artifacts"),
         endpoint=regenerate_podcast_episode_audio_from_artifact,
         response_model=_podcast.RegeneratePodcastEpisodeAudioResponse,
         summary="Regenerate podcast episode audio from an artifact transcript.",

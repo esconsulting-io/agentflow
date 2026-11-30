@@ -40,11 +40,11 @@ Keys are TTL'd to the hard-ceiling duration (the grace key to the idle
 window it guards) so an abandoned run's state is reclaimed even if the owning
 worker dies without running cleanup.
 
-When Redis is not configured all state lives in per-process maps — correct for
-a single worker, best-effort for multi-worker deployments (matching
-``request_lock`` and the distributed SSE slot). When Redis is configured,
-subscriber presence lives only in Redis: a subscriber attach that Redis rejects
-raises instead of recording presence the watchdog cannot read.
+Non-production installations without Redis may keep state in per-process maps
+for single-worker use. Production-like deployments require shared subscriber
+presence. Missing clients and count failures are unknown presence, never an
+empty local map; attaches that cannot reach the shared store fail instead of
+recording presence that another worker cannot read.
 """
 
 from __future__ import annotations
@@ -53,7 +53,8 @@ import asyncio
 import time
 import uuid
 
-from config.settings import settings
+from config import settings as settings_module
+from config.settings import production_like_environment, settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
@@ -244,10 +245,12 @@ async def attach_subscriber(root_call_id: str) -> str:
     now = time.time()
     redis = await get_shared_redis()
     if redis is None:
+        if settings_module.REDIS_URL or production_like_environment():
+            raise ConnectionError("Shared detached-run subscriber presence is unavailable")
         _local_subscribers.setdefault(root_call_id, {})[token] = now
         return token
     try:
-        async with redis.pipeline(transaction=True) as pipe:
+        async with asyncio.timeout(1), redis.pipeline(transaction=True) as pipe:
             pipe.zadd(_subscribers_key(root_call_id), {token: now})
             pipe.expire(_subscribers_key(root_call_id), _STATE_TTL_SECONDS)
             await pipe.execute()
@@ -330,11 +333,14 @@ async def subscriber_count(root_call_id: str) -> int:
     redis = await get_shared_redis()
     if redis is not None:
         try:
-            await redis.zremrangebyscore(_subscribers_key(root_call_id), "-inf", now - _STATE_TTL_SECONDS)
-            return int(await redis.zcard(_subscribers_key(root_call_id)))
+            async with asyncio.timeout(1):
+                await redis.zremrangebyscore(_subscribers_key(root_call_id), "-inf", now - _STATE_TTL_SECONDS)
+                return int(await redis.zcard(_subscribers_key(root_call_id)))
         except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; fail safe (assume present)
             logger.warning(f"Detached-run subscriber count failed for {root_call_id}: {exc}")
             return _SUBSCRIBERS_UNKNOWN
+    if settings_module.REDIS_URL or production_like_environment():
+        return _SUBSCRIBERS_UNKNOWN
     _evict_stale_local(root_call_id, now)
     return len(_local_subscribers.get(root_call_id, {}))
 

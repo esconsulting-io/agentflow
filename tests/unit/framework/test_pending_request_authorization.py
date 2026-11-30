@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalPermissionError,
@@ -18,9 +19,15 @@ from framework.models.question_models import (
 from framework.services.approval_manager import ApprovalManager
 from framework.services.question_manager import QuestionManager
 
-pytestmark = [
-    pytest.mark.unit,
-]
+
+@pytest.fixture(autouse=True)
+def request_tenant():
+    previous = get_current_tenant()
+    set_current_tenant("tenant-a")
+    try:
+        yield
+    finally:
+        set_current_tenant(previous)
 
 
 def _build_question_request(user_id: str) -> QuestionRequest:
@@ -40,7 +47,7 @@ def _build_question_request(user_id: str) -> QuestionRequest:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0447")
 async def test_approval_manager_blocks_non_owner_response():
     manager = ApprovalManager()
     request = ApprovalRequest(
@@ -51,6 +58,7 @@ async def test_approval_manager_blocks_non_owner_response():
     )
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = "tenant-a"
     manager.response_futures[request.id] = future
 
     with pytest.raises(ApprovalPermissionError):
@@ -63,6 +71,7 @@ async def test_approval_manager_blocks_non_owner_response():
     assert not future.done()
 
 
+@pytest.mark.protected_behavior("security-0448")
 def test_approval_request_defaults_match_runtime_contract():
     request = ApprovalRequest(
         tool_id="tool_test",
@@ -78,7 +87,7 @@ def test_approval_request_defaults_match_runtime_contract():
     assert request.time_remaining() is None
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0450")
 async def test_question_manager_blocks_non_owner_response():
     manager = QuestionManager()
     request = _build_question_request(user_id="owner_user")
@@ -97,7 +106,7 @@ async def test_question_manager_blocks_non_owner_response():
         await manager.cancel_request(request.id)
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0446")
 async def test_approval_manager_allows_owner_response():
     manager = ApprovalManager()
     request = ApprovalRequest(
@@ -108,6 +117,7 @@ async def test_approval_manager_allows_owner_response():
     )
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = "tenant-a"
     manager.response_futures[request.id] = future
 
     success = await manager.respond_to_approval(
@@ -121,7 +131,7 @@ async def test_approval_manager_allows_owner_response():
     assert future.result().approver == "owner_user"
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0449")
 async def test_question_manager_allows_owner_response():
     manager = QuestionManager()
     request = _build_question_request(user_id="owner_user")

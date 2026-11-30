@@ -6,8 +6,6 @@ import pytest
 
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 
-pytestmark = pytest.mark.unit
-
 
 class _Rows:
     def __init__(self, rows: list[tuple[str, object]]) -> None:

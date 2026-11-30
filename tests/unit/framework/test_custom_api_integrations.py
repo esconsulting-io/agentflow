@@ -126,7 +126,6 @@ class _Session:
         return self.response
 
 
-@pytest.mark.asyncio
 async def test_custom_api_runtime_injects_tenant_key_into_fixed_header_and_hides_it_from_http_errors(monkeypatch):
     captured: dict = {}
     secret = "never-return-this-secret"

@@ -16,8 +16,6 @@ from framework.billing.request_price_ceiling import price_request_reservation
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import image_generation_service as images
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 @pytest.fixture
 def provider(monkeypatch):

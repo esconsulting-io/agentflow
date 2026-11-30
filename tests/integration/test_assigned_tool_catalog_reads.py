@@ -144,3 +144,32 @@ async def test_assigned_tool_list_is_one_bounded_read_with_fresh_overrides(monke
             await session.commit()
         await close_database()
         set_current_tenant(None)
+
+
+async def test_unloadable_assignment_reports_only_its_current_revision(processing_tenant):
+    from types import SimpleNamespace
+
+    from framework.services.tool_service import ToolService
+
+    db = await get_database()
+    tool_id = uuid4()
+    name = f"broken_{tool_id.hex}"
+    async with db.async_session_factory() as session:
+        session.add(ToolModel(id=tool_id, name=name, source="custom", configuration={"custom_api": {}}, available=True))
+        await session.commit()
+    agent = SimpleNamespace(name="FixtureAgent")
+    assert await AgentFactory._resolve_assignment_tools(agent, [name]) == []
+    assert agent._unloadable_tool_count == 1
+    (old,) = await ToolService.list_tools_by_names([name])
+    async with db.async_session_factory() as session:
+        (row,) = await ToolService.list_catalog_metadata(include_unavailable=True, session=session, name=name)
+        assert row.available and row.runtime_issue == "tool_unloadable"
+        await session.execute(
+            text("UPDATE tools SET extra_metadata = jsonb_build_object('version', 2) WHERE id=:id"), {"id": tool_id}
+        )
+        await session.commit()
+    old.metadata.pop("runtime_load_failed_revision")
+    await ToolService.record_runtime_load_results([(old, True)])
+    async with db.async_session_factory() as session:
+        (row,) = await ToolService.list_catalog_metadata(include_unavailable=True, session=session, name=name)
+        assert row.revision == 2 and row.runtime_issue is None

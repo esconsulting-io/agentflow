@@ -14,8 +14,6 @@ from framework.exceptions import ToolExecutionError
 from framework.llm.retry_manager import RetryManager
 from framework.models.enums import RetryStrategy
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _retry_state(attempt_number: int) -> SimpleNamespace:
     """Build a minimal ``RetryCallState`` stand-in.
@@ -83,7 +81,6 @@ def test_fixed_strategy_unchanged():
     assert isinstance(config["wait"], wait_fixed)
 
 
-@pytest.mark.asyncio
 async def test_tool_error_marked_not_retryable_bypasses_matching_retry_type():
     attempts = 0
     config = RetryManager.configure_retry(
@@ -109,7 +106,6 @@ async def test_tool_error_marked_not_retryable_bypasses_matching_retry_type():
     assert attempts == 1
 
 
-@pytest.mark.asyncio
 async def test_default_retry_catches_retryable_tool_execution_error():
     attempts = 0
     config = RetryManager.configure_retry(
@@ -135,7 +131,6 @@ async def test_default_retry_catches_retryable_tool_execution_error():
     assert attempts == 2
 
 
-@pytest.mark.asyncio
 async def test_exhausted_retry_raises_original_exception():
     config = RetryManager.configure_retry(
         strategy=RetryStrategy.FIXED,
@@ -174,3 +169,25 @@ def test_retry_after_on_litellm_headers_is_read_when_response_headers_lack_it():
     exc.litellm_response_headers = {"retry-after": "7"}
 
     assert provider_retry_after_seconds(exc) == 7.0
+
+
+async def test_provider_cooldown_stops_before_total_retry_deadline():
+    from framework.llm.providers.errors import ProviderRateLimitError
+
+    attempts = 0
+    config = RetryManager.configure_retry(
+        strategy=RetryStrategy.EXPONENTIAL,
+        max_retries=2,
+        max_total_retry_time=0.01,
+        retry_on_exceptions=[ProviderRateLimitError],
+        respect_retry_after=True,
+    )
+
+    async def rejected():
+        nonlocal attempts
+        attempts += 1
+        raise ProviderRateLimitError("cooldown", retry_after=60)
+
+    with pytest.raises(ProviderRateLimitError):
+        await RetryManager.execute_with_retry(rejected, config)
+    assert attempts == 1

@@ -19,11 +19,12 @@ from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ensure_budget_policy_in_session
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion
 from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_funder_recovery import recovery_stack
-from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -36,7 +37,7 @@ async def admin_budget_api(monkeypatch):
     1000 input tokens x $0.25/M + ``max_tokens`` x $2/M.
     """
     async with recovery_stack(monkeypatch) as (sessions, database, context, _, authority):
-        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+        monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         async with database.begin() as conn:
             for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__):
                 await conn.run_sync(lambda sync, table=table: table.create(sync, checkfirst=True))
@@ -62,14 +63,14 @@ async def admin_budget_api(monkeypatch):
         )
         app = FastAPI()
         app.include_router(budget.router)
-        app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+        app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
 
         async def dispatch(max_tokens):
             return await llm.arm_provider_dispatch_accounting(
                 tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
-                price_snapshot=_price_snapshot(),
+                price_snapshot=captured_chat_price_snapshot(),
                 charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": max_tokens},
                 context=LLMUsageContext(budget_context=context),
@@ -133,7 +134,7 @@ async def test_unprovisioned_policy_reports_unavailable_without_silent_initializ
         )
         app = FastAPI()
         app.include_router(budget.router)
-        app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+        app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
             response = await client.get("/admin/budget")
         assert response.status_code == 503, response.text

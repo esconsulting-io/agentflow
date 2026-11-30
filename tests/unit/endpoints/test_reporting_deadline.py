@@ -9,7 +9,6 @@ from app.endpoints import usage
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("requested_users", [False, True], ids=["roster", "requested-users"])
 async def test_reporting_deadline_cancels_work_and_returns_retryable_failure(monkeypatch, requested_users):
     monkeypatch.setattr(usage, "_REPORTING_DEADLINE_SECONDS", 0.01)
@@ -35,7 +34,6 @@ async def test_reporting_deadline_cancels_work_and_returns_retryable_failure(mon
     assert cancelled.is_set()
 
 
-@pytest.mark.asyncio
 async def test_reporting_deadline_preserves_success_and_authorization_failures():
     @usage._bounded_reporting_read
     async def read(value):

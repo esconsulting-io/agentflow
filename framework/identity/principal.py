@@ -173,6 +173,11 @@ class AuthenticatedPrincipal(BaseModel):
             raise ValueError("effective identity must match delegated_actor.identity")
         return self
 
+    @property
+    def has_personal_account(self) -> bool:
+        """Linked channel users run as their account. Workspace-only members retain a channel identity."""
+        return self.identity.kind == "human" and self.identity.provider not in {"slack", "teams"}
+
     @computed_field
     @property
     def user_id(self) -> str:

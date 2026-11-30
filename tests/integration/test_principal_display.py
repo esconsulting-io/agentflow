@@ -10,18 +10,19 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import conversations, execution, usage
+from app import agent_start_service as execution
+from app.endpoints import conversations, usage
 from app.middleware.auth0_middleware import get_current_principal
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.context.tool_context import set_auth_principal
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.extensions.budget_context import BudgetReportingEntitlement
 from framework.identity.display import ProfileObservation, load_principal_displays, record_profiles
 from framework.identity.display_backfill import backfill_profile_page
 from framework.identity.principal import PrincipalRef
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.runtime_session_service import _persist_runtime_snapshot
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -306,7 +307,7 @@ async def test_conversations_and_usage_show_the_record_owner_not_the_admin(proce
     app.include_router(conversations.router, prefix="/api/v1")
     app.include_router(usage.router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = lambda: admin
-    app.dependency_overrides[usage._resolve_scoped_budget_principal] = lambda: admin
+    app.dependency_overrides[usage.resolve_scoped_budget_principal] = lambda: admin
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             listed = await client.get("/api/v1/conversations?scope=tenant")

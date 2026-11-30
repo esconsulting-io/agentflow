@@ -16,7 +16,7 @@ from framework.knowledge import kb_lookup
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def _stored_kb(tenant: str, *, is_active: bool, available: bool) -> str:

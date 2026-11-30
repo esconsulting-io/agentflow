@@ -6,10 +6,9 @@ there is no path-based allowlist. This module only decides whether
 """
 
 from functools import cache
-import os
 
-PUBLIC_DOCS_ENV = "AGENTFLOW_ENABLE_PUBLIC_DOCS"
-_TRUE_VALUES = {"1", "true", "yes", "on"}
+from config.settings import settings
+
 _DOCS_PUBLIC_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
 
 
@@ -19,7 +18,6 @@ def public_docs_enabled() -> bool:
 
     Tests that flip the env can call ``public_docs_enabled.cache_clear()``.
     """
-    explicit = os.getenv(PUBLIC_DOCS_ENV)
-    if explicit is not None:
-        return explicit.strip().lower() in _TRUE_VALUES
-    return os.getenv("ENVIRONMENT", "dev").strip().lower() in _DOCS_PUBLIC_ENVIRONMENTS
+    if settings.AGENTFLOW_ENABLE_PUBLIC_DOCS is not None:
+        return settings.AGENTFLOW_ENABLE_PUBLIC_DOCS
+    return settings.ENVIRONMENT.strip().lower() in _DOCS_PUBLIC_ENVIRONMENTS

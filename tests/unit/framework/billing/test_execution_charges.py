@@ -6,8 +6,6 @@ import pytest
 
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _input_line(**overrides: object) -> BillableLineItem:
     values: dict[str, object] = {

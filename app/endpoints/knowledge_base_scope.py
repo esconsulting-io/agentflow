@@ -16,8 +16,8 @@ from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
+from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.scope_policy import owner_scope_from_columns
-from framework.knowledge_bases import list_knowledge_bases
 from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 
 _PRIVATE_KB_ADMIN_DETAIL = "Tenant admin permission required for private knowledge bases."
@@ -84,10 +84,7 @@ async def bind_knowledge_base_scope_authority(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
 ) -> None:
-    """Bind cached request authority in the current asyncio task context."""
-    if request is None:
-        set_knowledge_base_scope(None)
-        return
+    """Carry HTTP or verified worker-principal authority into this task and its children."""
     set_knowledge_base_scope(await resolve_knowledge_base_scope(request, current_user))
 
 

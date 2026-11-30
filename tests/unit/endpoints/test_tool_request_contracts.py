@@ -6,8 +6,6 @@ import pytest
 from app.endpoints.tools import ToolCreateRequest, ToolUpdateRequest, _is_editable_kind
 from framework.services.tool_service import ToolData
 
-pytestmark = pytest.mark.unit
-
 _BASE_PAYLOAD = {
     "name": "integration_dependency_tool",
     "description": "A safe test tool",

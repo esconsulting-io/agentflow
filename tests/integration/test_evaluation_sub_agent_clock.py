@@ -15,12 +15,13 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints import execution
+from app import agent_start_service as execution
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
+from framework.evals.context import EvalChatContext
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
@@ -90,12 +91,12 @@ async def test_delegated_agents_share_the_conversation_clock(
     )
 
     before = datetime.now(timezone.utc).replace(microsecond=0)
-    response = await execution._chat_with_agent_impl(
+    response = await execution.execute_agent_chat(
         request=BaseAgentRequest(message=_QUESTION, message_id=f"message_{uuid4().hex}", stream=False),
         id=agent.id,
         current_user=principal,
         credentials=None,
-        eval_environment=eval_environment,
+        evaluation=EvalChatContext(environment=eval_environment),
     )
     after = datetime.now(timezone.utc)
 

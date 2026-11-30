@@ -29,11 +29,14 @@ from framework.billing.usage_adjustments import (
     LlmUsageAdjustmentRejected,
     insert_llm_usage_adjustment_in_session,
 )
-from framework.database.connection import parse_database_url
+from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.providers import tenant_budget_context
+from framework.database.connection import parse_database_url, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services import conversation_trace_service
+from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 
 def _sync_root_url() -> str:
@@ -382,7 +385,7 @@ async def test_postgres_enforces_charge_envelope_idempotency_immutability_and_gu
 async def test_attempt_snapshot_and_append_only_adjustment_survive_replay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with _disposable_database() as database_url:
+    async with _disposable_database() as database_url, tenant_context("tenant-a"):
         returncode, output = await _run_alembic(database_url, "upgrade", "head")
         assert returncode == 0, output
 
@@ -424,6 +427,17 @@ async def test_attempt_snapshot_and_append_only_adjustment_survive_replay(
         sessions = async_sessionmaker(async_engine, expire_on_commit=False)
         try:
             async with sessions() as session:
+                await seed_settled_reporting_attempt(
+                    session,
+                    key=event.usage_event_key,
+                    digest=event.usage_event_digest,
+                    tenant=event.tenant_name,
+                    subject=canonical_budget_subject_key(tenant_budget_context(event.tenant_name)),
+                    period=datetime.now(timezone.utc).date().replace(day=1),
+                    provider=event.provider,
+                    model=event.model_name,
+                    total=event.total_cost_usd,
+                )
                 assert await insert_llm_usage_event_in_session(session, event) is True
                 await session.commit()
             async with sessions() as session:
@@ -719,6 +733,17 @@ async def test_current_month_adjustment_fails_if_promised_counter_is_missing() -
         sessions = async_sessionmaker(async_engine, expire_on_commit=False)
         try:
             async with sessions() as session:
+                await seed_settled_reporting_attempt(
+                    session,
+                    key=event.usage_event_key,
+                    digest=event.usage_event_digest,
+                    tenant=event.tenant_name,
+                    subject=canonical_budget_subject_key(tenant_budget_context(event.tenant_name)),
+                    period=datetime.now(timezone.utc).date().replace(day=1),
+                    provider=event.provider,
+                    model=event.model_name,
+                    total=event.total_cost_usd,
+                )
                 assert await insert_llm_usage_event_in_session(session, event) is True
                 event_id = str(
                     await session.scalar(

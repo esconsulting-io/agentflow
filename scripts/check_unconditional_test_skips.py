@@ -100,7 +100,7 @@ def _collect_unconditional_skips(repo_root: Path) -> tuple[list[str], list[str]]
 
 
 def _load_allowlist(repo_root: Path) -> list[str]:
-    allowlist_path = repo_root / "tests" / "policies" / "unconditional_skip_allowlist.txt"
+    allowlist_path = repo_root / "scripts" / "unconditional_skip_allowlist.txt"
     if not allowlist_path.exists():
         print(f"ERROR: Missing allowlist file: {allowlist_path}", file=sys.stderr)
         sys.exit(2)

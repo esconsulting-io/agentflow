@@ -125,11 +125,7 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
 
 
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.streaming,
-    pytest.mark.usefixtures("requires_database"),
-]
+pytestmark = [pytest.mark.usefixtures("requires_database")]
 
 TEST_USER = authenticated_principal_fixture(
     user_id=canonical_test_user_id("test-user"),
@@ -188,7 +184,8 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
                 id=requested_conversation_id or "conv_test",
                 title=title,
                 origin_type=origin_type,
-                metadata={},
+                origin_metadata=origin_metadata,
+                metadata=metadata or {},
             ),
         )
 
@@ -239,6 +236,10 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     if persisted_conversation:
         return
     # Stub-only callers have no persisted conversation or root-turn authority.
+    # Frozen prompt persistence and withdrawal invalidation are covered by the stored-conversation integration tests.
+    monkeypatch.setattr(prep_mod, "core_memory_withdrawal_revision", AsyncMock(return_value="no-withdrawals"))
+    monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "prompt_configuration_digest", lambda *_args, **_kwargs: "component-prompt-config")
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
     monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=0))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-context"))
@@ -305,7 +306,7 @@ class FakeAgent:
         return []
 
     def resolve_selected_tool_names(self, selected_tools, *, request_context=None):
-        return {"retrieval"} if selected_tools is None else set(selected_tools)
+        return {"retrieval", "read_kb_document"} if selected_tools is None else set(selected_tools)
 
     async def run(
         self,
@@ -337,7 +338,7 @@ class FakeAgent:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode,search_count", [("both", 1), ("automatic", 1), ("tool_calls", 0)])
 async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, search_count):
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     fake_agent.config.retrieval_mode = "both"
@@ -354,7 +355,7 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
         knowledge_bases=["33333333-3333-4333-8333-333333333333"],
         retrieval_mode=mode,
     )
-    await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER)
+    await exec_mod.start_agent_chat(request, id="AnyAgent", current_user=TEST_USER)
     assert search.await_count == search_count
     assert request.knowledge_bases == ["33333333-3333-4333-8333-333333333333"]
     # The timeline response is the source for retry after reloading the page.
@@ -378,7 +379,7 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
 @pytest.mark.asyncio
 async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkeypatch):
     """A same-named block on another agent must not override this chat's body."""
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -411,7 +412,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
 
-    response = await exec_mod.chat_with_agent(
+    response = await exec_mod.start_agent_chat(
         exec_mod.BaseAgentRequest(
             message="Start a new chat.",
             conversation_id="conv-prompt-owner",
@@ -439,7 +440,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
     from framework.evals.actor import DEFAULT_EVAL_ACTOR_EMAIL, DEFAULT_EVAL_ACTOR_NAME
     from framework.evals.context import active_eval_environment, active_eval_tool_catalog
     from framework.execution.request_preparation import _build_request_context
@@ -493,7 +494,12 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         return_value=exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=SimpleNamespace(
-                agent_id=None, id="conv_test", title="Evaluation", origin_type="experiment", metadata={}
+                agent_id=None,
+                id="conv_test",
+                title="Evaluation",
+                origin_type="experiment",
+                origin_metadata={},
+                metadata={},
             ),
         )
     )
@@ -507,13 +513,12 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         client_timezone="Asia/Tokyo",
         session_context={"browser": {"location": "PRIVATE_BROWSER_CANARY"}},
     )
-    await exec_mod._chat_with_agent_impl(
+    await exec_mod.execute_agent_chat(
         request=request,
         id=agent._db_agent_id,
         current_user=TEST_USER,
         credentials=None,
-        eval_environment=eval_environment,
-        experiment_id=str(uuid4()),
+        evaluation=exec_mod.EvalChatContext(environment=eval_environment, experiment_id=str(uuid4())),
     )
 
     context = agent.last_runtime_kwargs["request_context"]
@@ -551,7 +556,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
     from framework.agents.sub_agent import SubAgent
     from framework.models.executable import ExecutionContext
     from framework.prompts.block_registry import PromptBlockRegistration, PromptContext, prompt_block_registry
@@ -614,7 +619,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         agent_db_id=agent._db_agent_id,
         user_settings=user_settings_fixture(),
         allowed_kb_ids=None,
-        conversation=SimpleNamespace(agent_id=None, metadata={}),
+        conversation=SimpleNamespace(agent_id=None, origin_type="agent_chat", origin_metadata={}, metadata={}),
         conversation_id="conv_prompt_ownership",
         prepared_active_goal=SimpleNamespace(duration_ms=None, snapshot=None),
         message_id="message_prompt_ownership",
@@ -637,7 +642,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
 @pytest.mark.asyncio
 async def test_text_only_attachments_injected(monkeypatch):
     # Arrange backend dependencies
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -696,7 +701,7 @@ async def test_text_only_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["11111111-1111-4111-8111-111111111111"],
     )
-    resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
+    resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
     # Assert the agent saw the formatted file content in input
     assert isinstance(resp, dict) and "events" in resp
@@ -709,7 +714,7 @@ async def test_text_only_attachments_injected(monkeypatch):
 @pytest.mark.asyncio
 async def test_text_only_docx_attachments_injected(monkeypatch):
     # Arrange backend dependencies
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -762,7 +767,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["22222222-2222-4222-8222-222222222222"],
     )
-    resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
+    resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
@@ -773,7 +778,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_processing_placeholder_injection(monkeypatch):
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -822,7 +827,7 @@ async def test_processing_placeholder_injection(monkeypatch):
         stream=False,
         attachment_ids=["33333333-3333-4333-8333-333333333333"],
     )
-    resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
+    resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
     # A still-processing attachment renders a status marker and a recovery
@@ -844,7 +849,7 @@ async def test_kb_only_context_injected(monkeypatch):
     import shutil
     import tempfile
 
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     fake_agent.config.retrieval_mode = "both"
@@ -900,7 +905,7 @@ and more widgets.
                 stream=False,
                 knowledge_bases=[kb.id],
             )
-            resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
+            resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
@@ -923,7 +928,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     import shutil
     import tempfile
 
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     fake_agent.config.retrieval_mode = "both"
@@ -1002,7 +1007,7 @@ This ensures combined context formatting includes a knowledge_base_context block
                 attachment_ids=["44444444-4444-4444-8444-444444444444"],
                 knowledge_bases=[kb.id],
             )
-            resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
+            resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
@@ -1016,7 +1021,7 @@ This ensures combined context formatting includes a knowledge_base_context block
 
 @pytest.mark.asyncio
 async def test_image_attachment_uses_vision_parts(monkeypatch):
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -1074,7 +1079,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
         attachment_ids=["55555555-5555-4555-8555-555555555555"],
         image_detail="high",
     )
-    await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
+    await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
     assert len(content_fetch_calls) == 1
     assert content_fetch_calls[0][0] == "55555555-5555-4555-8555-555555555555"
@@ -1109,7 +1114,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
 
     import sqlalchemy as sa
 
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
     from framework.agents.agent import Agent
     from framework.attachments import ingestion
     from framework.database.base import AttachmentData
@@ -1238,7 +1243,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
                 attachment_ids=[attachment_id],
                 knowledge_bases=[kb.id],
             )
-            await exec_mod.chat_with_agent(req, id=agent_id, current_user=TEST_USER)
+            await exec_mod.start_agent_chat(req, id=agent_id, current_user=TEST_USER)
             assert authorities, "The owned turn must reach the LLM boundary"
             messages = mock_llm.calls_made[-1]["messages"]
             assert messages[0]["role"] == "system"
@@ -1279,7 +1284,7 @@ async def test_partial_kb_search_failure_reaches_chat_and_delegated_prompts(monk
     """A failed KB stays visible even when another KB succeeds with zero hits."""
     from uuid import uuid4
 
-    from app.endpoints import execution as exec_mod
+    from app import agent_start_service as exec_mod
     from framework.execution.runtime_context import RuntimeContext
     from framework.knowledge import automatic_search, delegated_retrieval, multi_kb_search
     from framework.knowledge.base import Document
@@ -1335,11 +1340,12 @@ async def test_partial_kb_search_failure_reaches_chat_and_delegated_prompts(monk
     persist = AsyncMock()
     monkeypatch.setattr(exec_mod.ConversationService, "complete_admitted_user_message", persist)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
-    await exec_mod.chat_with_agent(
+    await exec_mod.start_agent_chat(
         exec_mod.BaseAgentRequest(
             message="Find cancellation terms",
             message_id=str(uuid4()),
             stream=False,
+            retrieval_mode="both",
             knowledge_bases=[healthy_id, failed_id],
         ),
         id="AnyAgent",

@@ -16,7 +16,7 @@ from config import settings as config
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
 from framework.budget.initialization_status import inspect_budget_initialization
 from framework.budget.providers import tenant_budget_context
-from tests.integration.test_funder_cutover import cutover_stack
+from tests.integration.test_funder_enrollment import enrollment_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -33,7 +33,7 @@ async def inspect(sessions, authority=None, **kwargs):
 
 
 async def test_diagnostics_never_initialize_missing_policy_or_authority(monkeypatch):
-    async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+    async with enrollment_stack(monkeypatch) as (sessions, _, _, _, authority):
         async with sessions() as session:
             await session.execute(sa.text("DELETE FROM budget_policy_active"))
             await session.commit()
@@ -54,7 +54,7 @@ async def test_diagnostics_never_initialize_missing_policy_or_authority(monkeypa
 )
 async def test_ready_requires_compatible_durable_and_live_authority(monkeypatch, mutation):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+    async with enrollment_stack(monkeypatch) as (sessions, _, _, _, authority):
         assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
         from framework.budget.funder_delivery import fence_from_row
 
@@ -101,7 +101,7 @@ async def test_completed_template_cap_edit_uses_transition_fence_not_document_di
     )
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
+    async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):
         assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
         try:
             assert (await inspect(sessions, authority)).ready
@@ -144,7 +144,7 @@ async def test_completed_template_cap_edit_uses_transition_fence_not_document_di
 @pytest.mark.parametrize("scoped_enrollment", [False, True])
 async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enrollment(monkeypatch, scoped_enrollment):
     from framework.budget.context import BudgetContext, BudgetSubject
-    from framework.budget.funder_cutover import cutover_funder
+    from framework.budget.funder_enrollment import enroll_funder
     from framework.budget.identity import canonical_budget_subject_key
     from framework.database.migration_models import ScopedConfigOverrideModel
     from framework.extensions.budget_context import (
@@ -157,29 +157,45 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
 
     owner = ScopeRef(provider="fabrikam", scope_type="product", scope_id="qa-product")
     subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="budget-disposable")
-    context = BudgetContext(provider="fabrikam", funder_subject=subject, override_path=(owner,))
+    context = BudgetContext(
+        provider="fabrikam",
+        funder_subject=subject,
+        override_path=(owner,),
+        allowance_override_scope=owner if scoped_enrollment else None,
+        allowance_override_usd=Decimal("100") if scoped_enrollment else None,
+        allowance_source_version="1" if scoped_enrollment else None,
+    )
     snapshot = snapshot_budget_contributions()
     try:
-        async with cutover_stack(monkeypatch) as (sessions, database, _, fence, authority):
+        async with enrollment_stack(monkeypatch) as (sessions, database, _, fence, authority):
             async with database.begin() as conn:
-                await conn.run_sync(lambda sync: ScopedConfigOverrideModel.__table__.create(sync))
+                await conn.run_sync(lambda sync: ScopedConfigOverrideModel.__table__.create(sync, checkfirst=True))
 
             def resolve(*, scope, document):
                 assert scope == owner
-                assert document == {}
-                return ScopedBudgetFundingDefinition((subject,), "default", None)
+                assert document == {"cap": "100"}
+                return ScopedBudgetFundingDefinition((subject,), "default", Decimal("100"))
 
             register_scoped_budget_funding_resolver("fabrikam", resolve)
-            target = await cutover_funder(
+            if scoped_enrollment:
+                async with sessions() as session:
+                    session.add(
+                        ScopedConfigOverrideModel(
+                            provider="fabrikam",
+                            scope_type="product",
+                            scope_id=owner.scope_id,
+                            override_document={"budget": {"cap": "100"}},
+                        )
+                    )
+                    await session.commit()
+            target = await enroll_funder(
                 sessions,
                 authority,
                 replace(fence, subject_key=canonical_budget_subject_key(context)),
                 actor="qa",
                 reason="tenant funding reached through product scope",
-                writers_quiesced=True,
                 include_unscoped=True,
-                unscoped_provider="fabrikam",
-                cap_scope=owner if scoped_enrollment else None,
+                context=context,
             )
             try:
                 status = await inspect_budget_initialization(
@@ -193,7 +209,10 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
                 if scoped_enrollment:
                     wrong = context.model_copy(
                         update={
-                            "override_path": (ScopeRef(provider="fabrikam", scope_type="product", scope_id="other"),)
+                            "override_path": (ScopeRef(provider="fabrikam", scope_type="product", scope_id="other"),),
+                            "allowance_override_scope": ScopeRef(
+                                provider="fabrikam", scope_type="product", scope_id="other"
+                            ),
                         }
                     )
                     status = await inspect_budget_initialization(
@@ -231,7 +250,7 @@ async def test_saved_policy_must_be_valid_and_supported(monkeypatch, corruption)
     from framework.budget.policy import BudgetPolicyDocument
     from framework.budget.policy_store import budget_policy_digest
 
-    async with cutover_stack(monkeypatch) as (sessions, _, _, _, _):
+    async with enrollment_stack(monkeypatch) as (sessions, _, _, _, _):
         async with sessions() as session:
             if corruption == "unsupported":
                 document = BudgetPolicyDocument(
@@ -256,7 +275,7 @@ async def test_saved_policy_must_be_valid_and_supported(monkeypatch, corruption)
 
 
 async def test_inspection_is_read_only_and_bounded_with_many_unrelated_policies(monkeypatch):
-    async with cutover_stack(monkeypatch) as (sessions, database, _, _, _):
+    async with enrollment_stack(monkeypatch) as (sessions, database, _, _, _):
 
         @asynccontextmanager
         async def read_only():

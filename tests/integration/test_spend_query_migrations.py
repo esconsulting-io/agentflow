@@ -1,10 +1,4 @@
-"""PostgreSQL proof for the budget preflight's spend-read schema.
-
-The pre-dispatch spend read runs once per LLM call. ``0208`` replaces its
-tenant-month ledger scan with a trigger-maintained counter, so these tests
-assert against the live catalog and the live trigger on a disposable migrated
-database rather than against a hand-built schema.
-"""
+"""Disposable PostgreSQL proof of historical spend-counter migrations and diagnostic reads."""
 
 from __future__ import annotations
 
@@ -29,11 +23,36 @@ from framework.billing.execution_charges import BillableLineItem, ExecutionCharg
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.monthly_spend import month_spend_by_principal
+from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.providers import tenant_budget_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.llm import litellm_service
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
+from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
+
+
+async def _diagnostic_month_totals(tenant_name: str, user_id: str | None) -> tuple[Decimal, Decimal]:
+    database = await get_database()
+    now = datetime.now(timezone.utc)
+    async with database.async_session_factory() as session:
+        rows = await month_spend_by_principal(
+            session,
+            tenant_name=tenant_name,
+            month_start=now.replace(day=1, hour=0, minute=0, second=0, microsecond=0),
+        )
+    return (
+        sum((row.recorded_cost_usd + row.pending_cost_usd for row in rows), Decimal(0)),
+        sum(
+            (
+                row.recorded_cost_usd + row.pending_cost_usd
+                for row in rows
+                if user_id is not None and row.user_id == user_id
+            ),
+            Decimal(0),
+        ),
+    )
+
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -204,6 +223,27 @@ async def _disposable_database_at(revision: str) -> AsyncIterator[str]:
                 raise RuntimeError(f"Disposable spend-schema database was not dropped: {tenant}")
 
 
+@pytest_asyncio.fixture(loop_scope="module")
+async def clean_test_environment(monkeypatch):
+    """Keep shared migration fixtures and their registry reaper on the same loop."""
+    from config import settings as config_settings
+    from framework.database.connection import close_database
+    from tests.conftest import (
+        _close_loop_bound_test_clients,
+        _finish_clean_test_environment,
+        _prepare_clean_test_environment,
+    )
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    await _close_loop_bound_test_clients()
+    _prepare_clean_test_environment()
+    yield
+    await _close_loop_bound_test_clients()
+    _finish_clean_test_environment()
+    await close_database()
+
+
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def spend_schema_database() -> AsyncIterator[str]:
     """Provision the head-migrated database the real ledger writer binds against."""
@@ -225,9 +265,12 @@ async def empty_usage_tables(spend_schema_database: str, counter_revision_databa
         async with tenant_context(tenant):
             database = await get_database()
             async with database.async_session_factory() as session:
-                await session.execute(sa.text("DELETE FROM llm_usage_events"))
-                await session.execute(sa.text("DELETE FROM persistence_outbox"))
-                await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+                tables = "llm_usage_events, persistence_outbox, tenant_month_spend"
+                if tenant == spend_schema_database:
+                    # Receipt keys are immutable across their attempt and ledger rows.
+                    # Clear the complete disposable fixture, not only half of it.
+                    tables += ", provider_attempt_evidence, funder_authorities"
+                await session.execute(sa.text(f"TRUNCATE TABLE {tables} CASCADE"))
                 await session.commit()
     yield
 
@@ -301,6 +344,25 @@ def _usage_event(
     )
 
 
+async def _enroll_reporting_usage(session, event: LlmUsageOutboxPayload) -> None:
+    if await session.scalar(
+        sa.text("SELECT 1 FROM provider_attempt_evidence WHERE tenant_name=:tenant AND usage_event_key=:key"),
+        {"tenant": event.tenant_name, "key": event.usage_event_key},
+    ):
+        return
+    await seed_settled_reporting_attempt(
+        session,
+        key=event.usage_event_key,
+        digest=event.usage_event_digest,
+        tenant=event.tenant_name,
+        subject=canonical_budget_subject_key(tenant_budget_context(event.tenant_name)),
+        period=(event.created_at or datetime.now(timezone.utc)).date().replace(day=1),
+        provider=event.provider,
+        model=event.model_name,
+        total=event.total_cost_usd,
+    )
+
+
 async def _record_usage_events(tenant: str, events: list[LlmUsageOutboxPayload]) -> list[bool]:
     """Write events through the real ledger writer, one transaction per event."""
     written: list[bool] = []
@@ -308,6 +370,7 @@ async def _record_usage_events(tenant: str, events: list[LlmUsageOutboxPayload])
         database = await get_database()
         for event in events:
             async with database.async_session_factory() as session:
+                await _enroll_reporting_usage(session, event)
                 written.append(await insert_llm_usage_event_in_session(session, event))
                 await session.commit()
     return written
@@ -407,6 +470,7 @@ async def test_ledger_insert_bumps_the_counter_in_the_same_transaction(spend_sch
     async with tenant_context(spend_schema_database):
         database = await get_database()
         async with database.async_session_factory() as session:
+            await _enroll_reporting_usage(session, event)
             assert await insert_llm_usage_event_in_session(session, event) is True
             uncommitted = await session.scalar(
                 sa.text(
@@ -697,6 +761,7 @@ async def test_counter_buckets_by_utc_month_under_a_non_utc_session(spend_schema
             )
             # Without disagreeing calendars there is nothing here to get wrong.
             assert session_month != month_start.date()
+            await _enroll_reporting_usage(session, event)
             assert await insert_llm_usage_event_in_session(session, event) is True
             await session.commit()
 
@@ -704,9 +769,9 @@ async def test_counter_buckets_by_utc_month_under_a_non_utc_session(spend_schema
         (spend_schema_database, month_start.date().isoformat(), "auth0|alice", "human"): Decimal("0.50000000")
     }
 
-    # And the preflight, which asks for the UTC month, must still see the spend.
+    # The live diagnostics reader must still see the historical spend.
     async with tenant_context(spend_schema_database):
-        spends = await litellm_service._recorded_monthly_usage_spends_in_current_tenant(
+        spends = await _diagnostic_month_totals(
             spend_schema_database,
             "auth0|alice",
         )
@@ -776,7 +841,7 @@ async def test_counter_read_matches_the_ledger_scan_it_replaced(spend_schema_dat
                         },
                     )
                 ).one()
-            actual = await litellm_service._recorded_monthly_usage_spends_in_current_tenant(
+            actual = await _diagnostic_month_totals(
                 spend_schema_database,
                 user_id,
             )
@@ -842,37 +907,3 @@ async def test_admin_diagnostics_rows_match_the_ledger_scan_they_replaced(spend_
     # Both a human and a system principal must be present, or the principal_type
     # key this rewrite added would be untested.
     assert {principal_type for _, principal_type in actual} == {"human", "system"}
-
-
-@pytest.mark.asyncio(loop_scope="module")
-async def test_both_month_spend_readers_agree_on_the_same_ledger(spend_schema_database: str) -> None:
-    """The budget preflight and the admin diagnostics answer one question, so they must agree."""
-    now = datetime.now(timezone.utc)
-    month_since = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
-    await _seed_landed_and_pending_spend(spend_schema_database, now)
-
-    async with tenant_context(spend_schema_database):
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            diagnostics = await month_spend_by_principal(
-                session,
-                tenant_name=spend_schema_database,
-                month_start=month_since,
-            )
-
-    diagnostics_tenant_total = sum(row.recorded_cost_usd + row.pending_cost_usd for row in diagnostics)
-    assert diagnostics_tenant_total > 0
-
-    for user_id in (None, "auth0|user-0", "auth0|user-1", "auth0|user-2", "auth0|nobody"):
-        async with tenant_context(spend_schema_database):
-            preflight = await litellm_service._recorded_monthly_usage_spends_in_current_tenant(
-                spend_schema_database,
-                user_id,
-            )
-        diagnostics_user_total = sum(
-            row.recorded_cost_usd + row.pending_cost_usd for row in diagnostics if row.user_id == user_id
-        )
-        assert preflight == (
-            pytest.approx(diagnostics_tenant_total),
-            pytest.approx(diagnostics_user_total),
-        ), f"the two month-spend readers disagree for user_id={user_id!r}"

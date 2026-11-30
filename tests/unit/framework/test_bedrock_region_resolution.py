@@ -3,8 +3,6 @@ import pytest
 from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import resolve_effective_platform_bedrock_region
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _clear_aws_regions(monkeypatch):

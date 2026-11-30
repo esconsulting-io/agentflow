@@ -12,8 +12,6 @@ from framework.personalization import (
     validate_personalization_update,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_personalization_normalizer_strips_about_user():
     normalized = normalize_personalization_update({"aboutUser": " CSM leader "})

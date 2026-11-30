@@ -16,8 +16,7 @@ from litellm.exceptions import RateLimitError
 import pytest
 
 from framework.context.tool_context import clear_context, current_tenant_id
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 
 @pytest.fixture(autouse=True)
@@ -29,9 +28,6 @@ def _clear_context():
 
 @pytest.fixture(autouse=True)
 def _patch_resolve_tenant_model():
-    async def _identity(_tenant_id, model, **_kwargs):
-        return SimpleNamespace(model=model)
-
     with patch(
         "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
         new_callable=AsyncMock,
@@ -45,7 +41,7 @@ def _patch_provider_dispatch_attempt():
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=SimpleNamespace(params={})),
+            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.capture_provider_charge_plan",

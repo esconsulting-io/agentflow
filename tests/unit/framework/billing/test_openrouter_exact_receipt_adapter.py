@@ -1,184 +1,211 @@
-from __future__ import annotations
+"""Native HTTP boundary for paid chat, including charges reported after finish_reason."""
 
+from dataclasses import replace
 from decimal import Decimal
-import traceback
-from unittest.mock import MagicMock
+import json
 
 import httpx
-import litellm
-from litellm.llms.openai.chat.gpt_transformation import OpenAIGPTConfig
-from litellm.llms.openrouter.chat.transformation import (
-    OpenRouterChatCompletionStreamingHandler,
-    OpenrouterConfig,
-)
-from litellm.types.utils import ModelResponse
 import pytest
 
-from framework.billing.openrouter_exact_receipt_adapter import (
-    OpenRouterExactReceiptStreamError,
-    install_openrouter_exact_receipt_adapter,
-)
-from framework.billing.provider_receipts import (
-    PROVIDER_COST_RECEIPT_HIDDEN_KEY,
-    InvalidProviderCostReceiptError,
-    ProviderCostReceipt,
-)
+from framework.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
+from framework.llm.litellm_service import provider_rejection_proves_no_spend
+from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
+from framework.llm.providers.errors import ProviderRateLimitError, ProviderRequestNotSent, ProviderTransportError
+from framework.llm.providers.openrouter import OpenRouterChatAdapter
 
-_EXACT_COST = Decimal("0.00012345678901234567890123456789")
+_MODEL = "openrouter/openai/gpt-test"
+_AMOUNT = "0.00012345678901234567890123456789"
 
 
-def _raw_chat_response(cost_json: str | None) -> httpx.Response:
-    usage_cost = "" if cost_json is None else f',"cost":{cost_json}'
-    return httpx.Response(
-        200,
-        content=(
-            "{"
-            '"id":"generation-exact-cost",'
-            '"object":"chat.completion",'
-            '"created":1,'
-            '"model":"openai/gpt-test",'
-            '"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},'
-            '"finish_reason":"stop"}],'
-            '"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2'
-            f"{usage_cost}}}"
-            "}"
-        ).encode(),
+def _request(client):
+    return ChatRequest(
+        _MODEL,
+        {
+            "api_key": "test-key",
+            "user": "attempt-42",
+            "messages": [{"role": "user", "content": "hello"}],
+            "extra_body": {"provider": {"require_parameters": True}},
+        },
+        client=client,
     )
 
 
-def _transform_openrouter(raw_response: httpx.Response, model_response: ModelResponse | None = None) -> ModelResponse:
-    return OpenrouterConfig().transform_response(
-        model="openai/gpt-test",
-        raw_response=raw_response,
-        model_response=model_response or ModelResponse(),
-        logging_obj=MagicMock(),
-        request_data={},
-        messages=[],
-        optional_params={},
-        litellm_params={},
-        encoding=MagicMock(),
+def _receipt(output):
+    return provider_cost_receipt(requested_model_name=_MODEL, result=output, usage=output.usage)
+
+
+async def test_completed_chat_preserves_exact_charge_and_sends_only_provider_fields():
+    def respond(request):
+        assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer test-key"
+        assert request.headers["HTTP-Referer"] == "https://fixture.invalid"
+        assert json.loads(request.content) == {
+            "user": "attempt-42",
+            "model": "openai/gpt-test",
+            "stream": False,
+            "usage": {"include": True},
+            "messages": [{"role": "user", "content": "hello"}],
+            "provider": {"require_parameters": True},
+        }
+        return httpx.Response(
+            200, content='{"id":"gen-42","choices":[{"message":{"content":"answer"}}],"usage":{"cost":' + _AMOUNT + "}}"
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        request = _request(client)
+        request = replace(
+            request, parameters={**request.parameters, "extra_headers": {"HTTP-Referer": "https://fixture.invalid"}}
+        )
+        output = await chat_adapter_for_model(_MODEL).complete(request)
+    assert output.choices[0].message.content == "answer"
+    assert _receipt(output).total_cost_usd == Decimal(_AMOUNT)
+    assert _receipt(output).reference == "gen-42"
+
+
+async def test_stream_carries_tool_reasoning_and_post_finish_exact_receipt():
+    data = [
+        ": keepalive",
+        'data: {"choices":[{"delta":{"reasoning":"think"}}]}',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+        '"function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}',
+        'data: {"id":"gen-42","choices":[],"usage":{"cost":' + _AMOUNT + "}}",
+        "data: [DONE]",
+    ]
+    response = httpx.Response(
+        200, headers={"Content-Type": "text/event-stream", "x-request-id": "req-42"}, text="\n\n".join(data) + "\n\n"
     )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
+        stream = await OpenRouterChatAdapter().open_stream(_request(client))
+        chunks = [chunk async for chunk in stream]
+    assert chunks[0].choices[0].delta.reasoning_content == "think"
+    assert chunks[1].choices[0].delta.tool_calls[0].function.name == "lookup"
+    assert _receipt(chunks[-1]).total_cost_usd == Decimal(_AMOUNT)
+    assert chunks[-1].billing_evidence.response_headers == {"x-request-id": "req-42"}
 
 
-def test_real_pinned_nonstream_transform_preserves_exact_openrouter_cost() -> None:
-    install_openrouter_exact_receipt_adapter()
-
-    result = _transform_openrouter(_raw_chat_response(str(_EXACT_COST)))
-
-    assert result._hidden_params[PROVIDER_COST_RECEIPT_HIDDEN_KEY] == ProviderCostReceipt(
-        total_cost_usd=_EXACT_COST,
-        source="chat_response.usage.cost",
-        reference="generation-exact-cost",
-    )
-    assert type(result.usage.cost) is float
-
-
-def test_real_pinned_streaming_handler_preserves_exact_openrouter_cost() -> None:
-    install_openrouter_exact_receipt_adapter()
-    sse_line = (
-        "data: {"
-        '"id":"generation-exact-cost","created":1,"model":"openai/gpt-test",'
-        '"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,'
-        f'"total_tokens":2,"cost":{_EXACT_COST}'
-        "}}"
-    )
-    handler = OpenRouterChatCompletionStreamingHandler(
-        streaming_response=iter([sse_line]),
-        sync_stream=True,
-    )
-
-    chunk = next(handler)
-
-    assert chunk._hidden_params[PROVIDER_COST_RECEIPT_HIDDEN_KEY] == ProviderCostReceipt(
-        total_cost_usd=_EXACT_COST,
-        source="chat_stream.usage.cost",
-        reference="generation-exact-cost",
-    )
-    assert type(chunk.usage.cost) is float
-
-
-@pytest.mark.parametrize("cost_json", ['"not-a-number"', "-0.01", "true", "null", "NaN"])
-def test_present_malformed_nonstream_cost_fails_closed(cost_json: str) -> None:
-    install_openrouter_exact_receipt_adapter()
-
-    with pytest.raises(InvalidProviderCostReceiptError, match="usage.cost"):
-        _transform_openrouter(_raw_chat_response(cost_json))
-
-
-def test_present_malformed_streaming_cost_fails_closed() -> None:
-    install_openrouter_exact_receipt_adapter()
-    sensitive_content = "sensitive-user-derived-stream-content"
-    handler = OpenRouterChatCompletionStreamingHandler(
-        streaming_response=iter(
-            [
-                'data: {"id":"bad","created":1,"model":"openai/gpt-test",'
-                f'"choices":[{{"delta":{{"content":"{sensitive_content}"}}}}],'
-                '"usage":{"cost":"not-a-number"}}'
-            ]
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",
+        'data: {"error":{"code":429}}\n\n',
+        pytest.param(
+            "data: "
+            + json.dumps(
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "reasoning_details": [{"type": "reasoning.encrypted", "data": {"invalid": "object"}}]
+                            }
+                        }
+                    ]
+                }
+            )
+            + "\n\n",
+            id="malformed-reasoning",
         ),
-        sync_stream=True,
+    ],
+)
+async def test_accepted_stream_failure_never_proves_no_spend(body):
+    response = httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=body)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
+        stream = await OpenRouterChatAdapter().open_stream(_request(client))
+        with pytest.raises(ProviderTransportError) as raised:
+            async for _ in stream:
+                pass
+    assert response.is_closed
+    assert not provider_rejection_proves_no_spend(raised.value)
+
+
+async def test_rejected_http_response_retains_no_spend_evidence():
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(429, headers={"Retry-After": "15"}))
+    ) as client:
+        with pytest.raises(ProviderRateLimitError) as raised:
+            await OpenRouterChatAdapter().open_stream(_request(client))
+    assert raised.value.retry_after == 15
+    assert provider_rejection_proves_no_spend(raised.value)
+
+
+@pytest.mark.parametrize("cost", ['"not-a-number"', "-0.01", "true", "null", "NaN"])
+async def test_present_invalid_charge_is_never_inferred_from_tokens(cost):
+    response = httpx.Response(
+        200, content='{"choices":[{"message":{"content":"answer"}}],"usage":{"cost":' + cost + "}}"
     )
-
-    with pytest.raises(OpenRouterExactReceiptStreamError, match="exact cost receipt is invalid") as exc_info:
-        next(handler)
-
-    error = str(exc_info.value)
-    rendered_traceback = "".join(traceback.format_exception(exc_info.value))
-    assert "Received chunk:" not in error
-    assert sensitive_content not in error
-    assert "not-a-number" not in error
-    assert sensitive_content not in rendered_traceback
-    assert "not-a-number" not in rendered_traceback
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
+        with pytest.raises(InvalidProviderCostReceiptError, match="usage.cost"):
+            await OpenRouterChatAdapter().complete(_request(client))
 
 
-def test_missing_cost_remains_absent() -> None:
-    install_openrouter_exact_receipt_adapter()
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        {"top_k": 8},
+        {"extra_body": {"tools": []}},
+        pytest.param(
+            {
+                "messages": [
+                    {"role": "assistant", "thinking_blocks": [{"type": "thinking", "signature": "wrong-protocol"}]}
+                ]
+            },
+            id="invalid-replay",
+        ),
+    ],
+)
+async def test_openrouter_rejects_unmapped_or_shadowed_controls_before_sending(parameters):
+    def unexpected_send(_request):
+        pytest.fail("Unreviewed generation control reached provider")
 
-    result = _transform_openrouter(_raw_chat_response(None))
-
-    assert PROVIDER_COST_RECEIPT_HIDDEN_KEY not in result._hidden_params
-
-
-def test_conflicting_existing_receipt_fails_closed() -> None:
-    install_openrouter_exact_receipt_adapter()
-    model_response = ModelResponse()
-    model_response._hidden_params[PROVIDER_COST_RECEIPT_HIDDEN_KEY] = ProviderCostReceipt(
-        total_cost_usd=Decimal("0.01"),
-        source="existing",
-    )
-
-    with pytest.raises(InvalidProviderCostReceiptError, match="conflicting"):
-        _transform_openrouter(_raw_chat_response(str(_EXACT_COST)), model_response)
-
-
-def test_install_is_idempotent() -> None:
-    install_openrouter_exact_receipt_adapter()
-    first_nonstream = OpenrouterConfig.transform_response
-    first_stream = OpenRouterChatCompletionStreamingHandler._handle_string_chunk
-    first_chunk_creator = litellm.CustomStreamWrapper.chunk_creator
-
-    install_openrouter_exact_receipt_adapter()
-
-    assert OpenrouterConfig.transform_response is first_nonstream
-    assert OpenRouterChatCompletionStreamingHandler._handle_string_chunk is first_stream
-    assert litellm.CustomStreamWrapper.chunk_creator is first_chunk_creator
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_send)) as client:
+        request = _request(client)
+        with pytest.raises(ProviderRequestNotSent) as rejected:
+            await OpenRouterChatAdapter().complete(replace(request, parameters={**request.parameters, **parameters}))
+        assert provider_rejection_proves_no_spend(rejected.value)
 
 
-def test_install_does_not_modify_direct_openai_transform() -> None:
-    direct_transform = OpenAIGPTConfig.transform_response
+@pytest.mark.parametrize(
+    "details",
+    [
+        [],
+        [
+            {"type": "reasoning.summary", "summary": "First", "index": 0},
+            {"type": "reasoning.summary", "summary": "Separate", "index": 1},
+            {"type": "reasoning.text", "text": "", "signature": "signed-empty", "index": 2},
+            {"type": "reasoning.encrypted", "id": "opaque", "data": "exact-encrypted", "index": 3},
+        ],
+    ],
+    ids=["empty-sequence", "distinct-complete-blocks"],
+)
+async def test_non_stream_reasoning_details_round_trip_verbatim_without_stream_fragment_merging(details):
+    calls = []
 
-    install_openrouter_exact_receipt_adapter()
+    def transport(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if len(calls) == 2:
+            assert body["messages"][-1] == {"role": "assistant", "content": "answer", "reasoning_details": details}
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "answer", "reasoning_details": details},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"cost": 0.0001},
+            },
+        )
 
-    assert OpenAIGPTConfig.transform_response is direct_transform
-    direct_result = OpenAIGPTConfig().transform_response(
-        model="gpt-test",
-        raw_response=_raw_chat_response(None),
-        model_response=ModelResponse(),
-        logging_obj=MagicMock(),
-        request_data={},
-        messages=[],
-        optional_params={},
-        litellm_params={},
-        encoding=MagicMock(),
-    )
-    assert PROVIDER_COST_RECEIPT_HIDDEN_KEY not in direct_result._hidden_params
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        adapter = OpenRouterChatAdapter()
+        request = _request(client)
+        output = await adapter.complete(request)
+        assert output.choices[0].message.thinking_blocks == details
+        replay = {
+            "role": "assistant",
+            "content": "answer",
+            "thinking_blocks": output.choices[0].message.thinking_blocks,
+        }
+        await adapter.complete(replace(request, parameters={**request.parameters, "messages": [replay]}))
+    assert len(calls) == 2

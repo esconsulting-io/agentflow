@@ -18,7 +18,7 @@ logical link on the snapshot row.
 Inline images are stored as references, never pixels
 (``framework.vision.attachment_images.image_parts_as_references``): an uploaded image as the same
 ``attachment_image`` part history holds, any other image as its SHA-256 and media type. Both the stored message
-array and the provider request in ``params`` are stored this way.
+array and the content-addressed provider request are stored this way.
 
 Redaction (``framework.security.redaction.redact_value``) is applied before
 hashing and before storing so secrets never land in a blob; bounds are widened
@@ -89,6 +89,12 @@ def _redacted_canonical_bytes(value: Any) -> bytes:
 
 def _sha256(data: bytes) -> bytes:
     return hashlib.sha256(data).digest()
+
+
+def provider_request_blob(value: Any) -> dict[str, Any]:
+    """Encode an already redacted provider request carried by the durable outbox."""
+    content = canonical_json_bytes(value, coerce_unserializable=True)
+    return {"hash": _sha256(content), "content": gzip.compress(content, mtime=0), "byte_size": len(content)}
 
 
 def _compress_b64(data: bytes) -> str:
@@ -259,11 +265,15 @@ async def _rebuild_capture_reason(
         from framework.agents.message_seq import strip_seq_keys
 
         if not conversation_id:
-            matched = _reconstructed_hash(system_prefix, []) == replay_hash
+            history = []
         else:
             rebuilt = await asyncio.wait_for(rebuild(conversation_id), timeout=_CAPTURE_REBUILD_TIMEOUT_S)
-            matched = _reconstructed_hash(system_prefix, strip_seq_keys(rebuilt)) == replay_hash
-        return "verified" if matched else "mismatch"
+            history = strip_seq_keys(rebuilt)
+        return (
+            "verified"
+            if await asyncio.to_thread(_reconstructed_hash, system_prefix, history) == replay_hash
+            else "mismatch"
+        )
     except Exception as exc:  # noqa: BLE001 - a rebuilder fault/timeout must not drop the snapshot
         logger.warning(
             f"Capture-time rebuild fidelity check failed for conversation_id={conversation_id}: {exc}",
@@ -271,6 +281,44 @@ async def _rebuild_capture_reason(
             data={"conversation_id": conversation_id, "error": str(exc)},
         )
         return "rebuild_error"
+
+
+def _prepare_snapshot_content(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, params: dict[str, Any], *, delegated: bool
+) -> tuple[dict[str, Any], list[dict[str, Any]], bytes | None]:
+    """Build the durable payload off the event loop. Only a comparable root call needs a replay hash."""
+    # Records name attachments instead of carrying their pixels; history stores the same references.
+    messages = image_parts_as_references(messages)
+    params = image_parts_as_references(params)
+    system_prefix = _system_prefix_messages(messages)
+    system_bytes = _redacted_canonical_bytes(system_prefix)
+    messages_bytes = _redacted_canonical_bytes(messages)
+    tools_bytes = _redacted_canonical_bytes(tools) if tools else None
+    messages_hash = _sha256(messages_bytes)
+
+    payload: dict[str, Any] = {
+        "system_hash": _sha256(system_bytes).hex(),
+        "messages_hash": messages_hash.hex(),
+        "messages_blob_b64": _compress_b64(messages_bytes),
+        "messages_byte_size": len(messages_bytes),
+        "params": _redact_snapshot_value(params),
+        "system_blob_b64": _compress_b64(system_bytes),
+        "system_byte_size": len(system_bytes),
+    }
+    if tools_bytes is not None:
+        payload["tools_hash"] = _sha256(tools_bytes).hex()
+        payload["tools_blob_b64"] = _compress_b64(tools_bytes)
+        payload["tools_byte_size"] = len(tools_bytes)
+
+    if delegated:
+        payload["capture_reason"] = "delegated"
+    elif params.get("history_windowed") is True:
+        payload["capture_reason"] = "checkpointed"
+    elif _sends_a_window_no_root_rebuild_reproduces(messages, history_windowed=False):
+        payload["capture_reason"] = "mid_turn"
+    else:
+        return payload, system_prefix, _replay_form_hash(messages)
+    return payload, system_prefix, None
 
 
 async def record_llm_request_snapshot(
@@ -322,12 +370,16 @@ async def record_llm_request_snapshot(
     Telemetry must never break an LLM call, so all capture work is wrapped and
     failures are logged and swallowed — mirroring ``record_llm_usage_event``.
     """
-    if not LLM_REQUEST_SNAPSHOT_ENABLED:
-        return False
     if not tenant_id:
         return False
     if not usage_event_key:
         raise ValueError("record_llm_request_snapshot requires a non-empty usage_event_key")
+    # Sampling provenance has conversation retention, independently of diagnostic message snapshots.
+    from framework.services.llm_parameter_receipts import retain_parameters
+
+    await retain_parameters(tenant_id=tenant_id, context=context, usage_event_key=usage_event_key, params=params)
+    if not LLM_REQUEST_SNAPSHOT_ENABLED:
+        return False
     call_id = getattr(context, "call_id", None)
     conversation_id = getattr(context, "conversation_id", None)
     # The writer modules import the LLM service, which imports this module.
@@ -342,51 +394,20 @@ async def record_llm_request_snapshot(
     delegated = getattr(context, "parent_call_id", None) is not None
 
     try:
-        # Records name attachments instead of carrying their pixels; history stores the same references.
-        messages = image_parts_as_references(messages)
-        params = image_parts_as_references(params)
-        system_prefix = _system_prefix_messages(messages)
-        system_bytes = _redacted_canonical_bytes(system_prefix)
-        messages_bytes = _redacted_canonical_bytes(messages)
-        tools_bytes = _redacted_canonical_bytes(tools) if tools else None
-        messages_hash = _sha256(messages_bytes)
-
-        history_windowed = params.get("history_windowed") is True
-        capture_reason: CaptureReason
-        if delegated:
-            capture_reason = "delegated"
-        elif history_windowed:
-            capture_reason = "checkpointed"
-        elif _sends_a_window_no_root_rebuild_reproduces(messages, history_windowed=False):
-            capture_reason = "mid_turn"
-        else:
-            capture_reason = await _rebuild_capture_reason(
-                conversation_id=conversation_id,
-                system_prefix=system_prefix,
-                replay_hash=_replay_form_hash(messages),
+        payload, system_prefix, replay_hash = await asyncio.to_thread(
+            _prepare_snapshot_content, messages, tools, params, delegated=delegated
+        )
+        if replay_hash is not None:
+            payload["capture_reason"] = await _rebuild_capture_reason(
+                conversation_id=conversation_id, system_prefix=system_prefix, replay_hash=replay_hash
             )
-        history_scope: HistoryScope = "delegated" if delegated else "conversation"
-
-        payload: dict[str, Any] = {
-            "usage_event_key": usage_event_key,
-            "conversation_id": conversation_id,
-            "call_id": call_id,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "system_hash": _sha256(system_bytes).hex(),
-            "messages_hash": messages_hash.hex(),
-            "messages_blob_b64": _compress_b64(messages_bytes),
-            "messages_byte_size": len(messages_bytes),
-            "capture_reason": capture_reason,
-            "history_scope": history_scope,
-            "params": _redact_snapshot_value(params),
-            "system_blob_b64": _compress_b64(system_bytes),
-            "system_byte_size": len(system_bytes),
-        }
-        if tools_bytes is not None:
-            payload["tools_hash"] = _sha256(tools_bytes).hex()
-            payload["tools_blob_b64"] = _compress_b64(tools_bytes)
-            payload["tools_byte_size"] = len(tools_bytes)
-
+        payload.update(
+            usage_event_key=usage_event_key,
+            conversation_id=conversation_id,
+            call_id=call_id,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            history_scope="delegated" if delegated else "conversation",
+        )
         async with tenant_context(tenant_id):
             await enqueue_outbox(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, payload)
         return True
@@ -501,7 +522,7 @@ async def _get_request_snapshots(
                         f"""
                     SELECT {select_modifier}
                            s.usage_event_key, s.call_id, s.system_hash, s.tools_hash,
-                           s.messages_hash, s.capture_reason,
+                           s.messages_hash, s.provider_request_hash, s.capture_reason,
                            s.history_scope, s.params, s.created_at, u.conversation_id
                     FROM llm_request_snapshots s
                     LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
@@ -522,6 +543,8 @@ async def _get_request_snapshots(
         for row in rows:
             wanted_hashes.add(bytes(row["system_hash"]))
             wanted_hashes.add(bytes(row["messages_hash"]))
+            if row["provider_request_hash"] is not None:
+                wanted_hashes.add(bytes(row["provider_request_hash"]))
             if row["tools_hash"] is not None:
                 wanted_hashes.add(bytes(row["tools_hash"]))
         blobs = await _load_blobs_by_hashes(session, wanted_hashes)
@@ -549,7 +572,12 @@ async def _get_request_snapshots(
         params = row["params"]
         if not isinstance(params, dict):
             raise TypeError(f"LLM request snapshot params must be an object, got {type(params).__name__}")
-        provider_request = params.get("provider_request")
+        if row["provider_request_hash"] is not None:
+            provider_request = json.loads(blobs[bytes(row["provider_request_hash"])])
+            # The public debug/replay contract also exposes this field in params.
+            params = {**params, "provider_request": provider_request}
+        else:
+            provider_request = params.get("provider_request")
         history_scope = _history_scope(row["history_scope"], params)
         conversation_id = row["conversation_id"]
         scoped_history_unavailable = history_scope == "delegated"

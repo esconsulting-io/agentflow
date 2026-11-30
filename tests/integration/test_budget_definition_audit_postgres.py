@@ -29,7 +29,7 @@ from framework.extensions.budget_context import (
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.services.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -70,11 +70,17 @@ async def isolated_definitions(monkeypatch):
 async def test_saved_zero_cap_bootstraps_without_becoming_default_or_unknown(monkeypatch):
     async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
-            await session.execute(
-                sa.text(
-                    "INSERT INTO tenant_config(id, monthly_budget_usd) "
-                    "VALUES ('00000000-0000-0000-0000-000000000001', 0)"
-                )
+            await ensure_budget_policy_in_session(
+                session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd="100")
+            )
+            await append_budget_policy_version_in_session(
+                session,
+                policy_id="default",
+                document=BudgetPolicyDocument(monthly_cap_usd="0"),
+                expected_lock_version=1,
+                updated_by_user_id="admin",
+                request_id="pause",
+                cap_override=BudgetCapOverride(monthly_budget_usd=Decimal("0")),
             )
             await ensure_budget_policy_in_session(
                 session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd="100")
@@ -180,6 +186,24 @@ async def test_scoped_put_patch_delete_all_audit_budget_changes(monkeypatch):
             expected_lock_version=created.lock_version,
             request_id="patch",
         )
+        # A whole-document editor loaded version 1 before the budget PATCH.
+        # It must not revert that newer budget, publish audit, or schedule policy work.
+        async with sessions() as session:
+            changes_before = await session.scalar(sa.text("SELECT count(*) FROM funder_policy_changes"))
+        for expected in (0, created.lock_version):
+            with pytest.raises(ScopedConfigConflictError, match="reload before saving"):
+                await service.upsert_override(
+                    **target,
+                    override_document={"budget": {"monthly_budget_usd": "100"}, "tools": {}},
+                    expected_lock_version=expected,
+                    request_id="stale-put",
+                )
+        current = await service.get_override(provider=provider, scope_type="account", scope_id="a")
+        assert current is not None
+        assert current.lock_version == 2
+        assert current.override_document == {"budget": {"monthly_budget_usd": "200"}}
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_policy_changes")) == changes_before
         assert await service.clear_override(**target, request_id="delete")
         async with sessions() as session:
             rows = (await session.execute(sa.text("SELECT * FROM budget_change_audit ORDER BY id"))).mappings().all()
@@ -231,7 +255,7 @@ async def test_concurrent_policy_writers_have_one_winner_and_one_audit(monkeypat
 
 
 async def test_user_cap_edit_and_clear_are_audited_atomically(monkeypatch):
-    from framework.services.user_budget_service import set_user_monthly_budget
+    from framework.budget.user_settings import set_user_monthly_budget
 
     async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
@@ -248,7 +272,7 @@ async def test_user_cap_edit_and_clear_are_audited_atomically(monkeypatch):
         async def database():
             return SimpleNamespace(async_session_factory=sessions)
 
-        monkeypatch.setattr("framework.services.user_budget_service.get_database", database)
+        monkeypatch.setattr("framework.budget.user_settings.get_database", database)
         await set_user_monthly_budget("subject", 25.0, updated_by="admin", request_id="set")
         await set_user_monthly_budget("subject", None, updated_by="admin", request_id="clear")
         async with sessions() as session:
@@ -290,7 +314,31 @@ async def test_unrelated_scoped_edit_preserves_unchanged_legacy_budget(monkeypat
             scope_id="a",
             user_id="admin",
             override_document={"budget": legacy_budget, "theme": {"mode": "new"}},
+            expected_lock_version=1,
         )
         assert saved.override_document == {"budget": legacy_budget, "theme": {"mode": "new"}}
+        patched = await service.patch_override_section(
+            provider="legacy-provider",
+            scope_type="account",
+            scope_id="a",
+            section="theme",
+            fields={"density": "compact"},
+            expected_lock_version=saved.lock_version,
+        )
+        assert patched.override_document == {"budget": legacy_budget, "theme": {"mode": "new", "density": "compact"}}
+        with pytest.raises(ValueError, match="no registered budget definition validator"):
+            await service.patch_override_section(
+                provider="legacy-provider",
+                scope_type="account",
+                scope_id="a",
+                section="budget",
+                fields={"monthly_budget_usd": "200"},
+                user_id="admin",
+                expected_lock_version=patched.lock_version,
+            )
+        current = await service.get_override(provider="legacy-provider", scope_type="account", scope_id="a")
+        assert current is not None
+        assert current.override_document == patched.override_document
+        assert current.lock_version == patched.lock_version
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM budget_change_audit")) == 0

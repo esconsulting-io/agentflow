@@ -150,8 +150,7 @@ async def import_toolkit(
     await _require_toolkit_admin(current_user)
     try:
         result = await import_customer_toolkit(
-            tenant_id=current_user.tenant_name,
-            user_id=current_user.user_id,
+            principal=current_user,
             agent_id=request.agent_id,
             assign_to_agent=request.assign_to_agent,
             source=request.source,
@@ -195,7 +194,7 @@ async def uninstall_toolkit(
     """Remove all tools imported from a customer toolkit module."""
     await _require_toolkit_admin(current_user)
     try:
-        result = await uninstall_customer_toolkit(module_name)
+        result = await uninstall_customer_toolkit(module_name, principal=current_user)
     except CustomerToolkitError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

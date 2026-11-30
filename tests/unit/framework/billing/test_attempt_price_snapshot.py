@@ -14,8 +14,6 @@ from framework.billing.provider_rate_cards import (
     ProviderRateEntry,
 )
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize("base_model", ["anthropic.claude-sonnet-4-6", "anthropic.claude-haiku-4-5-20251001-v1:0"])
 @pytest.mark.parametrize(

@@ -35,8 +35,6 @@ from framework.tools.tool import Tool
 from tools.goals.lifecycle import checkpoint_goal, start_goal, update_goal
 from tools.goals.primitives import delay
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _goals_enabled_for_contoso(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -311,6 +309,7 @@ def test_goal_autonomy_is_strict_and_round_trips_through_api_contracts() -> None
 
 def test_goal_overview_exposes_autonomy_and_runtime_snapshot_preserves_gate_fields() -> None:
     overview = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot(autonomy="autonomous"),
         timeline_total=0,
@@ -340,7 +339,9 @@ def test_legacy_goal_defaults_to_supervised_and_invalid_persisted_autonomy_fails
     legacy_snapshot = legacy_snapshot.model_copy(
         update={"goal": legacy_snapshot.goal.model_copy(update={"extra_metadata": {}})}
     )
-    overview = goal_overview_response(conversation_id="conv_1", snapshot=legacy_snapshot, timeline_total=0)
+    overview = goal_overview_response(
+        reference_time=_now(), conversation_id="conv_1", snapshot=legacy_snapshot, timeline_total=0
+    )
     assert overview.goal is not None
     assert overview.goal.autonomy == "supervised"
 
@@ -349,7 +350,9 @@ def test_legacy_goal_defaults_to_supervised_and_invalid_persisted_autonomy_fails
         update={"goal": invalid_snapshot.goal.model_copy(update={"extra_metadata": {"autonomy": "yolo"}})}
     )
     with pytest.raises(ValueError, match="goal metadata autonomy.*supervised.*autonomous"):
-        goal_overview_response(conversation_id="conv_1", snapshot=invalid_snapshot, timeline_total=0)
+        goal_overview_response(
+            reference_time=_now(), conversation_id="conv_1", snapshot=invalid_snapshot, timeline_total=0
+        )
 
 
 def test_runtime_context_rejects_non_enum_autonomy_without_coercion() -> None:
@@ -396,6 +399,7 @@ async def test_wait_primitive_translates_reserved_autonomy_rejection(
 ) -> None:
     from tools.goals import primitives
 
+    monkeypatch.setattr(primitives.database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(primitives.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(
@@ -419,7 +423,16 @@ async def test_wait_primitive_translates_reserved_autonomy_rejection(
         )
 
 
-async def test_service_boundaries_reject_reserved_autonomy_metadata_before_database_access() -> None:
+async def test_service_boundaries_reject_reserved_autonomy_metadata_before_persistence(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.side_effect = AssertionError("Rejected autonomy must not reach persistence")
+    monkeypatch.setattr(
+        "framework.services.goal_service.get_database",
+        AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session)),
+    )
     message = "autonomy can only be set by the user from the goal panel"
     with pytest.raises(ValueError, match=message):
         await GoalService.update_goal_details(
@@ -456,3 +469,4 @@ async def test_service_boundaries_reject_reserved_autonomy_metadata_before_datab
                 metadata={"autonomy": "autonomous"},
             )
         )
+    session.execute.assert_not_awaited()

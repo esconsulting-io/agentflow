@@ -37,10 +37,10 @@ from framework.llm.model_registry import get_model_spec
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
+from tests.fixtures.agent_chat import model_turn_inputs
+from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.real_data_factory import RealTestDataFactory
-
-pytestmark = [pytest.mark.component, pytest.mark.regression]
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +48,7 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(
         monkeypatch,
         platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini", SUMMARY_MODEL}),
-        tenant_id="tenant-a",
+        tenant_id=SESSION_TENANT,
     )
 
 
@@ -64,7 +64,6 @@ def _provenance(model: str) -> dict:
     return {"model": model, "account": "scope-1", "tools_digest": "d"}
 
 
-@pytest.mark.asyncio
 async def test_outbound_context_budget_counts_provider_visible_reasoning() -> None:
     """The final guard must include reasoning payloads LiteLLM otherwise ignores."""
     manager = ConversationMemoryManager()
@@ -141,7 +140,6 @@ async def test_outbound_context_budget_counts_provider_visible_reasoning() -> No
     assert deepseek_tokens > deepseek_plain_tokens
 
 
-@pytest.mark.asyncio
 async def test_outbound_context_budget_prices_reasoning_exactly_once() -> None:
     """The counted copy must price the provider-visible payload, never double it."""
     manager = ConversationMemoryManager()
@@ -289,7 +287,6 @@ def _install_checkpoint_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict
     return store
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["anthropic/claude-haiku-4-5-20251001"])
 @pytest.mark.parametrize(
     ("mode", "result_count", "expected_error"),
@@ -313,7 +310,7 @@ async def test_parallel_tool_results_survive_compaction(
     Neither terminal case may dispatch an over-budget request.
     """
     store = _install_checkpoint_store(monkeypatch)
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     summarizer = _FakeSummarizerService()
     agent = Agent(
         name=RealTestDataFactory.create_unique_id("ParallelResultAgent"),
@@ -350,10 +347,13 @@ async def test_parallel_tool_results_survive_compaction(
 
     async def continue_chat() -> None:
         async for _event, _payload in agent.chat(
-            messages=list(context.conversation_history),
-            context=context,
-            params=LLMCallOverrides(model=model, max_tokens=20),
-            system_messages=[{"role": "system", "content": "Compare the lookup evidence."}],
+            **model_turn_inputs(
+                agent,
+                messages=list(context.conversation_history),
+                context=context,
+                params=LLMCallOverrides(model=model, max_tokens=20),
+                system_messages=[{"role": "system", "content": "Compare the lookup evidence."}],
+            )
         ):
             pass
 
@@ -383,7 +383,6 @@ async def test_parallel_tool_results_survive_compaction(
     assert history == original
 
 
-@pytest.mark.asyncio
 async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """The pre-request check is the only compactor, so it must persist a checkpoint the next turn windows.
 
@@ -392,7 +391,7 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
     handoff message + the current turn.
     """
     store = _install_checkpoint_store(monkeypatch)
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     agent = _guard_agent(service, "CheckpointedGuardAgent")
     summarizer = _FakeSummarizerService()
     agent.memory_manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=summarizer)
@@ -435,10 +434,9 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
     assert sent[2]["content"].endswith("turn 8")
 
 
-@pytest.mark.asyncio
 async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() -> None:
     """Attachment context overflow must degrade to explicit UUID retrieval, not a failed turn."""
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     agent = _guard_agent(service, "AttachmentContextGuardAgent")
     context = ExecutionContext(call_id="guard_attachment", root_call_id="guard_attachment")
     attachment_message = (
@@ -459,13 +457,16 @@ async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() ->
         patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
     ):
         async for _event, _payload in agent.chat(
-            messages=[
-                {"role": "user", "content": attachment_message},
-                {"role": "tool", "content": tool_message},
-            ],
-            context=context,
-            params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
-            system_messages=[{"role": "system", "content": "assembled instructions"}],
+            **model_turn_inputs(
+                agent,
+                messages=[
+                    {"role": "user", "content": attachment_message},
+                    {"role": "tool", "content": tool_message},
+                ],
+                context=context,
+                params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
+                system_messages=[{"role": "system", "content": "assembled instructions"}],
+            )
         ):
             pass
 
@@ -484,13 +485,12 @@ async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() ->
     assert request_tool_content == tool_message
 
 
-@pytest.mark.asyncio
 async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A request still over budget after checkpointed compaction is terminal."""
     _install_checkpoint_store(monkeypatch)
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     agent = _guard_agent(service, "TerminalGuardAgent")
     agent.memory_manager = ConversationMemoryManager(
         MemoryConfig(keep_messages=2),
@@ -511,10 +511,13 @@ async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
         pytest.raises(OutboundContextBudgetExceeded, match="exceeds the"),
     ):
         async for _event, _payload in agent.chat(
-            messages=list(context.conversation_history),
-            context=context,
-            params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
-            system_messages=[{"role": "system", "content": "assembled instructions"}],
+            **model_turn_inputs(
+                agent,
+                messages=list(context.conversation_history),
+                context=context,
+                params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
+                system_messages=[{"role": "system", "content": "assembled instructions"}],
+            )
         ):
             pass
 
@@ -523,7 +526,7 @@ async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
 
 async def _sent_output_limit(model: str, llm_config: dict[str, Any]) -> int:
     """Run one real agent turn on ``model`` and return the ``max_tokens`` its provider request carries."""
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     agent = Agent(
         name="OutputLimitAgent",
         llm_service=service,
@@ -532,17 +535,19 @@ async def _sent_output_limit(model: str, llm_config: dict[str, Any]) -> int:
     )
     with patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request:
         async for _event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "a short question"}],
-            context=ExecutionContext(call_id="output_limit", root_call_id="output_limit"),
-            params=LLMCallOverrides(model=model),
-            system_messages=[{"role": "system", "content": "assembled instructions"}],
+            **model_turn_inputs(
+                agent,
+                messages=[{"role": "user", "content": "a short question"}],
+                context=ExecutionContext(call_id="output_limit", root_call_id="output_limit"),
+                params=LLMCallOverrides(model=model),
+                system_messages=[{"role": "system", "content": "assembled instructions"}],
+            )
         ):
             pass
     request.assert_awaited_once()
     return request.await_args.kwargs["max_tokens"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "llm_config", "expected"),
     [
@@ -564,23 +569,21 @@ async def test_agent_turn_sends_resolved_output_limit(
     monkeypatch: pytest.MonkeyPatch, model: str, llm_config: dict[str, Any], expected: int
 ) -> None:
     """A turn sends its explicit max_tokens, else the catalog maximum, fitted to the context window."""
-    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id="tenant-a")
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id=SESSION_TENANT)
 
     assert await _sent_output_limit(model, llm_config) == expected
 
 
-@pytest.mark.asyncio
 async def test_agent_turn_without_catalog_output_limit_fails_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     """A model whose catalog entry has no maximum output is never sent with a guessed limit."""
     model = "openai/gpt-5.4"
-    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id="tenant-a")
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id=SESSION_TENANT)
     monkeypatch.setattr(get_model_spec(model), "max_tokens", None)
 
     with pytest.raises(ValueError, match="'openai/gpt-5.4' has no catalog maximum output tokens"):
         await _sent_output_limit(model, {})
 
 
-@pytest.mark.asyncio
 async def test_context_guard_fits_output_limit_for_an_unknown_context_window() -> None:
     """An unregistered window still leaves a positive input budget and a sendable output limit."""
     with patch("framework.agents.conversation_memory.get_model_context_window", return_value=None):
@@ -611,7 +614,6 @@ def _long_turn(index: int) -> list[dict[str, Any]]:
     ]
 
 
-@pytest.mark.asyncio
 async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: pytest.MonkeyPatch) -> None:
     """A conversation that crosses the threshold compacts once, carries its ids, and keeps replying.
 
@@ -623,7 +625,7 @@ async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: p
     model = SUMMARY_MODEL
     store = _install_checkpoint_store(monkeypatch)
     monkeypatch.setattr("framework.agents.conversation_memory.get_model_context_window", lambda _model: 10_000)
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     agent = _guard_agent(service, "LongConversationAgent")
     summarizer = _FakeSummarizerService()
     agent.memory_manager = ConversationMemoryManager(
@@ -691,10 +693,9 @@ async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: p
         assert request[2]["role"] == "user"
 
 
-@pytest.mark.asyncio
 async def test_checkpoint_in_the_earlier_summary_format_loads_and_replies(monkeypatch: pytest.MonkeyPatch) -> None:
     """A conversation compacted before the handoff format still windows, replies, and is rewritten once."""
-    from app.endpoints.chat_preparation import _resolve_checkpoint_window
+    from framework.agents.root_history import root_history_checkpoint
 
     store = _install_checkpoint_store(monkeypatch)
     conversation_id = "conv_earlier_format"
@@ -710,14 +711,14 @@ async def test_checkpoint_in_the_earlier_summary_format_loads_and_replies(monkey
         "updated_at": "2026-11-01T00:00:00+00:00",
     }
     store[conversation_id] = stored
-    min_seq, checkpoint = _resolve_checkpoint_window(SimpleNamespace(metadata={"llm_memory_checkpoint": stored}))
-    assert min_seq == 4 and checkpoint is not None
+    checkpoint = root_history_checkpoint(SimpleNamespace(metadata={"llm_memory_checkpoint": stored}))
+    assert checkpoint is not None and checkpoint.covered_until_seq == 4
     tail = [
         {"role": "user", "content": "Shortlist vendor B.", SEQ_KEY: 5},
         {"role": "assistant", "content": "Vendor B shortlisted.", SEQ_KEY: 6},
         {"role": "user", "content": "Draft the email to vendor B.", SEQ_KEY: 7},
     ]
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     agent = _guard_agent(service, "EarlierFormatAgent")
     summarizer = _FakeSummarizerService()
     agent.memory_manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=summarizer)
@@ -760,7 +761,6 @@ async def test_checkpoint_in_the_earlier_summary_format_loads_and_replies(monkey
     assert sent[2]["content"].endswith("Draft the email to vendor B.")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("payload_model", "billed"), [("openai/gpt-5.4", 258), ("openai/gpt-5.5", 0)])
 async def test_recorded_encrypted_reasoning_is_counted_once_at_its_billed_size(payload_model, billed) -> None:
     """Ciphertext is never priced next to the recorded reasoning tokens; another model's items are not priced."""
@@ -788,7 +788,6 @@ async def test_recorded_encrypted_reasoning_is_counted_once_at_its_billed_size(p
     assert recorded_tokens - plain_tokens == billed
 
 
-@pytest.mark.asyncio
 async def test_every_turns_encrypted_reasoning_is_counted_at_its_billed_size() -> None:
     """Dispatch replays every turn's encrypted items, earlier user turns included, so each is priced once."""
     manager = ConversationMemoryManager()
@@ -831,7 +830,6 @@ async def test_every_turns_encrypted_reasoning_is_counted_at_its_billed_size() -
     assert counted - plain == 120 + 80
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "provenance", "message_key", "artifact"),
     [

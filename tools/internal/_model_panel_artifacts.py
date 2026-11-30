@@ -71,6 +71,8 @@ async def resolve_panel_models(
     readdresses to the admin. No model is skipped or replaced.
     """
     tenant_id = get_tenant_id()
+    if tenant_id is None:
+        raise ToolError("A tenant is required to seat panel models.", tool_name=tool_name, error_type="MISSING_CONTEXT")
     policy = await get_tenant_llm_service().get_model_policy(tenant_id)
     if models is None:
         try:

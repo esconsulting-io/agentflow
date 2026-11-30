@@ -17,7 +17,7 @@ description and the per-parameter descriptions::
     add_numbers.get()  # the registered Tool
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import functools
 import inspect
 import re
@@ -25,17 +25,18 @@ from typing import Any, Generic, ParamSpec, TypeVar
 
 import docstring_parser
 
+from framework.artifacts.defaults import ProgressPhraseInput
 from framework.base_client import get_client_dependencies
 from framework.connections.requirements import Connection
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError
 from framework.models.approval_models import ApprovalConfig
-from framework.registry import tool_registry
 from framework.tools.auth import ToolAuth
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependencyInput,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.registry import tool_registry
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_ALWAYS,
     PreApprovalCheck,
@@ -43,6 +44,7 @@ from framework.tools.tool import (
     ToolConcurrencyMode,
     ToolResultCacheMode,
     ToolRuntimeVisibility,
+    ToolSideEffects,
 )
 
 P = ParamSpec("P")
@@ -110,6 +112,8 @@ def tool(
     auth: ToolAuth | None = None,
     supports_async: bool = False,
     concurrency: ToolConcurrencyMode = "bounded",
+    parallel_safe: bool = False,
+    side_effects: ToolSideEffects = "unclassified",
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     required_artifacts: tuple[str, ...] = (),
@@ -127,7 +131,7 @@ def tool(
     show_in_panel: bool = False,
     evictable: bool = False,
     cache: ToolResultCacheMode = "never",
-    progress_updates: tuple[Any, ...] | list[Any] = (),
+    progress_updates: Sequence[ProgressPhraseInput] = (),
     argument_validator: Callable[[dict[str, Any]], object] | None = None,
 ) -> Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]:
     """Build a ``Tool`` from the decorated function and register it in the global tool registry.
@@ -150,7 +154,10 @@ def tool(
             Requires ``auth="service"`` or ``auth="internal"``.
         runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
         concurrency: Bounded operations share root and tenant capacity. Coordination is reserved for tools
-            waiting on a user, parent, child, or durable event; those waits must not occupy operation capacity.
+            waiting on or controlling user/parent/child/event work; they must not occupy their children's capacity.
+        parallel_safe: The implementation may overlap other explicitly safe operations in the same root.
+        side_effects: Replay policy; idempotent implementations own external-operation deduplication.
+            Undeclared operations run exclusively. This is code-owned, not a model or tenant override.
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so an agent
             with no sub-agents is never offered it.
         required_artifacts: Artifact types the tool produces. The tool is offered and callable only in runs where
@@ -165,7 +172,8 @@ def tool(
             the ``ApprovalConfig`` fields as a dict.
         pre_approval_check: Async check run with the call's typed arguments and runtime before any approval is
             requested. Raise a typed ``ToolError`` from it to fail a call that would fail anyway, with no approval
-            card.
+            card. Arguments shown for a prechecked tool are fixed for that approval. To change them,
+            request a new preview.
         approval_condition: When a call needs approval although the tool declares none (its
             ``pre_approval_check`` returns ``RequiredApproval``), in plain words. Published in the agent manifest.
         automated_runs: False keeps the tool out of automated (unattended workflow) runs.
@@ -243,6 +251,8 @@ def tool(
                 auth=auth,
                 supports_async=supports_async,
                 concurrency=concurrency,
+                parallel_safe=parallel_safe,
+                side_effects=side_effects,
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
                 required_artifacts=required_artifacts,
@@ -252,7 +262,6 @@ def tool(
                 automated_runs=automated_runs,
                 progress_updates=progress_updates,
                 argument_validator=argument_validator,
-                strict_runtime_contract=True,
                 timeout=timeout,
             )
             tool_registry.register_tool(tool_instance)

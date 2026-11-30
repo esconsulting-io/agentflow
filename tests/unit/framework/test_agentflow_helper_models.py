@@ -28,8 +28,6 @@ from framework.services.tenant_llm_service import (
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 
-pytestmark = pytest.mark.unit
-
 
 def _policy(*models: str) -> TenantModelPolicy:
     return TenantModelPolicy(

@@ -23,11 +23,9 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.services.chat_background_css import validate_chat_background_css
 from framework.services.tenant_config_service import get_tenant_chat_settings, update_tenant_chat_settings
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.settings_merge import merge_settings_objects
 
 logger = get_logger()
-
-# Sentinel used by _deep_merge to distinguish "missing key" from "explicit None".
-_SENTINEL: Final[object] = object()
 
 
 class _SettingsSectionPatch(BaseModel):
@@ -421,42 +419,8 @@ class SettingsService:
 
     @staticmethod
     def _complete_settings(override: dict[str, Any]) -> dict[str, Any]:
-        merged = SettingsService._deep_merge(DEFAULT_SETTINGS, override)
+        merged = merge_settings_objects(DEFAULT_SETTINGS, override)
         return SettingsDocument.model_validate(merged).model_dump(mode="python", by_alias=True)
-
-    @staticmethod
-    def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-        """Deep merge two dicts, returning a structure with no shared dict/list
-        references with ``base``.
-
-        Nested dicts are always freshly constructed. Nested lists are shallow
-        copied. Primitive/immutable values (str, int, float, bool, None) are
-        passed through by reference since they cannot be mutated.
-
-        Override values always win; override-only keys are added last.
-        """
-        result: dict[str, Any] = {}
-        for key, base_value in base.items():
-            override_value = override.get(key, _SENTINEL)
-            if isinstance(base_value, dict):
-                nested_override = override_value if isinstance(override_value, dict) else {}
-                result[key] = SettingsService._deep_merge(base_value, nested_override)
-            elif override_value is _SENTINEL:
-                # No override: clone lists so caller mutation doesn't touch base.
-                result[key] = list(base_value) if isinstance(base_value, list) else base_value
-            else:
-                result[key] = list(override_value) if isinstance(override_value, list) else override_value
-
-        for key, override_value in override.items():
-            if key in result:
-                continue
-            if isinstance(override_value, dict):
-                result[key] = SettingsService._deep_merge(override_value, {})
-            elif isinstance(override_value, list):
-                result[key] = list(override_value)
-            else:
-                result[key] = override_value
-        return result
 
 
 _settings_service: SettingsService | None = None

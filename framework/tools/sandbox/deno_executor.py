@@ -26,16 +26,17 @@ class DenoSandboxExecutionResult:
     execution_time: float = 0.0
 
 
+@dataclass(frozen=True)
 class DenoSandboxExecutor:
     """Invoke exported tool functions through the warm Deno worker pool."""
 
-    def __init__(self, timeout: float = 10.0) -> None:
-        self.timeout = timeout
+    timeout: float = 10.0
 
     def execute_export(
         self,
         *,
         tenant_id: str,
+        timeout: float | None = None,
         source: str,
         export_name: str,
         args: dict[str, Any],
@@ -55,12 +56,12 @@ class DenoSandboxExecutor:
                 args=args,
                 param_names=list(param_names or ()),
                 network_allowlist=network_allowlist or (),
-                timeout=self.timeout,
+                timeout=self.timeout if timeout is None else timeout,
                 host_bridge=host_bridge,
             )
         except SandboxWorkerTimeoutError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - convert worker failures to the declared sandbox result contract
             return DenoSandboxExecutionResult(
                 success=False,
                 error=str(exc),
@@ -96,7 +97,7 @@ export function add_a_number(a, b) {
                     timeout=max(self.timeout, 5.0),
                     check=False,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - convert worker failures to the declared sandbox probe result
                 return DenoSandboxExecutionResult(
                     success=False, error=str(exc), execution_time=time.monotonic() - start
                 )

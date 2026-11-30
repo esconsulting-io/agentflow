@@ -15,9 +15,6 @@ import pytest
 
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -62,7 +59,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         db.health_check = AsyncMock(return_value=True)
         return db
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0454")
     async def test_agent_cache_isolated_between_tenants(self, registry, mock_db):  # noqa: ARG002
         """Agents cached for tenant A must not be visible from tenant B's context."""
         from framework.bootstrap.tenant_bootstrap import BootstrapResult
@@ -101,18 +98,18 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
             # Initialize and cache an agent as tenant_a
             call_count["tenant"] = "tenant_a"
-            with patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"):
+            with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
                 await registry._ensure_tenant_initialized()
                 result_a = await registry.get_agent_by_id("id-a")
                 assert result_a is agent_a
 
             # Switch to tenant_b — agent from tenant_a should NOT be in cache
             call_count["tenant"] = "tenant_b"
-            with patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_b"):
+            with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_b"):
                 await registry._ensure_tenant_initialized()
                 assert "id-a" not in registry._cache.get("tenant_b", {})
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0459")
     async def test_managed_catalog_recovers_after_provisioning_without_runtime_writes(self, registry, monkeypatch):
         from framework.agents.registry_errors import TenantRegistryUnavailable
 
@@ -121,7 +118,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         bootstrap = AsyncMock(side_effect=AssertionError("requests cannot write the managed catalog"))
         monkeypatch.setattr("framework.agents.database_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
         monkeypatch.setattr("framework.agents.database_registry.get_database", AsyncMock(return_value=db))
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
 
         with pytest.raises(TenantRegistryUnavailable, match="Tenant catalog is missing active"):
@@ -138,7 +135,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert db.list_agent_identities.await_count == 3
         bootstrap.assert_not_awaited()
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0460")
     async def test_tenant_bootstrap_error_propagates(self, registry):
         """Fatal tenant bootstrap failures must not silently seed a registry cache."""
         from framework.agents.registry_errors import TenantRegistryUnavailable
@@ -153,7 +150,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
         with (
             patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
+            patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch(
                 "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
@@ -168,7 +165,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0455")
     async def test_deferred_tenant_bootstrap_retries_after_registry_cache_population(self, registry):
         from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
 
@@ -181,7 +178,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
         with (
             patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
+            patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap),
         ):
             with pytest.raises(TenantBootstrapDeferred):
@@ -202,7 +199,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert "tenant_a" not in registry._bootstrap_retry_after
         assert "tenant_a" in registry._bootstrapped_tenants
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0461")
     async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):
         """Unexpected bootstrap failures must not be downgraded to a partial registry init."""
         from framework.agents.registry_errors import TenantRegistryUnavailable
@@ -216,7 +213,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
         with (
             patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
+            patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch(
                 "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
@@ -231,7 +228,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0458")
     async def test_invalidate_cache_scoped_to_tenant(self, registry):
         """invalidate_cache() without global flag only clears current tenant."""
 
@@ -241,7 +238,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
         registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
 
-        with patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"):
+        with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
             await registry.invalidate_cache()
 
         assert "tenant_a" not in registry._cache
@@ -249,20 +246,20 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert "tenant_a" not in registry._name_to_id_cache
         assert "AgentB" in registry._name_to_id_cache["tenant_b"]
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0456")
     async def test_invalidate_agent_cache_drops_tenant_name_index(self, registry):
         agent_mock = _make_mock_agent("X", "x-id")
         registry._cache["tenant_a"] = {"x-id": agent_mock, "other-id": agent_mock}
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "x-id", "OtherAgent": "other-id"}
 
-        with patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"):
+        with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
             await registry.invalidate_cache("x-id")
 
         assert "x-id" not in registry._cache["tenant_a"]
         assert "other-id" in registry._cache["tenant_a"]
         assert "tenant_a" not in registry._name_to_id_cache
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0457")
     async def test_invalidate_cache_global(self, registry):
         """invalidate_cache(global_invalidation=True) clears ALL tenants."""
 
@@ -287,7 +284,7 @@ class TestTenantToolState:
 
     @pytest.fixture
     def tool_state(self):
-        from framework.registry import TenantToolState
+        from framework.tools.registry import TenantToolState
 
         return TenantToolState()
 
@@ -298,6 +295,7 @@ class TestTenantToolState:
             lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
         )
 
+    @pytest.mark.protected_behavior("security-0484")
     def test_user_tools_require_active_assignment(self, tool_state):
         """User-created tools are tenant-owned and only load for active assignment rows."""
         tool_a = _make_mock_tool("tool_a")
@@ -319,6 +317,7 @@ class TestTenantToolState:
         assert "tool_b" not in tool_names
         assert "tool_unassigned" not in tool_names
 
+    @pytest.mark.protected_behavior("security-0473")
     def test_active_db_assignment_grants_code_tool_outside_decorator_default(self, tool_state):
         """Persisted assignment rows, not decorator defaults, govern runtime access."""
         tool_sf = _make_mock_tool("salesforce_query")
@@ -335,6 +334,7 @@ class TestTenantToolState:
         tools = tool_state._resolve_effective_tools_for_agent("MainAgent", code_tools=code_tools)
         assert any(t.name == "salesforce_query" for t in tools)
 
+    @pytest.mark.protected_behavior("security-0483")
     def test_unscoped_system_tool_still_requires_persisted_assignment(self, tool_state):
         """Unscoped decorators seed all agents but do not bypass persisted state."""
         tool = _make_mock_tool("global_search")
@@ -348,6 +348,7 @@ class TestTenantToolState:
 
         assert not any(t.name == "global_search" for t in tools)
 
+    @pytest.mark.protected_behavior("security-0478")
     def test_inactive_db_assignment_does_not_grant_decorator_target(self, tool_state):
         """An inactive row is absent from the runtime's active assignment set."""
         tool_sf = _make_mock_tool("salesforce_query")
@@ -360,6 +361,7 @@ class TestTenantToolState:
 
         assert not any(t.name == "salesforce_query" for t in tools)
 
+    @pytest.mark.protected_behavior("security-0479")
     def test_invalidate_resets_loaded_flag(self, tool_state):
         """invalidate() resets _loaded so ensure_loaded() re-reads from DB."""
         tool_state._loaded = True
@@ -374,7 +376,7 @@ class TestTenantToolState:
         assert len(tool_state._tenant_active_assignments) == 0
         assert len(tool_state._user_tools) == 0
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0480")
     async def test_load_tool_assignments_from_db_replaces_stale_targets(self, tool_state, monkeypatch):
         """Reloading assignments rebuilds the map instead of retaining pruned rows."""
 
@@ -391,7 +393,7 @@ class TestTenantToolState:
             }
 
         monkeypatch.setattr(
-            "framework.registry.get_active_agent_tool_assignments",
+            "framework.tools.registry.get_active_agent_tool_assignments",
             fake_get_active_agent_tool_assignments,
         )
 
@@ -402,7 +404,7 @@ class TestTenantToolState:
         assert count == 1
         assert tool_state._tenant_active_assignments == {"tool_x": {"AgentB"}}
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0475")
     async def test_ensure_loaded_uses_sync_populated_assignments(self, tool_state, monkeypatch):
         """Decorator sync should converge and load assignments before runtime reads them."""
         sync_calls = 0
@@ -437,7 +439,7 @@ class TestTenantToolState:
         assert tool_state._loaded is True
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0481")
     async def test_managed_catalog_loads_saved_tool_assignments_without_sync(self, tool_state, monkeypatch):
         from framework.services.tool_service import ToolService
 
@@ -450,9 +452,9 @@ class TestTenantToolState:
                 )
             }
         )
-        monkeypatch.setattr("framework.registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("framework.tools.registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
         monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=db))
-        monkeypatch.setattr("framework.registry.get_active_agent_tool_assignments", assignments)
+        monkeypatch.setattr("framework.tools.registry.get_active_agent_tool_assignments", assignments)
         monkeypatch.setattr(tool_state, "sync_system_tools_to_db", sync)
         monkeypatch.setattr(ToolService, "list_tools", AsyncMock(return_value=[]))
 
@@ -461,7 +463,7 @@ class TestTenantToolState:
         assignments.assert_awaited_once_with(db)
         sync.assert_not_awaited()
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0474")
     async def test_ensure_loaded_skips_completed_decorator_sync(self, tool_state, monkeypatch):
         """Bootstrap convergence is not repeated when lazy loading follows it."""
         tool_state._system_tool_sync_complete = True
@@ -491,7 +493,7 @@ class TestTenantToolState:
         assert tool_state._loaded is True
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0476")
     async def test_ensure_system_tools_synced_coalesces_concurrent_calls(self, tool_state, monkeypatch):
         """Concurrent cold catalog reads share one tenant convergence pass."""
         sync_started = asyncio.Event()
@@ -517,6 +519,7 @@ class TestTenantToolState:
         assert await asyncio.gather(first, second) == [1, 0]
         assert sync_calls == 1
 
+    @pytest.mark.protected_behavior("security-0482")
     def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
         """A disabled tools row is the runtime ceiling even when decorators target an agent."""
         active_tool = _make_mock_tool("active_tool")
@@ -530,10 +533,10 @@ class TestTenantToolState:
 
         assert [tool.name for tool in tools] == ["active_tool"]
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0477")
     async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state, monkeypatch):
         """Bootstrap should see sync failures, while lazy tenant loading stays best-effort."""
-        from framework.registry import tool_registry
+        from framework.tools.registry import tool_registry
 
         class _Session:
             async def __aenter__(self):
@@ -549,12 +552,12 @@ class TestTenantToolState:
             def async_session_factory(self):
                 return _Session()
 
-        from agents import tool_defaults
+        from framework.extensions.contributions import extension_contribution_registry
 
         monkeypatch.setattr(
-            tool_defaults,
-            "SYSTEM_AGENT_TOOL_DEFAULTS",
-            {"MainAgent": frozenset({"sync_failure_tool"})},
+            extension_contribution_registry,
+            "agent_tool_defaults",
+            lambda: {"MainAgent": frozenset({"sync_failure_tool"})},
         )
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
@@ -577,11 +580,11 @@ class TestGlobalToolRegistryTenantState:
 
     @pytest.fixture
     def tool_registry(self):
-        from framework.registry import GlobalToolRegistry
+        from framework.tools.registry import GlobalToolRegistry
 
         return GlobalToolRegistry()
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0462")
     async def test_get_tenant_state_creates_per_tenant(self, tool_registry):
         """Each tenant gets its own TenantToolState."""
 
@@ -591,13 +594,13 @@ class TestGlobalToolRegistryTenantState:
             return db
 
         with (
-            patch("framework.registry.get_current_tenant", return_value="tenant_a"),
+            patch("framework.tools.registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch("framework.database.connection.get_database", fake_get_database),
         ):
             state_a = await tool_registry.get_tenant_state()
 
         with (
-            patch("framework.registry.get_current_tenant", return_value="tenant_b"),
+            patch("framework.tools.registry.require_resolved_tenant_name", return_value="tenant_b"),
             patch("framework.database.connection.get_database", fake_get_database),
         ):
             state_b = await tool_registry.get_tenant_state()
@@ -606,23 +609,25 @@ class TestGlobalToolRegistryTenantState:
         assert "tenant_a" in tool_registry._tenant_states
         assert "tenant_b" in tool_registry._tenant_states
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0466")
     async def test_managed_catalog_only_allows_explicit_tool_sync(self, tool_registry, monkeypatch):
-        from framework.registry import TenantToolState
+        from framework.tools.registry import TenantToolState
 
         db = object()
         sync = AsyncMock(return_value=2)
-        monkeypatch.setattr("framework.registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("framework.tools.registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
         monkeypatch.setattr(TenantToolState, "sync_system_tools_to_db", sync)
+        monkeypatch.setenv("TENANT", "tenant_a")
 
         assert await tool_registry.ensure_system_tools_synced_to_db(db, raise_on_error=False) == 0
         sync.assert_not_awaited()
         assert await tool_registry.sync_system_tools_to_db(db) == 2
         sync.assert_awaited_once_with(db, raise_on_error=True)
 
+    @pytest.mark.protected_behavior("security-0465")
     def test_invalidate_tenant_state_scoped_vs_global(self, tool_registry):
         """invalidate_tenant_state() scoped to current tenant; global clears all."""
-        from framework.registry import TenantToolState
+        from framework.tools.registry import TenantToolState
 
         state_a = TenantToolState()
         state_a._loaded = True
@@ -631,7 +636,7 @@ class TestGlobalToolRegistryTenantState:
         tool_registry._tenant_states["tenant_a"] = state_a
         tool_registry._tenant_states["tenant_b"] = state_b
 
-        with patch("framework.registry.get_current_tenant", return_value="tenant_a"):
+        with patch("framework.tools.registry.require_resolved_tenant_name", return_value="tenant_a"):
             tool_registry.invalidate_tenant_state()
 
         assert "tenant_a" not in tool_registry._tenant_states
@@ -641,6 +646,7 @@ class TestGlobalToolRegistryTenantState:
         tool_registry.invalidate_tenant_state(global_invalidation=True)
         assert len(tool_registry._tenant_states) == 0
 
+    @pytest.mark.protected_behavior("security-0463")
     def test_idempotent_registration_has_no_consumer_state(self, tool_registry):
         scoped_tool = _make_mock_tool("scoped_tool")
         global_tool = _make_mock_tool("scoped_tool")
@@ -650,6 +656,7 @@ class TestGlobalToolRegistryTenantState:
 
         assert tool_registry.get_tool("scoped_tool") is global_tool
 
+    @pytest.mark.protected_behavior("security-0464")
     def test_internal_reflection_capability_is_not_a_catalog_definition(self, tool_registry):
         """Agents have no reflection capability, so nothing named ``reflection`` reaches the tool catalog."""
         assert tool_registry.get_tool("reflection") is None
@@ -683,7 +690,7 @@ class TestKnowledgeBaseTenantIsolation:
         kb.initialize = AsyncMock()
         return kb
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0469")
     async def test_register_scoped_to_tenant(self):
         """KBs registered under tenant A are not visible from tenant B."""
         from framework.knowledge import kb_registry
@@ -713,6 +720,7 @@ class TestKnowledgeBaseTenantIsolation:
         ):
             assert kb_registry.get_by_name("docs") is kb_a
 
+    @pytest.mark.protected_behavior("security-0468")
     def test_clear_scoped_to_tenant(self):
         from framework.knowledge import kb_registry
 
@@ -731,6 +739,7 @@ class TestKnowledgeBaseTenantIsolation:
         assert "tenant_a" not in kb_registry._name_to_id
         assert "kb-b" in kb_registry._knowledge_bases["tenant_b"]
 
+    @pytest.mark.protected_behavior("security-0467")
     def test_clear_global(self):
         from framework.knowledge import kb_registry
 
@@ -750,7 +759,7 @@ class TestKnowledgeBaseTenantIsolation:
 class TestTenantAgnosticStartup:
     """Verify Application.startup() works with and without TENANT env var."""
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0472")
     async def test_startup_without_tenant_succeeds(self):
         """App should start without TENANT env var — no DB, no pre-warming."""
         from framework.bootstrap.startup import Application
@@ -761,7 +770,6 @@ class TestTenantAgnosticStartup:
             patch.dict("os.environ", {}, clear=True),
             patch("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
             patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
-            patch("agents.register_agent_implementations"),
             patch("framework.bootstrap.startup.log_content_summary"),
             patch.object(app, "_create_litellm_service"),
             patch.object(app, "_load_code_definitions"),
@@ -775,7 +783,7 @@ class TestTenantAgnosticStartup:
             assert app.startup_tenant_readiness() == {}
             assert app.registry is not None
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0471")
     async def test_startup_fails_when_configured_startup_tenant_is_unready(self):
         """A configured startup tenant is required, so prewarm failure must fail startup."""
         from framework.bootstrap.startup import Application
@@ -795,7 +803,6 @@ class TestTenantAgnosticStartup:
                 clear=True,
             ),
             patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
-            patch("agents.register_agent_implementations"),
             patch("framework.bootstrap.startup.log_content_summary"),
             patch.object(app, "_create_litellm_service"),
             patch.object(app, "_load_code_definitions"),
@@ -816,7 +823,7 @@ class TestTenantAgnosticStartup:
             }
         }
 
-    @pytest.mark.asyncio
+    @pytest.mark.protected_behavior("security-0470")
     async def test_startup_calls_content_validator_after_agent_registration(self):
         """Phase 1 must register agent implementations BEFORE composition validation,
         otherwise every content target would be an unknown agent."""
@@ -835,7 +842,6 @@ class TestTenantAgnosticStartup:
             patch.dict("os.environ", {}, clear=True),
             patch("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
             patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
-            patch("agents.register_agent_implementations", side_effect=_track_register),
             patch("framework.bootstrap.startup.log_content_summary"),
             patch.object(app, "_create_litellm_service"),
             patch.object(app, "_load_code_definitions"),
@@ -843,41 +849,120 @@ class TestTenantAgnosticStartup:
         ):
             mock_factory.list_implementations.return_value = {}
 
+            mock_factory.ensure_implementations_registered.side_effect = _track_register
             await app.startup()
 
         assert call_order == ["register_agent_implementations", "validate_composition"]
 
 
 # ===========================================================================
-# Cross-cutting: Backward Compatibility
+# Cross-cutting: Canonical standalone tenant compatibility
 # ===========================================================================
 
 
-class TestBackwardCompatibility:
-    """Verify single-tenant deployments (using _default) still work."""
+class TestConfiguredStandaloneTenantLifecycle:
+    """Configured standalone access shares the database identity and later bound invalidation."""
 
-    def test_default_tenant_fallback(self):
-        """When no tenant is set, _default is used consistently."""
+    @pytest.mark.protected_behavior("security-0452")
+    @pytest.mark.parametrize("configuration", ["TENANT", "DATABASE_URL"])
+    async def test_standalone_and_bound_context_share_tenant_caches_without_cross_tenant_state(
+        self, monkeypatch, configuration
+    ):
         from framework.agents.database_registry import DatabaseBackedRegistry
+        from framework.database.connection import (
+            _tenant_database_registry,
+            get_current_tenant,
+            get_database,
+            set_current_tenant,
+            tenant_context,
+        )
+        from framework.knowledge import kb_registry
+        from framework.tools.registry import GlobalToolRegistry, TenantToolState
 
-        reg = DatabaseBackedRegistry()
-        with patch("framework.agents.database_registry.get_current_tenant", return_value=None):
-            assert reg._tenant_key() == "_default"
+        previous = get_current_tenant()
+        set_current_tenant(None)
+        monkeypatch.delenv("TENANT", raising=False)
+        database = AsyncMock(return_value=object())
+        monkeypatch.setattr(_tenant_database_registry, "get_or_create", database)
+        monkeypatch.setattr(TenantToolState, "ensure_loaded", AsyncMock())
+        tools = GlobalToolRegistry()
+        agents = DatabaseBackedRegistry()
+        states = {}
+        kbs = {}
+        kb_registry.clear(global_clear=True)
+        try:
+            for tenant in ("tenant_a", "tenant_b"):
+                if configuration == "TENANT":
+                    monkeypatch.setenv("TENANT", tenant.upper())
+                    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/administration")
+                else:
+                    monkeypatch.setenv("DATABASE_URL", f"postgresql://localhost/{tenant.upper()}")
+                await get_database()
+                assert database.await_args.args == (tenant,)
+                states[tenant] = await tools.get_tenant_state()
+                kbs[tenant] = SimpleNamespace(id="shared-id", name="docs")
+                await kb_registry.register(kbs[tenant], auto_initialize=False)
+                agent = Mock()
+                agent.get_performance_stats.return_value = {"owner": tenant}
+                unrelated = Mock()
+                unrelated.get_performance_stats.return_value = {"owner": tenant, "slot": "unrelated"}
+                agents._cache[tenant] = {"shared-id": agent, "unrelated-id": unrelated}
+                assert agents.cached_performance_stats("shared-id") == {"owner": tenant}
+            assert states["tenant_a"] is not states["tenant_b"]
+            async with tenant_context("tenant_a"):
+                assert await tools.get_tenant_state() is states["tenant_a"]
+                assert kb_registry.get("shared-id") is kbs["tenant_a"]
+                assert agents.cached_performance_stats("shared-id") == {"owner": "tenant_a"}
+                tools.invalidate_tenant_state()
+                await agents.invalidate_cache("shared-id")
+                kb_registry.clear()
+                assert await tools.get_tenant_state() is not states["tenant_a"]
+                assert agents.cached_performance_stats("shared-id") is None
+                assert agents.cached_performance_stats("unrelated-id") == {"owner": "tenant_a", "slot": "unrelated"}
+                assert kb_registry.get("shared-id") is None
+            assert await tools.get_tenant_state() is states["tenant_b"]
+            assert kb_registry.get("shared-id") is kbs["tenant_b"]
+            assert agents.cached_performance_stats("shared-id") == {"owner": "tenant_b"}
+        finally:
+            kb_registry.clear(global_clear=True)
+            set_current_tenant(previous)
 
-    @pytest.mark.asyncio
-    async def test_invalidate_cache_with_agent_id_backward_compat(self):
-        """Calling invalidate_cache(agent_id) (old positional arg) still works."""
+    @pytest.mark.protected_behavior("security-0453")
+    async def test_unconfigured_tenant_fails_before_database_cache_or_kb_initialization(self, monkeypatch):
         from framework.agents.database_registry import DatabaseBackedRegistry
+        from framework.database.connection import (
+            _tenant_database_registry,
+            get_current_tenant,
+            get_database,
+            set_current_tenant,
+        )
+        from framework.knowledge import kb_registry
+        from framework.tools.registry import GlobalToolRegistry, TenantToolState
 
-        reg = DatabaseBackedRegistry()
-        agent_mock = _make_mock_agent("X", "x-id")
-        reg._cache["_default"] = {
-            "x-id": agent_mock,
-            "y-id": agent_mock,
-        }
-
-        with patch("framework.agents.database_registry.get_current_tenant", return_value=None):
-            await reg.invalidate_cache("x-id")
-
-        assert "x-id" not in reg._cache["_default"]
-        assert "y-id" in reg._cache["_default"]
+        previous = get_current_tenant()
+        set_current_tenant(None)
+        monkeypatch.delenv("TENANT", raising=False)
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        database = AsyncMock()
+        loader = AsyncMock()
+        monkeypatch.setattr(_tenant_database_registry, "get_or_create", database)
+        monkeypatch.setattr(TenantToolState, "ensure_loaded", loader)
+        kb = Mock(id="unconfigured", name="docs", initialize=AsyncMock())
+        tools = GlobalToolRegistry()
+        try:
+            for operation in (
+                get_database,
+                tools.get_tenant_state,
+                lambda: kb_registry.register(kb),
+                lambda: kb_registry.replace(kb, kb),
+            ):
+                with pytest.raises(RuntimeError, match="Tenant is required"):
+                    await operation()
+            with pytest.raises(RuntimeError, match="Tenant is required"):
+                DatabaseBackedRegistry().cached_performance_stats("unconfigured")
+            database.assert_not_awaited()
+            loader.assert_not_awaited()
+            kb.initialize.assert_not_awaited()
+            assert tools._tenant_states == {}
+        finally:
+            set_current_tenant(previous)

@@ -13,10 +13,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: core-alpha-${{ github.ref }}
+  group: core-alpha-${{ github.event_name == 'push' && 'shared' || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  eval-safety:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/eval-regression.yml
+
+  eval-adopted-safety:
+    if: github.event_name == 'push' && vars.EVAL_BASELINE_CONSUMER_REPOSITORY != ''
+    uses: ./.github/workflows/eval-regression.yml
+    with:
+      consumer_repository: ${{ vars.EVAL_BASELINE_CONSUMER_REPOSITORY }}
+      consumer_ref: ${{ vars.EVAL_BASELINE_CONSUMER_REF || 'main' }}
+      consumer_pin_path: ${{ vars.EVAL_BASELINE_CONSUMER_PIN_PATH || 'agentflow-package.lock' }}
+    secrets:
+      consumer_read_token: ${{ secrets.EVAL_BASELINE_CONSUMER_READ_TOKEN }}
+
   build:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 25
@@ -35,7 +49,11 @@ jobs:
       - name: Build exact tagged commit (PRs build an unpublished sample)
         env:
           ALPHA_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.3.0a1' }}
-        run: python scripts/build_alpha.py --tag "$ALPHA_TAG" --commit "$GITHUB_SHA" --output dist/alpha
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(--tag "$ALPHA_TAG" --commit "$GITHUB_SHA" --output dist/alpha)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--shared-release); fi
+          python scripts/build_alpha.py "${args[@]}"
       - name: Install outside the core checkout
         run: |
           uv venv "$RUNNER_TEMP/alpha-env"
@@ -57,8 +75,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && github.repository == 'esconsulting-io/agentflow'
-    needs: build
+    if: >-
+      always() && github.event_name == 'push' && github.repository == 'esconsulting-io/agentflow' &&
+      needs.build.result == 'success' && needs.eval-safety.result == 'success' &&
+      (needs.eval-adopted-safety.result == 'success' || needs.eval-adopted-safety.result == 'skipped')
+    needs: [build, eval-safety, eval-adopted-safety]
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: write
@@ -83,10 +104,17 @@ jobs:
           expected_sha="$(jq -r .source_sha dist/alpha/core-release.json)"
           actual_sha="$(gh api "repos/$GH_REPO/commits/$ALPHA_TAG" --jq .sha)"
           test "$actual_sha" = "$expected_sha"
+          test "$(jq -r .source_ref dist/alpha/core-release.json)" = refs/heads/alpha/shared
+          test "$(jq -r .shared_head_sha dist/alpha/core-release.json)" = "$expected_sha"
+          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/alpha/shared" --jq .object.sha)"
+          test "$shared_sha" = "$expected_sha"
           # create fails if a release already exists; never use upload --clobber.
           # Enable immutable releases in repository settings before the first tag.
           gh release create "$ALPHA_TAG" dist/alpha/* --verify-tag --draft --prerelease --latest=false \
             --title "Core $ALPHA_TAG" --notes "Experimental core package from $GITHUB_SHA. Consumer deployment is separate."
+          # A shared-branch advance during upload leaves this version reserved as a draft.
+          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/alpha/shared" --jq .object.sha)"
+          test "$shared_sha" = "$expected_sha"
           gh release edit "$ALPHA_TAG" --draft=false
           immutable="$(gh api "repos/$GH_REPO/releases/tags/$ALPHA_TAG" --jq '.immutable')"
           if [ "$immutable" != true ]; then

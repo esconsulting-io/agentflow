@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,8 +13,6 @@ import pytest
 from app.endpoints.knowledge_bases import create_from_files
 from framework.knowledge.upload_staging import ZipExtractionError, safe_extract_zip
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = [pytest.mark.unit]
 
 
 @pytest.fixture(autouse=True)
@@ -171,6 +170,8 @@ async def _call_create_kb_from_files(**overrides):
 
 
 class _QueuedKb(SimpleNamespace):
+    created_at = datetime(2026, 11, 28)
+
     async def close(self) -> None:
         return None
 
@@ -183,7 +184,7 @@ def _patch_creation_chain(monkeypatch: pytest.MonkeyPatch, *, submit) -> list[di
         created.append(kwargs)
         return _QueuedKb(id="00000000-0000-0000-0000-000000000042", name=kwargs["name"])
 
-    async def _upload(*, kb_id, local_file_path, original_filename):
+    async def _upload(*, kb_id, local_file_path, original_filename, expected_kb_created_at):
         return f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
 
     monkeypatch.setattr(create_from_files, "create_kb_instance", _create_kb_instance)

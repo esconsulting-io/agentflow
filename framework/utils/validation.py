@@ -14,6 +14,30 @@ EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 EMAIL_RE = re.compile(EMAIL_PATTERN)
 EmailAddress = Annotated[str, Field(pattern=EMAIL_PATTERN)]
 
+DOMAIN_PATTERN = r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
+ResearchDomain = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=253,
+        pattern=DOMAIN_PATTERN,
+        description="Bare company domain, e.g. example.com. Do not pass a URL or path.",
+    ),
+]
+_DOMAIN_RE = re.compile(DOMAIN_PATTERN)
+
+
+def require_domain(value: Any, *, field_name: str = "domain") -> str:
+    """Validate the existing bare-domain research parameter contract."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field_name} must be a domain name")
+    if value != value.strip():
+        raise ValueError(f"{field_name} must not contain surrounding whitespace")
+    domain = value.lower()
+    if "://" in domain or "/" in domain or "@" in domain or ":" in domain or not _DOMAIN_RE.fullmatch(domain):
+        raise ValueError(f"{field_name} must be a bare domain like example.com")
+    return domain
+
 
 def require_non_empty_str(value: Any, field_name: str) -> str:
     """Strip surrounding whitespace from a string and return it, or raise ``ValueError`` if nothing remains.

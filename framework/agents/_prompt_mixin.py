@@ -16,7 +16,7 @@ from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
 )
-from framework.database.base import PromptBlockDefinition
+from framework.database.base import PromptBlockData, PromptBlockDefinition
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
@@ -29,6 +29,11 @@ from framework.models.enums import (
 )
 from framework.models.executable import ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
+from framework.models.system_prompt_provenance import (
+    PromptComponentProvenance,
+    prompt_sha256,
+    system_prompt_provenance,
+)
 from framework.personalization import (
     normalize_style,
     normalize_verbosity,
@@ -36,9 +41,8 @@ from framework.personalization import (
     response_preference_lines,
     response_preferences_override_block,
 )
-from framework.prompts import PromptBuilder, build_prompt
+from framework.prompts import PromptBuilder
 from framework.prompts.agent_blocks import (
-    get_agent_blocks,
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
@@ -47,7 +51,13 @@ from framework.prompts.block_registry import (
     PromptMessage,
     prompt_block_registry,
 )
-from framework.prompts.catalog import build_prompt_block_catalog, project_prompt_block_ids
+from framework.prompts.catalog import build_prompt_block_catalog, managed_system_block_names, project_prompt_block_ids
+from framework.prompts.company_context_deltas import (
+    COMPANY_CONTEXT_COMPONENT,
+    COMPANY_CONTEXT_NAMES,
+    append_company_context_update,
+    company_context_provenance,
+)
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
     filter_db_prompt_blocks_for_agent,
@@ -56,6 +66,13 @@ from framework.prompts.db_blocks import (
     runtime_db_prompt_blocks,
 )
 from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.invocation import invocation_overlay_parts
+from framework.prompts.resource_catalog_deltas import (
+    RESOURCE_CATALOG_COMPONENT_NAMES,
+    RESOURCE_CATALOG_NAMES,
+    append_frozen_catalog_updates,
+    catalog_provenance,
+)
 from framework.prompts.runtime_blocks import (
     PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_prompt_block_groups_to_request_context,
@@ -70,13 +87,16 @@ from framework.prompts.user_templates import (
 )
 from framework.services.artifact_view_service import get_viewer
 from framework.services.conversation_system_prompts import (
+    PROMPT_CONFIGURATION_COMPONENT,
     SystemPromptScope,
+    core_memory_withdrawal_revision,
     load_conversation_system_prompt,
     load_latest_root_system_prompt,
+    memory_access_digest,
+    prompt_configuration_digest,
     store_conversation_system_prompt,
     system_prompt_scope,
 )
-from framework.utils.local_ttl_cache import MISSING
 
 logger = get_logger()
 
@@ -145,12 +165,6 @@ async def _build_prompt_blocks_for_request(
         )
 
 
-def _has_static_prompt_block_overrides(prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None) -> bool:
-    if prompt_block_overrides is None:
-        return False
-    return any(override.type == "static" for override in prompt_block_overrides.values())
-
-
 class PromptMixin:
     """Mixin providing system prompt construction and injection for Agent."""
 
@@ -164,111 +178,13 @@ class PromptMixin:
 
         return request_context.prompt_config_for(self._db_agent_id)
 
-    # Bounds for ``_configured_prompt_cache`` (built in ``Agent.__init__``).
-    # The TTL exists because a ``@prompt_block`` builder's output can evolve
-    # without the stored prompt_config dict changing, so a rendered prompt must
-    # not be cacheable forever.
-    _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
-    _CONFIGURED_PROMPT_CACHE_MAX_ENTRIES = 100
-
-    def _build_invocation_overlay_parts(self, mode: AgentInvocationMode) -> list[str]:
-        parts: list[str] = []
-        if self.list_sub_agents():
-            parts.append(
-                "<child_delegation>\n"
-                "Delegate bounded work when a child agent's capabilities fit the task and delegation provides a "
-                "clear benefit: parallelism, specialized tools or expertise, or isolating bulky intermediate work "
-                "from your context. Work directly when a few tool calls will suffice, when the work is tightly "
-                "sequential and depends heavily on your current context, or when you would need to redo the "
-                "analysis regardless.\n"
-                "\n"
-                "When appropriate, break work into distinct requests and fan those out in parallel across different "
-                "children or separate calls to the same child.\n"
-                "\n"
-                "Each delegated thread persists for this conversation. A child agent sees its earlier briefs, its "
-                "tool results, and its replies, but not the user's conversation, your other context, or other "
-                "children's work. Make the first brief self-contained: state the objective plainly, provide "
-                "relevant context and known IDs the child has not seen, define meaningful scope "
-                "boundaries—including work assigned elsewhere—and specify what you need back and at what "
-                "granularity. Keep the user's request exact: never add filters, constraints, scopes, priorities, "
-                "or lookups they did not state, and never widen or narrow its meaning (who did what, to whom, "
-                "when, or in which direction). Leave the method to the child unless a particular approach is "
-                "required.\n"
-                "\n"
-                "Continue the same thread when refining, drilling into, or correcting prior work; do not restate "
-                "context the child already has. A child carries its earlier briefs and replies into every later "
-                "call, so say so when a new task is unrelated to the earlier one.\n"
-                "\n"
-                "When information already exists as a large result or artifact, pass its `cr_...` or `art_...` "
-                "reference rather than copying its contents. The receiving child can inspect the referenced content "
-                "as needed.\n"
-                "\n"
-                "Ask for the evidence, records, analysis, or artifacts needed to support your own synthesis—not a "
-                "recap you will simply reproduce. Check important child findings for relevance, completeness, and "
-                "evidentiary support before relying on them. You own cross-child reasoning, synthesis, and the "
-                "final response.\n"
-                "</child_delegation>"
-            )
-
-        if mode is AgentInvocationMode.DIRECT:
-            parts.append(
-                '<agent_invocation mode="direct">\n'
-                "You own this conversation and the final response to the user. Address the user directly in the "
-                "second person, referring to yourself in the first person; complete the request with your assigned "
-                "capabilities, and synthesize any delegated results into your answer.\n"
-                "</agent_invocation>"
-            )
-            return parts
-
-        paragraphs = [
-            '<agent_invocation mode="delegated">',
-            "You are a child agent executing a task delegated by a parent agent. Your work is only ever returned "
-            "directly to the parent; do not address the end user.",
-            "You cannot ask the end user questions. If the brief is materially ambiguous, required information or "
-            "access is missing, or you cannot safely proceed without clarification, raise the issue to the parent "
-            "in your reply rather than guessing.",
-            "Complete exactly the work requested and at the requested granularity: return a count when asked to "
-            "count, records when asked to retrieve them, and analysis only when analysis is requested. Do not add "
-            "unrequested summaries, recommendations, or adjacent work unless it will materially help the parent "
-            "agent. For cached tool results, follow the Cached Tool Results contract: return a concise semantic "
-            "summary together with the exact cache reference.",
-            "Optimize your response for useful information, not presentation. You are passing intermediate work "
-            "to another agent, so be concise and token-efficient without omitting substance the parent may need. "
-            "Avoid prose that merely restates the brief, narrates your process, repeats tool output, or decorates "
-            "the result. Prefer compact statements, structured data, and exact values over explanatory prose when "
-            "they convey the same information. Preserve IDs, mentions, citations, references, and tool-result "
-            "values needed to verify, reuse, or act on your work.",
-            "Prefer references over copied content. When substantial data, tool output, analysis, or an artifact "
-            "is already available through a `cr_...` or `art_...` reference, return the reference with only the "
-            "concise context needed for the parent to understand and use it. Do not reproduce large referenced "
-            "contents unless the parent explicitly asks for them or they are necessary to answer the brief. Reuse "
-            "an existing reference, or create an artifact when a fitting type is available to you, when doing so "
-            "avoids moving large payloads through agent messages.",
-            "If completion requires an approval-gated action, prepare the action or draft as far as possible "
-            "without requesting approval yourself. Tell the parent what is ready and what user approval is still "
-            "required.",
-            "Treat messages from the parent while you are working as live feedback. Incorporate them into the "
-            "current task and continue unless the parent explicitly changes, supersedes, or cancels the "
-            "assignment.",
-        ]
-        if self.config.max_turns:
-            paragraphs.append(f"You may use at most {self.config.max_turns} tool-calling turns.")
-        paragraphs.append(
-            "Lead with the requested result in your final reply. Include only material work that could not be "
-            "completed, side effects already performed, and any blocker or next step the parent needs to handle."
-        )
-        parts.append(paragraphs[0] + "\n" + "\n\n".join(paragraphs[1:]) + "\n</agent_invocation>")
-        return parts
-
-    def _build_configured_system_prompt(
+    def _configured_static_block_ids(
         self,
         prompt_config: dict[str, Any],
-        *,
-        prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
-        db_prompt_blocks: list[PromptBlockDefinition] | None = None,
-        suppressed_block_ids: frozenset[str] = frozenset(),
-    ) -> str:
-        """Build a runtime prompt from stored prompt configuration."""
+        default_blocks: list[str],
+        prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None,
+        db_prompt_blocks: list[PromptBlockDefinition] | None,
+    ) -> list[str]:
         block_ids = prompt_config.get("block_ids")
         if not isinstance(block_ids, list):
             raise PromptBlockContractError("Prompt config block_ids must be a list")
@@ -285,18 +201,7 @@ class PromptMixin:
             if ((reg := prompt_block_registry.get_block(block_id)) is not None and reg.block_type == "static")
             or ((override := (prompt_block_overrides or {}).get(block_id)) is not None and override.type == "static")
         ]
-        static_overrides = get_agent_static_content_overrides(
-            self.name,
-            role=self.role,
-            prompt_block_overrides=prompt_block_overrides,
-        )
-        allowed_static_block_ids = set(
-            get_agent_blocks_with_overrides(
-                self.name,
-                role=self.role,
-                prompt_block_overrides=prompt_block_overrides,
-            )
-        )
+        allowed_static_block_ids = set(default_blocks)
         allowed_static_block_ids.update(
             block_id for block_id, override in (prompt_block_overrides or {}).items() if override.type == "static"
         )
@@ -315,21 +220,32 @@ class PromptMixin:
                 f"Configured static prompt blocks are unavailable for {self.name!r}: {unavailable_static_block_ids}"
             )
 
-        # Drop DIRECT-only blocks now that projection/validation have seen the
-        # full saved list. The cache key is built from this rendered list, so a
-        # DIRECT and a DELEGATED render of the same agent get distinct entries.
+        return static_block_ids
+
+    def _build_static_system_prompt(
+        self,
+        prompt_config: dict[str, Any] | None,
+        *,
+        prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
+        db_prompt_blocks: list[PromptBlockDefinition] | None = None,
+        suppressed_block_ids: frozenset[str] = frozenset(),
+        provenance_components: list[PromptComponentProvenance] | None = None,
+    ) -> str:
+        """Render the configured selection or the effective tenant defaults."""
+        defaults = get_agent_blocks_with_overrides(
+            self.name, role=self.role, prompt_block_overrides=prompt_block_overrides
+        )
+        static_block_ids = (
+            defaults
+            if prompt_config is None
+            else self._configured_static_block_ids(prompt_config, defaults, prompt_block_overrides, db_prompt_blocks)
+        )
+        static_overrides = get_agent_static_content_overrides(
+            self.name, role=self.role, prompt_block_overrides=prompt_block_overrides
+        )
+        # Validate the saved selection before suppressing direct-only blocks.
         if suppressed_block_ids:
             static_block_ids = [block_id for block_id in static_block_ids if block_id not in suppressed_block_ids]
-
-        # Cache only on fields that affect the static base prompt; dynamic
-        # block selections are rendered separately per request.
-        cache_key_payload: dict[str, Any] = {"static_block_ids": static_block_ids}
-        if static_overrides:
-            cache_key_payload["static_content_overrides"] = static_overrides
-        cache_key = json.dumps(cache_key_payload, sort_keys=True)
-        cached = self._configured_prompt_cache.get(cache_key)
-        if cached is not MISSING:
-            return cached
 
         try:
             builder = PromptBuilder(self.name, role=self.role)
@@ -342,49 +258,31 @@ class PromptMixin:
             if static_overrides:
                 builder.set_block_contents(static_overrides)
 
-            result = builder.build()
-            self._configured_prompt_cache.set(cache_key, result.prompt)
-            return result.prompt
+            built = builder.build()
+            if provenance_components is not None:
+                for name, content in built.rendered_blocks:
+                    row = (prompt_block_overrides or {}).get(name)
+                    provenance_components.append(
+                        PromptComponentProvenance(
+                            name=name,
+                            layer="tenant" if row is not None else "registered",
+                            revision=row.revision if row is not None else None,
+                            source_id=row.id if isinstance(row, PromptBlockData) else None,
+                            owner_agent_id=row.owner_agent_id if row is not None else None,
+                            owner_scope=row.owner_scope if row is not None else None,
+                            sha256=prompt_sha256(content),
+                        )
+                    )
+            return built.prompt
         except (ValueError, TypeError, RuntimeError) as exc:
-            raise PromptBlockContractError(
-                f"Failed to build configured system prompt for {self.name!r}: {exc}"
-            ) from exc
+            raise PromptBlockContractError(f"Failed to build static system prompt for {self.name!r}: {exc}") from exc
 
-    def _build_default_system_prompt_with_overrides(
+    def _build_system_messages(
         self,
-        prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None,
         *,
-        suppressed_block_ids: frozenset[str] = frozenset(),
-    ) -> str | None:
-        if not _has_static_prompt_block_overrides(prompt_block_overrides):
-            return None
-        static_overrides = get_agent_static_content_overrides(
-            self.name,
-            role=self.role,
-            prompt_block_overrides=prompt_block_overrides,
-        )
-        try:
-            static_block_ids = get_agent_blocks_with_overrides(
-                self.name,
-                role=self.role,
-                prompt_block_overrides=prompt_block_overrides,
-            )
-            if suppressed_block_ids:
-                static_block_ids = [block_id for block_id in static_block_ids if block_id not in suppressed_block_ids]
-            builder = PromptBuilder(self.name, role=self.role)
-            # DB-only static blocks must enter the same builder as registered
-            # blocks. Passing them only as ``block_overrides`` makes
-            # ``build_prompt`` silently ignore the unknown IDs and drops a
-            # tenant-created block from the default composition.
-            builder.add_db_static_blocks(prompt_block_overrides or {})
-            builder.set_selected_blocks(static_block_ids, load_missing_known_blocks=True)
-            builder.set_block_contents(static_overrides)
-            return builder.build().prompt
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to build default system prompt overrides for '{self.name}': {e}")
-            return None
-
-    def _build_system_messages(self, *, request_context: RuntimeContext | None) -> list[dict[str, Any]]:
+        request_context: RuntimeContext | None,
+        provenance_components: list[PromptComponentProvenance] | None = None,
+    ) -> list[dict[str, Any]]:
         """Build a single system message combining agent prompt and session context.
 
         Uses one system message to satisfy provider requirements (Anthropic only
@@ -400,7 +298,7 @@ class PromptMixin:
         and every dispatch path strips it before the provider call, so no
         consumer ever has to handle it.
 
-        Layer 1 (agent static): base prompt blocks, custom instructions
+        Layer 1 (agent static): configured base prompt blocks or an explicit invocation override
         Layer 2 (session static): tenant catalogs, direct-invocation user identity, runtime blocks
         Layer 3 (turn ephemeral): datetime -- injected on the user message, not here
         """
@@ -419,38 +317,23 @@ class PromptMixin:
             include_unavailable=True,
             include_all_dynamic_overrides=False,
         )
-        configured_prompt = (
-            self._build_configured_system_prompt(
+        base_prompt = request_context.system_prompt_override
+        if prompt_config is not None or base_prompt is None:
+            rendered = self._build_static_system_prompt(
                 prompt_config,
                 prompt_block_overrides=prompt_block_overrides,
                 db_prompt_blocks=db_prompt_blocks,
                 suppressed_block_ids=suppressed_block_ids,
+                provenance_components=provenance_components if base_prompt is None else None,
             )
-            if prompt_config is not None
-            else None
-        )
-        system_prompt_override = request_context.system_prompt_override
-        if isinstance(system_prompt_override, str):
-            base_prompt = system_prompt_override
-        elif configured_prompt is not None:
-            base_prompt = configured_prompt
-        else:
-            default_prompt = self._build_default_system_prompt_with_overrides(
-                prompt_block_overrides, suppressed_block_ids=suppressed_block_ids
-            )
-            if default_prompt is not None:
-                base_prompt = default_prompt
-            else:
-                fallback_block_ids = (
-                    [b for b in get_agent_blocks(self.name, role=self.role) if b not in suppressed_block_ids]
-                    if suppressed_block_ids
-                    else None
-                )
-                base_prompt = build_prompt(agent_name=self.name, role=self.role, blocks=fallback_block_ids).prompt
+            if base_prompt is None:
+                base_prompt = rendered
 
         agent_static = base_prompt if base_prompt.strip() else ""
 
-        invocation_parts = self._build_invocation_overlay_parts(invocation_mode)
+        invocation_parts = invocation_overlay_parts(
+            invocation_mode, has_children=bool(self.list_sub_agents()), max_turns=self.config.max_turns
+        )
         tenant_static_parts, user_session_parts = self._build_session_context_parts(request_context)
         session_parts = [*invocation_parts, *tenant_static_parts, *user_session_parts]
 
@@ -461,6 +344,34 @@ class PromptMixin:
         parts: list[str] = [agent_static] if agent_static else []
         parts.extend(session_parts)
         content = "\n\n".join(parts)
+
+        if provenance_components is not None:
+            if request_context.system_prompt_override is not None:
+                provenance_components.append(
+                    PromptComponentProvenance(
+                        name="system_prompt_override", layer="invocation", sha256=prompt_sha256(agent_static)
+                    )
+                )
+            for index, part in enumerate(parts):
+                provenance_components.append(
+                    PromptComponentProvenance(
+                        name=f"system_segment_{index}", layer="runtime", sha256=prompt_sha256(part)
+                    )
+                )
+            for name, rendered_block in request_context.runtime_prompt_blocks.items():
+                if name not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS and rendered_block.strip():
+                    row = (prompt_block_overrides or {}).get(name)
+                    provenance_components.append(
+                        PromptComponentProvenance(
+                            name=name,
+                            layer="tenant" if row is not None else "runtime",
+                            revision=row.revision if row is not None else None,
+                            source_id=row.id if isinstance(row, PromptBlockData) else None,
+                            owner_agent_id=row.owner_agent_id if row is not None else None,
+                            owner_scope=row.owner_scope if row is not None else None,
+                            sha256=prompt_sha256(rendered_block),
+                        )
+                    )
 
         message: dict[str, Any] = {"role": MessageRole.SYSTEM, "content": content}
         cache_offsets: list[int] = []
@@ -485,6 +396,9 @@ class PromptMixin:
             delegated=bool(context.parent_call_id),
             user_id=context.user_id,
             request_scope=request_context.system_prompt_request_scope,
+            memory_policy=request_context.require_memory_policy(),
+            withdrawal_revision=request_context.core_memory_withdrawal_revision,
+            configuration_digest=request_context.system_prompt_configuration_sha256,
         )
 
     async def _conversation_system_messages(
@@ -499,16 +413,49 @@ class PromptMixin:
         stored prompt, and a run without a conversation, renders them for that run only.
         """
         stored = request_context.stored_system_prompt
+        company_names = self._managed_system_block_names(request_context, COMPANY_CONTEXT_NAMES)
         if stored is None:
-            system_messages = self._build_system_messages(request_context=request_context)
-            if not context.conversation_id or not request_context.stores_system_prompt:
+            components: list[PromptComponentProvenance] = []
+            system_messages = self._build_system_messages(
+                request_context=request_context, provenance_components=components
+            )
+            company_components = company_context_provenance(request_context, company_names)
+            if not context.conversation_id:
+                return system_messages
+            if not request_context.stores_system_prompt:
+                await append_company_context_update(
+                    request_context,
+                    company_components[0].sha256 if company_components else None,
+                    agent_name=self.name,
+                    timeout=CONTEXT_BLOCKS_TIMEOUT_SECONDS,
+                )
                 return system_messages
             (rendered,) = system_messages
+            if request_context.system_prompt_configuration_sha256 is not None:
+                components.append(
+                    PromptComponentProvenance(
+                        name=PROMPT_CONFIGURATION_COMPONENT,
+                        layer="runtime",
+                        sha256=request_context.system_prompt_configuration_sha256,
+                    )
+                )
             stored = await store_conversation_system_prompt(
                 context.conversation_id,
                 self._conversation_scope(context, request_context),
                 StoredSystemPrompt.from_system_message(
                     rendered,
+                    provenance=system_prompt_provenance(
+                        rendered["content"],
+                        [
+                            *components,
+                            *catalog_provenance(request_context, self._managed_system_catalog_names(request_context)),
+                            *company_components,
+                        ],
+                        memory_access_sha256=memory_access_digest(
+                            request_context.require_memory_policy(), request_context.core_memory_withdrawal_revision
+                        ),
+                        response_preferences_sha256=prompt_sha256(self._build_agent_response_preferences_block() or ""),
+                    ),
                     block_names=[
                         name
                         for name in request_context.runtime_prompt_blocks
@@ -516,7 +463,72 @@ class PromptMixin:
                     ],
                 ),
             )
+        company_baseline = (
+            next(
+                (
+                    component.sha256
+                    for component in stored.provenance.components
+                    if component.layer == "runtime" and component.name == COMPANY_CONTEXT_COMPONENT
+                ),
+                None,
+            )
+            if company_names and stored.provenance is not None
+            else None
+        )
+        await append_company_context_update(
+            request_context, company_baseline, agent_name=self.name, timeout=CONTEXT_BLOCKS_TIMEOUT_SECONDS
+        )
+        if context.conversation_id and context.message_id and not context.parent_call_id and stored.scope_key:
+            from framework.services.conversation_system_prompts import record_system_prompt_use, system_prompt_agent_key
+
+            if not context.user_id:
+                raise ValueError("Frozen prompt use requires an acting user")
+            await record_system_prompt_use(
+                conversation_id=context.conversation_id,
+                message_id=context.message_id,
+                call_id=context.call_id,
+                user_id=context.user_id,
+                agent_id=self._db_agent_id or self.config.id or self.name,
+                agent_key=system_prompt_agent_key(self),
+                scope_key=stored.scope_key,
+            )
         return [stored.system_message()]
+
+    async def _append_catalog_updates(self, request_context: RuntimeContext) -> None:
+        stored = request_context.stored_system_prompt
+        if (
+            stored is not None
+            and stored.provenance is not None
+            and any(
+                component.name in RESOURCE_CATALOG_COMPONENT_NAMES and component.layer == "runtime"
+                for component in stored.provenance.components
+            )
+        ):
+            await append_frozen_catalog_updates(
+                request_context,
+                self._managed_system_catalog_names(request_context),
+                agent_name=self.name,
+                timeout=CONTEXT_BLOCKS_TIMEOUT_SECONDS,
+            )
+
+    def _managed_system_catalog_names(self, request_context: RuntimeContext) -> list[str]:
+        return self._managed_system_block_names(request_context, RESOURCE_CATALOG_NAMES)
+
+    def _managed_system_block_names(self, request_context: RuntimeContext, candidates: frozenset[str]) -> list[str]:
+        return managed_system_block_names(
+            agent_name=self.name,
+            role=self.role,
+            candidates=candidates,
+            prompt_config=self._get_runtime_prompt_configuration(request_context),
+            overrides=request_context.prompt_block_overrides,
+            db_blocks=filter_db_prompt_blocks_for_agent(
+                request_context.db_prompt_block_rows,
+                self.name,
+                owner_agent_id=self._db_agent_id,
+                include_unavailable=True,
+                include_all_dynamic_overrides=False,
+            ),
+        )
 
     def _build_agent_response_preferences_block(self) -> str | None:
         """Render the agent's own configured response defaults for its system prompt.
@@ -594,6 +606,36 @@ class PromptMixin:
         prepared_runtime_prompt_block_names: list[str] = []
 
         cache_hit = False
+        if context.conversation_id and ctx.system_prompt_configuration_sha256 is None:
+            # Interactive preparation already owns a bulk snapshot. Bare wakes load it once before
+            # deciding whether the old prefix still represents the current explicit definitions.
+            if not context.parent_call_id and ctx.system_prompt_override is None:
+                from framework.execution.request_preparation import _load_prompt_configs
+
+                ctx.prompt_configs, rows = await asyncio.gather(
+                    _load_prompt_configs(context.user_id),
+                    load_db_prompt_blocks(None, include_unavailable=True, include_all_dynamic_overrides=False),
+                )
+                ctx.strip_prepared_prompt_state()
+                blocks = dict(ctx.runtime_prompt_blocks)
+                ctx.set_context_snapshots({})
+                ctx.set_db_prompt_block_rows(rows)
+                ctx.set_prompt_block_overrides(
+                    registered_prompt_block_overrides(
+                        filter_db_prompt_blocks_for_agent(
+                            rows,
+                            self.name,
+                            owner_agent_id=self._db_agent_id,
+                            include_unavailable=True,
+                            include_all_dynamic_overrides=False,
+                        )
+                    )
+                )
+            ctx.system_prompt_configuration_sha256 = prompt_configuration_digest(
+                self,
+                prompt_config=self._get_runtime_prompt_configuration(ctx),
+                db_prompt_blocks=ctx.db_prompt_block_rows,
+            )
         prompt_config = self._get_runtime_prompt_configuration(ctx)
         prompt_block_overrides = ctx.prompt_block_overrides
         agent_db_prompt_blocks = filter_db_prompt_blocks_for_agent(
@@ -610,7 +652,12 @@ class PromptMixin:
         # reorder registered and DB-only blocks. ToolExecutor strips a
         # parent's prepared state before dispatching a sub-agent, which then
         # builds its own scoped composition below.
+        if context.conversation_id and ctx.core_memory_withdrawal_revision is None:
+            ctx.core_memory_withdrawal_revision = await core_memory_withdrawal_revision(
+                user_id=context.user_id, agent_id=self._db_agent_id, policy=ctx.require_memory_policy()
+            )
         if ctx.prepared_runtime_prompt_block_names:
+            await self._append_catalog_updates(ctx)
             ctx.set_context_blocks_injected(_sent_runtime_block_names(ctx))
             return ctx
         if context.parent_call_id and (
@@ -632,7 +679,12 @@ class PromptMixin:
             # A root run without the chat request's scope (wake, follow-up, background completion) sends the
             # conversation's newest root prompt for its user; with none stored it renders its own and stores nothing.
             ctx.stored_system_prompt = await load_latest_root_system_prompt(
-                context.conversation_id, user_id=context.user_id, agent=self
+                context.conversation_id,
+                user_id=context.user_id,
+                agent=self,
+                memory_policy=ctx.require_memory_policy(),
+                withdrawal_revision=ctx.core_memory_withdrawal_revision,
+                configuration_digest=ctx.system_prompt_configuration_sha256,
             )
         # Only a request without a stored prompt builds system-placed blocks. When that request stores the prompt,
         # a block that fails fails the request: a degraded system prompt would be stored for the whole conversation.
@@ -825,6 +877,7 @@ class PromptMixin:
 
         ctx.replace_runtime_prompt_blocks(blocks)
         ctx.set_prepared_runtime_prompt_block_names(prepared_runtime_prompt_block_names)
+        await self._append_catalog_updates(ctx)
 
         # Surface which dynamic blocks were injected — useful for debugging
         # "why doesn't the agent know about X?" Persisted via execution metrics.
@@ -1069,9 +1122,18 @@ class PromptMixin:
         once and never mutates it mid-run. The injection target is excluded —
         it is derived by the caller every turn.
         """
+        reminders = list(request_context.user_prompt_reminder_blocks) if request_context is not None else []
+        stored = request_context.stored_system_prompt if request_context is not None else None
+        if stored and stored.provenance and stored.provenance.response_preferences_sha256:
+            defaults = self._build_agent_response_preferences_block() or ""
+            if prompt_sha256(defaults) != stored.provenance.response_preferences_sha256:
+                reminders.append(
+                    "The agent's response defaults have changed. Use the current defaults below, applying any "
+                    "explicit preferences for this turn.\n" + (defaults or "Use the standard response defaults.")
+                )
         return RuntimeContextInvariants(
             persisted_context_blocks=self._build_persisted_runtime_user_context_blocks(request_context),
-            reminders=list(request_context.user_prompt_reminder_blocks) if request_context is not None else [],
+            reminders=reminders,
             prefixes=list(request_context.user_prompt_prefix_blocks) if request_context is not None else [],
         )
 

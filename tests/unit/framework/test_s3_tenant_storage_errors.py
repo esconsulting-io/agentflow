@@ -11,8 +11,6 @@ import pytest
 
 from framework.services import s3_service as module
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _client_error(code: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": code}}, "PutObject")

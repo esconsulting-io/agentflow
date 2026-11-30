@@ -150,7 +150,11 @@ def main() -> None:
         default=None,
         help="Optional scenario ID to fetch (when set, only this scenario is emitted)",
     )
-    parser.add_argument("--output", required=True, help="Output JSON path compatible with scripts.eval.run")
+    parser.add_argument(
+        "--output",
+        required=True,
+        help="Output historical dataset JSON for reference or explicit product question-set import",
+    )
     parser.add_argument(
         "--api-base",
         default=os.environ.get("EVALS_DASHBOARD_URL"),

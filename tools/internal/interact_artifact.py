@@ -97,7 +97,8 @@ async def interact_artifact(
     except ValueError as exc:
         raise ToolError(f"Invalid view arguments: {exc}", tool_name="interact_artifact") from exc
     target_identity = ViewTarget.model_validate({key: target[key] for key in ViewTarget.model_fields})
-    assert runtime.client.artifact_viewer_id is not None
+    if runtime.client.artifact_viewer_id is None:
+        raise ToolError("Artifact view control requires an active viewer.", tool_name="interact_artifact")
     request = await create_view_request(
         tenant, runtime.client.artifact_viewer_id, conversation, target_identity, operation, validated
     )

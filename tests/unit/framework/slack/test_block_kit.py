@@ -11,8 +11,6 @@ from framework.slack.block_kit import (
     should_buffer_slack_block_kit_payload_prefix,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _payload() -> dict:
     return {

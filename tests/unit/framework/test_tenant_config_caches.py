@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
-
 from framework.services import tenant_config_service
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def test_the_tenant_scoped_caches_are_bounded() -> None:
@@ -15,12 +11,12 @@ def test_the_tenant_scoped_caches_are_bounded() -> None:
     Unbounded, they retained one entry per tenant ever routed to the worker for
     the life of the process — a slow leak proportional to the customer list.
     """
-    caches = (tenant_config_service._cache, tenant_config_service._service_tier_cache)
+    caches = (tenant_config_service._web_search_provider_cache, tenant_config_service._service_tier_cache)
     for cache in caches:
         cache.clear()
     try:
         for index in range(tenant_config_service._CACHE_MAX_ENTRIES + 50):
-            tenant_config_service._cache.set(f"tenant-{index}", None)
+            tenant_config_service._web_search_provider_cache.set(f"tenant-{index}", None)
             tenant_config_service._service_tier_cache.set(f"tenant-{index}", None)
 
         for cache in caches:

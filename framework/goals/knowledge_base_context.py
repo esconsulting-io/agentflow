@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.goals.models import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
-
-GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY = "agentflow_knowledge_base_scope"
 
 
 def goal_knowledge_base_scope_payload(context: KnowledgeBaseScopeProjection) -> dict[str, Any]:

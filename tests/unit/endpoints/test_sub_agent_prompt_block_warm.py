@@ -20,8 +20,6 @@ import pytest
 
 from app.endpoints import chat_preparation as prep_mod
 
-pytestmark = pytest.mark.unit
-
 
 def _agent(name: str, *, sub_agent_ids: list[str] | None = None) -> Any:
     sub_agents = {
@@ -40,7 +38,6 @@ def _agent(name: str, *, sub_agent_ids: list[str] | None = None) -> Any:
     )
 
 
-@pytest.mark.asyncio
 async def test_bounds_concurrent_sub_agent_warmup(monkeypatch):
     """Warming many children must not exhaust the tenant's remote-I/O capacity."""
     active = 0
@@ -67,7 +64,6 @@ async def test_bounds_concurrent_sub_agent_warmup(monkeypatch):
     assert peak <= 5
 
 
-@pytest.mark.asyncio
 async def test_bounds_concurrent_sub_agent_loading():
     """Loading the child agents that feed warmup must use the same bound."""
     active = 0
@@ -95,7 +91,6 @@ async def test_bounds_concurrent_sub_agent_loading():
     assert peak <= 5
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("is_evaluation", [False, True])
 async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatch, is_evaluation):
     """Warming must target the sub-agents, and must not build non-preloadable blocks.
@@ -129,7 +124,6 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
     assert "MainAgent" not in [name for name, _, _, _ in built]
 
 
-@pytest.mark.asyncio
 async def test_one_broken_sub_agent_does_not_stop_its_siblings(monkeypatch):
     """A sub-agent with a broken prompt-block contract must not un-warm the rest.
 
@@ -156,7 +150,6 @@ async def test_one_broken_sub_agent_does_not_stop_its_siblings(monkeypatch):
     assert sorted(warmed) == ["Sub1", "Sub2"]
 
 
-@pytest.mark.asyncio
 async def test_reports_broken_sub_agent_without_stopping_its_siblings(monkeypatch):
     warnings: list[str] = []
 

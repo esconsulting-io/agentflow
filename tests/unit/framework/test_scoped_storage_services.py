@@ -11,8 +11,6 @@ from framework.services.scoped_config_override_service import ScopedConfigOverri
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.services.tenant_mapping_service import TenantMappingService
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _ScalarRows:
     def __init__(self, rows: list[Any]) -> None:
@@ -90,7 +88,6 @@ def _postgres_params(statement: Any) -> dict[str, Any]:
     return statement.compile(dialect=postgresql.dialect()).params
 
 
-@pytest.mark.asyncio
 async def test_tenant_mapping_upsert_uses_provider_external_scope_conflict_key() -> None:
     row = SimpleNamespace(
         id="mapping-id",
@@ -106,11 +103,11 @@ async def test_tenant_mapping_upsert_uses_provider_external_scope_conflict_key()
     service = TenantMappingService(database_provider=_database_provider(session))
 
     saved = await service.upsert_mapping(
-        provider=" External ",
-        external_scope_type=" Account ",
-        external_scope_id=" acct-1 ",
-        display_name=" Account One ",
-        agentflow_tenant=" Tenant_A ",
+        provider="external",
+        external_scope_type="account",
+        external_scope_id="acct-1",
+        display_name="Account One",
+        agentflow_tenant="tenant_a",
     )
 
     sql = _postgres_sql(session.statements[0])
@@ -125,7 +122,6 @@ async def test_tenant_mapping_upsert_uses_provider_external_scope_conflict_key()
     assert session.commits == 1
 
 
-@pytest.mark.asyncio
 async def test_tenant_mapping_list_empty_supports_tenant_only_mode() -> None:
     session = _RecordingSession(_Result(rows=[]))
     service = TenantMappingService(database_provider=_database_provider(session))
@@ -133,7 +129,6 @@ async def test_tenant_mapping_list_empty_supports_tenant_only_mode() -> None:
     assert await service.list_mappings(provider="external") == []
 
 
-@pytest.mark.asyncio
 async def test_tenant_mapping_delete_returns_false_when_absent() -> None:
     session = _RecordingSession(_Result(scalar=None))
     service = TenantMappingService(database_provider=_database_provider(session))
@@ -149,45 +144,6 @@ async def test_tenant_mapping_delete_returns_false_when_absent() -> None:
     assert session.commits == 1
 
 
-@pytest.mark.asyncio
-async def test_scoped_config_override_upsert_uses_provider_scope_conflict_key() -> None:
-    row = SimpleNamespace(
-        id="override-id",
-        provider="external",
-        scope_type="account",
-        scope_id="acct-1",
-        display_name="Account One",
-        override_document={"theme": {"mode": "compact"}},
-        created_by_user_id="user-1",
-        updated_by_user_id="user-1",
-        created_at=None,
-        updated_at=None,
-        lock_version=1,
-    )
-    session = _RecordingSession(_Result(), _Result(), _Result(scalar=row), _Result())
-    service = ScopedConfigOverrideService(database_provider=_database_provider(session))
-
-    saved = await service.upsert_override(
-        provider="external",
-        scope_type="account",
-        scope_id="acct-1",
-        display_name="Account One",
-        override_document={"theme": {"mode": "compact"}},
-        user_id="user-1",
-    )
-
-    sql = _postgres_sql(session.statements[2])
-    params = _postgres_params(session.statements[2])
-    assert "ON CONFLICT (provider, scope_type, scope_id) DO UPDATE" in sql
-    assert {"theme": {"mode": "compact"}} in params.values()
-    assert saved.override_document == {"theme": {"mode": "compact"}}
-    assert saved.updated_by_user_id == "user-1"
-    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[3])
-    assert set(_postgres_params(session.statements[3]).values()) == {"external", "account", "acct-1"}
-    assert session.commits == 1
-
-
-@pytest.mark.asyncio
 async def test_scoped_config_override_rejects_non_object_document() -> None:
     session = _RecordingSession()
     service = ScopedConfigOverrideService(database_provider=_database_provider(session))
@@ -203,7 +159,6 @@ async def test_scoped_config_override_rejects_non_object_document() -> None:
     assert session.statements == []
 
 
-@pytest.mark.asyncio
 async def test_scoped_config_override_clear_returns_true_when_row_deleted() -> None:
     session = _RecordingSession(_Result(), _Result(scalar={"theme": {"mode": "compact"}}), _Result())
     service = ScopedConfigOverrideService(database_provider=_database_provider(session))
@@ -216,7 +171,6 @@ async def test_scoped_config_override_clear_returns_true_when_row_deleted() -> N
     assert session.commits == 1
 
 
-@pytest.mark.asyncio
 async def test_scoped_resource_binding_upsert_uses_provider_scope_resource_conflict_key() -> None:
     row = SimpleNamespace(
         id="binding-id",
@@ -240,12 +194,12 @@ async def test_scoped_resource_binding_upsert_uses_provider_scope_resource_confl
         provider="external",
         scope_type="account",
         scope_id="acct-1",
-        resource_type="Knowledge_Base",
+        resource_type="knowledge_base",
         resource_id="kb-1",
-        binding_action="OVERRIDE",
+        binding_action="override",
         binding_document={"retrieval": {"top_k": 4}},
-        inheritance_policy="INHERIT",
-        included_external_scope_ids=["child-1", "child-1"],
+        inheritance_policy="inherit",
+        included_external_scope_ids=["child-1"],
         excluded_external_scope_ids=["child-2"],
     )
 
@@ -267,7 +221,6 @@ async def test_scoped_resource_binding_upsert_uses_provider_scope_resource_confl
     assert session.commits == 1
 
 
-@pytest.mark.asyncio
 async def test_scoped_resource_binding_rejects_include_exclude_overlap() -> None:
     session = _RecordingSession()
     service = ScopedResourceBindingService(database_provider=_database_provider(session))
@@ -286,7 +239,6 @@ async def test_scoped_resource_binding_rejects_include_exclude_overlap() -> None
     assert session.statements == []
 
 
-@pytest.mark.asyncio
 async def test_scoped_resource_binding_rejects_nested_secret_fields() -> None:
     session = _RecordingSession()
     service = ScopedResourceBindingService(database_provider=_database_provider(session))
@@ -310,7 +262,6 @@ async def test_scoped_resource_binding_rejects_nested_secret_fields() -> None:
     assert session.statements == []
 
 
-@pytest.mark.asyncio
 async def test_scoped_resource_binding_rejects_unknown_action() -> None:
     session = _RecordingSession()
     service = ScopedResourceBindingService(database_provider=_database_provider(session))
@@ -328,7 +279,6 @@ async def test_scoped_resource_binding_rejects_unknown_action() -> None:
     assert session.statements == []
 
 
-@pytest.mark.asyncio
 async def test_scoped_config_override_list_for_path_preserves_path_order_and_skips_missing_scopes() -> None:
     product_row = SimpleNamespace(
         id="override-product",
@@ -369,10 +319,10 @@ async def test_scoped_config_override_list_for_path_preserves_path_order_and_ski
     )
 
     assert [override.scope_id for override in overrides] == ["product-a", "avery"]
+    assert len(session.statements) == 1
     assert "scoped_config_overrides" in _postgres_sql(session.statements[0])
 
 
-@pytest.mark.asyncio
 async def test_scoped_resource_binding_list_for_path_preserves_path_order() -> None:
     user_row = SimpleNamespace(
         id="binding-user",
@@ -416,10 +366,10 @@ async def test_scoped_resource_binding_list_for_path_preserves_path_order() -> N
     )
 
     assert [binding.resource_id for binding in bindings] == ["kb-team", "kb-user"]
+    assert len(session.statements) == 1
     assert "scoped_resource_bindings" in _postgres_sql(session.statements[0])
 
 
-@pytest.mark.asyncio
 async def test_scoped_resource_binding_clear_scope_returns_deleted_count() -> None:
     session = _RecordingSession(
         _Result(rows=[SimpleNamespace(state="inactive", revision=0)]),

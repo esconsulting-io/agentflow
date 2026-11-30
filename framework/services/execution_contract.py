@@ -69,6 +69,13 @@ def execution_status_for_terminal_outcome(outcome: str | None) -> str | None:
     return "completed"
 
 
+def build_terminal_agent_text_part_id(conversation_id: str, call_id: str, status: str) -> str:
+    """Identify one root fallback marker; cancellation replay grants only this exact target."""
+    if status not in {"cancelled", "failed"}:
+        raise ValueError("Terminal text status must be cancelled or failed")
+    return f"seg_terminal_{status}_" + build_execution_part_id(conversation_id, call_id)[3:]
+
+
 def build_execution_part_id(conversation_id: str, call_id: str) -> str:
     """Return the request-row id of one execution call in one conversation.
 
@@ -227,6 +234,7 @@ __all__ = [
     "TERMINAL_OUTCOME_USER_STOPPED",
     "TERMINAL_OUTCOMES",
     "build_execution_part_id",
+    "build_terminal_agent_text_part_id",
     "build_execution_response_part_id",
     "execution_kind_for_part_type",
     "is_execution_request_part_type",

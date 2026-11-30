@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import pytest
 
@@ -13,8 +14,6 @@ from framework.prompts.user_templates import (
     validate_user_prompt_template,
 )
 from tests.fixtures.prompt_blocks import prompt_block_row
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.mark.parametrize(
@@ -83,6 +82,10 @@ def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_esc
     }
 
     assert render_user_prompt_template("{{ user_name }}", values) == "&lt;script&gt;alert(1)&lt;/script&gt;"
+    rendered = render_user_prompt_template('<user id="{{ user_id }}">{{ user_email }}</user>', values)
+    element = ElementTree.fromstring(rendered)
+    assert element.attrib == {"id": values["user_id"]}
+    assert element.text == values["user_email"]
 
 
 def test_prompt_template_values_hide_user_context_for_delegated_invocations(monkeypatch) -> None:

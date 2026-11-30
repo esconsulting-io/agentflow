@@ -3,12 +3,8 @@
 import json
 from types import TracebackType
 
-import pytest
-
 from framework.database.base import ConversationGrantData
 from tests.utils.postgresql_helpers import make_postgresql_db
-
-pytestmark = pytest.mark.unit
 
 
 class _TransactionContext:
@@ -57,7 +53,6 @@ class _SessionContext:
         return False
 
 
-@pytest.mark.asyncio
 async def test_reconcile_managed_conversation_grants_uses_two_set_based_statements_in_one_transaction() -> None:
     database = make_postgresql_db()
     session = _RecordingSession()

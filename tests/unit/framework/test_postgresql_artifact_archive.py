@@ -9,8 +9,6 @@ import pytest
 from framework.database import postgresql as postgresql_module
 from tests.utils.postgresql_helpers import make_postgresql_db
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _FakeExecuteResult:
     def __init__(self, *, archived: bool, row: dict | None = None) -> None:
@@ -61,7 +59,6 @@ class _FakeSessionFactory:
         return self._session
 
 
-@pytest.mark.asyncio
 async def test_archive_db_artifact_resolves_review_markers_and_notifies_streams(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -87,7 +84,6 @@ async def test_archive_db_artifact_resolves_review_markers_and_notifies_streams(
     assert set(notify.await_args.args[0]) == {"conv_a", "conv_b"}
 
 
-@pytest.mark.asyncio
 async def test_archive_db_artifact_does_not_resolve_markers_when_archive_misses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

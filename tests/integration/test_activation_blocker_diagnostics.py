@@ -18,12 +18,12 @@ async def test_blocked_enrollment_logs_counts_without_mutating_accounting(monkey
     from framework.budget import deployment_activation
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
-    from tests.integration.test_funder_cutover import cutover_stack
+    from tests.integration.test_funder_enrollment import enrollment_stack
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     logger = MagicMock()
     monkeypatch.setattr(deployment_activation, "get_logger", lambda: logger)
-    async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+    async with enrollment_stack(monkeypatch) as (sessions, _, _, _, authority):
         async with sessions() as session:
             await session.execute(
                 sa.insert(PersistenceOutbox).values(
@@ -34,7 +34,7 @@ async def test_blocked_enrollment_logs_counts_without_mutating_accounting(monkey
                 )
             )
             await session.commit()
-        with pytest.raises(AuthorityUnavailable, match="Pending tenant accounting blocks activation"):
+        with pytest.raises(AuthorityUnavailable, match="Pending tenant accounting blocks enrollment"):
             await reconcile_missing_tenant_budget(sessions, authority)
         logger.warning.assert_called_once()
         data = logger.warning.call_args.kwargs["data"]
@@ -68,9 +68,8 @@ async def test_blocker_shapes_are_safe_read_only_and_scope_filtered(monkeypatch)
             report = await pending_usage_diagnostics(session, subject="selected", include_unscoped=True)
             assert report["sampled_records"] == 4
             assert report["has_more"] is False
-            assert report["legacy_contract_records"] == 1
+            assert report["invalid_contract_records"] == 2
             assert report["current_contract_records"] == 1
-            assert report["other_contract_records"] == 1
             assert report["non_object_records"] == 1
             assert report["attempt_id_field_records"] == 1
             assert report["charge_evidence_field_records"] == 1
@@ -100,4 +99,4 @@ async def test_diagnostic_sample_is_capped(monkeypatch, count):
         assert len(statements) == 1
         assert report["sampled_records"] == min(count, 50)
         assert report["has_more"] is (count > 50)
-        assert report["legacy_contract_records"] == min(count, 50)
+        assert report["invalid_contract_records"] == min(count, 50)

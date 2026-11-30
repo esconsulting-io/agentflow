@@ -85,6 +85,7 @@ async def refresh_user_projection(
             credential_grant_id=current.oauth_grant_id,
             discovery=discovery,
             session=db_session,
+            expected_credential_updated_at=current.updated_at,
         )
         await db_session.commit()
 

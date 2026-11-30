@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -47,6 +47,7 @@ from framework.budget import funder_runtime
 from framework.budget.funder_authority import FunderRedisAuthority
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
@@ -60,7 +61,9 @@ from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import set_full_context_fixture
+from tests.fixtures.process_settings import configure_process_settings
 from tests.fixtures.session_database import clone_migrated_tenant
 
 MODEL = "anthropic/claude-haiku-4-5-20251001"
@@ -286,6 +289,27 @@ class ToolOutcome:
         assert self.error["error_type"] == error_type, self.error
         assert self.error["retryable"] is False, self.error
         return self.error
+
+
+@asynccontextmanager
+async def count_database_statements() -> AsyncIterator[list[str]]:
+    """Count this task's SQL, excluding independent workers on the same tenant engine."""
+    statements: list[str] = []
+    db = await get_database()
+    engine = db.engine
+    assert engine is not None
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        if _STATEMENT_SINK.get() is statements:
+            statements.append(statement)
+
+    token = _STATEMENT_SINK.set(statements)
+    sa.event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        yield statements
+    finally:
+        sa.event.remove(engine.sync_engine, "before_cursor_execute", record)
+        _STATEMENT_SINK.reset(token)
 
 
 @dataclass
@@ -526,27 +550,8 @@ class BackgroundChildren:
 
     @asynccontextmanager
     async def count_statements(self) -> AsyncIterator[list[str]]:
-        """Collect the SQL statements the tenant database executes for work started inside the block.
-
-        Only statements issued from this task's context (and tasks it starts) count, so the in-process worker's
-        polling and heartbeats, which run concurrently on the same engine, do not.
-        """
-        statements: list[str] = []
-        db = await get_database()
-        engine = db.engine
-        assert engine is not None
-
-        def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
-            if _STATEMENT_SINK.get() is statements:
-                statements.append(statement)
-
-        token = _STATEMENT_SINK.set(statements)
-        sa.event.listen(engine.sync_engine, "before_cursor_execute", record)
-        try:
+        async with count_database_statements() as statements:
             yield statements
-        finally:
-            sa.event.remove(engine.sync_engine, "before_cursor_execute", record)
-            _STATEMENT_SINK.reset(token)
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         """Run one statement against the disposable tenant database."""
@@ -599,8 +604,8 @@ async def _background_children_tenant(
     try:
         monkeypatch.setenv("TENANT", tenant)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-orch-review")
-        monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.2")
-        monkeypatch.setenv("INTERNAL_API_TOKEN", "orch-review-internal")
+        configure_process_settings(monkeypatch, BATCH_WORKER_POLL_INTERVAL_SECONDS="0.2")
+        configure_test_internal_proxy(monkeypatch)
         async with tenant_context(tenant):
             db = await get_database()
             await bootstrap_tenant(db)
@@ -650,7 +655,9 @@ async def _background_children_tenant(
 
                 async def poll_worker() -> None:
                     while True:
-                        await worker.poll()
+                        # The application supervisor retries on the next poll after admission pressure.
+                        with suppress(DatabaseBusyError):
+                            await worker.poll()
                         await asyncio.sleep(batch_worker_poll_interval_seconds())
 
                 worker_tasks.append(asyncio.create_task(poll_worker()))
@@ -677,6 +684,9 @@ async def _background_children_tenant(
                     cleanup.push_async_callback(drain_background_tasks)
                     for worker in workers:
                         cleanup.push_async_callback(worker.shutdown_background_tasks)
+                for task in worker_tasks:
+                    if not task.cancelled():
+                        task.result()
     finally:
         for runner in runners:
             await runner.cleanup()

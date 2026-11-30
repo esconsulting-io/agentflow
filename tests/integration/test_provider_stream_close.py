@@ -114,7 +114,7 @@ async def test_cancelled_close_holds_the_slot_until_the_provider_connection_clos
             first.response.aclose = slow_provider_close
             slot = asyncio.BoundedSemaphore(1)
             await slot.acquire()
-            closing = asyncio.create_task(_LLMSlotStream(first, slot).aclose())
+            closing = asyncio.create_task(_LLMSlotStream(first, slot.release).aclose())
             await close_entered.wait()
             for _ in range(cancellations):
                 closing.cancel()

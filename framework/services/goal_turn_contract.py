@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from config.settings import GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS, GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS
-from framework.batch.job_store import mark_cancelled
+from framework.database import clock as database_clock
+from framework.database.connection import get_database
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
@@ -14,7 +15,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalNotFoundError, GoalService
 from framework.services.goal_timer_jobs import enqueue_goal_timer
 from framework.services.goal_wake import WakeReason
-from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -38,8 +38,7 @@ async def goal_turn_is_declared(goal_id: str) -> DeclarationResult:
     if status in {"paused", "completed", "cancelled", "blocked"}:
         return DeclarationResult(declared=True, reason=f"goal_status:{status}", snapshot=snapshot)
 
-    continuations = await GoalService.list_continuations(goal_id, limit=100)
-    if any(continuation.status == "active" for continuation in continuations):
+    if await GoalService.has_active_continuation(goal_id):
         return DeclarationResult(declared=True, reason="active_continuation", snapshot=snapshot)
 
     marker = await ConversationService.get_marker(goal_attention_marker_id(goal_id))
@@ -67,29 +66,29 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
     if snapshot.goal.created_by_user_id is None:
         raise ValueError("System goal rechecks require a goal owner")
 
-    recheck_at = utc_now_naive() + timedelta(seconds=GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS)
+    db = await get_database()
     idempotency_key = f"goal_system_recheck:{goal_id}:{root_call_id}"
-    logger.info(
-        "Goal turn ended without a declared next step",
-        event="goal_turn_undeclared",
-        data={"goal_id": goal_id, "root_call_id": root_call_id, "recheck_at": recheck_at.isoformat()},
-    )
-    continuation = await GoalService.create_continuation(
-        GoalContinuationCreate(
-            goal_id=goal_id,
-            summary=SYSTEM_RECHECK_SUMMARY,
-            actor_type="system",
-            actor_id="turn_contract",
-            wait_kind="system_recheck",
-            expected_fire_at=recheck_at,
-            health_check_at=recheck_at + timedelta(seconds=GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS),
-            idempotency_key=idempotency_key,
-            metadata={"root_call_id": root_call_id},
+    async with db.async_session_factory() as session:
+        now = await database_clock.utc_now_naive(session)
+        recheck_at = now + timedelta(seconds=GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS)
+        created = await GoalService._create_continuation_in_session(
+            session,
+            GoalContinuationCreate(
+                goal_id=goal_id,
+                summary=SYSTEM_RECHECK_SUMMARY,
+                actor_type="system",
+                actor_id="turn_contract",
+                wait_kind="system_recheck",
+                expected_fire_at=recheck_at,
+                health_check_at=recheck_at + timedelta(seconds=GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS),
+                idempotency_key=idempotency_key,
+                metadata={"root_call_id": root_call_id},
+            ),
         )
-    )
-    job_id: str | None = None
-    try:
-        job_id = await enqueue_goal_timer(
+        continuation = created.continuation
+        if continuation.expected_fire_at is None:
+            raise ValueError("System goal recheck requires a persisted deadline")
+        await enqueue_goal_timer(
             goal_id=goal_id,
             conversation_id=snapshot.goal.conversation_id,
             continuation_id=continuation.id,
@@ -97,34 +96,34 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
             reason=WakeReason.SYSTEM_RECHECK.value,
             payload={"purpose": SYSTEM_RECHECK_SUMMARY, "root_call_id": root_call_id},
             user_id=snapshot.goal.created_by_user_id,
-            run_after=recheck_at,
+            run_after=continuation.expected_fire_at,
+            session=session,
         )
-        checkpoint = await GoalService.record_checkpoint(
-            goal_id,
-            GoalCheckpoint(
-                expected_version=snapshot.goal.version,
-                outcome="wait",
-                actor_type="system",
-                actor_id="turn_contract",
-                summary=SYSTEM_RECHECK_SUMMARY,
-                status_message=SYSTEM_RECHECK_STATUS_MESSAGE,
-                idempotency_key=f"{idempotency_key}:checkpoint",
-                metadata={"continuation_id": continuation.id},
-            ),
+        checkpoint = GoalCheckpoint(
+            expected_version=snapshot.goal.version,
+            outcome="wait",
+            actor_type="system",
+            actor_id="turn_contract",
+            summary=SYSTEM_RECHECK_SUMMARY,
+            status_message=SYSTEM_RECHECK_STATUS_MESSAGE,
+            expected_fire_at=continuation.expected_fire_at,
+            idempotency_key=f"{idempotency_key}:checkpoint",
+            metadata={"continuation_id": continuation.id},
         )
-    except Exception:
-        try:
-            if job_id is not None:
-                await mark_cancelled(job_id, "Goal turn contract setup failed before checkpoint")
-        finally:
-            await GoalService.close_continuation(
-                continuation.id,
-                status="failed",
-                actor_type="system",
-                actor_id="turn_contract",
-            )
-        raise
-    return checkpoint
+        mutation = await GoalService._record_checkpoint_in_session(session, goal_id, checkpoint)
+        await session.commit()
+    await GoalService._publish_continuation_creation(created)
+    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
+    logger.info(
+        "Scheduled a recheck for a goal without a declared next step",
+        event="goal_turn_undeclared",
+        data={
+            "goal_id": goal_id,
+            "root_call_id": root_call_id,
+            "recheck_at": continuation.expected_fire_at.isoformat(),
+        },
+    )
+    return mutation.snapshot
 
 
 __all__ = [

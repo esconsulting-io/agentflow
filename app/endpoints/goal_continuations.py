@@ -12,6 +12,7 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
+from framework.database import clock as database_clock
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
@@ -90,6 +91,7 @@ async def request_goal_continuation(
     return goal_overview_response(
         conversation_id=snapshot.goal.conversation_id,
         snapshot=snapshot,
+        reference_time=await database_clock.utc_now_naive(),
         timeline_total=timeline_total,
         events=events,
         continuations=continuations,

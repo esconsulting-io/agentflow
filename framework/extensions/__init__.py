@@ -63,6 +63,9 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentContribution,
     EvalEnvironmentDataset,
     EvalEnvironmentError,
+    EvalEnvironmentInteractionHandler,
+    EvalEnvironmentInteractionOutcome,
+    EvalEnvironmentInteractionRequest,
     EvalEnvironmentJudgeAttemptPreparer,
     EvalEnvironmentJudgeAttemptRequest,
     EvalEnvironmentKeyResolver,
@@ -78,6 +81,7 @@ from framework.extensions.request_profiles import (
 )
 from framework.extensions.workflow_events import (
     DuplicateWorkflowEventProviderError,
+    DurableWorkflowEventProvider,
     GoalWorkflowPrimitiveType,
     WorkflowEventProvider,
     WorkflowEventProviderError,
@@ -85,6 +89,7 @@ from framework.extensions.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
+    durable_workflow_event_provider,
     register_workflow_event_provider,
 )
 from framework.identity.principal import PrincipalRef
@@ -105,8 +110,10 @@ from framework.integrations.native_provisioners import (
     NativeIntegrationState,
     NativeIntegrationTestResult,
     NativeProvisioningState,
+    NativeProvisioningStateValue,
     NativeToolBindingState,
     register_native_integration_provisioner,
+    require_native_integration_manifest,
 )
 from framework.integrations.probes import ProbeResult, register_integration_probe
 from framework.integrations.shared_provider import (
@@ -126,7 +133,7 @@ from framework.integrations.shared_provider import (
     parse_shared_integration_grant_result,
     register_shared_integration_provider,
 )
-from framework.knowledge.sources.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
+from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
 
 if TYPE_CHECKING:
     from framework.services.delegation_events import bind_current_delegation_event_target
@@ -196,6 +203,9 @@ __all__ = [
     "EvalEnvironmentContribution",
     "EvalEnvironmentDataset",
     "EvalEnvironmentError",
+    "EvalEnvironmentInteractionHandler",
+    "EvalEnvironmentInteractionOutcome",
+    "EvalEnvironmentInteractionRequest",
     "EvalEnvironmentJudgeAttemptPreparer",
     "EvalEnvironmentJudgeAttemptRequest",
     "EvalEnvironmentKeyResolver",
@@ -221,8 +231,10 @@ __all__ = [
     "NativeIntegrationState",
     "NativeIntegrationTestResult",
     "NativeProvisioningState",
+    "NativeProvisioningStateValue",
     "NativeToolBindingState",
     "register_native_integration_provisioner",
+    "require_native_integration_manifest",
     # Shared integrations
     "DuplicateSharedIntegrationProviderError",
     "SharedIntegrationActionRequest",
@@ -247,6 +259,8 @@ __all__ = [
     "DuplicateWorkflowEventProviderError",
     "GoalWorkflowPrimitiveType",
     "WorkflowEventProvider",
+    "DurableWorkflowEventProvider",
+    "durable_workflow_event_provider",
     "WorkflowEventProviderError",
     "WorkflowEventProviderUnavailableError",
     "WorkflowEventWaitCancellation",

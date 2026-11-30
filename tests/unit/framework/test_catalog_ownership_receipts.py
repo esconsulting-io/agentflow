@@ -15,8 +15,6 @@ from framework.services.catalog_ownership_activation import (
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import drain_receipt
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 @pytest.mark.parametrize("input_kind", ["parsed-model", "mutable-buffer"])
 async def test_activation_rejects_mutable_receipt_inputs_before_sql(input_kind):

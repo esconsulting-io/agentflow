@@ -5,7 +5,7 @@ here. This is the single source of truth for block metadata.
 
 Block types:
   - Static:    content stored directly, no builder needed (e.g. role, communication)
-  - Dynamic:   async builder called at request time with TTL caching (e.g. crm_context, knowledge_bases)
+  - Dynamic:   async builder called at request time with TTL caching (e.g. company_context, available_skills)
 
 Configurable blocks (configurable=True) are shown in the prompt configuration
 UI and can be enabled/disabled per agent per user. Runtime blocks (configurable=False)
@@ -32,6 +32,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
+from framework.content_sources import ContentSource
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.agent_targets import (
@@ -294,11 +295,12 @@ def registration_placement(
 ) -> PromptBlockPlacement:
     """Return a registered block's placement: an applicable DB row's placement replaces the registration's."""
     if override is None:
+        assert reg.message is not None and reg.mode is not None and reg.scope is not None
         return PromptBlockPlacement(message=reg.message, mode=reg.mode, scope=reg.scope)
     return PromptBlockPlacement(
-        message=cast(PromptMessage, override.message),
-        mode=cast(PromptMode, override.mode),
-        scope=cast(PromptScope, override.scope),
+        message=override.message,
+        mode=override.mode,
+        scope=override.scope,
     )
 
 
@@ -349,11 +351,13 @@ class PromptBlockEmpty(BaseException):
 @dataclass(slots=True)
 class PromptBlockRegistration:
     name: str
+    _content_source: ContentSource | None = field(default=None, init=False, repr=False, compare=False)
     description: str = ""
     agents: list[str] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)
     content: str | None = None
     builder: BlockBuilder | None = None
+    builder_argument: Literal["context", "agent_name", "none"] = field(init=False, repr=False, default="none")
     ttl: int | None = None
     category: Category = "context"
     configurable: bool = False
@@ -372,6 +376,8 @@ class PromptBlockRegistration:
     promoted sub-agent-as-root still counts as DIRECT); the runtime suppresses
     it at DELEGATED position. The gate keys on invocation position, never on
     class kind."""
+    snapshot: Literal["conversation_start"] | None = None
+
     supports_evaluation: bool = False
     """Opt dynamic builders into isolated evaluation prompts. They must not read
     human-specific or live business context. Evaluations exclude other builders
@@ -398,7 +404,36 @@ class PromptBlockRegistration:
     memory/catalogs must keep the default ``"agent"`` scope.
     """
 
+    async def render(self, agent_name: str, user_timezone: str | None) -> str | None:
+        """Invoke the registered dynamic builder for this agent on initial and frozen turns."""
+        if self.builder is None:
+            raise PromptBlockContractError(f"Static prompt block {self.name!r} has no dynamic builder")
+        if self.builder_argument == "context":
+            return await self.builder(PromptContext.current(agent_name=agent_name, user_timezone=user_timezone))
+        if self.builder_argument == "agent_name":
+            return await self.builder(agent_name)
+        return await self.builder()
+
+    @property
+    def snapshot_metadata_key(self) -> str | None:
+        return f"llm_prompt_snapshot_{self.name}" if self.snapshot == "conversation_start" else None
+
     def __post_init__(self) -> None:
+        if self.builder is not None:
+            signature = inspect.signature(self.builder)
+            argument_names = signature.parameters.keys() & {"ctx", "context", "agent_name"}
+            try:
+                if argument_names:
+                    bound = signature.bind(object())
+                    if bound.arguments.keys() != argument_names:
+                        raise TypeError("ambiguous or misplaced prompt builder argument")
+                    self.builder_argument = "agent_name" if "agent_name" in argument_names else "context"
+                else:
+                    signature.bind()
+            except TypeError as exc:
+                raise PromptBlockContractError(
+                    f"Invalid builder signature for prompt block {self.name!r}: {signature}"
+                ) from exc
         if type(self.supports_evaluation) is not bool:
             raise ValueError("supports_evaluation must be a boolean")
         self.name = validate_prompt_block_name(self.name)
@@ -803,15 +838,21 @@ class PromptBlockRegistry:
         agent_name: str,
         user_timezone: str | None,
     ) -> PromptBlockCacheKey | None:
-        from framework.context.tool_context import get_tenant_id, get_user_id
+        from framework.context.tool_context import get_user_id
+        from framework.database.connection import resolved_tenant_name
         from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 
         user_id = PromptBlockRegistry._validate_cache_context_value(get_user_id(), "user_id")
-        if not user_id and reg.cache_scope == "user":
+        if reg.cache_scope == "tenant":
+            cache_user_id = "_"
+        elif user_id is None:
             return None
-        cache_user_id = "_" if reg.cache_scope == "tenant" else user_id
+        else:
+            cache_user_id = user_id
         cache_agent_name = "_" if reg.agent_cache_scope == "shared" else agent_name
-        tenant_id = PromptBlockRegistry._validate_cache_context_value(get_tenant_id(), "tenant_id") or "_"
+        tenant_id = resolved_tenant_name()
+        if tenant_id is None:
+            return None
         extra = None
         if reg.scope_key is not None:
             try:
@@ -824,7 +865,7 @@ class PromptBlockRegistry:
             user_id=cache_user_id,
             agent_name=cache_agent_name,
             block_name=reg.name,
-            user_timezone=(user_timezone if _builder_takes_prompt_context(reg.builder) else None),
+            user_timezone=(user_timezone if reg.builder_argument == "context" else None),
             scope_key=extra or None,
             evaluation_scope=(evaluation_prompt_active(), active_prompt_eval_environment()),
         )
@@ -857,7 +898,9 @@ class PromptBlockRegistry:
             current_task = asyncio.current_task()
             try:
                 try:
-                    result = await self._run_builder_timed(reg, agent_name, user_timezone)
+                    result = await self._run_builder_with_timeout(
+                        reg, agent_name, user_timezone, timeout=_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS
+                    )
                 except SkipPromptBlockCache:
                     return
                 except PromptBlockEmpty:
@@ -945,9 +988,14 @@ class PromptBlockRegistry:
         to_build: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]] = []
         local_cache_keys: dict[str, PromptBlockCacheKey] = {}
 
+        from framework.context.tool_context import get_conversation_metadata
+
+        conversation_metadata = (
+            get_conversation_metadata() if any(reg.snapshot for reg, _ in candidate_overrides) else {}
+        )
         for reg, override in candidate_overrides:
             effective_mode = registration_placement(reg, override).mode
-            if reg.no_cache or effective_mode == "real_time":
+            if reg.snapshot or reg.no_cache or effective_mode == "real_time":
                 continue
             cache_key = self._cache_key(reg, agent_name, user_timezone)
             if cache_key is None:
@@ -966,8 +1014,16 @@ class PromptBlockRegistry:
                     content_by_name[reg.name] = wrapped
                 continue
 
+            snapshot_key = reg.snapshot_metadata_key
+            if snapshot_key is not None and snapshot_key in conversation_metadata:
+                stored = conversation_metadata[snapshot_key]
+                if not isinstance(stored, str) or not stored or stored != stored.strip():
+                    raise PromptBlockContractError(f"Invalid stored conversation snapshot for {reg.name!r}")
+                content_by_name[reg.name] = stored
+                continue
+
             effective_mode = registration_placement(reg, override).mode
-            if reg.no_cache or effective_mode == "real_time":
+            if reg.snapshot or reg.no_cache or effective_mode == "real_time":
                 self._emit_cache_metric("skip_no_cache", reg.name)
                 to_build.append((reg, override))
                 continue
@@ -986,7 +1042,7 @@ class PromptBlockRegistry:
                         if content:
                             content_by_name[reg.name] = content
                         continue
-                    if not raise_on_error:
+                    if not raise_on_error and now - write_ts < 2 * block_ttl:
                         self._cache[cache_key] = (content, write_ts, now)
                         self._schedule_cache_refresh(
                             cache_key=cache_key,
@@ -1027,6 +1083,10 @@ class PromptBlockRegistry:
 
         for (reg, override), result in zip(to_build, built, strict=True):
             if isinstance(result, SkipPromptBlockCache):
+                if raise_on_error:
+                    raise PromptBlockContractError(
+                        f"Prompt block {reg.name!r} is temporarily unavailable: {result.reason}"
+                    ) from result
                 self._emit_cache_metric("skip_signal", reg.name)
                 if isinstance(result.content, str) and result.content.strip():
                     wrapped = _wrap_prompt_block_output(reg, result.content, raise_on_error=raise_on_error)
@@ -1059,7 +1119,7 @@ class PromptBlockRegistry:
                 logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
                 continue
             effective_mode = registration_placement(reg, override).mode
-            if reg.no_cache or effective_mode == "real_time":
+            if reg.snapshot or reg.no_cache or effective_mode == "real_time":
                 if isinstance(content, str) and content.strip():
                     wrapped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)
                     if wrapped:
@@ -1107,14 +1167,7 @@ class PromptBlockRegistry:
         start = time.perf_counter()
         try:
             with prompt_block_name_context(reg.name), prompt_database_reads():
-                if _builder_takes_prompt_context(reg.builder):
-                    content = await reg.builder(
-                        PromptContext.current(agent_name=agent_name, user_timezone=user_timezone)
-                    )
-                elif _builder_takes_agent_name(reg.builder):
-                    content = await reg.builder(agent_name)
-                else:
-                    content = await reg.builder()
+                content = await reg.render(agent_name, user_timezone)
         finally:
             elapsed_ms = (time.perf_counter() - start) * 1000
             safe_histogram(
@@ -1124,28 +1177,6 @@ class PromptBlockRegistry:
 
 
 prompt_block_registry = PromptBlockRegistry()
-
-
-def _builder_takes_agent_name(fn: Callable[..., Any]) -> bool:
-    """True if fn's signature has an ``agent_name`` parameter.
-
-    Used instead of an explicit ``needs_agent_name`` flag — the signature
-    already tells us whether the builder wants the current agent name.
-    """
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    return "agent_name" in sig.parameters
-
-
-def _builder_takes_prompt_context(fn: Callable[..., Any]) -> bool:
-    """True when a builder declares a ``ctx`` or ``context`` parameter."""
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    return "ctx" in sig.parameters or "context" in sig.parameters
 
 
 def _wrap_prompt_block_output(
@@ -1189,7 +1220,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
     return all(
         getattr(existing, item.name) == getattr(incoming, item.name)
         for item in fields(PromptBlockRegistration)
-        if item.name not in {"builder", "scope_key"}
+        if item.compare and item.name not in {"builder", "scope_key"}
     )
 
 
@@ -1302,6 +1333,7 @@ def prompt_block(
     cache_scope: PromptBlockCacheScope = "user",
     agent_cache_scope: PromptBlockAgentCacheScope = "agent",
     supports_evaluation: bool = False,
+    snapshot: Literal["conversation_start"] | None = None,
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
@@ -1315,8 +1347,8 @@ def prompt_block(
     implementation) may always be assigned the block, and per-agent prompt
     configs own the durable selection.
 
-    If the decorated function has an ``agent_name`` parameter, the current
-    agent's name is passed at build time (detected via ``inspect.signature``).
+    New context-aware builders accept ``ctx: PromptContext``. Existing v1 builders
+    can also accept an agent name or no arguments.
 
     ``no_cache=True`` skips the per-block TTL cache so per-call request state
     (e.g. scope contextvars) is always reflected in the rendered output.
@@ -1336,11 +1368,14 @@ def prompt_block(
     Usage::
 
         @prompt_block(scope="conversation", tags=["crm", "context"], ttl=1800)
-        async def crm_context(ctx: PromptContext) -> str:
+        async def company_context(ctx: PromptContext) -> str:
             ...
     """
     explicit_name = validate_prompt_block_name(name) if name is not None else None
     validated_agents = validate_prompt_block_agents(agents)
+
+    if snapshot not in (None, "conversation_start"):
+        raise PromptBlockContractError(f"Invalid prompt snapshot mode {snapshot!r}")
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
         resolved = validate_prompt_block_name(explicit_name or _current_prompt_block_name.get() or fn.__name__)
@@ -1367,6 +1402,7 @@ def prompt_block(
             cache_scope=cache_scope,
             agent_cache_scope=agent_cache_scope,
             supports_evaluation=supports_evaluation,
+            snapshot=snapshot,
         )
         prompt_block_registry._register(registration)
         return fn

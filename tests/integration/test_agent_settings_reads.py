@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fastapi import Request
 import pytest
-from sqlalchemy import delete, event, text
+from sqlalchemy import delete, text
 
 from app.api_errors import ApiError
 from app.endpoints import (
@@ -36,6 +36,7 @@ from framework.database.migration_models import (
 from framework.services.agent_catalog_service import agent_metadata_read_session
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.query_budget import measure_queries
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -157,83 +158,69 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
 
     monkeypatch.setattr(agent_catalog_service, "MAIN_AGENT_NAME", f"SettingsRead{ids[0][:8]}0")
     engine = db.engine.sync_engine
-    sql, leases = [], []
 
-    def query(_connection, _cursor, statement, *_args):
-        sql.append(statement)
-
-    def checkout(*_args):
-        leases.append(1)
-
-    event.listen(engine, "before_cursor_execute", query)
-    event.listen(engine, "checkout", checkout)
-    try:
-
-        async def measure(call, max_sql, max_leases):
-            sql.clear()
-            leases.clear()
+    async def measure(call, max_sql, max_leases):
+        with measure_queries(engine) as observed:
             result = await call()
-            assert len(sql) <= max_sql
-            assert len(leases) <= max_leases
-            assert all(
-                statement.lstrip().upper().startswith(("SELECT", "WITH CATALOG AS MATERIALIZED")) for statement in sql
-            )
-            assert all("system_catalog_state" not in statement for statement in sql)
-            assert engine.pool.checkedout() == 0
-            return result
-
-        # Agent admission, catalog projection and the tenant model policy use bounded short leases.
-        info = await measure(lambda: agents.get_agent(ids[0], user), 6, 3)
-        assert info.id == ids[0] and info.name == f"SettingsRead{ids[0][:8]}0"
-        assert info.tool_count == 0 and info.sub_agent_count == size - 1
-        assert info.retrieval_mode == "tool_calls"
-        assert info.skill_count == info.knowledge_base_count == len(resource_ids)
-
-        if size > 1:
-
-            async def available_child(child_name, *, parent_agent_name):
-                assert parent_agent_name == info.name
-                assert engine.pool.checkedout() == 0
-                return child_name != f"SettingsRead{ids[0][:8]}{size - 1}"
-
-            from framework.services import agent_catalog_service
-
-            with monkeypatch.context() as gating:
-                gating.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
-                gating.setattr(agent_catalog_service, "agent_available_for_integrations", available_child)
-                gated = await agents.get_agent(ids[0], user)
-                assert gated.sub_agent_count == size - 2
-
-        artifacts = await measure(lambda: _agent_artifact_types(ids[0], user), 5, 1)
-        assert {item.id for item in artifacts} == {str(id) for id in resource_ids}
-        assigned_skills = await measure(lambda: _agent_skills(ids[0], user), 5, 1)
-        assert {item.id for item in assigned_skills} == {str(id) for id in resource_ids}
-        # Agent, assigned KBs, catalog facts and agent refs; the refs read takes its own short lease.
-        kbs = await measure(lambda: _agent_knowledge_bases(ids[0], user), 4, 2)
-        assert {item.id for item in kbs} == {str(id) for id in resource_ids}
-        guardrails = await measure(lambda: _agent_guardrails(ids[0], user), 5, 1)
-        assert guardrails and all(item.assignment.instance_id for item in guardrails)
-        blocks = await measure(lambda: prompts.get_agent_prompt_blocks(agent_id=ids[0], current_user=user), 3, 2)
-        assert blocks.prompt_block_ids == [] and blocks.revision == 1
-
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("UPDATE agent_skills SET is_active=false WHERE agent_id=:agent AND skill_id=:skill"),
-                {"agent": ids[0], "skill": resource_ids[-1]},
-            )
-            await session.commit()
-        remaining = await _agent_skills(ids[0], user)
-        assert {item.id for item in remaining} == {str(id) for id in resource_ids[:-1]}
-        async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": ids[0]})
-            await session.commit()
-        with pytest.raises(ApiError) as error:
-            await _agent_skills(ids[0], user)
-        assert (error.value.status_code, error.value.body.code) == (404, "agent_not_found")
-        with pytest.raises(ApiError) as detail_error:
-            await agents.get_agent(ids[0], user)
-        assert (detail_error.value.status_code, detail_error.value.body.code) == (404, "agent_not_found")
+        sql = observed.statements
+        assert len(sql) <= max_sql
+        assert observed.checkouts <= max_leases
+        assert all(
+            statement.lstrip().upper().startswith(("SELECT", "WITH CATALOG AS MATERIALIZED")) for statement in sql
+        )
+        assert all("system_catalog_state" not in statement for statement in sql)
         assert engine.pool.checkedout() == 0
-    finally:
-        event.remove(engine, "before_cursor_execute", query)
-        event.remove(engine, "checkout", checkout)
+        return result
+
+    # Agent admission, catalog projection and the tenant model policy use bounded short leases.
+    info = await measure(lambda: agents.get_agent(ids[0], user), 6, 3)
+    assert info.id == ids[0] and info.name == f"SettingsRead{ids[0][:8]}0"
+    assert info.tool_count == 0 and info.sub_agent_count == size - 1
+    assert info.retrieval_mode == "tool_calls"
+    assert info.skill_count == info.knowledge_base_count == len(resource_ids)
+
+    if size > 1:
+
+        async def available_child(child_name, *, parent_agent_name):
+            assert parent_agent_name == info.name
+            assert engine.pool.checkedout() == 0
+            return child_name != f"SettingsRead{ids[0][:8]}{size - 1}"
+
+        from framework.services import agent_catalog_service
+
+        with monkeypatch.context() as gating:
+            gating.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+            gating.setattr(agent_catalog_service, "agent_available_for_integrations", available_child)
+            gated = await agents.get_agent(ids[0], user)
+            assert gated.sub_agent_count == size - 2
+
+    artifacts = await measure(lambda: _agent_artifact_types(ids[0], user), 5, 1)
+    assert {item.id for item in artifacts} == {str(id) for id in resource_ids}
+    assigned_skills = await measure(lambda: _agent_skills(ids[0], user), 5, 1)
+    assert {item.id for item in assigned_skills} == {str(id) for id in resource_ids}
+    # Agent, assigned KBs, catalog facts and agent refs; the refs read takes its own short lease.
+    kbs = await measure(lambda: _agent_knowledge_bases(ids[0], user), 4, 2)
+    assert {item.id for item in kbs} == {str(id) for id in resource_ids}
+    guardrails = await measure(lambda: _agent_guardrails(ids[0], user), 5, 1)
+    assert guardrails and all(item.assignment.instance_id for item in guardrails)
+    blocks = await measure(lambda: prompts.get_agent_prompt_blocks(agent_id=ids[0], current_user=user), 3, 2)
+    assert blocks.prompt_block_ids == [] and blocks.revision == 1
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            text("UPDATE agent_skills SET is_active=false WHERE agent_id=:agent AND skill_id=:skill"),
+            {"agent": ids[0], "skill": resource_ids[-1]},
+        )
+        await session.commit()
+    remaining = await _agent_skills(ids[0], user)
+    assert {item.id for item in remaining} == {str(id) for id in resource_ids[:-1]}
+    async with db.async_session_factory() as session:
+        await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": ids[0]})
+        await session.commit()
+    with pytest.raises(ApiError) as error:
+        await _agent_skills(ids[0], user)
+    assert (error.value.status_code, error.value.body.code) == (404, "agent_not_found")
+    with pytest.raises(ApiError) as detail_error:
+        await agents.get_agent(ids[0], user)
+    assert (detail_error.value.status_code, detail_error.value.body.code) == (404, "agent_not_found")
+    assert engine.pool.checkedout() == 0

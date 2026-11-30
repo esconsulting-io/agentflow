@@ -23,7 +23,6 @@ def _clear_registry():
 
 
 class TestDrainHappyPath:
-    @pytest.mark.asyncio
     async def test_drains_completed_tasks(self):
         results: list[str] = []
 
@@ -39,11 +38,9 @@ class TestDrainHappyPath:
         assert sorted(results) == ["a", "b"]
         assert _background_tasks == set()
 
-    @pytest.mark.asyncio
     async def test_no_pending_tasks_returns_immediately(self):
         await drain_background_tasks(timeout=0.01)
 
-    @pytest.mark.asyncio
     async def test_waits_for_a_task_scheduled_by_a_draining_task(self):
         """A row applied during the drain must not lose its post-commit action.
 
@@ -80,7 +77,6 @@ class TestDrainTimeoutDoesNotCancelInFlightWork:
     only genuinely-still-running tasks are cancelled.
     """
 
-    @pytest.mark.asyncio
     async def test_completed_tasks_keep_results_when_others_hang(self):
         completed: list[str] = []
 
@@ -106,7 +102,6 @@ class TestDrainTimeoutDoesNotCancelInFlightWork:
         assert quick_task.done() and not quick_task.cancelled()
         assert slow_task.done() and slow_task.cancelled()
 
-    @pytest.mark.asyncio
     async def test_hung_task_is_cancelled_and_awaited(self):
         cancellation_seen = asyncio.Event()
 

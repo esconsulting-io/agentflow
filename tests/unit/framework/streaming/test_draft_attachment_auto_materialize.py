@@ -19,12 +19,12 @@ from framework.artifacts import defaults
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from framework.artifacts.specs import normalize_artifact_content
+from framework.attachments import artifact_export
 from framework.context.tool_context import set_tenant_context
 from framework.database.base import ArtifactData
 from framework.streaming.artifact_parsers import parse_artifact_xml
-from tools.attachments import save_as_file as save_as_file_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 load_artifact_defaults()
 
@@ -171,7 +171,7 @@ async def test_materializer_failure_aborts_every_attachment_carrier(preparer, ca
     artifact = _artifact(artifact_id="art_failed_export", artifact_type="report")
     boom = RuntimeError("S3 down")
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=AsyncMock(side_effect=boom)),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=AsyncMock(side_effect=boom)),
         patch(
             "framework.artifacts.authored_content.ArtifactService.get_artifact", new=AsyncMock(return_value=artifact)
         ),
@@ -186,7 +186,7 @@ async def test_invalid_explicit_format_cannot_silently_export_the_default(prepar
     artifact = _artifact(artifact_id="art_explicit_format", artifact_type="report")
     materialize = AsyncMock(return_value={"file_id": "file-1", "name": "Evidence.pdf"})
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=materialize),
         patch(
             "framework.artifacts.authored_content.ArtifactService.get_artifact", new=AsyncMock(return_value=artifact)
         ),
@@ -240,7 +240,7 @@ async def test_cross_conversation_art_id_attachment_fails_before_materialization
     materialize = AsyncMock()
 
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=materialize),
         patch(
             "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),

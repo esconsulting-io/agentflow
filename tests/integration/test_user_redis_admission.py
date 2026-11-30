@@ -18,11 +18,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def test_user_baseline_rounds_legacy_receipts_without_changing_ledger(monkeypatch):
     from framework.budget.user_reconciliation import reconcile_users
-    from tests.integration.test_funder_cutover import historical_event
 
-    async with recovery_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        amount = Decimal("0.1234567891234567890123456789")
-        event = await historical_event(sessions, fence, str(amount), user_id="qa")
+    amount = Decimal("0.1234567891234567890123456789")
+    async with recovery_stack(monkeypatch, opening_amounts=((str(amount), "qa"),)) as (
+        sessions,
+        _,
+        _,
+        fence,
+        authority,
+    ):
         assert await reconcile_users(
             sessions, authority, tenant_id="budget-disposable", shard=fence.shard, period_start=fence.period_start
         )
@@ -30,7 +34,7 @@ async def test_user_baseline_rounds_legacy_receipts_without_changing_ledger(monk
         assert (await UserRedisCounter(authority.redis).read(counter))[1:] == (Decimal("0.12345679"), 0)
         async with sessions() as session:
             assert (
-                await session.scalar(sa.text("SELECT total_cost_usd FROM llm_usage_events WHERE id=:id"), {"id": event})
+                await session.scalar(sa.text("SELECT total_cost_usd FROM llm_usage_events WHERE user_id='qa'"))
                 == amount
             )
 
@@ -70,6 +74,32 @@ async def test_user_redis_concurrency_settlement_and_stale_reconciliation(monkey
             keys = [key async for key in authority.redis.scan_iter(match=counter.prefix + ":*")]
             if keys:
                 await authority.redis.delete(*keys)
+
+
+async def test_incomplete_rebuilt_user_snapshot_preserves_live_capacity(monkeypatch):
+    # A staging hash can expire between chunks and be recreated with just its last page.
+    async with recovery_stack(monkeypatch) as (_, _, _, fence, authority):
+        counter = UserCounter(fence.shard, fence.period_start, "qa")
+        users = UserRedisCounter(authority.redis)
+        assert await users.publish(counter, expected_revision=await users.revision(counter), balances={}, attempts={})
+        await users.reserve(counter, uuid.uuid4(), "a" * 64, Decimal(1), Decimal(1))
+        before = await users.read(counter)
+        redis_eval = authority.redis.eval
+
+        async def expire_first_page(script, key_count, *args):
+            if key_count == 7:
+                staged_balances = args[4]
+                await authority.redis.pexpire(staged_balances, 0)
+                await authority.redis.hset(staged_balances, "last-page-member", '["0","0"]')
+            return await redis_eval(script, key_count, *args)
+
+        monkeypatch.setattr(authority.redis, "eval", expire_first_page)
+        assert not await users.publish(
+            counter, expected_revision=before[0], balances={counter.member_key: (Decimal(2), Decimal(0))}, attempts={}
+        )
+        assert await users.read(counter) == before
+        with pytest.raises(ReservationDenied):
+            await users.reserve(counter, uuid.uuid4(), "b" * 64, Decimal(1), Decimal(1))
 
 
 async def test_user_admission_never_reads_historical_ledger(monkeypatch):

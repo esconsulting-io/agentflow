@@ -12,8 +12,7 @@ import httpx
 import pytest
 
 from framework.llm import http_client
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from framework.llm.providers import litellm_transport
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +26,6 @@ class _FakeLiteLLMModule:
     """Minimal stand-in for the litellm module — we only set aclient_session."""
 
 
-@pytest.mark.asyncio
 async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch):
     captured_kwargs: list[dict] = []
 
@@ -51,7 +49,6 @@ async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch
     assert fake_litellm.aclient_session is client
 
 
-@pytest.mark.asyncio
 async def test_close_drops_the_responses_client():
     fake_litellm = _FakeLiteLLMModule()
     assert http_client.install_shared_responses_client(fake_litellm) is not None
@@ -61,12 +58,10 @@ async def test_close_drops_the_responses_client():
     assert http_client._shared_responses_client is None
 
 
-@pytest.mark.asyncio
 async def test_prewarm_skips_when_no_client_installed(caplog):
     await http_client.prewarm_provider_connections()
 
 
-@pytest.mark.asyncio
 async def test_prewarm_issues_head_per_selected_provider(monkeypatch):
     calls: list[str] = []
     log_messages: list[str] = []
@@ -95,7 +90,6 @@ async def test_prewarm_issues_head_per_selected_provider(monkeypatch):
     assert all("http_version=" not in message for message in log_messages)
 
 
-@pytest.mark.asyncio
 async def test_prewarm_default_warms_all_known_providers():
     calls: list[str] = []
 
@@ -116,7 +110,6 @@ async def test_prewarm_default_warms_all_known_providers():
     assert any("openrouter.ai" in url for url in calls)
 
 
-@pytest.mark.asyncio
 async def test_prewarm_explicit_openrouter_warms_provider():
     fake_client = MagicMock()
     fake_client.head = AsyncMock()
@@ -127,7 +120,6 @@ async def test_prewarm_explicit_openrouter_warms_provider():
     fake_client.head.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_prewarm_tolerates_individual_failures(monkeypatch):
     async def fake_head(url, timeout=None):
         if "anthropic" in url:
@@ -145,7 +137,6 @@ async def test_prewarm_tolerates_individual_failures(monkeypatch):
     assert fake_client.head.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_prewarm_enforces_timeout_budget(monkeypatch):
     async def slow_head(url, timeout=None):
         await asyncio.sleep(10)
@@ -160,7 +151,6 @@ async def test_prewarm_enforces_timeout_budget(monkeypatch):
     )
 
 
-@pytest.mark.asyncio
 async def test_prewarm_does_not_leak_gather_exception_when_cancelled():
     """Lifespan shutdown can cancel prewarm while child tasks are in-flight.
 
@@ -213,7 +203,6 @@ async def test_prewarm_does_not_leak_gather_exception_when_cancelled():
     assert leaked == [], f"Cancelled prewarm leaked an unretrieved exception: {leaked}"
 
 
-@pytest.mark.asyncio
 async def test_prewarm_skips_unknown_provider_names(monkeypatch):
     fake_client = MagicMock()
     fake_client.head = AsyncMock()
@@ -224,7 +213,6 @@ async def test_prewarm_skips_unknown_provider_names(monkeypatch):
     fake_client.head.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_close_shared_http_client_resets_module_state():
     fake_client = MagicMock()
     fake_client.aclose = AsyncMock()
@@ -236,7 +224,6 @@ async def test_close_shared_http_client_resets_module_state():
     assert http_client._shared_client is None
 
 
-@pytest.mark.asyncio
 async def test_close_shared_http_client_clears_litellm_aclient_session(monkeypatch):
     """Close also drops ``aclient_session`` on the litellm module that
     was wired during install — anything that reads it after close
@@ -264,7 +251,6 @@ async def test_close_shared_http_client_clears_litellm_aclient_session(monkeypat
     assert http_client._installed_litellm_module is None
 
 
-@pytest.mark.asyncio
 async def test_close_shared_http_client_clears_cached_litellm_clients(monkeypatch):
     """A normal shutdown must not leave AsyncOpenAI bound to the dead pool."""
 
@@ -286,13 +272,11 @@ async def test_close_shared_http_client_clears_cached_litellm_clients(monkeypatc
     fake_litellm.in_memory_llm_clients_cache.flush_cache.assert_called_once_with()
 
 
-@pytest.mark.asyncio
 async def test_close_shared_http_client_is_idempotent():
     await http_client.close_shared_http_client()
     await http_client.close_shared_http_client()
 
 
-@pytest.mark.asyncio
 async def test_close_shared_http_client_tolerates_aclose_error():
     fake_client = MagicMock()
     fake_client.aclose = AsyncMock(side_effect=RuntimeError("boom"))
@@ -302,7 +286,6 @@ async def test_close_shared_http_client_tolerates_aclose_error():
     assert http_client._shared_client is None
 
 
-@pytest.mark.asyncio
 async def test_install_after_close_clears_litellm_client_cache(monkeypatch):
     """LiteLLM caches ``AsyncOpenAI`` instances keyed by provider config and
     constructed against ``litellm.aclient_session``. When the shared httpx
@@ -326,15 +309,17 @@ async def test_install_after_close_clears_litellm_client_cache(monkeypatch):
         "azure_key": object(),
     }
 
-    first = http_client.install_shared_http_client(fake_litellm)
-    assert first is not None
+    first = http_client.get_shared_http_client()
+    assert http_client.install_shared_http_client(fake_litellm) is first
+    assert fake_litellm.aclient_session is first
     first.is_closed = True
 
-    http_client.install_shared_http_client(fake_litellm)
+    replacement = http_client.get_shared_http_client()
+    assert replacement is not first
+    assert fake_litellm.aclient_session is replacement
     assert fake_litellm.in_memory_llm_clients_cache.cache_dict == {}
 
 
-@pytest.mark.asyncio
 async def test_responses_client_is_none_when_litellm_drops_async_http_handler(monkeypatch):
     """Losing LiteLLM's handler must degrade to its default client, not fail the request.
 
@@ -358,7 +343,6 @@ async def test_responses_client_is_none_when_litellm_drops_async_http_handler(mo
     assert fake_litellm.aclient_session is http_client._shared_client
 
 
-@pytest.mark.asyncio
 async def test_responses_handler_does_not_hand_out_the_shared_pool_for_retries():
     """``create_client`` must stay LiteLLM's own, or one dropped connection closes the pool.
 
@@ -379,7 +363,6 @@ async def test_responses_handler_does_not_hand_out_the_shared_pool_for_retries()
     await http_client.close_shared_http_client()
 
 
-@pytest.mark.asyncio
 async def test_responses_path_warns_per_request_when_it_falls_back_to_litellms_pool(monkeypatch):
     """Degrading to LiteLLM's own pool must never be silent.
 
@@ -392,27 +375,25 @@ async def test_responses_path_warns_per_request_when_it_falls_back_to_litellms_p
     propagate to the root logger, so a caplog-based assertion passes whether or
     not the warning is ever emitted.
     """
-    from framework.llm import litellm_service
 
     warnings: list[str] = []
-    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: None)
-    monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+    monkeypatch.setattr(litellm_transport, "install_shared_responses_client", lambda _module: None)
+    monkeypatch.setattr(litellm_transport.logger, "warning", lambda message, **_kwargs: warnings.append(message))
 
-    request_client = litellm_service._install_shared_http_client_for_request(path="responses_api")
+    request_client = litellm_transport.shared_request_client(path="responses_api")
 
     assert request_client is None
     assert any("running on LiteLLM's own HTTP client" in message for message in warnings)
 
 
 def test_generic_chat_path_warns_when_handler_falls_back_to_litellm(monkeypatch):
-    from framework.llm import litellm_service
 
     warnings: list[str] = []
-    monkeypatch.setattr(litellm_service, "install_shared_http_client", lambda _module: object())
-    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: None)
-    monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+    monkeypatch.setattr(litellm_transport, "install_shared_http_client", lambda _module: object())
+    monkeypatch.setattr(litellm_transport, "install_shared_responses_client", lambda _module: None)
+    monkeypatch.setattr(litellm_transport.logger, "warning", lambda message, **_kwargs: warnings.append(message))
 
-    request_client = litellm_service._install_shared_http_client_for_request(
+    request_client = litellm_transport.shared_request_client(
         path="chat_completion",
         model="anthropic/claude-sonnet-4-6",
     )
@@ -441,14 +422,13 @@ def test_metadata_only_provider_chunk_is_not_first_token():
     ],
 )
 def test_chat_path_only_injects_handler_for_generic_http_providers(monkeypatch, model, expects_handler):
-    from framework.llm import litellm_service
 
     raw_client = object()
     handler = object()
-    monkeypatch.setattr(litellm_service, "install_shared_http_client", lambda _module: raw_client)
-    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: handler)
+    monkeypatch.setattr(litellm_transport, "install_shared_http_client", lambda _module: raw_client)
+    monkeypatch.setattr(litellm_transport, "install_shared_responses_client", lambda _module: handler)
 
-    request_client = litellm_service._install_shared_http_client_for_request(
+    request_client = litellm_transport.shared_request_client(
         path="chat_completion",
         model=model,
     )
@@ -456,22 +436,19 @@ def test_chat_path_only_injects_handler_for_generic_http_providers(monkeypatch, 
     assert request_client is (handler if expects_handler else None)
 
 
-@pytest.mark.asyncio
 async def test_responses_path_is_quiet_when_the_shared_client_is_in_use(monkeypatch):
     """The warning must mark the degraded case only, or it stops meaning anything."""
-    from framework.llm import litellm_service
 
     warnings: list[str] = []
-    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: object())
-    monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+    monkeypatch.setattr(litellm_transport, "install_shared_responses_client", lambda _module: object())
+    monkeypatch.setattr(litellm_transport.logger, "warning", lambda message, **_kwargs: warnings.append(message))
 
-    request_client = litellm_service._install_shared_http_client_for_request(path="responses_api")
+    request_client = litellm_transport.shared_request_client(path="responses_api")
 
     assert request_client is not None
     assert not [message for message in warnings if "running on LiteLLM's own HTTP client" in message]
 
 
-@pytest.mark.asyncio
 async def test_wire_timing_hooks_split_local_work_from_provider_wait():
     """The hooks must time a real request through the real client.
 
@@ -515,7 +492,6 @@ async def test_wire_timing_hooks_split_local_work_from_provider_wait():
     assert "never-record-response-secret" not in str(timing)
 
 
-@pytest.mark.asyncio
 async def test_wire_timing_records_nothing_outside_a_capture_block():
     """No capture block means no record — the hooks must not write globally."""
 
@@ -532,7 +508,6 @@ async def test_wire_timing_records_nothing_outside_a_capture_block():
     assert http_client._request_timing.get() is None
 
 
-@pytest.mark.asyncio
 async def test_concurrent_captures_do_not_cross_contaminate():
     """Each in-flight LLM call must see only its own stamps."""
 
@@ -605,3 +580,139 @@ def test_provider_open_timing_is_a_noop_without_a_span():
     from framework.llm import litellm_service
 
     litellm_service._record_provider_open_timing(None, {"dispatched_at": 1.0, "headers_at": 2.0})
+
+
+def test_transport_debug_uses_accepted_startup_setting_not_later_environment(monkeypatch):
+    monkeypatch.setattr(litellm_transport, "install_shared_responses_client", lambda _module: None)
+    monkeypatch.setattr(litellm_transport.litellm, "set_verbose", True)
+    monkeypatch.setattr(litellm_transport, "LITELLM_DEBUG", False)
+    monkeypatch.setenv("LITELLM_DEBUG", "1")
+    litellm_transport.configure_transport()
+    assert litellm_transport.litellm.set_verbose is False
+    monkeypatch.setattr(litellm_transport, "LITELLM_DEBUG", True)
+    monkeypatch.setenv("LITELLM_DEBUG", "0")
+    litellm_transport.configure_transport()
+    assert litellm_transport.litellm.set_verbose is True
+
+
+@pytest.mark.parametrize("operation", ["chat", "responses", "rerank"])
+async def test_sdk_dispatch_configures_transport_and_reuses_native_first_pool(monkeypatch, operation):
+    from config.settings import LITELLM_TIMEOUT
+    from framework.llm.litellm_service import LiteLLMService
+    from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
+
+    LiteLLMService()
+    assert http_client._shared_client is None
+    assert http_client._shared_responses_client is None
+    seen = []
+
+    async def provider(request):
+        seen.append(request.url.path)
+        assert litellm_transport.litellm.request_timeout == LITELLM_TIMEOUT
+        assert litellm_transport.litellm.suppress_debug_info is True
+        assert litellm_transport.litellm.aclient_session is client
+        if operation == "chat":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chat-local",
+                    "choices": [
+                        {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                    ],
+                },
+            )
+        if operation == "responses":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "resp-local",
+                    "created_at": 1795968000,
+                    "object": "response",
+                    "status": "completed",
+                    "output": [
+                        {
+                            "id": "msg-local",
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "rerank-local",
+                "results": [{"index": 0, "relevance_score": 0.9}],
+                "meta": {"billed_units": {"search_units": 1}},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+        monkeypatch.setattr(http_client, "_build_async_client", lambda **_kwargs: client)
+        native = chat_adapter_for_model("anthropic/claude-sonnet-4-6")
+        assert native.request_client("anthropic/claude-sonnet-4-6") is client
+        assert http_client._shared_responses_client is None
+        monkeypatch.setattr(litellm_transport.litellm, "request_timeout", -1)
+        if operation == "chat":
+            adapter = litellm_transport.LiteLLMChatAdapter()
+            result = await adapter.complete(
+                ChatRequest(
+                    "openai/gpt-4.1-mini",
+                    {
+                        "model": "openai/gpt-4.1-mini",
+                        "messages": [{"role": "user", "content": "hello"}],
+                        "api_key": "local-key",
+                        "api_base": "https://fixture.invalid/v1",
+                        "timeout": 7,
+                    },
+                    client=adapter.request_client("openai/gpt-4.1-mini"),
+                )
+            )
+            assert result.choices[0].message.content == "ok"
+        elif operation == "responses":
+            result = await litellm_transport.send_response(
+                {
+                    "model": "openai/gpt-4.1-mini",
+                    "input": "hello",
+                    "api_key": "local-key",
+                    "api_base": "https://fixture.invalid/v1",
+                    "timeout": 7,
+                },
+                client=litellm_transport.shared_request_client(path="responses_api"),
+            )
+            assert result.output[0]["content"][0]["text"] == "ok"
+        else:
+            result = await litellm_transport.send_rerank(
+                {
+                    "model": "cohere/rerank-v3.5",
+                    "query": "hello",
+                    "documents": ["hello"],
+                    "api_key": "local-key",
+                    "api_base": "https://fixture.invalid/v2/rerank",
+                    "timeout": 7,
+                }
+            )
+            assert result.results[0]["index"] == 0
+        assert not client.is_closed
+        assert len(seen) == 1
+
+
+async def test_startup_prewarm_creates_the_native_pool_without_an_sdk_handler(monkeypatch):
+    from app.lifespan import _prewarm_llm_providers
+    from framework.llm.litellm_service import LiteLLMService
+
+    sent = []
+
+    async def provider(request):
+        sent.append((request.method, str(request.url)))
+        return httpx.Response(401)
+
+    LiteLLMService()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+        monkeypatch.setattr(http_client, "_build_async_client", lambda **_kwargs: client)
+        monkeypatch.setattr(http_client, "_PROVIDER_BASE_URLS", {"fixture": "https://fixture.invalid"})
+        await _prewarm_llm_providers()
+        assert sent == [("HEAD", "https://fixture.invalid")]
+        assert http_client.get_shared_http_client() is client
+        assert http_client._shared_responses_client is None and not client.is_closed

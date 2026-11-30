@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -787,10 +787,14 @@ def test_save_single_field_integration(monkeypatch):
     assert response.json()["configured"] is True
     assert response.json()["source"] == "tenant"
     service.save_integration_credentials.assert_awaited_once_with(
+        audit_principal=ANY,
         tenant_id="tenant-a",
         integration_id="perplexity",
         credentials={"api_key": "tenant-pplx"},
         user_id=canonical_test_user_id("auth0|user_123"),
+    )
+    assert service.save_integration_credentials.await_args.kwargs["audit_principal"].user_id == canonical_test_user_id(
+        "auth0|user_123"
     )
 
 
@@ -846,6 +850,7 @@ def test_save_reddit_without_user_agent_succeeds(monkeypatch):
     assert response.json()["configured"] is True
     assert response.json()["source"] == "tenant"
     service.save_integration_credentials.assert_awaited_once_with(
+        audit_principal=ANY,
         tenant_id="tenant-a",
         integration_id="reddit",
         credentials={"client_id": "rc-id", "client_secret": "rc-secret"},
@@ -906,6 +911,7 @@ def test_save_reddit_with_all_fields(monkeypatch):
     assert response.status_code == 200
     assert response.json()["configured"] is True
     service.save_integration_credentials.assert_awaited_once_with(
+        audit_principal=ANY,
         tenant_id="tenant-a",
         integration_id="reddit",
         credentials={"client_id": "rc-id", "client_secret": "rc-secret", "user_agent": "rc-agent"},
@@ -1654,7 +1660,12 @@ def test_install_native_integration_converges_catalog_bindings(monkeypatch, _stu
     )
     assert body["provisioned_tool_names"] == [_NATIVE_TOOL_NAME]
     assert body["provisioned_agent_names"] == [_NATIVE_AGENT_NAME]
-    _stub_native_integration_service.install.assert_awaited_once_with(_NATIVE_PROVIDER_ID, "tenant-a")
+    _stub_native_integration_service.install.assert_awaited_once_with(
+        _NATIVE_PROVIDER_ID, "tenant-a", audit_principal=ANY
+    )
+    principal = _stub_native_integration_service.install.await_args.kwargs["audit_principal"]
+    assert principal.user_id == canonical_test_user_id("auth0|user_123")
+    assert principal.tenant_name == "tenant-a"
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
     invalidate_registry.assert_awaited_once()
 
@@ -1734,7 +1745,9 @@ def test_install_native_integration_unexpected_failure_returns_safe_500(
     response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
-    assert response.json() == {"detail": "Native integration install failed."}
+    assert response.json() == {
+        "detail": "Installation could not be confirmed. Refresh integration status before starting another install."
+    }
     assert secret not in response.text
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
     invalidate_registry.assert_awaited_once()
@@ -1756,7 +1769,9 @@ def test_install_native_integration_failure_keeps_safe_response_when_cache_inval
     response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
-    assert response.json() == {"detail": "Native integration install failed."}
+    assert response.json() == {
+        "detail": "Installation could not be confirmed. Refresh integration status before starting another install."
+    }
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
     invalidate_registry.assert_awaited_once()
 
@@ -1815,9 +1830,13 @@ def test_delete_integration_soft_deletes(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"success": True}
     service.delete_integration.assert_awaited_once_with(
+        audit_principal=ANY,
         tenant_id="tenant-a",
         integration_id="perplexity",
         user_id=canonical_test_user_id("auth0|user_123"),
+    )
+    assert service.delete_integration.await_args.kwargs["audit_principal"].user_id == canonical_test_user_id(
+        "auth0|user_123"
     )
 
 
@@ -1851,3 +1870,103 @@ def test_delete_native_integration_rejects_external_key_storage(monkeypatch):
         "detail": f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
     }
     service.delete_integration.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix", "payload", "service_method"),
+    [
+        (
+            "patch",
+            "",
+            {
+                "expected_revision": 1,
+                "display_name": "Orders",
+                "description": "Read orders",
+                "base_url": "https://api.example.com",
+            },
+            "update_integration",
+        ),
+        ("put", "/operations", {"expected_revision": 1, "operations": [], "agent_ids": []}, "replace_operations"),
+    ],
+)
+@pytest.mark.parametrize("revision_conflict", [True, False])
+def test_only_true_custom_api_revision_conflicts_return_409(
+    monkeypatch, method, suffix, payload, service_method, revision_conflict
+):
+    from framework.integrations.custom_api_service import CustomApiRevisionConflict
+
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    failure = (
+        CustomApiRevisionConflict("Integration revision conflict: expected 1, found 2")
+        if revision_conflict
+        else RuntimeError("storage failed with api_key=never-expose-this-secret")
+    )
+    service = get_custom_api_integration_service()
+    monkeypatch.setattr(service, service_method, AsyncMock(side_effect=failure))
+    response = getattr(TestClient(app, raise_server_exceptions=False), method)(
+        f"/api/v1/integrations/{_custom_api_record().id}{suffix}",
+        json=payload,
+    )
+    assert response.status_code == (409 if revision_conflict else 500)
+    assert "never-expose-this-secret" not in response.text
+    if revision_conflict:
+        assert response.json() == {"detail": "Integration revision conflict: expected 1, found 2"}
+    call = getattr(service, service_method).await_args.kwargs
+    assert call["actor_principal_kind"] == "human"
+
+
+def test_custom_api_delete_redacts_validation_diagnostics(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    monkeypatch.setattr(
+        get_custom_api_integration_service(),
+        "delete_integration",
+        AsyncMock(side_effect=ValueError("Invalid input api_key=never-expose-this-secret")),
+    )
+    response = TestClient(app).delete(f"/api/v1/integrations/{_custom_api_record().id}")
+    assert response.status_code == 400
+    assert "never-expose-this-secret" not in response.text
+    assert "REDACTED" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("intent_failed", [True, False])
+def test_native_install_audit_errors_distinguish_unstarted_from_possibly_committed(
+    monkeypatch, _stub_native_integration_service, intent_failed
+):
+    from framework.integrations.native_provisioning import (
+        NativeIntegrationAuditUnavailable,
+        NativeIntegrationInstallUnconfirmed,
+    )
+
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    operation_id = "8f4e3b2a-0000-4000-8000-111111111111"
+    _stub_native_integration_service.install.side_effect = (
+        NativeIntegrationAuditUnavailable("Install was not started because its audit record is unavailable")
+        if intent_failed
+        else NativeIntegrationInstallUnconfirmed(operation_id)
+    )
+    invalidation = AsyncMock()
+    monkeypatch.setattr(integrations, "_invalidate_integration_caches_best_effort", invalidation)
+    response = TestClient(app).post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
+    assert response.status_code == 503
+    if intent_failed:
+        assert response.json() == {
+            "detail": {
+                "error": "native_install_not_started",
+                "message": "Install was not started because its audit record is unavailable",
+            }
+        }
+        invalidation.assert_not_awaited()
+    else:
+        assert response.json() == {
+            "detail": {
+                "message": (
+                    "Installation may have completed. Refresh integration status before starting another install."
+                ),
+                "operation_id": operation_id,
+                "error": "native_install_unconfirmed",
+            }
+        }
+        invalidation.assert_awaited_once()

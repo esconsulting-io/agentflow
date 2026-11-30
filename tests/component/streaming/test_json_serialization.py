@@ -1,14 +1,12 @@
 from datetime import datetime, timezone
 
 from pydantic import BaseModel
-import pytest
 
 from framework.models.executable import Event
 from framework.streaming.event_json import event_to_base_dict
 from framework.utils.serialization import safe_json_serialize
 
 # Mark all tests in this module
-pytestmark = [pytest.mark.core]
 
 
 def test_safe_json_serialize_dict_and_list():

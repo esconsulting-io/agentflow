@@ -16,8 +16,6 @@ from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_T
 from framework.services import timeline_service
 from framework.services.timeline_service import TimelineBuilder, _interaction_event_type
 
-pytestmark = [pytest.mark.unit]
-
 ROOT_CALL_ID = "root_call"
 SUB_CALL_ID = "sub_call_1"
 

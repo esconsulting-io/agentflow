@@ -98,7 +98,6 @@ def test_validate_kb_source_object_key_rejects_keys_outside_owning_kb(value: str
         validate_kb_source_object_key(value, kb_id="kb-one")
 
 
-@pytest.mark.asyncio
 async def test_read_kb_source_object_returns_authoritative_bytes_and_metadata() -> None:
     store = _SourceStore(content=b"canonical source")
 
@@ -116,7 +115,6 @@ async def test_read_kb_source_object_returns_authoritative_bytes_and_metadata() 
     assert store.downloaded is True
 
 
-@pytest.mark.asyncio
 async def test_read_kb_source_object_reports_missing_key_without_opening_s3() -> None:
     with pytest.raises(KBSourceObjectIntegrityError, match="missing_key") as exc_info:
         await read_kb_source_object(
@@ -130,7 +128,6 @@ async def test_read_kb_source_object_reports_missing_key_without_opening_s3() ->
     assert exc_info.value.reason == "missing_key"
 
 
-@pytest.mark.asyncio
 async def test_read_kb_source_object_rejects_foreign_kb_key_without_opening_s3() -> None:
     with pytest.raises(KBSourceObjectIntegrityError, match="invalid_key") as exc_info:
         await read_kb_source_object(
@@ -144,7 +141,6 @@ async def test_read_kb_source_object_rejects_foreign_kb_key_without_opening_s3()
     assert exc_info.value.reason == "invalid_key"
 
 
-@pytest.mark.asyncio
 async def test_read_kb_source_object_reports_missing_object_without_reconstruction() -> None:
     store = _SourceStore(error_code="NoSuchKey")
 
@@ -161,7 +157,6 @@ async def test_read_kb_source_object_reports_missing_object_without_reconstructi
     assert store.downloaded is False
 
 
-@pytest.mark.asyncio
 async def test_read_kb_source_object_keeps_store_outages_distinct_from_missing_objects() -> None:
     store = _SourceStore(error_code="AccessDenied")
 
@@ -175,7 +170,6 @@ async def test_read_kb_source_object_keeps_store_outages_distinct_from_missing_o
         )
 
 
-@pytest.mark.asyncio
 async def test_read_kb_source_object_rejects_oversized_object_before_download() -> None:
     store = _SourceStore(size=101)
 

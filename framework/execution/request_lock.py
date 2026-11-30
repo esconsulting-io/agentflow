@@ -23,7 +23,7 @@ duplicate execution across workers.
 The caller chooses the lock lifetime: 30 s by default, while streaming
 endpoints hold it for the stream's maximum duration (see
 ``app/endpoints/direct_runs.py``) and non-streaming chat for
-``NON_STREAM_REQUEST_LOCK_TTL_SEC`` (``app/endpoints/execution.py``). The TTL bounds how long a stalled
+``NON_STREAM_REQUEST_LOCK_TTL_SEC`` (``app/agent_start_service.py``). The TTL bounds how long a stalled
 original can block a retry; releasing the lease on completion or on a
 known terminal error frees the slot sooner.
 
@@ -64,6 +64,8 @@ from framework.observability.metrics import safe_increment
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
+
+CONVERSATION_TURN_LOCK_MESSAGE = "__agentflow_conversation_turn__"
 
 _REQUEST_LOCK_TTL_SEC = 30  # Default lock lifetime
 _REQUEST_LOCK_REDIS_TIMEOUT_SECONDS = 1.0

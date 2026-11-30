@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-from html import escape
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,8 +12,7 @@ from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import BatchJobOwnership, JobMetadata, create_job_in_session, parse_job_metadata
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
-    decrement_conversation_wake_count,
-    increment_conversation_wake_count,
+    increment_conversation_wake_count_in_session,
     interim_wake_slot,
 )
 from framework.context.tool_context import get_agent_name, get_auth_principal
@@ -62,7 +60,7 @@ class AgentMessageDelivery(BaseModel):
     source_agent_name: str
     source_call_id: str
     source_root_call_id: str
-    wake_chain_id: str
+    wake_chain_id: Annotated[str, Field(min_length=1)]
     message: AgentMessage
 
 
@@ -125,69 +123,60 @@ async def queue_agent_message(
         raise ValueError("Agent messages require an authenticated principal")
     overlay = RuntimeModelPolicyOverlay.from_payload(principal.runtime_model_policy_overlay)
     scope = capture_current_runtime_scope_snapshot()
-    reserved = False
     delivery_status: Literal["queued", "delivered"] = "queued"
     async with get_async_session() as session:
-        try:
-            await fence_generated_writer_in_session(
-                session,
-                source_conversation_id,
-                call_id=runtime.execution.call_id,
-                root_call_id=runtime.execution.root_call_id,
-                parent_call_id=runtime.execution.parent_call_id,
-                required=True,
-            )
-            existing = await create_job_in_session(
-                session,
-                job_id=job_id,
-                user_id=user_id,
-                items=[{}],
-                metadata=JobMetadata(
-                    operation=AGENT_MESSAGE_OPERATION,
-                    tenant_id=tenant_id,
-                    config=request.model_dump(),
-                    idempotency_key=job_id,
-                    budget_context=budget,
-                    model_policy_overlay=overlay,
-                    runtime_scope_snapshot=scope,
-                ),
-            )
-            if existing is not None:
-                if (
-                    existing["created_by_user_id"] != user_id
-                    or parse_job_metadata(existing)["config"] != request.model_dump()
-                ):
-                    raise ValueError("Agent message conflicts with its persisted source call")
-                if existing["status"] == "completed":
-                    delivery_status = "delivered"
-                elif existing["status"] in {"failed", "cancelled"}:
-                    raise ToolError(
-                        f"Delivery {job_id} is {existing['status']}; no new message was queued.",
-                        tool_name="message_agent",
-                        error_type="AGENT_MESSAGE_NOT_DELIVERED",
-                        is_retryable=False,
-                    )
-                elif existing["status"] not in {"queued", "processing"}:
-                    raise ValueError("Unexpected saved agent-message status")
-            else:
-                count = await increment_conversation_wake_count(
-                    tenant_id=tenant_id, conversation_id=conversation_id, chain_id=request.wake_chain_id
+        await fence_generated_writer_in_session(
+            session,
+            source_conversation_id,
+            call_id=runtime.execution.call_id,
+            root_call_id=runtime.execution.root_call_id,
+            parent_call_id=runtime.execution.parent_call_id,
+            required=True,
+        )
+        existing = await create_job_in_session(
+            session,
+            job_id=job_id,
+            user_id=user_id,
+            items=[{}],
+            metadata=JobMetadata(
+                operation=AGENT_MESSAGE_OPERATION,
+                tenant_id=tenant_id,
+                config=request.model_dump(),
+                idempotency_key=job_id,
+                budget_context=budget,
+                model_policy_overlay=overlay,
+                runtime_scope_snapshot=scope,
+            ),
+        )
+        if existing is not None:
+            if (
+                existing["created_by_user_id"] != user_id
+                or parse_job_metadata(existing)["config"] != request.model_dump()
+            ):
+                raise ValueError("Agent message conflicts with its persisted source call")
+            if existing["status"] == "completed":
+                delivery_status = "delivered"
+            elif existing["status"] in {"failed", "cancelled"}:
+                raise ToolError(
+                    f"Delivery {job_id} is {existing['status']}; no new message was queued.",
+                    tool_name="message_agent",
+                    error_type="AGENT_MESSAGE_NOT_DELIVERED",
+                    is_retryable=False,
                 )
-                reserved = True
-                if count > conversation_wake_budget():
-                    raise ToolError(
-                        "This sequence of agent updates has reached its wake limit. No update was sent.",
-                        tool_name="message_agent",
-                        error_type="AGENT_MESSAGE_BUDGET_EXCEEDED",
-                        is_retryable=False,
-                    )
-            await session.commit()
-        except BaseException:
-            if reserved:
-                await decrement_conversation_wake_count(
-                    tenant_id=tenant_id, conversation_id=conversation_id, chain_id=request.wake_chain_id
+            elif existing["status"] not in {"queued", "processing"}:
+                raise ValueError("Unexpected saved agent-message status")
+        else:
+            count = await increment_conversation_wake_count_in_session(
+                session, conversation_id=conversation_id, chain_id=request.wake_chain_id
+            )
+            if count > conversation_wake_budget():
+                raise ToolError(
+                    "This sequence of agent updates has reached its wake limit. No update was sent.",
+                    tool_name="message_agent",
+                    error_type="AGENT_MESSAGE_BUDGET_EXCEEDED",
+                    is_retryable=False,
                 )
-            raise
+        await session.commit()
     # Queued rows remain recoverable if this low-latency dispatch is lost.
     from framework.batch.processor import process_async_job
 
@@ -241,7 +230,7 @@ async def process_agent_message_job(
                 raise PermissionError("The receiving chat's agent changed before this update was delivered")
             body = named_context_block(
                 "agent_message",
-                data_provenance_disclosure(escape(request.message, quote=False), source="agent update"),
+                data_provenance_disclosure(request.message, source="agent update"),
                 attrs={"sender": request.source_agent_name, "source_conversation_id": request.source_conversation_id},
             )
             return (

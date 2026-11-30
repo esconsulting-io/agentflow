@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 
 from app.endpoints.manifests import tools as manifest_tools
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
@@ -26,7 +27,6 @@ from framework.services.agent_tool_requirements import (
     USER_DISABLED_CONFIG_KEY,
     sync_agent_tool_requirements,
 )
-from framework.services.subagent_service import SubAgentService
 
 pytestmark = [
     pytest.mark.integration,
@@ -139,7 +139,7 @@ async def _fresh_db_instance(_tenant_context):
     await close_database()
     for module in (
         "tools.internal.retrieval",
-        "tools.basic.attachment_tools",
+        "framework.tools.builtins.attachment_reads",
         "tools.knowledge.read_kb_document",
         "tools.attachments.view_file",
     ):
@@ -297,9 +297,9 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
             await session.commit()
         monkeypatch.setattr(
             "framework.services.s3_service.get_s3_service",
-            lambda _tenant: SimpleNamespace(delete_kb_files=AsyncMock(return_value=0)),
+            lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
-        monkeypatch.setattr("framework.knowledge.kb_lifecycle.cleanup_kb_data", AsyncMock())
+        monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_kb_data", AsyncMock())
         if inactive:
             await db.update_agent(state.agent_id, {"is_active": False})
         result = await delete_kb_resources_by_identity(
@@ -630,7 +630,7 @@ async def test_resource_update_applies_new_kb_capability_tool_approval(lifecycle
 @pytest.mark.asyncio
 async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecycle_state):
     db, state = lifecycle_state
-    created = await SubAgentService.create_agent(
+    created = await AgentConfigurationService.create_agent(
         user_id=state.agent_id,
         name=f"KB Capability Child {uuid.uuid4().hex}",
         description="temporary integration-test child agent",
@@ -653,7 +653,7 @@ async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecyc
 @pytest.mark.asyncio
 async def test_sub_agent_creation_applies_kb_capability_tool_approval(lifecycle_state):
     db, state = lifecycle_state
-    created = await SubAgentService.create_agent(
+    created = await AgentConfigurationService.create_agent(
         user_id=state.agent_id,
         name=f"KB Capability Approval Child {uuid.uuid4().hex}",
         description="temporary integration-test child agent",

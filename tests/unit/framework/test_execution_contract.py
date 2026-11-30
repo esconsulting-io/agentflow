@@ -23,8 +23,6 @@ from framework.services.execution_contract import (
     validate_terminal_outcome_status,
 )
 
-pytestmark = pytest.mark.unit
-
 
 def test_build_execution_response_part_id_appends_stable_suffix():
     assert build_execution_response_part_id("tool_call_1") == "tool_call_1__response"

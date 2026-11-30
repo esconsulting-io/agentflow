@@ -22,8 +22,6 @@ from framework.extensions.migrations import (
     run_migration_plan,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _write_revision(
     versions_root: Path,
@@ -279,7 +277,6 @@ class _ReadinessSession:
         return _ReadinessResult(self.rows)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("include_extension_head", "expected"), ((True, True), (False, False)))
 async def test_readiness_checks_all_lineages_in_one_query(
     monkeypatch, include_extension_head: bool, expected: bool
@@ -314,7 +311,6 @@ async def test_readiness_checks_all_lineages_in_one_query(
     assert f'"{schema}"."alembic_version"' in session.statements[0]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("applied_head", "expected"),
     (("core_head", True), ("future_head", True), ("core_old", False)),

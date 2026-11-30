@@ -10,8 +10,6 @@ from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapsh
 from framework.services import goal_continuation_reconciliation as reconciliation
 from framework.services.goal_wake import WakeReason
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _no_overdue_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,13 +264,15 @@ async def test_reconcile_orphaned_goal_skips_non_waiting_snapshot(
     wake.assert_not_awaited()
 
 
-async def test_reconcile_orphaned_waits_continues_after_reassessment_error(
+async def test_reconcile_orphaned_waits_continues_after_version_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _get_goal(goal_id: str) -> GoalSnapshot:
         return _snapshot(goal_id=goal_id)
 
-    wake = AsyncMock(side_effect=[ValueError("bad checkpoint decision"), SimpleNamespace(record=None)])
+    wake = AsyncMock(
+        side_effect=[reconciliation.GoalVersionConflictError("goal_bad", 1, 2), SimpleNamespace(record=None)]
+    )
     monkeypatch.setattr(
         reconciliation,
         "_list_stale_active_continuations",
@@ -300,3 +300,34 @@ async def test_reconcile_orphaned_waits_continues_after_reassessment_error(
     )
     assert wake.await_count == 2
     assert [call.args[0] for call in wake.await_args_list] == ["goal_bad", "goal_good"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TypeError("bad payload"),
+        ValueError("invalid decision"),
+        RuntimeError("broken dispatch"),
+        ConnectionError("offline"),
+    ],
+)
+async def test_reconciliation_surfaces_failed_wakes_instead_of_reporting_success(monkeypatch, error):
+    monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[_continuation()]))
+    monkeypatch.setattr(reconciliation, "_list_waiting_goals_without_active_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(reconciliation, "wake_goal", AsyncMock(side_effect=error))
+
+    with pytest.raises(type(error), match=str(error)):
+        await reconciliation.reconcile_stale_goal_continuations(stale_after_seconds=3600, limit=10)
+
+
+async def test_reconciliation_skips_goal_that_disappeared_during_the_sweep(monkeypatch):
+    monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[_continuation()]))
+    monkeypatch.setattr(reconciliation, "_list_waiting_goals_without_active_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(reconciliation, "wake_goal", AsyncMock(side_effect=reconciliation.GoalNotFoundError("removed")))
+
+    result = await reconciliation.reconcile_stale_goal_continuations(stale_after_seconds=3600, limit=10)
+
+    assert result.scanned == 1
+    assert result.reassessed == result.closed == 0

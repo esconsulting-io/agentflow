@@ -40,8 +40,6 @@ from framework.cancellation import (
 )
 from framework.execution import detached_run_state
 
-pytestmark = [pytest.mark.core]
-
 # Sub-second so abandoned-run paths expire inside the test without slowing
 # the suite; the production default is 120s.
 _IDLE_SECONDS = 0.15
@@ -208,7 +206,6 @@ async def _wait_until_async(predicate, timeout: float):
     return await predicate()
 
 
-@pytest.mark.asyncio
 async def test_detached_run_making_progress_is_not_cancelled():
     """(a) Detached + progress past the idle window -> NOT cancelled.
 
@@ -234,7 +231,6 @@ async def test_detached_run_making_progress_is_not_cancelled():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_abandoned_detached_run_with_no_progress_is_cancelled():
     """(b) Detached + no progress for >= idle window -> cancelled.
 
@@ -256,7 +252,6 @@ async def test_abandoned_detached_run_with_no_progress_is_cancelled():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_idle_poll_continues_when_run_not_yet_active():
     """(item 1) Idle fire before the runtime call is active does not burn the poll.
 
@@ -284,7 +279,6 @@ async def test_idle_poll_continues_when_run_not_yet_active():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_cross_worker_subscriber_presence_disarms_idle_cancel():
     """(item 2a) A subscriber recorded in shared state keeps the run alive.
 
@@ -313,7 +307,6 @@ async def test_cross_worker_subscriber_presence_disarms_idle_cancel():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_detach_without_attach_does_not_decrement_presence():
     """(item 3) A detach with an unrecognised token cannot drop a live subscriber.
 
@@ -344,7 +337,6 @@ async def test_detach_without_attach_does_not_decrement_presence():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_reattach_within_window_keeps_run_alive():
     """Reattach within the window -> not cancelled (presence is cumulative).
 
@@ -376,7 +368,6 @@ async def test_reattach_within_window_keeps_run_alive():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_progressing_detached_run_exceeding_hard_ceiling_is_cancelled():
     """(d) Detached + actively progressing but past the hard ceiling -> cancelled.
 
@@ -412,7 +403,6 @@ async def test_progressing_detached_run_exceeding_hard_ceiling_is_cancelled():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_run_completing_while_detached_is_not_cancelled_and_cleaned_up():
     """(e)+(f) Run completes while detached -> no cancel; tasks + state cleaned.
 
@@ -442,7 +432,6 @@ async def test_run_completing_while_detached_is_not_cancelled_and_cleaned_up():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_finish_clears_local_run_state_when_redis_delete_stalls(fake_redis, monkeypatch):
     call_id = "idle-cancel-stalled-clear"
     detached_run_state._local_subscribers[call_id] = {"subscriber": 1.0}
@@ -462,7 +451,6 @@ async def test_finish_clears_local_run_state_when_redis_delete_stalls(fake_redis
     assert call_id not in detached_run_state._local_grace_refreshed
 
 
-@pytest.mark.asyncio
 async def test_relay_stream_reports_subscriber_presence_to_watchdog():
     """The relay's stream() generator is the originating SSE attach/detach.
 
@@ -502,7 +490,6 @@ async def test_relay_stream_reports_subscriber_presence_to_watchdog():
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_redis, monkeypatch):
     """(finding 1) A one-off progress write failure must not idle-cancel.
 
@@ -541,8 +528,8 @@ async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_red
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
-async def test_subscriber_count_read_failure_is_fail_safe(fake_redis):
+@pytest.mark.parametrize("outage", ["count", "count_stalled", "client_missing", "production_missing_config"])
+async def test_subscriber_count_read_failure_is_fail_safe(fake_redis, monkeypatch, outage):
     """(finding 3) A count read failure must not misreport a watcher as gone.
 
     A cross-worker subscriber lives only in Redis. When the count read fails
@@ -557,8 +544,33 @@ async def test_subscriber_count_read_failure_is_fail_safe(fake_redis):
         await detached_run_subscriber_attached(call_id)
         # Count reads fail for the whole window: the watcher is invisible to
         # the poll, which must treat "unknown" as present.
-        fake_redis.fail_zcard = True
-        assert await detached_run_state.subscriber_count(call_id) >= 1
+        if outage == "count":
+            fake_redis.fail_zcard = True
+        elif outage == "count_stalled":
+
+            async def stalled(_key):
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(fake_redis, "zcard", stalled)
+        else:
+
+            async def unavailable():
+                return None
+
+            monkeypatch.setattr(detached_run_state, "get_shared_redis", unavailable)
+            monkeypatch.setattr(
+                detached_run_state.settings,
+                "ENVIRONMENT",
+                "production" if outage == "production_missing_config" else "development",
+            )
+            monkeypatch.setattr(
+                detached_run_state.settings_module,
+                "REDIS_URL",
+                None if outage == "production_missing_config" else "redis://shared",
+            )
+            with pytest.raises(ConnectionError, match="Shared detached-run subscriber presence is unavailable"):
+                await detached_run_subscriber_attached(call_id)
+        assert await detached_run_state.subscriber_count(call_id) == 1
         await asyncio.sleep(_IDLE_SECONDS * 4)
         assert not token.is_set(), "count read failure coerced to 0 and idle-cancelled a watched run"
     finally:
@@ -567,7 +579,6 @@ async def test_subscriber_count_read_failure_is_fail_safe(fake_redis):
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_reconnect_churn_grants_only_one_grace_window(fake_redis):
     """(finding 2) Repeated detach-to-zero cannot reset the idle clock forever.
 
@@ -596,7 +607,6 @@ async def test_reconnect_churn_grants_only_one_grace_window(fake_redis):
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_reconnect_churn_across_workers_grants_only_one_grace(fake_redis):
     """(finding 2, cross-worker) Churn load-balanced across workers gets ONE grace.
 
@@ -641,7 +651,6 @@ async def test_reconnect_churn_across_workers_grants_only_one_grace(fake_redis):
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_genuine_progress_rearms_the_detach_grace(fake_redis):
     """(finding 2) A real progress event re-arms a fresh single detach grace.
 
@@ -678,7 +687,6 @@ async def test_genuine_progress_rearms_the_detach_grace(fake_redis):
         await deregister_call(call_id)
 
 
-@pytest.mark.asyncio
 async def test_subscriber_refresh_reanchors_presence_score(fake_redis):
     """(finding 5) Refreshing a live subscriber bumps its eviction score.
 
@@ -707,3 +715,17 @@ async def test_subscriber_refresh_reanchors_presence_score(fake_redis):
     finally:
         await _finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
+
+
+async def test_explicit_local_presence_without_redis_keeps_attach_and_detach_contract(monkeypatch):
+    async def unavailable():
+        return None
+
+    monkeypatch.setattr(detached_run_state, "get_shared_redis", unavailable)
+    monkeypatch.setattr(detached_run_state.settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(detached_run_state.settings_module, "REDIS_URL", None)
+    root = "local-presence"
+    token = await detached_run_subscriber_attached(root)
+    assert await detached_run_state.subscriber_count(root) == 1
+    await detached_run_subscriber_detached(root, token)
+    assert await detached_run_state.subscriber_count(root) == 0

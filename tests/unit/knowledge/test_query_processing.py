@@ -19,8 +19,6 @@ from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_ag
 from framework.services.service_registry import ServiceRegistry
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = [pytest.mark.unit]
-
 _HISTORY = [
     {"role": "user", "content": "Can you review Acme's renewal terms?"},
     {"role": "assistant", "content": "Their renewal includes pricing changes and new term language."},
@@ -59,7 +57,6 @@ def llm(monkeypatch: pytest.MonkeyPatch) -> _ScriptedLLM:
     return service
 
 
-@pytest.mark.asyncio
 async def test_the_rewrite_becomes_the_primary_query_and_the_original_wording_is_still_searched(llm) -> None:
     prepared = await search_queries(
         SearchParams(query="what did they say about price?", enable_query_rewrite=True, conversation_history=_HISTORY)
@@ -74,7 +71,6 @@ async def test_the_rewrite_becomes_the_primary_query_and_the_original_wording_is
     assert "Can you review Acme's renewal terms?" in call["messages"][0]["content"]
 
 
-@pytest.mark.asyncio
 async def test_a_rewrite_without_history_makes_no_call(llm) -> None:
     prepared = await search_queries(SearchParams(query="pricing", enable_query_rewrite=True, conversation_history=[]))
 
@@ -82,7 +78,6 @@ async def test_a_rewrite_without_history_makes_no_call(llm) -> None:
     assert llm.calls == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("query_count", [1, 5])
 @pytest.mark.parametrize("rewrite", [False, True])
 async def test_the_agent_query_budget_caps_overproduced_variants(llm, query_count: int, rewrite: bool) -> None:
@@ -99,7 +94,6 @@ async def test_the_agent_query_budget_caps_overproduced_variants(llm, query_coun
     assert len(llm.calls) == int(rewrite) + int(query_count > 1)
 
 
-@pytest.mark.asyncio
 async def test_expansion_asks_for_strict_json_and_drops_a_repeat_of_the_query(llm) -> None:
     llm.answers["multi_query_expansion"] = json.dumps({"queries": ["Renewal Price", " ", "renewal cost"]})
 
@@ -111,7 +105,6 @@ async def test_expansion_asks_for_strict_json_and_drops_a_repeat_of_the_query(ll
     assert call["response_format"]["json_schema"]["strict"] is True
 
 
-@pytest.mark.asyncio
 async def test_hyde_searches_the_hypothetical_passage_of_the_primary_query(llm) -> None:
     llm.answers["hyde_passage"] = json.dumps({"passage": "  Renewals are priced per seat.  "})
 
@@ -120,7 +113,6 @@ async def test_hyde_searches_the_hypothetical_passage_of_the_primary_query(llm) 
     assert prepared.queries == ["renewal price", "Renewals are priced per seat."]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("params", "answer", "message"),
     [
@@ -148,7 +140,6 @@ async def test_a_failed_step_fails_the_search_instead_of_searching_the_unprocess
         await search_queries(SearchParams(query="renewal price", **params))
 
 
-@pytest.mark.asyncio
 async def test_a_requested_step_without_an_llm_service_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delitem(ServiceRegistry._services, "llm_service", raising=False)
 

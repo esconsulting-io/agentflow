@@ -12,6 +12,7 @@ from typing import Any
 import redis.exceptions
 
 from config import settings
+from framework.billing.errors import ModelPricingMissingError
 from framework.citations.egress import expand_citation_arguments, expand_visible_citation_parts
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
@@ -25,7 +26,6 @@ from framework.database.base import (
     ShorthandMemoryError,
 )
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
-from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -88,7 +88,7 @@ _MAX_TRACKED_CONVERSATIONS = 5000
 
 # Monotonic counter per conversation to debounce rapid scheduling (LRU-bounded).
 _schedule_counter: OrderedDict[str, int] = OrderedDict()
-# Conversations where the agent explicitly wrote Core/Archival memory via the save_memory tool.
+# Forget requests suppress one review so the reviewer cannot immediately restore the removed memory.
 _suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
 
 # A deterministic pricing failure requires operator repair and process restart.
@@ -115,9 +115,9 @@ def _block_missing_pricing(tenant_id: str, error: ModelPricingMissingError) -> N
 # configured or a Redis call fails, each process falls back to its own in-memory state: debounce generations and
 # suppression flags are then per-process, so another worker can run a review this process debounced or suppressed.
 # Every Redis failure emits a ``sleep_time.redis_unavailable`` warning naming the operation.
-_REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
+_REDIS_GEN_KEY_PREFIX = "agentflow:sleep:generation:"
 _REDIS_GEN_TTL_SEC = 300
-_REDIS_SUPPRESSION_PREFIX = "agentflow_sleep_suppressed:"
+_REDIS_SUPPRESSION_PREFIX = "agentflow:sleep:suppression:"
 _REDIS_SUPPRESSION_TTL_SEC = 3600
 _REDIS_TRANSIENT_ERRORS = (redis.exceptions.RedisError, OSError)
 
@@ -336,11 +336,12 @@ full, so keep them sparse and make every row matter on most turns:
   codenames, and internal jargon (see INTERNAL SHORTHAND)
 - Behavioral patterns the user explicitly states or repeatedly demonstrates
 
-ARCHIVAL memories contain specific facts useful when relevant, one fact per row:
-- Active projects, deals, accounts, deadlines
-- Specific decisions and their rationale
-- People mentioned and their relationships
+ARCHIVAL memories contain specific facts useful on their own in a later conversation, one fact per row:
+- The user's role in a project, their commitments, deadlines, or decisions they rely on
+- People and relationships relevant to the user
 - Time-bound context (current quarter focus, upcoming events)
+Keep the fact that changes how the agent should help. A project overview, a decision history,
+or a reusable procedure belongs on a Wiki page. Avoid splitting such a document into memory rows.
 """
 
 _UPDATE_RULES = """\
@@ -409,15 +410,21 @@ def _build_memory_review_prompt(
     )
 
 
-async def suppress_memory_creation(conversation_id: str) -> None:
-    """Skip the next sleep-time memory creation for this conversation."""
+def _maintenance_key(tenant_id: str, conversation_id: str) -> str:
+    """Conversation IDs are unique only within their tenant database."""
+    return json.dumps([tenant_id, conversation_id], separators=(",", ":"))
+
+
+async def suppress_memory_creation(tenant_id: str, conversation_id: str) -> None:
+    """Protect an explicit forget from being immediately reversed by the next review."""
+    key = _maintenance_key(tenant_id, conversation_id)
     redis = await _get_redis()
     if redis is None:
-        _lru_touch(_suppressed_conversations, conversation_id, True)
+        _lru_touch(_suppressed_conversations, key, True)
         return
-    _suppressed_conversations.pop(conversation_id, None)
+    _suppressed_conversations.pop(key, None)
     try:
-        await redis.set(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}", "1", ex=_REDIS_SUPPRESSION_TTL_SEC)
+        await redis.set(f"{_REDIS_SUPPRESSION_PREFIX}{key}", "1", ex=_REDIS_SUPPRESSION_TTL_SEC)
     except _REDIS_TRANSIENT_ERRORS as e:
         # An uncertain SET may already have succeeded. A second local token
         # could suppress a later review after another worker consumes Redis.
@@ -428,23 +435,24 @@ async def suppress_memory_creation(conversation_id: str) -> None:
         )
 
 
-async def _consume_memory_suppression(conversation_id: str) -> bool:
-    local_suppressed = conversation_id in _suppressed_conversations
+async def _consume_memory_suppression(tenant_id: str, conversation_id: str) -> bool:
+    key = _maintenance_key(tenant_id, conversation_id)
+    local_suppressed = key in _suppressed_conversations
     if local_suppressed:
-        _suppressed_conversations.pop(conversation_id, None)
+        _suppressed_conversations.pop(key, None)
 
     redis = await _get_redis()
     if redis is None:
         return local_suppressed
     try:
-        remote = await redis.getdel(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}")
+        remote = await redis.getdel(f"{_REDIS_SUPPRESSION_PREFIX}{key}")
     except _REDIS_TRANSIENT_ERRORS as e:
         _log_redis_unavailable("suppression_read", conversation_id, e)
         return local_suppressed
     return remote is not None
 
 
-async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int:
+async def _sync_generation_to_redis(run: "_MaintenanceRun", local_gen: int) -> int:
     """Sync the local generation counter to Redis for cross-worker coordination.
 
     The local counter is incremented synchronously in schedule_memory_creation
@@ -456,27 +464,28 @@ async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int
     redis = await _get_redis()
     if redis is not None:
         try:
-            key = f"{_REDIS_GEN_KEY_PREFIX}{conversation_id}"
-            gen = int(await redis.incr(key))
-            await redis.expire(key, _REDIS_GEN_TTL_SEC)
-            _lru_touch(_schedule_counter, conversation_id, gen)
+            key = f"{_REDIS_GEN_KEY_PREFIX}{run.coordination_key}"
+            async with redis.pipeline(transaction=True) as pipeline:
+                pipeline.incr(key).expire(key, _REDIS_GEN_TTL_SEC)
+                gen, _ = await pipeline.execute()
+            _lru_touch(_schedule_counter, run.coordination_key, gen)
             return gen
         except _REDIS_TRANSIENT_ERRORS as e:
-            _log_redis_unavailable("generation_bump", conversation_id, e)
+            _log_redis_unavailable("generation_bump", run.conversation_id, e)
     return local_gen
 
 
-async def _read_generation(conversation_id: str) -> int:
+async def _read_generation(run: "_MaintenanceRun") -> int:
     """Read the current generation counter without incrementing."""
     redis = await _get_redis()
     if redis is not None:
         try:
-            val = await redis.get(f"{_REDIS_GEN_KEY_PREFIX}{conversation_id}")
+            val = await redis.get(f"{_REDIS_GEN_KEY_PREFIX}{run.coordination_key}")
             if val is not None:
                 return int(val)
         except _REDIS_TRANSIENT_ERRORS as e:
-            _log_redis_unavailable("generation_read", conversation_id, e)
-    return _schedule_counter.get(conversation_id, 0)
+            _log_redis_unavailable("generation_read", run.conversation_id, e)
+    return _schedule_counter.get(run.coordination_key, 0)
 
 
 async def _resolve_agent_label(db: Any, agent_id: str) -> str:
@@ -514,6 +523,10 @@ class _MaintenanceRun:
     runtime_scope_snapshot: RuntimeScopeSnapshot | None
     # A fresh, direct request from the conversation owner may re-enroll legacy progress and refresh its scope.
     fresh_owner_activity: bool
+
+    @property
+    def coordination_key(self) -> str:
+        return _maintenance_key(self.tenant_id, self.conversation_id)
 
 
 # Metric names per operation; loop-level outcomes carry the operation's prefix inside the wiki metric.
@@ -596,7 +609,7 @@ async def _review_memory_slice(
     with attribution:
         if not await _memory_enabled(run.user_id):
             attempt.record("skipped_disabled")
-        elif await _consume_memory_suppression(run.conversation_id):
+        elif await _consume_memory_suppression(run.tenant_id, run.conversation_id):
             attempt.record("skipped_suppressed")
         else:
             await _review_memory(
@@ -663,8 +676,22 @@ async def _settle_review(claim: MaintenanceClaim, attempt: _OperationAttempt, pr
     return completed
 
 
+@dataclass(frozen=True, slots=True)
+class _PreparedReviewSlice:
+    parts: list[ConversationPartData]
+    processed_seq: int | None
+    has_more: bool
+    substantive_count: int
+    text: str
+
+
 async def _run_maintenance_operation(
-    run: _MaintenanceRun, db: Any, operation: Operation, review: _ReviewSlice
+    run: _MaintenanceRun,
+    db: Any,
+    operation: Operation,
+    review: _ReviewSlice,
+    *,
+    prepared_slices: dict[tuple[str, str | None, int, int], _PreparedReviewSlice],
 ) -> _OperationResult:
     """Claim one operation, review its next slice and settle the claim by the outcome."""
     claim = await claim_maintenance(
@@ -679,22 +706,31 @@ async def _run_maintenance_operation(
     has_more = False
     claim_context = current_maintenance_claim.set(claim)
     try:
-        parts = await db.get_conversation_parts(
-            run.conversation_id,
-            parent_call_id=None,
-            limit=MAX_MAINTENANCE_REVIEW_PARTS,
-            min_seq=claim.after_seq if claim.after_seq >= 0 else None,
-        )
-        # Parts appended after the claim belong to the next run.
-        parts = [part for part in parts if part.seq <= claim.through_seq]
-        if not parts:
-            await finish_maintenance(claim, completed_seq=None, outcome="no_parts")
-            return _OperationResult()
-        review_parts, processed_seq = _select_review_parts(parts)
-        has_more = len(parts) == MAX_MAINTENANCE_REVIEW_PARTS or processed_seq != parts[-1].seq
-        substantive_count = sum(_format_part_line(part) is not None for part in review_parts)
-        canonical_review_parts = await expand_visible_citation_parts(review_parts, surface="sleep_time")
-        conversation_text = _format_parts(canonical_review_parts)
+        # A run has one conversation and principal snapshot. Reuse only identical owner/partition/cursor bounds;
+        # each curator still prepares and settles its own independent durable claim.
+        slice_key = (claim.user_id, claim.scope_partition_key, claim.after_seq, claim.through_seq)
+        prepared = prepared_slices.get(slice_key)
+        if prepared is None:
+            parts = await db.get_conversation_parts(
+                run.conversation_id,
+                parent_call_id=None,
+                limit=MAX_MAINTENANCE_REVIEW_PARTS,
+                min_seq=claim.after_seq if claim.after_seq >= 0 else None,
+            )
+            # Parts appended after the claim belong to the next run.
+            parts = [part for part in parts if part.seq <= claim.through_seq]
+            if not parts:
+                await finish_maintenance(claim, completed_seq=None, outcome="no_parts")
+                return _OperationResult()
+            review_parts, processed_seq = _select_review_parts(parts)
+            has_more = len(parts) == MAX_MAINTENANCE_REVIEW_PARTS or processed_seq != parts[-1].seq
+            substantive_count = sum(_format_part_line(part) is not None for part in review_parts)
+            canonical_review_parts = await expand_visible_citation_parts(review_parts, surface="sleep_time")
+            conversation_text = _format_parts(canonical_review_parts)
+            prepared = _PreparedReviewSlice(review_parts, processed_seq, has_more, substantive_count, conversation_text)
+            prepared_slices[slice_key] = prepared
+        review_parts, processed_seq = prepared.parts, prepared.processed_seq
+        has_more, substantive_count, conversation_text = prepared.has_more, prepared.substantive_count, prepared.text
         if substantive_count < MIN_NEW_PARTS:
             # Only content-free rows can be retired without a review.
             cursor = processed_seq if substantive_count == 0 else None
@@ -745,12 +781,12 @@ async def _has_claimable_work(run: _MaintenanceRun) -> bool:
 
 async def _run_maintenance(run: _MaintenanceRun, local_generation: int) -> None:
     """Debounce, then run every maintenance operation for the conversation and wake up again while work remains."""
-    my_generation = await _sync_generation_to_redis(run.conversation_id, local_generation)
+    my_generation = await _sync_generation_to_redis(run, local_generation)
     await asyncio.sleep(CREATION_DELAY_SECONDS)
 
     if not sleep_time_enabled(run.tenant_id):
         return
-    if await _read_generation(run.conversation_id) != my_generation:
+    if await _read_generation(run) != my_generation:
         for operation, _review in _MAINTENANCE_OPERATIONS:
             _record_outcome(run, operation, _SUPERSEDED_OUTCOMES[operation])
         return
@@ -775,10 +811,11 @@ async def _run_maintenance(run: _MaintenanceRun, local_generation: int) -> None:
         return
     advanced = False
     has_more = False
+    prepared_slices: dict[tuple[str, str | None, int, int], _PreparedReviewSlice] = {}
     for operation, review in _MAINTENANCE_OPERATIONS:
         if not sleep_time_enabled(run.tenant_id):
             return
-        result = await _run_maintenance_operation(run, db, operation, review)
+        result = await _run_maintenance_operation(run, db, operation, review, prepared_slices=prepared_slices)
         if result.halt_run:
             return
         advanced |= result.advanced
@@ -793,8 +830,8 @@ def _schedule_maintenance(run: _MaintenanceRun) -> None:
         return
     # Increment the local counter synchronously so rapid back-to-back calls
     # always see an updated value before the background task starts.
-    local_generation = _schedule_counter.get(run.conversation_id, 0) + 1
-    _lru_touch(_schedule_counter, run.conversation_id, local_generation)
+    local_generation = _schedule_counter.get(run.coordination_key, 0) + 1
+    _lru_touch(_schedule_counter, run.coordination_key, local_generation)
     fire_and_forget(_run_maintenance(run, local_generation), description="sleep-time maintenance")
 
 
@@ -1152,10 +1189,10 @@ async def _review_memory(
 
 
 def _count_transcript_tokens(text: str) -> int:
-    from framework.llm.litellm_service import _litellm_token_counter
+    from framework.llm.usage_helpers import count_local_tokens
 
     # LiteLLM's default tokenizer (empty model id): the transcript budget is sized before the model is resolved.
-    count = _litellm_token_counter(model="", text=text)
+    count = count_local_tokens(model="", text=text)
     if count <= 0:
         raise RuntimeError("sleep-time transcript token counting is unavailable")
     return count

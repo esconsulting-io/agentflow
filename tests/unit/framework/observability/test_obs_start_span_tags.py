@@ -21,8 +21,6 @@ import pytest
 from framework.observability import tracing
 from framework.observability._noop import NOOP_SPAN
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _RecordingSpan:
     """Minimal stand-in that records every ``set_tag``/``set_tags`` call."""

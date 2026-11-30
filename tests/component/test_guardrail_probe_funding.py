@@ -11,6 +11,7 @@ import litellm
 import pytest
 
 from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
+from framework.billing import dispatch_admission
 from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, set_current_tenant
@@ -20,11 +21,9 @@ from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, mo
 from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
-from framework.llm import litellm_service as paid
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
-pytestmark = pytest.mark.component
 TENANT = "probe-funding-tenant"
 MODEL = "openai/gpt-5.4-mini"
 _CLEAR = {"state": 0, "label": "", "evidence": None, "triggered_guardrail_ids": []}
@@ -94,7 +93,7 @@ async def test_probe_funds_its_model_call_with_the_tenant_funder(probe_boundary,
         await _probe()
         usage_context = probe_boundary.completion.await_args.kwargs["context"]
         # The paid fence funds the attempt from this explicit context, whatever the ambient scope is.
-        funded = paid._budget_context_for_provider_attempt(usage_context)
+        funded = dispatch_admission._budget_context_for_provider_attempt(usage_context)
     assert resolver.await_count == (0 if ambient_kind == "core_only" else 1)
     assert funded == expected
     if ambient_kind != "core_only":
@@ -103,7 +102,7 @@ async def test_probe_funds_its_model_call_with_the_tenant_funder(probe_boundary,
     # The focused correction must not strip sealed foreground funding globally.
     sealed = _extension_context("account")
     with budget_context_scope(expected):
-        assert paid._budget_context_for_provider_attempt(LLMUsageContext(budget_context=sealed)) is sealed
+        assert dispatch_admission._budget_context_for_provider_attempt(LLMUsageContext(budget_context=sealed)) is sealed
 
 
 @pytest.mark.parametrize("result", ["error", "none"])

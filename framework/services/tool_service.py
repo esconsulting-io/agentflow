@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
-from typing import Any, cast
+from typing import Any, Literal, cast
 import uuid
 
 import sqlalchemy as sa
@@ -28,6 +28,7 @@ from framework.tools.catalog import (
     ToolSource,
     validate_tool_source,
 )
+from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, archive_tool_definition
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
@@ -79,6 +80,10 @@ _CUSTOM_API_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "supports_async",
     }
 )
+
+
+class ToolRevisionConflict(RuntimeError):
+    """The stored tool changed after the caller read it."""
 
 
 class UnsupportedPythonToolError(ValueError):
@@ -181,6 +186,7 @@ class ToolCatalogRow:
     configuration: dict[str, Any]
     default_requires_approval: bool
     is_custom_api: bool
+    runtime_issue: Literal["tool_unloadable"] | None = None
 
 
 def tool_runtime_from_data(tool_data: "ToolData"):
@@ -603,11 +609,17 @@ class ToolService:
 
         existing = await ToolService.get_tool(tool_id, session=session)
         if existing is None:
-            raise ValueError(f"Tool {tool_id!r} not found")
+            raise ToolRevisionConflict("The archived tool no longer exists")
         if existing.name != name:
             raise ValueError(f"Tool {tool_id!r} name mismatch: expected {name!r}, found {existing.name!r}")
         if existing.archived_at is None:
-            raise ValueError(f"Tool {name!r} is not archived")
+            raise ToolRevisionConflict("The tool is no longer archived")
+        if (
+            source != CUSTOM_TOOL_SOURCE
+            or existing.source != CUSTOM_TOOL_SOURCE
+            or existing.metadata.get("created_via") == "custom_api_integration"
+        ):
+            raise PermissionError("Only archived authored custom tools can be registered again here")
 
         tool_auth = validate_tool_execution_policy(
             tool_name=name,
@@ -654,7 +666,7 @@ class ToolService:
         await validate_custom_api_references(configuration.get("integration_dependencies", []), session=session)
 
         current_version = int((existing.metadata or {}).get("version") or 1)
-        metadata_payload = {**(existing.metadata or {}), **(metadata or {})}
+        metadata_payload = dict(metadata or {})
         metadata_payload.update(
             {
                 "ui_created": True,
@@ -672,11 +684,13 @@ class ToolService:
             "configuration": json.dumps(configuration),
             "metadata": json.dumps(metadata_payload),
             "updated_at": now,
+            "expected_version": current_version,
+            "expected_updated_at": existing.updated_at,
         }
 
         async def execute_replace(write_session: AsyncSession) -> None:
             await acquire_locks(write_session, [tool_lock_key(name)])
-            await write_session.execute(
+            result = await write_session.execute(
                 sa.text(
                     """
                     UPDATE tools
@@ -691,11 +705,21 @@ class ToolService:
                         archived_at = NULL,
                         updated_at = :updated_at
                     WHERE id = :tool_id
-                      AND source <> 'system'
+                      AND source = 'custom'
                       AND archived_at IS NOT NULL
+                      AND COALESCE((extra_metadata->>'version')::int,1) = :expected_version
+                      AND updated_at = :expected_updated_at
                     """
                 ),
                 {**params, "source": source},
+            )
+            if cast(sa.engine.CursorResult[Any], result).rowcount != 1:
+                raise ToolRevisionConflict("The archived tool changed before registration completed")
+            await archive_tool_definition(write_session, existing, user_id)
+            # Explicit re-registration is a new tool capability, even when the retained row ID is reused.
+            await write_session.execute(
+                sa.text("DELETE FROM sandbox_legacy_credential_grants WHERE tool_id=CAST(:id AS uuid)"),
+                {"id": tool_id},
             )
 
         if session is not None:
@@ -713,7 +737,7 @@ class ToolService:
         return revived
 
     @staticmethod
-    async def create_mcp_tool(
+    def build_mcp_tool(
         *,
         user_id: str,
         name: str,
@@ -735,10 +759,9 @@ class ToolService:
         auth: str | None = None,
         supports_async: bool = False,
         metadata: dict[str, Any] | None = None,
-        session: AsyncSession | None = None,
         available: bool = False,
     ) -> ToolData:
-        """Create an imported MCP tool row without assigning it to an agent."""
+        """Validate and build an imported MCP definition without database I/O."""
         if not isinstance(available, bool):
             raise ValueError("available must be a boolean")
         tool_auth = validate_tool_execution_policy(
@@ -794,8 +817,60 @@ class ToolService:
             available=available,
             metadata=metadata_payload,
         )
+        return tool_data
+
+    @staticmethod
+    async def create_mcp_tool(
+        *,
+        user_id: str,
+        name: str,
+        description: str | None,
+        mcp_config: dict[str, Any],
+        display_name: str | None = None,
+        tags: list[str] | None = None,
+        group: str | None = "MCP",
+        icon: str | None = "plug-2",
+        icon_color: str | None = None,
+        icon_variant: str | None = None,
+        animation_type: str | None = None,
+        timeline_source: str | None = "mcp",
+        show_in_timeline: bool = True,
+        show_in_panel: bool = False,
+        execution_timeout: float | None = 30.0,
+        require_approval: bool = True,
+        evictable: bool = False,
+        auth: str | None = None,
+        supports_async: bool = False,
+        metadata: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
+        available: bool = False,
+    ) -> ToolData:
+        """Create an imported MCP tool row without assigning it to an agent."""
+        tool_data = ToolService.build_mcp_tool(
+            user_id=user_id,
+            name=name,
+            description=description,
+            mcp_config=mcp_config,
+            display_name=display_name,
+            tags=tags,
+            group=group,
+            icon=icon,
+            icon_color=icon_color,
+            icon_variant=icon_variant,
+            animation_type=animation_type,
+            timeline_source=timeline_source,
+            show_in_timeline=show_in_timeline,
+            show_in_panel=show_in_panel,
+            execution_timeout=execution_timeout,
+            require_approval=require_approval,
+            evictable=evictable,
+            auth=auth,
+            supports_async=supports_async,
+            metadata=metadata,
+            available=available,
+        )
         await ToolService._save_tool(tool_data, session=session)
-        logger.info(f"Imported MCP tool '{name}' (ID: {tool_id})")
+        logger.info(f"Imported MCP tool '{name}' (ID: {tool_data.id})")
         return tool_data
 
     @staticmethod
@@ -864,6 +939,46 @@ class ToolService:
         return True
 
     @staticmethod
+    async def insert_mcp_tools_in_session(session: AsyncSession, tools: list[ToolData]) -> None:
+        """Insert validated MCP definitions in one statement; collisions fail the caller transaction."""
+        if not tools:
+            return
+        rows = []
+        for tool in tools:
+            if tool.source != MCP_SERVER_TOOL_SOURCE:
+                raise ValueError("Bulk MCP insertion requires MCP tools")
+            if tool.created_at is None or tool.updated_at is None:
+                raise ValueError("Bulk MCP insertion requires explicit creation and update timestamps")
+            rows.append(
+                {
+                    "id": tool.id,
+                    "created_by_user_id": tool.created_by_user_id,
+                    "name": tool.name,
+                    "description": tool.description,
+                    "configuration": tool.configuration,
+                    "created_at": tool.created_at.isoformat(),
+                    "updated_at": tool.updated_at.isoformat(),
+                    "available": tool.available,
+                    "metadata": tool.metadata,
+                }
+            )
+        await session.execute(
+            sa.text("""
+                INSERT INTO tools (
+                    id, created_by_user_id, name, description, function_code, configuration, source,
+                    created_at, updated_at, available, archived_at, extra_metadata
+                )
+                SELECT id, created_by_user_id, name, description, NULL, configuration, 'mcp_server',
+                    created_at, updated_at, available, NULL, metadata
+                FROM jsonb_to_recordset(CAST(:tools AS jsonb)) AS imported(
+                    id uuid, created_by_user_id text, name text, description text, configuration jsonb,
+                    created_at timestamp, updated_at timestamp, available boolean, metadata jsonb
+                )
+            """),
+            {"tools": json.dumps(rows)},
+        )
+
+    @staticmethod
     async def _insert_tool_row(session: AsyncSession, tool: ToolData) -> None:
         await session.execute(
             sa.text("""
@@ -896,23 +1011,30 @@ class ToolService:
         )
 
     @staticmethod
-    async def get_tool(tool_id: str, *, session: AsyncSession | None = None) -> ToolData | None:
+    async def get_tool(
+        tool_id: str, *, session: AsyncSession | None = None, for_update: bool = False
+    ) -> ToolData | None:
         """Get a tool by ID."""
         if session is not None:
-            return await ToolService._get_tool_in_session(session, tool_id)
+            return await ToolService._get_tool_in_session(session, tool_id, for_update=for_update)
+        if for_update:
+            raise ValueError("Locking a tool requires a caller-owned session")
 
         async with (await get_database()).async_session_factory() as raw_session:
             return await ToolService._get_tool_in_session(cast(AsyncSession, raw_session), tool_id)
 
     @staticmethod
-    async def _get_tool_in_session(session: AsyncSession, tool_id: str) -> ToolData | None:
+    async def _get_tool_in_session(session: AsyncSession, tool_id: str, *, for_update: bool = False) -> ToolData | None:
         # tools.id is a UUID column: any other identifier (e.g. a tool name) matches no row.
         # Callers pass both strings and driver UUID objects.
         try:
             uuid.UUID(str(tool_id))
         except ValueError:
             return None
-        result = await session.execute(sa.text("SELECT * FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
+        result = await session.execute(
+            sa.text("SELECT * FROM tools WHERE id = :tool_id" + (" FOR UPDATE" if for_update else "")),
+            {"tool_id": tool_id},
+        )
         row = result.fetchone()
         return ToolService._row_to_tool_data(row) if row else None
 
@@ -979,6 +1101,37 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
+    async def record_runtime_load_results(observations: list[tuple[ToolData, bool]]) -> None:
+        """Update changed diagnostics in one write; an older loader cannot mark a newer revision."""
+        changes = []
+        for row, failed in observations:
+            revision = row.metadata.get("version", 1)
+            if failed == (row.metadata.get("runtime_load_failed_revision") == revision):
+                continue
+            if row.updated_at is None:
+                raise ValueError("Stored tool is missing its update timestamp")
+            changes.append(
+                {"id": row.id, "revision": revision, "failed": failed, "updated_at": row.updated_at.isoformat()}
+            )
+        if not changes:
+            return
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("""
+                UPDATE tools t SET extra_metadata = CASE WHEN r.failed THEN
+                    t.extra_metadata || jsonb_build_object('runtime_load_failed_revision', r.revision)
+                    ELSE t.extra_metadata - 'runtime_load_failed_revision' END
+                FROM jsonb_to_recordset(CAST(:changes AS jsonb))
+                     AS r(id uuid, revision integer, failed boolean, updated_at timestamp)
+                WHERE t.id=r.id AND t.updated_at=r.updated_at
+                    AND coalesce((t.extra_metadata->>'version')::int,1)=r.revision
+            """),
+                {"changes": json.dumps(changes)},
+            )
+            await session.commit()
+
+    @staticmethod
     async def list_catalog_metadata(
         *,
         include_unavailable: bool,
@@ -991,6 +1144,9 @@ class ToolService:
             sa.text("""
             SELECT id::text AS id, name, description, source, created_by_user_id, available, created_at, updated_at,
                    COALESCE((extra_metadata->>'version')::int, 1) AS revision,
+                   CASE WHEN extra_metadata->'runtime_load_failed_revision' =
+                             COALESCE(extra_metadata->'version', '1'::jsonb)
+                        THEN 'tool_unloadable' END AS runtime_issue,
                    (source = 'mcp_server'
                     OR (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)))
                        AS default_requires_approval,
@@ -1246,6 +1402,8 @@ class ToolService:
         metadata_patch: dict[str, Any] | None = None,
         expected_version: int | None = None,
         session: AsyncSession | None = None,
+        actor_user_id: str | None = None,
+        replace_definition: bool = False,
     ) -> ToolData | None:
         """Update whitelisted user-tool fields and increment metadata version."""
         tool = await ToolService.get_tool(tool_id, session=session)
@@ -1253,11 +1411,15 @@ class ToolService:
             return None
         if tool.source == SYSTEM_TOOL_SOURCE:
             raise PermissionError("Cannot edit system tools")
+        if replace_definition and (
+            tool.source != CUSTOM_TOOL_SOURCE or tool.metadata.get("created_via") == "custom_api_integration"
+        ):
+            raise PermissionError("Only authored custom tool definitions can be restored")
 
         current_metadata = dict(tool.metadata or {})
         current_version = int(current_metadata.get("version") or 1)
         if expected_version is not None and expected_version != current_version:
-            raise RuntimeError(f"Tool version conflict: expected {expected_version}, found {current_version}")
+            raise ToolRevisionConflict(f"Tool version conflict: expected {expected_version}, found {current_version}")
 
         updated_metadata = {**current_metadata, **(metadata_patch or {}), "version": current_version + 1}
         sanitized_patch = dict(configuration_patch or {})
@@ -1277,7 +1439,12 @@ class ToolService:
                 ),
             )
             sanitized_patch["auth"] = tool_auth
-        updated_configuration = {**(tool.configuration or {}), **sanitized_patch}
+        preserved_configuration = {
+            key: value
+            for key, value in tool.configuration.items()
+            if not replace_definition or key not in TOOL_CONFIGURATION_DEFINITION_FIELDS
+        }
+        updated_configuration = {**preserved_configuration, **sanitized_patch}
         updated_description = tool.description if description is _UNSET else description
         updated_function_code = tool.function_code if function_code is _UNSET else function_code
         _validate_tool_runtime_contract(
@@ -1327,7 +1494,8 @@ class ToolService:
             )
             if getattr(result, "rowcount", None) == 0:
                 expected = expected_version if expected_version is not None else current_version
-                raise RuntimeError(f"Tool version conflict: expected {expected}, lost concurrent update")
+                raise ToolRevisionConflict(f"Tool version conflict: expected {expected}, lost concurrent update")
+            await archive_tool_definition(write_session, tool, actor_user_id)
 
         if session is not None:
             await execute_update(session)
@@ -1346,7 +1514,7 @@ class ToolService:
         return await ToolService.get_tool(tool_id)
 
     @staticmethod
-    async def archive_tool(tool_id: str) -> bool:
+    async def archive_tool(tool_id: str, *, session: AsyncSession | None = None) -> bool:
         """Archive a tool with no active assignments (database isolation ensures tenant ownership).
 
         Acquires transaction-scoped advisory locks keyed on the tool name and
@@ -1356,13 +1524,14 @@ class ToolService:
         below — which would otherwise wipe the brand-new assignment. The
         sister lock in ``assign_tool_to_agent`` keys off the same string.
         """
-        tool = await ToolService.get_tool(tool_id)
+        tool = await ToolService.get_tool(tool_id, session=session)
         if not tool:
             return False
         if tool.source == SYSTEM_TOOL_SOURCE:
             raise PermissionError("Cannot archive system tools")
 
-        async with (await get_database()).async_session_factory() as session:
+        owns_session = session is None
+        async with session_scope(await get_database(), session) as session:
             await acquire_locks(
                 session,
                 [tool_lock_key(tool.name), tool_lock_key(tool_id)],
@@ -1375,7 +1544,8 @@ class ToolService:
                 {"tool_id": tool_id},
             )
             if int(active.scalar() or 0) > 0:
-                await session.commit()
+                if owns_session:
+                    await session.commit()
                 logger.info(f"Skipped archiving tool '{tool.name}': active assignments exist")
                 return False
             now = utc_now_naive()
@@ -1395,7 +1565,8 @@ class ToolService:
                 """),
                 {"tool_id": tool_id},
             )
-            await session.commit()
+            if owns_session:
+                await session.commit()
         logger.info(f"Archived tool '{tool.name}'")
         return True
 

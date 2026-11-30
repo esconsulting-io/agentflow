@@ -2,17 +2,17 @@
 """ToolExecutor — concurrent tool execution + event streaming for Agent."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 import contextlib
 import dataclasses
 from datetime import datetime
 import json
-import os
 import time
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel, ValidationError
 
+from config.settings import SUB_AGENT_MAX_DEPTH
 from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
@@ -38,6 +38,7 @@ from framework.batch.job_store import (
     get_status,
     public_async_job_status,
 )
+from framework.batch.payloads import AsyncJobTarget
 from framework.cancellation import OperationCancelled, await_with_cancellation, cancelled_outcome
 from framework.citations.authority import response_source_hint, tool_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
@@ -68,8 +69,10 @@ from framework.evals.dispatcher import require_eval_environment_tool_available
 from framework.evals.reference import eval_environment_now
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.exceptions import ToolExecutionError, ToolNotFoundError
+from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.delegation_events import DelegationParked
 from framework.execution.runtime_context import RuntimeContext
+from framework.extensions.registry import extension_registry
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.auto_recall import (
@@ -89,6 +92,7 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
     adopt_owned_seq_block,
+    ensure_owned_seq_capacity,
     is_reasoning_content_type,
     reserve_owned_seq_block,
 )
@@ -98,7 +102,6 @@ from framework.observability.llmobs import (
     build_llmobs_context_tags,
     mark_llmobs_span_error,
     resolve_ml_app,
-    sanitize_llmobs_value,
     start_llmobs_span,
 )
 from framework.prompts.system_context import named_context_block
@@ -125,7 +128,6 @@ from framework.services.execution_contract import (
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
-from framework.services.internal_service_credentials import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
@@ -169,8 +171,6 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 _DELEGATED_MEMORY_RECALL_TIMEOUT_SEC = 5.0
-
-MAX_SUB_AGENT_DEPTH = 4
 
 
 class ToolExecutionPersistenceError(RuntimeError):
@@ -250,7 +250,7 @@ async def _apply_delegated_agent_memory(
         child_context.set_archival_recall_items(build_archival_recall_items(list(archival_recall.matches)))
     if conversation_recall is not None and conversation_recall.matches:
         # Local import avoids a framework/tools bootstrap cycle.
-        from tools.conversations._render import (
+        from framework.memory.conversation_records import (
             format_conversation_recall_best_effort,
         )
 
@@ -468,40 +468,9 @@ def _synthetic_progress_event(
     )
 
 
-def _read_max_concurrent_tools_from_env() -> int:
-    """Read and validate the tool-concurrency cap from env.
-
-    Invalid values should not crash module import, because ``tool_executor`` is
-    imported during core app startup.
-    """
-    raw_value = os.getenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", "10")
-    try:
-        parsed_value = int(raw_value)
-    except (TypeError, ValueError):
-        logger.warning(f"Invalid AGENTFLOW_MAX_CONCURRENT_TOOLS={raw_value!r}; defaulting to 10")
-        return 10
-
-    if parsed_value < 1:
-        logger.warning(f"AGENTFLOW_MAX_CONCURRENT_TOOLS must be >= 1; got {parsed_value}. Using 1.")
-        return 1
-    return parsed_value
-
-
-# Concurrency cap for parallel tool_calls in a single turn. A hallucinated
-# 100-tool response or a pathological prompt would otherwise exhaust DB
-# pools / API limits / asyncio. Excess calls queue on the semaphore.
-MAX_CONCURRENT_TOOLS = _read_max_concurrent_tools_from_env()
-
-
 @dataclasses.dataclass(frozen=True)
 class _DispatchDescriptor:
-    """Sub-agent-vs-tool dispatch constants, resolved once per ``_run_single_tool``.
-
-    Unifies the role/job_id_prefix/operation strings and the non-blocking
-    ``require_approval`` start-event payload that were previously derived at
-    several sites across the four-way (sub-agent/tool × blocking/non-blocking)
-    branch.
-    """
+    """Start-event metadata and execution identifiers shared by both dispatch modes."""
 
     role: str
     job_id_prefix: str
@@ -543,7 +512,7 @@ class _ToolCallBatch:
     trace_parent_call_id: str | None = None
     # The first execution-row write that failed in this batch. The batch raises it once every task has settled.
     persistence_error: ToolExecutionPersistenceError | None = None
-    parked: DelegationParked | None = None
+    parked: DelegationParked | ApprovalDispatchParked | None = None
     turn_budget_checkpoint: dict[str, int | bool] | None = None
     # Children whose relationship to this agent was revoked or changed since the runtime was built.
     unavailable_sub_agent_ids: frozenset[str] = frozenset()
@@ -757,9 +726,9 @@ def _require_background_internal_auth(*, operation: str, tool_name: str) -> str:
         raise ValueError(
             f"Non-blocking {operation} '{tool_name}' requires tenant and user context for background execution."
         )
-    if not get_internal_api_token():
+    if not extension_registry.internal_proxy_available():
         raise ValueError(
-            f"Non-blocking {operation} '{tool_name}' requires INTERNAL_API_TOKEN. "
+            f"Non-blocking {operation} '{tool_name}' requires the installation’s internal proxy authentication. "
             "Background jobs do not persist request bearer tokens; they must run via internal proxy auth."
         )
     return "internal_proxy"
@@ -1001,6 +970,7 @@ async def _consume_runner_events(
                 )
                 raise
 
+            await ensure_owned_seq_capacity(context)
             _close_runner_start_phase(result={"started": True})
 
             # Persisted children already own disjoint sequence blocks, including their
@@ -1197,8 +1167,9 @@ def _validate_sub_agent_modified_arguments(
 
 
 def _tool_call_function_name(tool_call: dict[str, Any]) -> str | None:
-    name = (tool_call.get("function") or {}).get("name")
-    return name if isinstance(name, str) and name else None
+    function = tool_call.get("function")
+    name = function.get("name") if isinstance(function, dict) else None
+    return name if isinstance(name, str) and name.strip() else None
 
 
 def _is_well_formed_tool_call(tool_call: dict[str, Any]) -> bool:
@@ -1210,8 +1181,7 @@ def _is_well_formed_tool_call(tool_call: dict[str, Any]) -> bool:
     be advertised in the assistant message without a matching ``tool`` result.
     """
     raw_id = tool_call.get("id")
-    name = (tool_call.get("function") or {}).get("name")
-    return isinstance(raw_id, str) and bool(raw_id.strip()) and isinstance(name, str) and bool(name.strip())
+    return isinstance(raw_id, str) and bool(raw_id.strip()) and _tool_call_function_name(tool_call) is not None
 
 
 def _with_replay_stable_arguments(
@@ -1495,6 +1465,17 @@ def _tool_request_extra_metadata(
     return request_extra_metadata
 
 
+def _validate_parked_tool_batch(parked, batch: _ToolCallBatch, tool_name: str | None) -> None:
+    if batch.expected_tools != 1:
+        raise RuntimeError("A durable wait cannot park a concurrent tool batch") from parked
+    if isinstance(parked, DelegationParked) and (
+        tool_name != "wait_for_event"
+        or batch.request_context is None
+        or batch.request_context.background_task_id != parked.task_id
+    ):
+        raise RuntimeError("Delegation park does not match the current native wait") from parked
+
+
 class ToolExecutor:
     """Concurrent tool-call execution with event streaming, history updates,
     and DB persistence. Sub-agents are looked up via ``tool_manager`` by
@@ -1698,8 +1679,8 @@ class ToolExecutor:
         response_reserve_tokens: int | None = None,
         trace_parent_call_id: str | None = None,
         turn_budget_checkpoint: dict[str, int | bool] | None = None,
-    ) -> "AsyncIterator[Event]":
-        """Execute tool calls concurrently and yield events.
+    ) -> AsyncGenerator[Event, None]:
+        """Execute ordered calls, overlapping qualified operations and coordination.
 
         ``trace_parent_call_id`` is the caller's open ``dispatch_tool_calls``
         trace phase. When set, the executor records its internal phases as
@@ -1711,33 +1692,36 @@ class ToolExecutor:
 
         ensure_request_cache()
 
-        # Drop malformed tool calls (empty/None id or missing function.name)
-        # BEFORE anything derives from ``tool_calls``. The assistant message,
-        # dispatch loop, abort fallback, and post-loop result-row
-        # reconstruction must all see the SAME well-formed set — otherwise a
-        # malformed entry gets advertised in the assistant message with no
-        # matching ``tool`` result, and the next LLM request 400s
-        # ("tool_calls must be followed by tool results"). Record each drop on
-        # the context-error channel so it surfaces on END metrics rather than
-        # being silently swallowed.
+        # Provider history requires one result for each advertised tool call. Keep only executable
+        # calls in that sequence, and report rejected calls separately to the next model turn.
         well_formed: list[dict[str, Any]] = []
         for tool_call in tool_calls:
             if _is_well_formed_tool_call(tool_call):
                 well_formed.append(tool_call)
                 continue
-            malformed = ValueError(
-                f"Dropped malformed tool call (id={tool_call.get('id')!r}, "
-                f"name={(tool_call.get('function') or {}).get('name')!r})"
-            )
+            name = _tool_call_function_name(tool_call)
+            malformed = ValueError(f"Dropped malformed tool call (id={tool_call.get('id')!r}, name={name!r})")
             logger.warning(
                 str(malformed),
                 data={
                     "agent.name": self.agent_name,
                     "tool_call_id": tool_call.get("id"),
-                    "function_name": (tool_call.get("function") or {}).get("name"),
+                    "function_name": name,
                 },
             )
             _record_context_error(context, "ToolExecutor.malformed_tool_call", malformed)
+        if rejected := len(tool_calls) - len(well_formed):
+            from framework.prompts.system_context import wrap_system_reminders
+
+            context.conversation_history.append(
+                {
+                    "role": MessageRole.USER,
+                    "content": wrap_system_reminders(
+                        f"{rejected} tool call(s) were not executed because the call ID or function name was missing. "
+                        "Use the tool results to identify completed calls. Retry only missing actions still needed."
+                    ),
+                }
+            )
         tool_calls = well_formed
         if not tool_calls:
             return
@@ -1861,6 +1845,10 @@ class ToolExecutor:
         assistant_tool_turn_index = len(context.conversation_history)
         self._append_history_message(context, assistant_msg)
 
+        # At most one missing-result terminal per admitted call. Keep these
+        # outside the bounded progress queue so shielded teardown never blocks.
+        deferred_terminals: list[Event] = []
+        admitted_call_ids = {call["id"] for call in tool_calls}
         batch = _ToolCallBatch(
             context=context,
             event_queue=asyncio.Queue(maxsize=200),
@@ -1894,9 +1882,8 @@ class ToolExecutor:
         )
         _te_dispatch_span = _te_dispatch_cm.__enter__()
         try:
-            # All tasks created up-front to keep event ordering aligned with
-            # tool_call order; semaphore throttles parallelism, excess waits.
-            tool_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TOOLS)
+            # Shared root/tenant admission owns actual operations. Coordination
+            # waits must not hold an outer batch permit needed by their children.
 
             async def _mark_tool_task_complete() -> bool:
                 nonlocal dispatch_finalize_phase
@@ -1960,104 +1947,39 @@ class ToolExecutor:
                 )
 
             def _enqueue_event_nowait(event: Event) -> None:
-                # Used where blocking on the queue would be worse than dropping
-                # the event. Terminal events: the ``finally`` below runs under
-                # ``asyncio.shield`` so it survives a force-cancel of the tool
-                # task, but a shielded ``await queue.put`` on a full
-                # (maxsize=200) queue would block past the abort drain's bounded
-                # gather and wedge teardown — and the terminal ``tool_results``
-                # entry already keeps history/DB consistent, so the event only
-                # unsticks the client spinner. Trace phases: a diagnostic span
-                # must never stall a tool task, and its row is written
-                # by the owning ``Executable.run`` boundary, so a dropped
-                # stream event costs live visibility only.
-                with contextlib.suppress(asyncio.QueueFull):
-                    batch.event_queue.put_nowait(event)
-
-            async def _run_throttled(call: dict[str, Any]) -> None:
-                # ``tool_calls`` is the filtered well-formed set, so both are present.
-                call_tool_name = _tool_call_function_name(call)
-                tool_task_phase = None
-                if trace_parent_call_id is not None:
-                    tool_task_phase = TracePhase.start(
-                        context,
-                        "run_tool_task",
-                        "Run tool task",
-                        parent_call_id=trace_parent_call_id,
-                        input_data={"tool_call_id": call.get("id")},
-                    )
-                    _enqueue_event_nowait(tool_task_phase.start_event())
-                slot_wait_phase = None
                 try:
-                    # A tool only waits for a slot when the batch is wider than
-                    # the concurrency cap. Opening this span unconditionally
-                    # would attach a zero-length row to every tool call and
-                    # measure nothing; opening it only when the semaphore is
-                    # already saturated makes "queued behind a sibling"
-                    # distinguishable from "running" and costs nothing
-                    # otherwise.
-                    slot_wait_phase = (
-                        TracePhase.start(
+                    batch.event_queue.put_nowait(event)
+                except asyncio.QueueFull:
+                    if event.call_id in admitted_call_ids and event.type in (EventType.END, EventType.ERROR):
+                        deferred_terminals.append(event)
+                    # Trace phases are persisted separately and may lose live
+                    # visibility; a tool terminal must still reach its client.
+
+            async def _run_tool_task(call: dict[str, Any], dependencies: tuple[asyncio.Task[Any], ...] = ()) -> None:
+                tool_task_phase = None
+                try:
+                    await ensure_owned_seq_capacity(context)
+                    if trace_parent_call_id is not None:
+                        tool_task_phase = TracePhase.start(
                             context,
-                            "wait_for_tool_slot",
-                            "Wait for tool slot",
-                            input_data={
-                                "tool_name": call_tool_name,
-                                "max_concurrent_tools": MAX_CONCURRENT_TOOLS,
-                                "batch_size": len(tool_calls),
-                            },
+                            "run_tool_task",
+                            "Run tool task",
                             parent_call_id=trace_parent_call_id,
+                            input_data={"tool_call_id": call.get("id")},
                         )
-                        if trace_parent_call_id is not None and tool_semaphore.locked()
-                        else None
-                    )
-                    if slot_wait_phase is not None:
-                        _enqueue_event_nowait(slot_wait_phase.start_event())
-                    # Acquire outside the release guard below: past this point
-                    # the slot is held, and if the acquire raises nothing was
-                    # taken, so the guard needs no "did I get it" flag.
-                    #
-                    # The free-slot branch is not redundant with the wrapper.
-                    # ``Semaphore.acquire`` does not await when a slot is
-                    # available, so a direct ``await`` takes it inside this same
-                    # task step and the next sibling to run therefore observes
-                    # ``locked()`` and opens its wait span. The wrapper always
-                    # routes through ``ensure_future`` + ``asyncio.wait``, which
-                    # defers the acquire by one scheduling hop -- long enough for
-                    # every sibling in the batch to see a free semaphore, so the
-                    # span above would stop opening for the case it exists to
-                    # measure. There is nothing to cancel on the free path.
-                    if tool_semaphore.locked():
-                        await await_with_cancellation(
-                            tool_semaphore.acquire(),
-                            cancellation_token=context.cancellation_token,
-                            call_id=call.get("id") or context.call_id,
-                        )
-                    else:
-                        await tool_semaphore.acquire()
-                    if slot_wait_phase is not None:
-                        slot_wait_end_event = slot_wait_phase.end_event(context)
-                        _enqueue_event_nowait(slot_wait_end_event)
-                        queue_trace_phase_persistence(context, slot_wait_end_event)
-                        slot_wait_phase = None
-                    try:
-                        await self._run_single_tool(call, batch)
-                    finally:
-                        tool_semaphore.release()
-                except BaseException as exc:  # noqa: BLE001 — cancellation must close the wait before unwinding
-                    if slot_wait_phase is not None:
-                        slot_wait_end_event = slot_wait_phase.end_event(
-                            context,
-                            success=False,
-                            error_type=type(exc).__name__,
-                            error_message=str(exc),
-                        )
-                        _enqueue_event_nowait(slot_wait_end_event)
-                        queue_trace_phase_persistence(context, slot_wait_end_event)
+                        _enqueue_event_nowait(tool_task_phase.start_event())
+                    if dependencies:
+                        # Cancelling a queued call must not cancel the operation
+                        # it depends on. Every admitted call still finalizes below.
+                        await asyncio.shield(asyncio.gather(*dependencies, return_exceptions=True))
+                    if batch.parked is not None:
+                        return
+                    await self._run_single_tool(call, batch)
+                except BaseException as exc:  # noqa: BLE001 — cancellation still finalizes each admitted call
                     if isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
                         raise
                     if isinstance(exc, Exception):
-                        _record_context_error(context, "ToolExecutor._run_throttled", exc)
+                        _record_context_error(context, "ToolExecutor._run_tool_task", exc)
                         return
                     raise
                 finally:
@@ -2085,6 +2007,7 @@ class ToolExecutor:
                     raise
                 finally:
                     if tool_task_phase is not None:
+                        await ensure_owned_seq_capacity(context)
                         tool_task_end = tool_task_phase.end_event(
                             context,
                             result={"tool_call_id": call.get("id")},
@@ -2102,8 +2025,22 @@ class ToolExecutor:
                         with contextlib.suppress(asyncio.QueueFull):
                             batch.event_queue.put_nowait(None)
 
+            barrier: asyncio.Task[Any] | None = None
+            parallel_group: list[asyncio.Task[Any]] = []
             for tool_call in tool_calls:
-                spawned_tasks.append(asyncio.create_task(_run_throttled(tool_call)))
+                mode = self._tool_dispatch_order(tool_call)
+                dependencies: tuple[asyncio.Task[Any], ...] = ()
+                if mode == "serial" and parallel_group:
+                    dependencies = tuple(parallel_group)
+                elif mode != "coordination" and barrier is not None:
+                    dependencies = (barrier,)
+                task = asyncio.create_task(_run_tool_task(tool_call, dependencies))
+                spawned_tasks.append(task)
+                if mode == "serial":
+                    barrier = task
+                    parallel_group = []
+                elif mode == "parallel":
+                    parallel_group.append(task)
 
             from config.settings import DEFAULT_TOOL_TIMEOUT
 
@@ -2221,6 +2158,8 @@ class ToolExecutor:
                     trailing = batch.event_queue.get_nowait()
                     if trailing is not None:
                         yield trailing
+            for terminal in deferred_terminals:
+                yield terminal
         except BaseException as exc:
             dispatch_finalize_error = exc
             raise
@@ -2439,11 +2378,12 @@ class ToolExecutor:
         context = batch.context
         job_id = _background_job_id(context, job_id_prefix, tool_call_id)
         background_auth_mode = _require_background_internal_auth(operation=operation, tool_name=tool_name)
+        target = AsyncJobTarget(agent_id=self.agent_id, conversation_id=context.conversation_id)
         config_payload = {
             "operation": operation,
             "mode": "non_blocking",
-            "agent_id": self.sub_agent_parent_id if operation == "sub_agent_async" else self.agent_id,
-            "conversation_id": context.conversation_id,
+            "agent_id": self.sub_agent_parent_id if operation == "sub_agent_async" else target.agent_id,
+            "conversation_id": target.conversation_id,
             "message_id": context.message_id,
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
@@ -2694,9 +2634,7 @@ class ToolExecutor:
             )
 
         retryable_scoped_history_errors = (ConnectionError, TimeoutError, OSError)
-        # These known rebuild/read failures, including RuntimeError from the
-        # cache/rebuild layer, used to fall through as silent empty history.
-        # They now block dispatch so the parent sees visible amnesia risk.
+        # An unreadable scoped history must block delegation to avoid silently losing context.
         non_retryable_scoped_history_errors = (RuntimeError, ValueError, TypeError, KeyError, AttributeError)
         scoped_history: list[dict[str, Any]] = []
         try:
@@ -2785,6 +2723,19 @@ class ToolExecutor:
                 context, "ExecutionService.record_interaction_event (background)", exc
             ),
         )
+
+    def _tool_dispatch_order(self, call: dict[str, Any]) -> Literal["coordination", "parallel", "serial"]:
+        """Only explicit safe operations overlap; coordination never gates its own children."""
+        try:
+            name = self.tool_manager.resolve_tool_name(call["function"]["name"])
+            tool = self.tool_manager.get_tool(name)
+        except Exception:  # noqa: BLE001 - actual dispatch reports lookup failures through its normal result path
+            return "serial"
+        if tool is not None and (
+            tool.role == ExecutionType.SUB_AGENT or getattr(tool, "concurrency", None) == "coordination"
+        ):
+            return "coordination"
+        return "parallel" if getattr(tool, "parallel_safe", False) is True else "serial"
 
     def _sub_agent_args_schema(self, provider_tool_name: str) -> type[BaseModel] | None:
         """Return the schema a sub-agent call is validated against before it is persisted.
@@ -2895,9 +2846,9 @@ class ToolExecutor:
         assignment site (no ``make_runner`` redeclaration) and a flatter body.
         """
         context = batch.context
-        if context.depth >= MAX_SUB_AGENT_DEPTH:
+        if context.depth >= SUB_AGENT_MAX_DEPTH:
             raise ValueError(
-                f"Sub-agent depth limit ({MAX_SUB_AGENT_DEPTH}) exceeded — "
+                f"Sub-agent depth limit ({SUB_AGENT_MAX_DEPTH}) exceeded — "
                 f"possible recursive delegation cycle involving '{tool_name}'"
             )
         # Refuse an unusable model or effort before any sub-agent scope row is written.
@@ -3151,11 +3102,41 @@ class ToolExecutor:
         dispatch_extra_config = {
             "tool_auth": tool_obj.auth,
             "tool_supports_async": tool_obj.supports_async,
+            "tool_replay_policy": tool_obj.side_effects,
             "filled_arguments": filled_arguments,
         }
 
+        from framework.services.foreground_approvals import (
+            captured_agent_approval_continuation,
+            foreground_tool_approval_scope,
+            scoped_foreground_approval_events,
+        )
+
+        approval_scope = None
+        if (
+            batch.expected_tools == 1
+            and captured_agent_approval_continuation() is not None
+            and self.agent_id is not None
+            and context.conversation_id is not None
+            and batch.request_context is not None
+        ):
+            assignment_owner, fingerprints = self._tool_assignment_owner(tool_name)
+            if assignment_owner is None or self.sub_agent_parent_id is None:
+                raise PermissionError("Foreground approval lost its executing agent or tool assignment owner")
+            approval_scope = foreground_tool_approval_scope(
+                agent_id=self.sub_agent_parent_id,
+                tool_assignment_agent_id=assignment_owner,
+                tool=tool_obj,
+                request_part_id=build_execution_part_id(context.conversation_id, tool_call_id),
+                request_context=batch.request_context,
+                runtime=runtime,
+                fingerprints=fingerprints,
+                persist_trace_phases=context.persist_trace_phases,
+            )
+
         def make_runner() -> Any:
-            return tool_obj.run(**run_kwargs)
+            events = tool_obj.run(**run_kwargs)
+            return scoped_foreground_approval_events(events, approval_scope) if approval_scope is not None else events
 
         return make_runner, dispatch_extra_config
 
@@ -3500,7 +3481,14 @@ class ToolExecutor:
                                 }
                             outbox_started_at = time.perf_counter()
                             try:
-                                await enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, completion_payload)
+                                from framework.services.foreground_continuations import foreground_join_is_eligible
+
+                                if foreground_join_is_eligible(context, batch.request_context):
+                                    from framework.services.outbox_service import enqueue_outbox_and_apply
+
+                                    await enqueue_outbox_and_apply(HANDLER_COMPLETE_EXECUTION_PART, completion_payload)
+                                else:
+                                    await enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, completion_payload)
                             finally:
                                 record_outbox_enqueue_duration_metric(
                                     context,
@@ -3560,15 +3548,13 @@ class ToolExecutor:
                     try:
                         annotate_llmobs_span(
                             span=tool_llmobs_handle.span,
-                            output_data=sanitize_llmobs_value(
-                                {
-                                    "status": dispatch_outcome.kind,
-                                    "result": dispatch_outcome.persistence_output_data,
-                                    "error": dispatch_outcome.persistence_error_info,
-                                    "tool_call_id": tool_call_id,
-                                    "tool_name": tool_name,
-                                }
-                            ),
+                            output_data={
+                                "status": dispatch_outcome.kind,
+                                "result": dispatch_outcome.persistence_output_data,
+                                "error": dispatch_outcome.persistence_error_info,
+                                "tool_call_id": tool_call_id,
+                                "tool_name": tool_name,
+                            },
                             metrics={"duration_ms": (time.perf_counter() - tool_start_time) * 1000},
                             tags={**tool_llmobs_tags, "status": dispatch_outcome.kind},
                         )
@@ -3642,19 +3628,17 @@ class ToolExecutor:
             try:
                 annotate_llmobs_span(
                     span=tool_llmobs_handle.span,
-                    input_data=sanitize_llmobs_value(
-                        {
-                            "tool_call_id": tool_call_id,
-                            "tool_name": tool_name,
-                            "blocking": tool_blocking,
-                            "arguments": tool_args,
-                            "raw_arguments": {"length": len(raw_args), "present": bool(raw_args)},
-                            "conversation_id": context.conversation_id,
-                            "message_id": context.message_id,
-                            "tenant_id": context.tenant_id,
-                            "user_id": context.user_id,
-                        }
-                    ),
+                    input_data={
+                        "tool_call_id": tool_call_id,
+                        "tool_name": tool_name,
+                        "blocking": tool_blocking,
+                        "arguments": tool_args,
+                        "raw_arguments": {"length": len(raw_args), "present": bool(raw_args)},
+                        "conversation_id": context.conversation_id,
+                        "message_id": context.message_id,
+                        "tenant_id": context.tenant_id,
+                        "user_id": context.user_id,
+                    },
                     tags={**tool_llmobs_tags, "tool.blocking": str(tool_blocking).lower()},
                 )
             except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
@@ -3716,6 +3700,11 @@ class ToolExecutor:
                     request_extra_metadata = _tool_request_extra_metadata(
                         batch, tool_call_id, saved_mock, filled_arguments
                     )
+                    if not is_sub_agent:
+                        request_extra_metadata = {
+                            **(request_extra_metadata or {}),
+                            "tool_replay_policy": tool_obj.side_effects,
+                        }
                     execution_started_at = utc_now_aware()
                     _start_part_coro = asyncio.create_task(
                         ExecutionService.start_execution_part(
@@ -3936,14 +3925,8 @@ class ToolExecutor:
 
             tool_result_ready_time = time.perf_counter()
 
-        except DelegationParked as exc:
-            if (
-                tool_name != "wait_for_event"
-                or batch.expected_tools != 1
-                or batch.request_context is None
-                or batch.request_context.background_task_id != exc.task_id
-            ):
-                raise RuntimeError("Delegation park does not match the current native wait") from exc
+        except (DelegationParked, ApprovalDispatchParked) as exc:
+            _validate_parked_tool_batch(exc, batch, tool_name)
             batch.parked = exc
 
         except OperationCancelled as exc:

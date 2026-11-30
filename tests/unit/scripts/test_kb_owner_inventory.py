@@ -15,8 +15,6 @@ from scripts.kb_owner_inventory import (
     validate_manifest_coverage,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _unknown_row(**overrides: object) -> dict[str, object]:
     row: dict[str, object] = {

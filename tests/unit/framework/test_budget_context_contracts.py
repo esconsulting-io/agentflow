@@ -34,8 +34,6 @@ from framework.extensions.budget_context import (
 from framework.extensions.contributions import ExtensionContributionError
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def restore_contributions():
@@ -148,7 +146,6 @@ def test_budget_context_requires_complete_allowance_override_provenance() -> Non
         )
 
 
-@pytest.mark.asyncio
 async def test_budget_context_defaults_to_tenant_and_composes_subject_local_user() -> None:
     principal = AuthPrincipal(
         provider="default",
@@ -172,7 +169,6 @@ async def test_budget_context_defaults_to_tenant_and_composes_subject_local_user
     assert context.guardrail_identity.primary_subject.identity_key == context.primary_subject.identity_key
 
 
-@pytest.mark.asyncio
 async def test_budget_contributions_are_single_owner_and_primary_bound() -> None:
     principal = AuthPrincipal(provider="customer", issuer="customer", subject="user-1", user_id="user-1")
 
@@ -198,7 +194,6 @@ async def test_budget_contributions_are_single_owner_and_primary_bound() -> None
         await resolve_budget_context(principal=principal, tenant_name="tenant-a", scope_path=None)
 
 
-@pytest.mark.asyncio
 async def test_budget_context_actor_is_bound_to_the_authenticated_principal() -> None:
     principal = AuthPrincipal(provider="customer-auth", issuer="customer", subject="user-1", user_id="user-1")
 
@@ -215,7 +210,6 @@ async def test_budget_context_actor_is_bound_to_the_authenticated_principal() ->
         await resolve_budget_context(principal=principal, tenant_name="tenant-a", scope_path=None)
 
 
-@pytest.mark.asyncio
 async def test_reporting_entitlement_is_current_and_provider_owned() -> None:
     principal = AuthPrincipal(provider="customer", issuer="customer", subject="user-1")
     context = BudgetContext(provider="customer", primary_subject=_subject())
@@ -251,7 +245,6 @@ def test_reporting_entitlement_rejects_noncanonical_conversation_partitions(part
         )
 
 
-@pytest.mark.asyncio
 async def test_reporting_subject_labels_preserve_opaque_identity() -> None:
     principal = AuthPrincipal(provider="customer", issuer="customer", subject="user-1")
     context = BudgetContext(provider="customer", primary_subject=_subject())
@@ -289,7 +282,6 @@ def test_policy_template_defaults_are_registered_once() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_primary_provider_must_resolve_instead_of_falling_back_silently() -> None:
     async def missing_provider(**kwargs):
         _ = kwargs

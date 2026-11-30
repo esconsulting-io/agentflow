@@ -89,7 +89,8 @@ def _cache_report_query(scope_sql: str) -> sa.TextClause:
         reporting_windows_cte(scope_sql=scope_sql)
         + f"""
         , model_rows AS MATERIALIZED (
-            SELECT * FROM reporting_rows WHERE dimension = 'model' AND NOT is_embedding
+            SELECT created_at, usage_day, provider, model_name, total_cost_usd, {", ".join(_COUNTERS)}
+            FROM reporting_rows WHERE dimension = 'model' AND NOT is_embedding
         ), current_rows AS (
             SELECT usage_day AS date, provider, model_name AS model,
                    SUM(total_cost_usd) AS cost_usd, {_COUNTER_SUMS}
@@ -140,7 +141,7 @@ async def load_scoped_cache_report(
     entitlement = BudgetReportingEntitlement.for_attribution_subjects(
         (context.effective_attribution_subject,),
         required_lineage_subject=BudgetSubject(
-            provider=scope.provider, subject_type=scope.scope_type, subject_id=scope.scope_id
+            provider=scope.provider, subjectType=scope.scope_type, subjectId=scope.scope_id
         ),
     )
     scope_sql, params = reporting_scope_predicate(entitlement, context)
@@ -204,7 +205,7 @@ async def load_scoped_cache_report(
         covered_since=covered_since,
         since=since.date(),
         coverage_limited=since > requested,
-        totals=CacheReportTotals(**totals),
+        totals=CacheReportTotals.model_validate(totals),
         by_day=[CacheReportDay(date=day, **daily[day]) for day in sorted(daily)],
         by_day_model=daily_models,
         by_model=[CacheReportModel(**_model_fields(*key, models[key], model_costs[key])) for key in sorted(models)],

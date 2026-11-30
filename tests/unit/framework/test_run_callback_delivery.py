@@ -21,7 +21,7 @@ import pytest
 
 from framework.database.base import ConversationRunData
 from framework.execution import run_callback_registry as registry_mod
-from framework.knowledge.sources.url_safety import (
+from framework.security.url_safety import (
     UnsafeUrlError,
     UrlHostResolutionError,
     UrlHostResolutionTimeoutError,
@@ -37,14 +37,13 @@ from framework.services.run_callback_delivery import (
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
-pytestmark = pytest.mark.unit
-
 _BODY = {"run_id": "run-1", "conversation_id": "conv-1", "message_id": "msg-1", "run_status": "completed"}
 _SECRET = "s" * 32
 
 
 @pytest.fixture(autouse=True)
 def encryption_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(registry_mod, "read_callback_delivery", AsyncMock(return_value=None))
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     yield
@@ -77,11 +76,17 @@ class _FakeRedis:
 
 async def _registered_outbox_payload(monkeypatch: pytest.MonkeyPatch, *, run_id: str = "run-1") -> dict[str, Any]:
     """Register a callback for *run_id* and return the outbox payload its terminal transition enqueues."""
-    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=_FakeRedis()))
+    redis = _FakeRedis()
+    redis.store[registry_mod._key(run_id)] = json.dumps(
+        {
+            "url": "https://example.com/hook",
+            "secret_enc": get_encryption_service().encrypt(_SECRET, associated_data=run_id.encode()),
+        }
+    )
+    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     enqueue = AsyncMock(return_value="outbox-1")
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
 
-    assert await registry_mod.register_run_callback(run_id, url="https://example.com/hook", secret=_SECRET) is True
     assert await enqueue_run_completion_callback(
         run_id=run_id, conversation_id="conv-1", message_id="msg-1", run_status="completed"
     )
@@ -208,26 +213,36 @@ async def test_a_secret_under_a_different_key_is_never_sent(monkeypatch: pytest.
     transport.assert_not_awaited()
 
 
-async def test_a_plain_text_registry_entry_is_still_delivered(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_plaintext_registration_is_refused_without_clearing_or_copying_it(monkeypatch):
     redis = _FakeRedis()
-    redis.store[registry_mod._key("run-1")] = json.dumps({"url": "https://example.com/hook", "secret": _SECRET})
+    original = json.dumps({"url": "https://example.com/hook", "secret": _SECRET})
+    redis.store[registry_mod._key("run-1")] = original
     monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
-    enqueue = AsyncMock(return_value="outbox-1")
+    enqueue = AsyncMock()
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
-
-    assert await enqueue_run_completion_callback(
-        run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
+    assert (
+        await enqueue_run_completion_callback(
+            run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
+        )
+        is False
     )
-    _handler_name, payload = enqueue.await_args.args
-    assert payload["callback_secret"] == _SECRET
+    enqueue.assert_not_awaited()
+    assert redis.store[registry_mod._key("run-1")] == original
 
-    calls, _closed = _fake_transport(monkeypatch, 200)
-    monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
 
-    await deliver_run_callback(payload)
-
-    expected = hmac.new(_SECRET.encode(), calls[0]["data"], hashlib.sha256).hexdigest()
-    assert calls[0]["headers"][CALLBACK_SIGNATURE_HEADER] == f"sha256={expected}"
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_plaintext_outbox_payload_requires_review_and_is_never_sent(monkeypatch, mixed):
+    transport = AsyncMock()
+    monkeypatch.setattr(delivery_mod, "_deliver", transport)
+    payload = _payload(callback_secret=_SECRET)
+    if not mixed:
+        del payload["callback_secret_enc"]
+    original = dict(payload)
+    with pytest.raises(delivery_mod.TerminalOutboxError, match="operator review") as error:
+        await deliver_run_callback(payload)
+    assert _SECRET not in str(error.value)
+    assert payload == original
+    transport.assert_not_awaited()
 
 
 async def test_delivery_does_not_contact_a_rejected_destination(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,7 +447,9 @@ async def test_deliver_accepts_any_2xx(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_enqueue_is_a_no_op_when_no_callback_was_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue = AsyncMock()
     monkeypatch.setattr(delivery_mod, "register_outbox_handler", lambda *_a, **_k: None)
-    monkeypatch.setattr("framework.execution.run_callback_registry.read_run_callback", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.execution.run_callback_registry.read_legacy_run_callback", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
 
     enqueued = await enqueue_run_completion_callback(
@@ -452,12 +469,12 @@ async def test_enqueue_sends_identifiers_and_status_but_not_the_answer(monkeypat
     """
     enqueue = AsyncMock(return_value="outbox-1")
     monkeypatch.setattr(
-        "framework.execution.run_callback_registry.read_run_callback",
+        "framework.execution.run_callback_registry.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
     cleared = AsyncMock()
-    monkeypatch.setattr("framework.execution.run_callback_registry.clear_run_callback", cleared)
+    monkeypatch.setattr("framework.execution.run_callback_registry.clear_legacy_run_callback", cleared)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="failed"
@@ -487,7 +504,7 @@ async def test_enqueue_refuses_to_deliver_a_null_message_id(monkeypatch: pytest.
     """
     enqueue = AsyncMock()
     monkeypatch.setattr(
-        "framework.execution.run_callback_registry.read_run_callback",
+        "framework.execution.run_callback_registry.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
@@ -508,7 +525,9 @@ async def test_enqueue_ignores_a_null_message_id_when_no_callback_is_registered(
     The contract applies to what gets delivered, so checking it before the
     registry lookup would reject a perfectly normal goal follow-up run.
     """
-    monkeypatch.setattr("framework.execution.run_callback_registry.read_run_callback", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.execution.run_callback_registry.read_legacy_run_callback", AsyncMock(return_value=None)
+    )
 
     assert (
         await enqueue_run_completion_callback(
@@ -678,7 +697,7 @@ def _callback_request(**overrides: Any):
 
 
 async def test_a_chat_turn_registers_its_callback_against_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
 
     register = AsyncMock(return_value=True)
     monkeypatch.setattr(execution_mod, "register_run_callback", register)
@@ -690,7 +709,7 @@ async def test_a_chat_turn_registers_its_callback_against_the_run(monkeypatch: p
 
 
 async def test_a_turn_without_a_callback_registers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
     from app.endpoints.shared import BaseAgentRequest
 
     register = AsyncMock()
@@ -707,7 +726,7 @@ async def test_a_turn_with_no_run_row_refuses_the_callback(monkeypatch: pytest.M
     """Nothing to register against, so the caller must hear it now, not at its deadline."""
     from fastapi import HTTPException
 
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
 
     register = AsyncMock()
     monkeypatch.setattr(execution_mod, "register_run_callback", register)
@@ -724,7 +743,7 @@ async def test_a_failed_registration_refuses_the_callback(monkeypatch: pytest.Mo
     """A requested callback never degrades to a blocking answer."""
     from fastapi import HTTPException
 
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
 
     monkeypatch.setattr(execution_mod, "register_run_callback", AsyncMock(return_value=False))
 
@@ -758,7 +777,7 @@ def test_sub_agent_calls_reject_the_callback_fields() -> None:
 
 def test_no_accepted_builder_when_nothing_was_registered() -> None:
     """No callback means the caller is still reading this response for the answer."""
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
 
     assert (
         execution_mod._accepted_chat_response_builder(registered=False, conversation_id="conv-1", run_id="run-1")
@@ -767,23 +786,24 @@ def test_no_accepted_builder_when_nothing_was_registered() -> None:
 
 
 async def test_accepted_response_carries_the_ids_the_caller_needs() -> None:
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
 
     builder = execution_mod._accepted_chat_response_builder(registered=True, conversation_id="conv-1", run_id="run-1")
     assert builder is not None
 
     response = await builder()
 
-    assert response.status_code == 202
-    assert json.loads(response.body) == {
+    assert response.model_dump() == {
         "conversation_id": "conv-1",
         "run_id": "run-1",
         "run_status": "running",
     }
 
 
-async def test_a_registered_callback_returns_202_without_waiting_for_the_run(
+@pytest.mark.parametrize("http_delivery", [False, True])
+async def test_a_registered_callback_returns_accepted_run_without_waiting_for_the_run(
     monkeypatch: pytest.MonkeyPatch,
+    http_delivery: bool,
 ) -> None:
     """Supplying a callback is the caller saying it will not hold the request open.
 
@@ -791,7 +811,9 @@ async def test_a_registered_callback_returns_202_without_waiting_for_the_run(
     finalization, dedup-lock release, and error persistence, so returning early
     must hand off rather than abandon.
     """
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
+    from app.endpoints.detached_stream import agent_turn_http_response
+    from framework.streaming.run_contract import CallbackChatAccepted
 
     started = asyncio.Event()
     finished = asyncio.Event()
@@ -809,6 +831,7 @@ async def test_a_registered_callback_returns_202_without_waiting_for_the_run(
     lifecycle.runtime_call_id = "root-1"
 
     response = await execution_mod._execute_prepared_run(
+        delivery=agent_turn_http_response if http_delivery else None,
         lifecycle=lifecycle,
         conversation_id="conv-1",
         message_id="msg-1",
@@ -827,8 +850,11 @@ async def test_a_registered_callback_returns_202_without_waiting_for_the_run(
         ),
     )
 
-    assert response.status_code == 202
-    assert json.loads(response.body)["run_id"] == "run-1"
+    if http_delivery:
+        assert response.status_code == 202
+        assert json.loads(response.body) == {"run_id": "run-1", "conversation_id": "conv-1", "run_status": "running"}
+    else:
+        assert response == CallbackChatAccepted(run_id="run-1", conversation_id="conv-1", run_status="running")
     # Handed off, so the request's own except ladder will not finalize the run
     # or free the dedup lease out from under the still-running turn.
     assert lifecycle.handed_off is True
@@ -843,7 +869,7 @@ async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An automated caller that also registered a callback is not reading this response."""
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
 
     monkeypatch.setattr(execution_mod, "_execute_non_stream_run", AsyncMock(return_value={}))
     in_progress = AsyncMock(return_value={"run_status": "running", "from": "in_progress"})
@@ -872,7 +898,7 @@ async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
         ),
     )
 
-    assert response.status_code == 202
+    assert response.run_id == "run-1" and response.run_status == "running"
     in_progress.assert_not_awaited()
 
 
@@ -880,7 +906,7 @@ async def test_a_turn_without_a_callback_still_blocks_for_its_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Today's behaviour must be untouched for every caller that did not opt in."""
-    from app.endpoints import execution as execution_mod
+    from app import agent_start_service as execution_mod
 
     monkeypatch.setattr(
         execution_mod,

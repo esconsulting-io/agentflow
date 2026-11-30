@@ -2,15 +2,16 @@
 
 from collections.abc import Callable
 import inspect
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from framework.agents.agent import Agent, AgentDefinition
-from framework.agents.sub_agent import SubAgent
 from framework.decorators.exceptions import DefinitionKind, InvalidDefinitionError
 from framework.llm.model_registry import validate_model_response_format
 from framework.models.agent_models import AgentConfig
 
-AgentClass = TypeVar("AgentClass", bound=type[Agent])
+if TYPE_CHECKING:
+    from framework.agents.agent import Agent
+
+AgentClass = TypeVar("AgentClass", bound="type[Agent]")
 
 
 def build_agent_config(
@@ -99,6 +100,9 @@ def agent(
     """
 
     def decorator(cls: AgentClass) -> AgentClass:
+        from framework.agents.agent import Agent, AgentDefinition
+        from framework.agents.sub_agent import SubAgent
+
         agent_name = name or cls.__name__
 
         if not issubclass(cls, Agent):

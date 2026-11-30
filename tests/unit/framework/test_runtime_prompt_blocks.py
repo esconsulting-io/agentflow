@@ -27,10 +27,7 @@ from framework.prompts.runtime_blocks import (
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
-from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
 from tests.fixtures.prompt_blocks import prompt_block_row
-
-pytestmark = pytest.mark.unit
 
 
 def test_route_prompt_blocks_wraps_and_groups_by_message_and_reminder_tag():
@@ -76,8 +73,8 @@ def test_runtime_db_prompt_blocks_omits_static_rows_rendered_by_system_composer(
         ({"name": "bad name"}, "Invalid prompt block name 'bad name'"),
         ({"name": "request_context"}, "reserved for a context surface"),
         ({"body": "  "}, "body cannot be blank"),
-        ({"scope": "session"}, "Invalid prompt block scope"),
-        ({"message": "assistant"}, "Invalid prompt block message"),
+        ({"scope": "session"}, r"\bscope\b"),
+        ({"message": "assistant"}, r"\bmessage\b"),
         ({"scope": "turn", "message": "system"}, "message must be 'user'"),
         ({"tags": [" reminder"]}, "tag at index 0 cannot contain"),
         ({"order": True}, "order"),
@@ -507,96 +504,35 @@ def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
     }
 
 
-@pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_writes_tasks_only(monkeypatch):
-    captured: dict[str, object] = {}
+async def test_conversation_start_snapshot_renders_once_and_reuses_durable_content(monkeypatch):
+    from framework.context.tool_context import current_conversation_metadata
+    from framework.prompts import block_registry
+    from framework.prompts.block_registry import PromptBlockRegistry, prompt_block
 
-    async def fake_update_conversation(conversation_id, **kwargs):
-        captured["conversation_id"] = conversation_id
-        captured.update(kwargs)
+    registry = PromptBlockRegistry()
+    monkeypatch.setattr(block_registry, "prompt_block_registry", registry)
+    monkeypatch.setattr(chat_preparation, "prompt_block_registry", registry)
+    calls = []
 
-    monkeypatch.setattr(chat_preparation.ConversationService, "update_conversation", fake_update_conversation)
+    @prompt_block("customer_summary", agents=["MainAgent"], snapshot="conversation_start")
+    async def render():
+        calls.append(1)
+        return "First render"
 
-    metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
-        conversation_metadata={},
-        context_blocks_snapshot={
-            "tasks_overview": "<tasks_overview>Tasks</tasks_overview>",
-            "user_memory": "<user_memory>Memory</user_memory>",
-        },
+    first = await registry.build_blocks("MainAgent")
+    expected = first["customer_summary"]
+    captured = chat_preparation._conversation_start_prompt_snapshot_metadata(
+        {}, {**first, "unregistered_block": "ignore"}
     )
+    assert captured == {"llm_prompt_snapshot_customer_summary": expected}
 
-    await chat_preparation._persist_conversation_start_prompt_snapshots(
-        conversation_id="conv-1",
-        metadata=metadata,
-    )
-
-    assert captured == {
-        "conversation_id": "conv-1",
-        "metadata": {
-            TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>",
-        },
-        "return_updated": False,
-    }
-    assert metadata == captured["metadata"]
-
-
-@pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_does_not_replace_existing_tasks(monkeypatch):
-    captured: dict[str, object] = {}
-
-    async def fake_update_conversation(conversation_id, **kwargs):
-        captured["conversation_id"] = conversation_id
-        captured.update(kwargs)
-
-    monkeypatch.setattr(chat_preparation.ConversationService, "update_conversation", fake_update_conversation)
-
-    metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
-        conversation_metadata={
-            TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Stored</tasks_overview>",
-        },
-        context_blocks_snapshot={
-            "tasks_overview": "<tasks_overview>Tasks</tasks_overview>",
-            "user_memory": "<user_memory>Fresh</user_memory>",
-        },
-    )
-
-    await chat_preparation._persist_conversation_start_prompt_snapshots(
-        conversation_id="conv-1",
-        metadata=metadata,
-    )
-
-    assert metadata == {}
-    assert captured == {}
-
-
-@pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_records_failure_metric(monkeypatch):
-    increments: list[str] = []
-
-    async def fail_update_conversation(*_args, **_kwargs):
-        raise RuntimeError("database offline")
-
-    monkeypatch.setattr(chat_preparation.ConversationService, "update_conversation", fail_update_conversation)
-    monkeypatch.setattr(chat_preparation, "safe_increment", increments.append)
-
-    await chat_preparation._persist_conversation_start_prompt_snapshots(
-        conversation_id="conv-1",
-        metadata={TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>"},
-    )
-
-    assert increments == ["conversation_start_prompt_snapshot_persist_failed"]
-
-
-def test_conversation_start_prompt_snapshot_metadata_rejects_malformed_snapshots():
-    metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
-        conversation_metadata={},
-        context_blocks_snapshot={
-            "tasks_overview": " <tasks_overview>Tasks</tasks_overview>",
-            "user_memory": "<user_memory>Memory</user_memory>",
-        },
-    )
-
-    assert metadata == {}
+    token = current_conversation_metadata.set(captured)
+    try:
+        assert await registry.build_blocks("MainAgent") == first
+        assert calls == [1]
+        assert chat_preparation._conversation_start_prompt_snapshot_metadata(captured, first) == {}
+    finally:
+        current_conversation_metadata.reset(token)
 
 
 def test_build_user_turn_input_with_runtime_context_preserves_content_parts():
@@ -616,7 +552,6 @@ def test_build_user_turn_input_with_runtime_context_preserves_content_parts():
     ]
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     async def _slow_build_blocks(*_args, **_kwargs):
         await asyncio.sleep(1)

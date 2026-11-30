@@ -10,6 +10,15 @@ pre-epoch conversation enrolls at the epoch boundary on its next activity.
 Restarting a process clears the pricing circuit but does not clear an interrupted
 durable claim; follow the reconciliation procedure there.
 
+## What each reviewer retains
+
+Memory retains an independently useful fact about helping the user. For example,
+a deadline the user owns is eligible for archival memory. The Wiki curator
+maintains the project's decision history and working procedures on its canonical
+page. Saving one fact during a turn leaves the rest of the transcript eligible
+for review. Each curator advances its own checkpoint. They can reuse transcript
+input when the owner, partition and sequence range match.
+
 ## Pause and drain
 
 Apply both settings to every API and worker process that can schedule sleep-time

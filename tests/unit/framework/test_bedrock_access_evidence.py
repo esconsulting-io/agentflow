@@ -8,7 +8,7 @@ from botocore.exceptions import ClientError
 import pytest
 
 from framework.llm import provider_model_access as access
-from framework.services.bedrock_llm import BedrockDiscoveredModel
+from framework.llm.providers.bedrock_access import BedrockDiscoveredModel
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, TenantLLMService, TenantModelPolicyError
 
 SONNET = "bedrock/us.anthropic.claude-sonnet-4-6"
@@ -29,7 +29,7 @@ _UNAVAILABLE_TARGET_ERROR_CODES = {"AccessDeniedException", "ResourceNotFoundExc
     ],
 )
 def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied(error_code):
-    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     chat = "bedrock/anthropic.claude-sonnet-5-5"
     titan = "bedrock/amazon.titan-embed-text-v2:0"
@@ -48,7 +48,7 @@ def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied
         )
 
     client.get_foundation_model_availability.side_effect = availability
-    with patch("framework.services.bedrock_llm.boto3.client", return_value=client):
+    with patch("boto3.client", return_value=client):
         discovery = BedrockModelDiscovery()
         credentials = BedrockCredentialPayload(auth_mode="aws", aws_region="us-west-2")
         if error_code in _UNAVAILABLE_TARGET_ERROR_CODES:
@@ -58,6 +58,7 @@ def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied
         else:
             with pytest.raises(ValueError, match="Bedrock model availability"):
                 discovery._discover_bedrock_model_targets_sync(credentials, [chat, titan])
+        client.close.assert_called_once()
     if error_code in _UNAVAILABLE_TARGET_ERROR_CODES:
         assert {call.kwargs["modelId"] for call in client.get_foundation_model_availability.call_args_list} == {
             chat.removeprefix("bedrock/"),
@@ -75,7 +76,6 @@ def clear_access_evidence():
     access._provider_model_access_cache.clear()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("first,second", [(SONNET, HAIKU), (HAIKU, SONNET)])
 async def test_targeted_discovery_preserves_other_model_dispatch(first: str, second: str) -> None:
     service = TenantLLMService()
@@ -103,7 +103,6 @@ async def test_targeted_discovery_preserves_other_model_dispatch(first: str, sec
         await service._require_provider_model_entitlement("tenant", first, credential_mode="platform")
 
 
-@pytest.mark.asyncio
 async def test_target_evidence_denial_expiry_rotation_and_late_results(monkeypatch) -> None:
     clock = [100.0]
     monkeypatch.setattr(access.time, "monotonic", lambda: clock[0])
@@ -144,9 +143,8 @@ async def test_target_evidence_denial_expiry_rotation_and_late_results(monkeypat
         assert all(v.accessible is None for v in (await read()).values())
 
 
-@pytest.mark.asyncio
 async def test_bedrock_cached_discovery_does_not_renew_evidence_and_coalesces_callers(monkeypatch) -> None:
-    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     clock = [100.0]
     monkeypatch.setattr(access.time, "monotonic", lambda: clock[0])
@@ -181,9 +179,8 @@ async def test_bedrock_cached_discovery_does_not_renew_evidence_and_coalesces_ca
         assert evidence.models == refreshed.models
 
 
-@pytest.mark.asyncio
 async def test_discovery_failure_does_not_cache_denial_and_can_retry() -> None:
-    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(auth_mode="api_key", aws_region="us-west-2", api_key="test")
@@ -199,12 +196,11 @@ async def test_discovery_failure_does_not_cache_denial_and_can_retry() -> None:
         assert remote.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat_aws_calls(monkeypatch) -> None:
     import boto3
     from botocore.stub import Stubber
 
-    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     available = "bedrock/anthropic.claude-sonnet-5-5"
     unknown_in_region = "bedrock/amazon.titan-embed-text-v2:0"
@@ -239,7 +235,7 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
         clients_created += 1
         return client
 
-    monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", create_client)
+    monkeypatch.setattr("boto3.client", create_client)
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(
         auth_mode="aws_credentials",
@@ -259,22 +255,21 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
     assert clients_created == 1
 
 
-@pytest.mark.asyncio
 async def test_profile_inventory_reuses_different_targets_without_renewing_or_crossing_scope(monkeypatch):
-    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     clock = [100.0]
     monkeypatch.setattr(access.time, "monotonic", lambda: clock[0])
     client = MagicMock()
     monkeypatch.setattr(
-        "framework.services.bedrock_llm._is_supported_bedrock_model", lambda model: model in {SONNET, HAIKU}
+        "framework.llm.providers.bedrock_access._is_supported_bedrock_model", lambda model: model in {SONNET, HAIKU}
     )
     client.list_inference_profiles.return_value = {
         "inferenceProfileSummaries": [
             {"inferenceProfileId": model.removeprefix("bedrock/"), "status": "ACTIVE"} for model in (SONNET, HAIKU)
         ]
     }
-    monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", lambda *_a, **_k: client)
+    monkeypatch.setattr("boto3.client", lambda *_a, **_k: client)
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(
         auth_mode="aws_credentials",
@@ -313,11 +308,10 @@ async def test_profile_inventory_reuses_different_targets_without_renewing_or_cr
     assert client.list_inference_profiles.call_count == 9
 
 
-@pytest.mark.asyncio
 async def test_shared_profile_failure_retries_and_waiter_cancellation_does_not_cancel_peer(monkeypatch):
     from threading import Event
 
-    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     entered, release = asyncio.Event(), Event()
     loop = asyncio.get_running_loop()
@@ -329,7 +323,7 @@ async def test_shared_profile_failure_retries_and_waiter_cancellation_does_not_c
         raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "retry"}}, "ListInferenceProfiles")
 
     client.list_inference_profiles.side_effect = profiles
-    monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", lambda *_a, **_k: client)
+    monkeypatch.setattr("boto3.client", lambda *_a, **_k: client)
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(auth_mode="aws_credentials", aws_region="us-west-2")
     first = asyncio.create_task(discovery.discover_evidence("tenant:v1", credentials, target_model_ids=[SONNET]))

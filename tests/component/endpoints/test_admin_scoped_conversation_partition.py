@@ -19,27 +19,19 @@ from fastapi.testclient import TestClient
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import (
-    budget,
-    conversation_read_scope,
-    conversations,
-    execution,
-    execution_principal,
-    scope_selection,
-)
+from app import agent_start_service as execution
+from app.endpoints import conversation_read_scope, conversations, execution_principal, scope_selection
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, set_auth_principal
 from framework.conversation_pages import ConversationPage
 from framework.database.base import ConversationData
 from framework.database.connection import set_current_tenant
 from framework.execution import runtime_partition
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services import access_control_service, conversation_service
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.scoped_config_effective_service import EffectiveScopedConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = [pytest.mark.component]
 
 _TENANT = "fabrikam_fitness"
 _AGENT_ID = "314c9222-0000-4000-8000-000000000001"
@@ -178,7 +170,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationS
     monkeypatch.setattr(scope_selection, "resolve_verified_scope_selection", _resolve)
     monkeypatch.setattr(conversation_read_scope, "resolve_verified_scope_selection", _resolve)
     monkeypatch.setattr(scope_selection, "require_tenant_admin_principal", AsyncMock())
-    monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=_admin().runtime_budget_context))
+    monkeypatch.setattr(
+        scope_selection, "resolve_budget_context", AsyncMock(return_value=_admin().runtime_budget_context)
+    )
 
     async def effective_config(_self, *, provider, path):
         return EffectiveScopedConfig(
@@ -275,7 +269,9 @@ async def test_sibling_account_cannot_list_or_read_the_conversation(
     assert [row["id"] for row in east_list.json()["conversations"]] == [east]
     assert [row["id"] for row in north_list.json()["conversations"]] == [north]
     assert client.get(f"/conversations/{east}", headers=_headers(_EAST_RIVER)).status_code == 200
-    assert client.get(f"/conversations/{east}", headers=_headers(_NORTH_LOOP)).status_code == 404
+    denied = client.get(f"/conversations/{east}", headers=_headers(_NORTH_LOOP))
+    assert denied.status_code == 404
+    assert denied.json() == {"detail": "Conversation not found"}
 
 
 async def test_conversation_apis_stay_unpartitioned_while_activation_is_off(

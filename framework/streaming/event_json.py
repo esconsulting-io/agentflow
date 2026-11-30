@@ -28,6 +28,8 @@ def event_to_base_dict(event: Event) -> dict[str, Any]:
     Intentionally excludes UI enrichment; use event_to_public_dict for the
     client-facing SSE/non-stream shape.
     """
+    if event.timestamp is None:
+        raise ValueError("Cannot serialize an event without a timestamp")
     return {
         "type": event.type.value,
         "call_id": event.call_id,
@@ -215,18 +217,19 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
         Standardized error event dictionary
     """
     error_id = build_call_id("error")
+    info = enrich_error_info(
+        {
+            "error_id": error_id,
+            "error_message": redact_text(str(error), max_chars=500),
+            "error_type": type(error).__name__,
+        },
+        exc=error,
+        request_id=call_id or error_id,
+    )
     return {
         "type": "error",
         "call_id": call_id or error_id,
-        "content": enrich_error_info(
-            {
-                "error_id": error_id,
-                "error_message": redact_text(str(error), max_chars=500),
-                "error_type": type(error).__name__,
-            },
-            exc=error,
-            request_id=call_id or error_id,
-        ),
+        "content": project_public_error_content(info),
         # Keep ISO8601 as primary to match Event.timestamp; also include unix for debugging.
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "timestamp_unix": time.time(),

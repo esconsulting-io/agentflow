@@ -32,3 +32,25 @@ checking both its own hierarchy and this helper. All reference writers must use
 the corresponding shared transaction guard before archive is enabled across the
 installation. This query alone does not make archival safe. New formal ownership
 types must extend this inventory and query before coexisting with archive.
+
+## Scoped configuration sections
+
+`ScopedConfigOverrideService` owns scope guards, optimistic versions, persistence,
+snapshot revocation and commit ordering. Section semantics belong to a
+`ScopedConfigSectionHandler`, registered with
+`extension_contribution_registry.register_scoped_config_section(handler)`.
+Each section has one owner; a contribution cannot replace the built-in budget
+handler. Registrations participate in normal contribution snapshot/restore.
+
+Changed sections validate before persistence. Their `prepare` runs in the same
+tenant transaction and returns durable work IDs; `deliver` runs after the session
+closes. Handlers must durably record retryable work before returning those IDs.
+Delivery failure does not undo an already committed definition. Unchanged sections
+are untouched, including older documents whose provider validator is unavailable.
+
+`framework.budget.scoped_config` owns budget validation, actor requirements,
+old/new audit evidence and the existing funder-policy outbox/delivery. It is
+available to direct service/worker callers before extension startup. Provider
+budget validators and funding resolvers remain authoritative; changing an
+unregistered provider's budget fails closed, while unrelated edits preserve its
+exact saved values. This separation needs no migration or saved-document rewrite.

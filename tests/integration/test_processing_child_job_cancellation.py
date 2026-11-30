@@ -15,7 +15,7 @@ from framework.services.execution_contract import build_execution_part_id
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_processing_child_claim_and_request_are_settled_before_runtime_signal(processing_tenant, monkeypatch):

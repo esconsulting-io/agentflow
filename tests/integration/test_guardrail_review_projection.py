@@ -23,7 +23,7 @@ from tests.fixtures.guardrail_conversations import (
 )
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _OWNER = canonical_test_user_id("guardrail-review-projection-owner")
 
@@ -69,7 +69,6 @@ async def _turn(
     return message_id, answer_id
 
 
-@pytest.mark.asyncio
 async def test_a_user_message_shows_its_most_severe_recorded_outcome_and_a_replaced_answer_shows_its_block(
     session_tenant: str,
 ) -> None:

@@ -1,5 +1,6 @@
 """New-tenant model selection and saved choices survive real provisioning."""
 
+import asyncio
 import json
 import os
 from unittest.mock import AsyncMock
@@ -11,6 +12,7 @@ import pytest_asyncio
 
 from framework.database.connection import close_database, get_current_tenant, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.database.tenant_provisioning_state import catalog_settings, read_receipt
 from framework.llm import model_registry
 from framework.llm.model_registry import get_default_enabled_model_ids
 
@@ -49,6 +51,109 @@ async def selection(provisioner, tenant):
         }
     finally:
         await connection.close()
+
+
+async def test_provisioning_receipt_resumes_partial_work_without_resetting_saved_choices(
+    provisioning_databases, monkeypatch
+):
+    """Worker cancellation/failure remains unready; retry completes without replacing saved models."""
+    provisioner, (tenant, admin_target) = provisioning_databases
+    # The maintenance database is owned by this fixture; no installation databases are mutated.
+    await provisioner.create_database(admin_target)
+    original_admin = provisioner.admin_database
+    provisioner.admin_database = admin_target
+    try:
+        with pytest.raises(ValueError, match="^Infrastructure databases cannot be tenant lifecycle targets$"):
+            await provisioner.provision_tenant(admin_target, provision_s3_bucket=False)
+        with pytest.raises(ValueError, match="^Infrastructure databases cannot be tenant lifecycle targets$"):
+            await provisioner.deprovision_tenant(admin_target, force=True, deprovision_s3_bucket=False)
+        assert await provisioner.database_exists(admin_target) is True
+        connection = await provisioner._connect_admin_database()
+        try:
+            assert await catalog_settings(connection, admin_target) == []
+            cursor = await connection.execute("SELECT to_regclass('public.alembic_version') IS NULL")
+            assert await cursor.fetchone() == (True,)
+        finally:
+            await connection.close()
+    finally:
+        provisioner.admin_database = original_admin
+    entered = asyncio.Event()
+
+    async def storage(_tenant):
+        entered.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(provisioner, "provision_s3_bucket", storage)
+    attempt = asyncio.create_task(provisioner.provision_tenant(tenant))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        assert await provisioner.provisioning_status(tenant) == (True, False)
+        with pytest.raises(RuntimeError, match="already in progress"):
+            await provisioner.provision_tenant(tenant)
+    finally:
+        attempt.cancel()
+        await asyncio.gather(attempt, return_exceptions=True)
+    assert attempt.cancelled()
+
+    connection = await provisioner._connect_admin_database()
+    try:
+        assert read_receipt(await catalog_settings(connection, tenant)) == {
+            "version": 1,
+            "phase": "storage",
+            "model_defaults_pending": True,
+        }
+    finally:
+        await connection.close()
+
+    # A worker can fail after the one-time defaults commit but before bootstrap.
+    seed = AsyncMock(side_effect=RuntimeError("synthetic worker stopped"))
+    monkeypatch.setattr(provisioner, "seed_default_data", seed)
+    with pytest.raises(RuntimeError, match="synthetic worker stopped"):
+        await provisioner.provision_tenant(tenant, provision_s3_bucket=False)
+    assert await provisioner.provisioning_status(tenant) == (True, False)
+    assert (await selection(provisioner, tenant))["llm_enabled_models"] == list(get_default_enabled_model_ids())
+    connection = await connect(provisioner, tenant)
+    try:
+        await connection.execute("UPDATE tenant_config SET llm_enabled_models = '[\"openai/gpt-5.5-pro\"]'::jsonb")
+    finally:
+        await connection.close()
+    saved = await selection(provisioner, tenant)
+    seed.side_effect = None
+    from framework.database.tenant_provisioning_jobs import (
+        enqueue_provisioning,
+        process_provisioning_page,
+        provisioning_operation_status,
+    )
+
+    accepted = await enqueue_provisioning(
+        provisioner,
+        tenant,
+        {
+            "run_migrations": True,
+            "seed_data": True,
+            "provision_s3_bucket": False,
+        },
+    )
+    await process_provisioning_page(provisioner, after=tenant[:-1], limit=1)
+    status = await provisioning_operation_status(provisioner, tenant)
+    assert status["operation_id"] == accepted["operation_id"] and status["status"] == "completed"
+    result = status["result"]
+    assert result["database_created"] is False
+    assert result["data_seeded"] is True
+    assert await selection(provisioner, tenant) == saved
+    assert await provisioner.provisioning_status(tenant) == (True, True)
+
+    # Membership receipts from pre-journal installations remain valid.
+    connection = await provisioner._connect_admin_database()
+    try:
+        from psycopg import sql
+
+        await connection.execute(
+            sql.SQL("ALTER DATABASE {} RESET agentflow.provisioning").format(sql.Identifier(tenant))
+        )
+    finally:
+        await connection.close()
+    assert await provisioner.provisioning_status(tenant) == (True, True)
 
 
 @pytest.mark.parametrize("runtime_database_url", [None, "postgresql+asyncpg://other:other@127.0.0.1:1/unrelated"])

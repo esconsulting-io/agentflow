@@ -9,14 +9,10 @@ agent prompt configuration.
 
 from __future__ import annotations
 
-import pytest
-
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from framework.prompts.runtime_blocks import configured_dynamic_block_names
-
-pytestmark = pytest.mark.unit
 
 _USER_CONTEXT_BLOCKS = ("company_context",)
 

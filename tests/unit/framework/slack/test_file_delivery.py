@@ -8,10 +8,7 @@ import pytest
 
 from framework.slack import file_delivery
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
-
-@pytest.mark.asyncio
 async def test_image_delivery_replaces_same_placeholder_after_lost_update_ack(monkeypatch):
     @asynccontextmanager
     async def tenant(_name):

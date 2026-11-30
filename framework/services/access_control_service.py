@@ -4,15 +4,26 @@ Access control service for resource authorization.
 
 from typing import cast
 
-from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import ConversationGrantAccessLevel, validate_conversation_grant_values
 from framework.database.connection import get_database
+from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.logging.enhanced_logger import get_logger
 
-logger = get_logger()
+
+class ConversationAccessDenied(DomainOperationError):
+    """The identified actor cannot access a tenant-local conversation.
+
+    Keep missing and inaccessible resources indistinguishable across transports.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("not_found", "Conversation not found")
+
+    @property
+    def error_type(self) -> str:
+        return type(self).__name__
 
 
 def _validate_conversation_id(conversation_id: str) -> str:
@@ -78,7 +89,7 @@ async def require_conversation_access(
     required_access_level: ConversationGrantAccessLevel = "viewer",
     session: AsyncSession | None = None,
 ) -> None:
-    """Require conversation access or raise 404."""
+    """Require conversation access or raise a transport-independent denial."""
     has_access = await verify_conversation_access(
         conversation_id,
         user_id,
@@ -86,11 +97,11 @@ async def require_conversation_access(
         session=session,
     )
     if not has_access:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+        raise ConversationAccessDenied()
 
 
 async def require_attachment_upload_access(conversation_id: str, user_id: str) -> None:
-    """Require the access that adds a file to a conversation or raise 404.
+    """Require the access that adds a file to a conversation or raise a transport-independent denial.
 
     Editors may add files; so may a viewer of a workflow conversation with an active review marker, the same rule
     that authorizes artifact edits.
@@ -103,4 +114,4 @@ async def require_attachment_upload_access(conversation_id: str, user_id: str) -
         validated_user_id,
         scope_partition_key=current_runtime_scope_partition(),
     ):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+        raise ConversationAccessDenied()

@@ -83,7 +83,6 @@ async def test_bootstrap_persists_extension_policies_without_redis(tenant_databa
     # policy step, session, transaction and provisioner seed entry point intact.
     for method in (
         "_upsert_system_agents",
-        "_delete_orphaned_system_agents",
         "_report_reserved_attribution_name_collisions",
         "_sync_relationships",
         "_sync_guardrail_catalog",
@@ -131,7 +130,7 @@ async def test_bootstrap_persists_extension_policies_without_redis(tenant_databa
         restore_budget_contributions(original)
 
 
-async def test_preserves_custom_version_and_saved_builtin_cap(tenant_databases):
+async def test_preserves_custom_version_and_initializes_new_builtin_from_declared_default(tenant_databases):
     name, sessions = tenant_databases[0]
     policy_id = template()
     async with tenant_context(name), sessions() as session:
@@ -154,17 +153,10 @@ async def test_preserves_custom_version_and_saved_builtin_cap(tenant_databases):
     async with other() as session:
         await session.execute(text("DELETE FROM budget_policy_active WHERE policy_id='default'"))
         await session.execute(text("DELETE FROM budget_policy_versions WHERE policy_id='default'"))
-        await session.execute(
-            text(
-                "INSERT INTO tenant_config (id, monthly_budget_usd) "
-                "VALUES ('00000000-0000-0000-0000-000000000001', 83) "
-                "ON CONFLICT(id) DO UPDATE SET monthly_budget_usd=83"
-            )
-        )
         await session.commit()
     assert await initialize(other, (("default", BudgetPolicyDocument(monthly_cap_usd="999")),)) == ["created"]
     async with other() as session:
-        assert (await get_active_budget_policy_in_session(session, policy_id="default")).document.monthly_cap_usd == 83
+        assert (await get_active_budget_policy_in_session(session, policy_id="default")).document.monthly_cap_usd == 999
 
 
 @pytest.mark.parametrize("evidence", ["version", "authority", "digest"])

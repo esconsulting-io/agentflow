@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import pytest
-
 from framework.database._postgresql_helpers import _attachment_link_conflicts
 from framework.database.migration_models import Attachment
-
-pytestmark = pytest.mark.unit
 
 
 def _attachment(*, conversation_id: str | None = None, part_id: str | None = None) -> Attachment:

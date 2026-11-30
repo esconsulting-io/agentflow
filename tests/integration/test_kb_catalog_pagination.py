@@ -11,11 +11,11 @@ import app.endpoints.knowledge_bases.list_get as endpoint
 from framework.database.base import DatabaseConfig
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.knowledge.catalog import list_knowledge_bases
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-@pytest.mark.asyncio
 async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
     requires_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -72,6 +72,12 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
             await session.execute(sa.text("ANALYZE kb_documents"))
             await session.commit()
 
+        # Only an omitted agent selector can enumerate the tenant catalog.
+        with pytest.raises(ValueError, match="agent_id"):
+            await list_knowledge_bases(db=db, agent_id="", scope=[str(ids[0])])
+        assert not await list_knowledge_bases(db=db, agent_id="absent-agent", scope=[str(ids[0])])
+        assert [row.id for row in await list_knowledge_bases(db=db, scope=[str(ids[0]), str(ids[32])])] == [str(ids[0])]
+
         monkeypatch.setattr(endpoint, "get_database", get_database)
         principal = authenticated_principal_fixture(
             user_id=canonical_test_user_id("auth0|kb-page-reader"),
@@ -122,7 +128,6 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_kb_pages_with_tied_created_at_are_stable_and_disjoint(
     requires_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

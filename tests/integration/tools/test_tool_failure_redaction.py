@@ -33,6 +33,7 @@ async def _save_report(name: str, *, runtime: ToolRuntimeContext) -> dict[str, s
     raise TenantBucketMissing(f"storage bucket for {name} does not exist")
 
 
+@pytest.mark.protected_behavior("security-0095")
 async def test_runtime_tool_failure_reports_its_own_error() -> None:
     probe = _save_report.get()
     runtime = build_tool_runtime_context(

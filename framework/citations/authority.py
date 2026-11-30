@@ -1,7 +1,7 @@
 """Invocation-scoped citation evidence, derived from owned admitted inputs.
 
 The conversation-wide allocator is identity storage, never disclosure authority.
-Only a server-owned search result or a previously authorized assistant segment
+Only a server-owned search result, authorized reader page or previously authorized assistant segment
 can supply a source hint. User text and generated guesses cannot create one.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+import hashlib
 import json
 from typing import Any, Literal
 
@@ -134,10 +135,21 @@ class CitationSourceResult(dict[str, Any]):
         self.source_hint = source_hint
 
 
+class CitationSourceText(str):
+    """A reader's natural text page with private admission evidence."""
+
+    source_hint: dict[str, Any]
+
+    def __new__(cls, value: str, source_hint: dict[str, Any]):
+        instance = super().__new__(cls, value)
+        instance.source_hint = source_hint
+        return instance
+
+
 def tool_source_hint(
     result: Any, *, tool_name: str | None, conversation_id: str, source_call_id: str
 ) -> dict[str, Any] | None:
-    if isinstance(result, CitationSourceResult):
+    if isinstance(result, (CitationSourceResult, CitationSourceText)):
         hint = result.source_hint
         if hint["conversation_id"] != conversation_id or hint["source_call_id"] != source_call_id:
             raise ValueError("Cached citation evidence belongs to another tool invocation")
@@ -183,14 +195,16 @@ def admitted_citation_authority(
         expected_keys = {"conversation_id", "source_call_id", "kind", "ordinals"}
         if hint.get("kind") == "response":
             expected_keys.add("content_format")
+        elif hint.get("kind") == "read":
+            expected_keys.update({"content_format", "sha256"})
         elif hint.get("kind") == "search":
             expected_keys.update({"source_kind", "slot_layout", "slots"})
         if set(hint) != expected_keys:
             raise ValueError("Invalid internal citation source hint")
         if hint["conversation_id"] != conversation_id:
             raise ValueError("Citation source belongs to a different conversation")
-        kind: Literal["search", "response"] = hint["kind"]
-        if (message.get("role"), kind) not in {("tool", "search"), ("assistant", "response")}:
+        kind: Literal["search", "response", "read"] = hint["kind"]
+        if (message.get("role"), kind) not in {("tool", "search"), ("tool", "read"), ("assistant", "response")}:
             raise ValueError("Citation source is not an owned model input")
         source_call = validate_exact_id(hint["source_call_id"])
         if message.get("role") == "tool" and message.get("tool_call_id") != source_call:
@@ -198,7 +212,16 @@ def admitted_citation_authority(
         allowed = frozenset(_ordinals(hint["ordinals"]))
         visible: set[int] = set()
         for text in _text_parts(message.get("content")):
-            if kind == "search":
+            if kind == "read":
+                if hint["content_format"] != "json":
+                    raise ValueError("Invalid owned reader content format")
+                try:
+                    page = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(page, str) and hashlib.sha256(page.encode("utf-8")).hexdigest() == hint["sha256"]:
+                    visible.update(allowed)
+            elif kind == "search":
                 # Search projections and the central truncation preview are JSON.
                 try:
                     structured = json.loads(text)

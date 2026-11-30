@@ -22,11 +22,6 @@ from framework.prompts.context_aggregation import (
 )
 from framework.utils.shared_cache import SharedCache
 
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.sub_agents,
-]
-
 
 @pytest.fixture(autouse=True)
 def _isolate_history_cache(monkeypatch):
@@ -68,7 +63,6 @@ def _make_part(
     )
 
 
-@pytest.mark.asyncio
 async def test_rebuild_llm_history_user_and_agent():
     """Reconstruct user + agent parts into LLM history."""
     parts = [
@@ -96,7 +90,6 @@ async def test_rebuild_llm_history_user_and_agent():
     assert history[3]["content"] == "I'm doing well."
 
 
-@pytest.mark.asyncio
 async def test_rebuild_llm_history_skips_reasoning_segments():
     """UI reasoning summaries are not replayed as assistant content."""
     parts = [
@@ -123,7 +116,6 @@ async def test_rebuild_llm_history_skips_reasoning_segments():
     assert history[1]["content"] == "Four."
 
 
-@pytest.mark.asyncio
 async def test_rebuild_llm_history_skips_reasoning_before_tool_turn():
     """Reasoning before a tool call must not become the assistant tool preamble."""
     parts = [
@@ -173,7 +165,6 @@ async def test_rebuild_llm_history_skips_reasoning_before_tool_turn():
     assert history[3]["content"] == "It's 72 degrees."
 
 
-@pytest.mark.asyncio
 async def test_rebuild_llm_history_with_tool_results():
     """Tool/sub-agent parts with completed status become tool result messages.
 
@@ -223,7 +214,6 @@ async def test_rebuild_llm_history_with_tool_results():
     assert history[3]["content"] == "It's 72 degrees."
 
 
-@pytest.mark.asyncio
 async def test_rebuild_llm_history_requests_full_history_beyond_old_default_page_size():
     """Replay rebuild must request unbounded parts and preserve turns past 1000 rows."""
     parts = [_make_part("user", f"Message {i}", i) for i in range(1005)]
@@ -241,7 +231,6 @@ async def test_rebuild_llm_history_requests_full_history_beyond_old_default_page
     assert get_parts_mock.await_args.kwargs["limit"] is None
 
 
-@pytest.mark.asyncio
 async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
     """Assistant tool-call seq should remain ordered before tool result seqs."""
     parts = [
@@ -307,7 +296,6 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
     assert int_seqs == sorted(int_seqs)
 
 
-@pytest.mark.asyncio
 async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
     """A valid seq=0 assistant turn must not be replaced by tool seq."""
     parts = [
@@ -351,7 +339,6 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
     assert message_seq(history[1]) == 6
 
 
-@pytest.mark.asyncio
 async def test_rebuild_consecutive_agent_text_rows_stay_separate_turns():
     """Each agent_text row is a distinct provider turn, so adjacent rows become
     separate assistant messages (matching the sub-agent rebuild) rather than a
@@ -375,7 +362,6 @@ async def test_rebuild_consecutive_agent_text_rows_stay_separate_turns():
     assert history[2]["content"] == "The end."
 
 
-@pytest.mark.asyncio
 async def test_rebuild_user_content_passthrough():
     """User parts fall back to original content when no replay turn input exists."""
     parts = [
@@ -400,7 +386,6 @@ async def test_rebuild_user_content_passthrough():
     assert history[0]["content"] == "What about Adams Group?"
 
 
-@pytest.mark.asyncio
 async def test_rebuild_user_prefers_persisted_text_turn_input():
     """Replay should prefer the persisted model-visible text over raw user content."""
     enriched_input = (
@@ -433,7 +418,6 @@ async def test_rebuild_user_prefers_persisted_text_turn_input():
     assert history[0]["content"] == enriched_input
 
 
-@pytest.mark.asyncio
 async def test_rebuild_user_prefers_persisted_structured_turn_input():
     """Replay should restore structured user content when the original turn used vision parts."""
     turn_parts = [
@@ -462,7 +446,6 @@ async def test_rebuild_user_prefers_persisted_structured_turn_input():
     assert history[0]["content"] == [turn_parts[0]]
 
 
-@pytest.mark.asyncio
 async def test_empty_parts_returns_empty_history():
     """No parts returns empty history."""
     with patch(
@@ -475,7 +458,6 @@ async def test_empty_parts_returns_empty_history():
     assert history == []
 
 
-@pytest.mark.asyncio
 async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
     """Pending non-blocking sub-agent calls should reconstruct as pending tool messages."""
     parts = [
@@ -508,7 +490,6 @@ async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
     assert pending_payload["tool_call_id"] == "sa1"
 
 
-@pytest.mark.asyncio
 async def test_rebuild_non_blocking_completion_as_follow_up_assistant_turn():
     """Completed non-blocking background result should be a later assistant turn in history."""
     parts = [
@@ -559,7 +540,6 @@ async def test_rebuild_non_blocking_completion_as_follow_up_assistant_turn():
     assert history[3]["content"] == "No upcoming meetings found."
 
 
-@pytest.mark.asyncio
 async def test_rebuild_non_blocking_tool_pending_status_preserved():
     """Pending non-blocking tool calls should reconstruct as pending tool messages."""
     parts = [
@@ -592,7 +572,6 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
     assert pending_payload["tool_call_id"] == "t1"
 
 
-@pytest.mark.asyncio
 async def test_rebuild_non_blocking_tool_completion_as_follow_up_assistant_turn():
     """Completed non-blocking tool result should be a later assistant turn in history."""
     parts = [
@@ -643,7 +622,6 @@ async def test_rebuild_non_blocking_tool_completion_as_follow_up_assistant_turn(
     assert history[3]["content"] == "3 activities found"
 
 
-@pytest.mark.asyncio
 async def test_rebuild_history_skips_tool_part_missing_call_id():
     """Missing tool call IDs are logged as warnings and the part is skipped."""
     parts = [
@@ -674,7 +652,6 @@ async def test_rebuild_history_skips_tool_part_missing_call_id():
     assert history[1]["role"].value == "assistant"
 
 
-@pytest.mark.asyncio
 async def test_rebuild_history_trailing_system_event():
     """Regression: stored system events (artifact actions, compaction markers)
     are replayed as user-role messages. When a stored system event is the last
@@ -706,7 +683,6 @@ async def test_rebuild_history_trailing_system_event():
     assert "Report viewed" in history[2]["content"]
 
 
-@pytest.mark.asyncio
 async def test_rebuild_history_replays_system_event_parts():
     parts = [
         _make_part("user", "Show me the report", 0),

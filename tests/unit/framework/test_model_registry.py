@@ -52,8 +52,6 @@ from framework.llm.reasoning import (
 )
 from framework.llm.response_formats import strict_json_schema
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _rates(**rates: str | None) -> dict[str, Decimal | None]:
     """Build an expected rate table; ``None`` states an unpublished bucket."""
@@ -711,7 +709,7 @@ def _assert_json_field_survives_model_spec(field_name: str, raw_value: object, a
                 for tier, rates in raw_value.items()
             }
         return
-    if field_name in {"supported_sampling_params", "supported_prompt_cache_ttls"}:
+    if field_name in {"supported_sampling_params", "supported_prompt_cache_ttls", "supported_openai_cache_retention"}:
         assert frozenset(raw_value) == actual_value
         return
     if field_name in {"supported_text_verbosity", "decision_question_types"} and raw_value is not None:
@@ -725,12 +723,14 @@ def _assert_json_field_survives_model_spec(field_name: str, raw_value: object, a
 
 def test_static_catalog_explicitly_round_trips_every_model_spec_execution_field() -> None:
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
-    expected_fields = {item.name for item in fields(ModelSpec)}
+    # Embedding capabilities belong to the separate embedding-model catalog.
+    expected_fields = {item.name for item in fields(ModelSpec)} - {"embedding"}
 
     for model_id, entry in payload["models"].items():
         raw_spec = entry["spec"]
         assert set(raw_spec) == expected_fields, model_id
         loaded_spec = model_registry.get_code_model_spec(model_id)
+        assert loaded_spec.embedding is None, model_id
         for field_name, raw_value in raw_spec.items():
             _assert_json_field_survives_model_spec(field_name, raw_value, getattr(loaded_spec, field_name))
 
@@ -738,61 +738,62 @@ def test_static_catalog_explicitly_round_trips_every_model_spec_execution_field(
 @pytest.mark.parametrize(
     ("mutation", "error"),
     [
-        (lambda spec: spec.pop("default_temperature"), "missing ModelSpec fields: default_temperature"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("input", 0.125), "spec.cost_per_1k_tokens.input"),
+        (lambda spec: spec.pop("default_temperature"), "spec.default_temperature"),
         (lambda spec: spec.__setitem__("default_temperature", 99), "temperature bounds must contain"),
-        (lambda spec: spec["supported_sampling_params"].append(7), "supported_sampling_params.*string list"),
-        (lambda spec: spec["reasoning"].pop("supports_enabled"), "every reasoning capability field"),
-        (lambda spec: spec.__setitem__("supports_tools", "yes"), "supports_tools.*boolean or null"),
+        (lambda spec: spec["supported_sampling_params"].append(7), "spec.supported_sampling_params"),
+        (lambda spec: spec["reasoning"].pop("supports_enabled"), "spec.reasoning.supports_enabled"),
+        (lambda spec: spec.__setitem__("supports_tools", "yes"), "spec.supports_tools"),
         (
             lambda spec: spec.__setitem__("supports_json_object_response_format", "yes"),
-            "supports_json_object_response_format.*boolean",
+            "spec.supports_json_object_response_format",
         ),
-        (lambda spec: spec.__setitem__("top_p_max", True), "top_p_max.*number or null"),
-        (lambda spec: spec.__setitem__("thinking_mechanism", "magic"), "thinking_mechanism.*budget, adaptive"),
-        (lambda spec: spec.__setitem__("supported_text_verbosity", ["extreme"]), "unsupported values"),
-        (lambda spec: spec["cost_per_1k_tokens"].pop("cached"), "cost_per_1k_tokens.*exactly"),
-        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("discount", "0.1"), "cost_per_1k_tokens.*exactly"),
-        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("input", None), "cost_per_1k_tokens.*input.*non-null"),
+        (lambda spec: spec.__setitem__("top_p_max", True), "spec.top_p_max"),
+        (lambda spec: spec.__setitem__("thinking_mechanism", "magic"), "spec.thinking_mechanism"),
+        (lambda spec: spec.__setitem__("supported_text_verbosity", ["extreme"]), "spec.supported_text_verbosity"),
+        (lambda spec: spec["cost_per_1k_tokens"].pop("cached"), "spec.cost_per_1k_tokens"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("discount", "0.1"), "spec.cost_per_1k_tokens"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("input", None), "spec.cost_per_1k_tokens.input"),
         (lambda spec: spec["cost_per_1k_tokens"].__setitem__("cached", "NaN"), "cost_per_1k_tokens.*cached"),
-        (lambda spec: spec.__setitem__("context_window", -1), "context_window.*positive integer"),
+        (lambda spec: spec.__setitem__("context_window", -1), "spec.context_window"),
         (
             lambda spec: spec.__setitem__("long_context_token_threshold", 0),
-            "long_context_token_threshold.*positive integer",
+            "spec.long_context_token_threshold",
         ),
-        (lambda spec: spec.__setitem__("max_tokens", -1), "max_tokens.*positive integer"),
-        (lambda spec: spec.__setitem__("name", 123), "name.*non-empty.*string"),
-        (lambda spec: spec.__setitem__("provider", " openai"), "provider.*non-empty trimmed string"),
-        (lambda spec: spec.__setitem__("description", 123), "description.*string"),
-        (lambda spec: spec.__setitem__("catalog_source", 123), "catalog_source.*string or null"),
-        (lambda spec: spec.__setitem__("released_at", 123), "released_at.*ISO date"),
-        (lambda spec: spec.__setitem__("released_at", "2026-02-30"), "released_at.*ISO date"),
+        (lambda spec: spec.__setitem__("max_tokens", -1), "spec.max_tokens"),
+        (lambda spec: spec.__setitem__("name", 123), "spec.name"),
+        (lambda spec: spec.__setitem__("provider", " openai"), "spec.provider"),
+        (lambda spec: spec.__setitem__("description", 123), "spec.description"),
+        (lambda spec: spec.__setitem__("catalog_source", 123), "spec.catalog_source"),
+        (lambda spec: spec.__setitem__("released_at", 123), "released_at"),
+        (lambda spec: spec.__setitem__("released_at", "2026-02-30"), "released_at"),
         (
             lambda spec: spec.__setitem__(
                 "long_context_cost_per_1k_tokens",
                 {"input": "0.1", "output": "0.2", "cached": None},
             ),
-            "long_context_cost_per_1k_tokens.*exactly",
+            "spec.long_context_cost_per_1k_tokens.cache_write",
         ),
         (
             lambda spec: spec.__setitem__(
                 "service_tier_cost_per_1k_tokens",
                 {"batch": {"input": "0.1", "output": None, "cached": None, "cache_write": None}},
             ),
-            "service_tier_cost_per_1k_tokens.*batch.*output.*non-null",
+            "spec.service_tier_cost_per_1k_tokens.batch.output",
         ),
         (
             lambda spec: spec.__setitem__(
                 "long_context_service_tier_cost_per_1k_tokens",
                 {" batch": {"input": "0.1", "output": "0.2", "cached": None, "cache_write": None}},
             ),
-            "long_context_service_tier_cost_per_1k_tokens.*tier names",
+            "spec.long_context_service_tier_cost_per_1k_tokens. batch",
         ),
         (
             lambda spec: spec.__setitem__(
                 "long_context_service_tier_cost_per_1k_tokens",
                 {"priority": {"input": "0.1", "output": "0.2", "cached": None}},
             ),
-            "long_context_service_tier_cost_per_1k_tokens.priority.*exactly",
+            "spec.long_context_service_tier_cost_per_1k_tokens.priority.cache_write",
         ),
     ],
 )
@@ -822,15 +823,15 @@ def test_static_catalog_requires_boolean_default_enabled(tmp_path: Path, default
     invalid_path = tmp_path / "models.json"
     invalid_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="requires a boolean default_enabled"):
+    with pytest.raises(RuntimeError, match="default_enabled"):
         model_registry._load_static_code_catalog(invalid_path)
 
 
 @pytest.mark.parametrize(
     ("aliases", "error"),
     [
-        (None, "requires an aliases list"),
-        (["gpt-5.4 "], "requires an aliases list"),
+        (None, "aliases"),
+        (["gpt-5.4 "], "aliases"),
         (["openai/gpt-5.5"], "alias 'openai/gpt-5.5' is not unique"),
         (["openai/gpt-5.5-2026-04-23"], "alias 'openai/gpt-5.5-2026-04-23' is not unique"),
     ],
@@ -866,7 +867,7 @@ def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> N
     invalid_path = tmp_path / "models.json"
     invalid_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="incomplete required pricing"):
+    with pytest.raises(RuntimeError, match="spec.cost_per_1k_tokens.input"):
         model_registry._load_static_code_catalog(invalid_path)
 
 
@@ -1133,9 +1134,9 @@ def test_normalize_supported_model_id_rejects_stringified_null() -> None:
 
 
 def test_build_llm_config_validates_model_ids() -> None:
-    assert build_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": None}) == {
+    assert build_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 1.0, "max_tokens": None}) == {
         "model": "openai/gpt-5.4-mini",
-        "temperature": 0.7,
+        "temperature": 1.0,
     }
 
     with pytest.raises(ValueError, match="leading or trailing whitespace"):
@@ -1145,6 +1146,16 @@ def test_build_llm_config_validates_model_ids() -> None:
         build_llm_config({"model": "null"})
 
     assert build_llm_config({"model": None, "temperature": 0.7}) == {"temperature": 0.7}
+
+
+def test_patch_preserves_historical_temperature_until_explicitly_replaced() -> None:
+    saved = {"model": "anthropic/claude-sonnet-4-6", "temperature": 1.9}
+    with pytest.raises(ValueError, match="temperature must be between"):
+        build_llm_config(saved)
+    assert apply_llm_config_update(saved, {"max_tokens": 1000}) == {**saved, "max_tokens": 1000}
+    with pytest.raises(ValueError, match="temperature must be between"):
+        apply_llm_config_update(saved, {"temperature": 1.8})
+    assert apply_llm_config_update(saved, {"temperature": None}) == {"model": saved["model"]}
 
 
 def test_build_llm_config_validates_max_tokens() -> None:

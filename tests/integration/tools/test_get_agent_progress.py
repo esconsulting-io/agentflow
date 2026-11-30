@@ -24,7 +24,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 _QUESTION = "Which region should I cover first?"
 

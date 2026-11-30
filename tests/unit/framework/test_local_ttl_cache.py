@@ -16,8 +16,6 @@ import pytest
 from framework.utils import local_ttl_cache as local_ttl_cache_module
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture()
 def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:

@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
 from framework.utils.validation import validate_unique_string_list
 
 _NUMERIC_PREFIX = re.compile(r"^(\d+)-(.+)$")
+
+
+def is_bytecode_only_directory(directory: Path) -> bool:
+    """Recognize an uninstall/move residue, never an empty or malformed definition."""
+    entries = tuple(directory.iterdir())
+    return bool(entries) and all(
+        entry.name == "__pycache__"
+        and entry.is_dir()
+        and all(child.is_file() and child.suffix == ".pyc" for child in entry.iterdir())
+        for entry in entries
+    )
 
 
 def split_order_prefix(folder_name: str) -> tuple[str, int | None]:
@@ -46,4 +58,4 @@ def validate_agent_names(
     )
 
 
-__all__ = ["split_order_prefix", "validate_agent_names"]
+__all__ = ["is_bytecode_only_directory", "split_order_prefix", "validate_agent_names"]

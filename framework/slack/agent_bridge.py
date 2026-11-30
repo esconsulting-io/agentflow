@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable, Awaitable, Callable
-from dataclasses import dataclass
 import inspect
-from typing import Any, Protocol
+from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
 from framework.artifacts.markers import iter_artifact_markers, split_artifact_markers
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
+from framework.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeService
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
@@ -38,33 +38,6 @@ _SLACK_STATUS_CONTENT_TYPES = frozenset({TOOL_PROGRESS_CONTENT_TYPE, ARTIFACT_PR
 _SLACK_STATUS_MAX_CHARS = 140
 
 
-@dataclass(frozen=True)
-class SlackRuntimeRequest:
-    """Framework-level request metadata for the lead-owned runtime service."""
-
-    agent_ref: str
-    message: str
-    message_id: str
-    origin_type: str
-    origin_id: str
-    origin_metadata: dict[str, Any]
-    context_refs: list[dict[str, Any]]
-    attachment_ids: list[str] | None
-    session_context: dict[str, Any]
-    stream: bool = True
-    conversation_id: str | None = None
-    title: str | None = None
-    regenerate_after_user_part_id: str | None = None
-
-
-class SlackRuntimeService(Protocol):
-    """Runtime seam implemented by the app/service layer."""
-
-    def stream_turn(self, request: SlackRuntimeRequest) -> AsyncIterable[Any] | Awaitable[AsyncIterable[Any]]:
-        """Run the AgentFlow turn and return an async iterable of execution events."""
-        ...
-
-
 class SlackOutputDeliveryError(RuntimeError):
     """The agent finished, but its saved files could not be queued for delivery."""
 
@@ -75,7 +48,7 @@ class SlackAgentBridge:
     def __init__(
         self,
         *,
-        runtime_service: SlackRuntimeService,
+        runtime_service: ChannelRuntimeService,
         slack_client: Any,
         agent_ref: str = DEFAULT_SLACK_AGENT_REF,
         coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
@@ -137,8 +110,9 @@ class SlackAgentBridge:
         image_message_ts: str | None = None
         image_delivery_queued = False
 
+        stream = None
         try:
-            stream = await _resolve_stream(self._runtime_service.stream_turn(request))
+            stream = aiter(await _resolve_stream(self._runtime_service.stream_turn(request)))
             async for event in stream:
                 if _starts_image_generation(event) and image_message_ts is None:
                     payload = {
@@ -272,6 +246,12 @@ class SlackAgentBridge:
             return None
 
         finally:
+            close_stream = getattr(stream, "aclose", None)
+            if close_stream is not None:
+                try:
+                    await close_stream()
+                except Exception:
+                    logger.exception("Slack turn stream cleanup failed", event="slack_turn_stream_cleanup_failed")
             # The durable delivery owns the placeholder once queueing succeeds.
             if (
                 image_message_ts is not None
@@ -306,7 +286,7 @@ def build_runtime_request(
     conversation_id: str | None = None,
     message_id_override: str | None = None,
     regenerate_after_user_part_id: str | None = None,
-) -> SlackRuntimeRequest:
+) -> ChannelRuntimeRequest:
     """Build app-layer runtime metadata without importing FastAPI endpoint models."""
     message = turn.text
     if not message and turn.file_ids:
@@ -326,7 +306,7 @@ def build_runtime_request(
     }
     if turn.assistant_context is not None:
         slack_context["assistant_context"] = turn.assistant_context.to_metadata()
-    return SlackRuntimeRequest(
+    return ChannelRuntimeRequest(
         agent_ref=agent_ref,
         message=message,
         message_id=message_id_override or turn.message_id,
@@ -382,7 +362,7 @@ def _is_regenerate_conflict(exc: BaseException) -> bool:
     Invariant: on a regenerate re-run, the only reachable 409s are the cascade's
     "already replaced" / "concurrently replaced" conflicts (``app/endpoints/chat_preparation.py``).
     The other 409 sources are not on this path — duplicate-replay and turn-serialization are
-    skipped for regenerate (``app/endpoints/execution.py``) and the request lock keys on the
+    skipped for regenerate (``app/agent_start_service.py``) and the request lock keys on the
     unique ``regenerate_message_id`` uuid. So matching ``status_code == 409`` (gated on the caller
     having a ``regenerate_after_user_part_id``) precisely identifies the cascade conflict without a
     brittle ``detail`` substring. A future maintainer who adds a NEW 409 to the regenerate path must

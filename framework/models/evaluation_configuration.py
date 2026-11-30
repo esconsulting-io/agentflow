@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.llm.reasoning import ReasoningConfig
+from framework.models.skill_preview import SkillPreviewRun
 
 
 class EvaluationConfigurationCounts(BaseModel):
@@ -41,6 +42,13 @@ class EvaluationAgentConfiguration(EvaluationConfigurationSummary):
     """Server-only source definition. Public responses deliberately omit it."""
 
     definition: dict[str, Any]
+    skill_preview: SkillPreviewRun | None = None
+    promotion_session_id: str | None = None
+    promotion_receipt_id: str | None = None
+    promotion_request_id: str | None = None
+    promotion_judge_contract_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     def summary(self) -> EvaluationConfigurationSummary:
-        return EvaluationConfigurationSummary.model_validate(self.model_dump(exclude={"definition"}))
+        return EvaluationConfigurationSummary.model_validate(
+            self.model_dump(include=set(EvaluationConfigurationSummary.model_fields))
+        )

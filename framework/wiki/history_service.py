@@ -33,6 +33,7 @@ __all__ = [
     "WikiPageVersionNotFound",
     "WikiPageVersionPage",
     "get_wiki_page_version",
+    "read_wiki_citation",
     "list_wiki_page_history_page",
     "list_wiki_trash_page",
     "restore_wiki_page_version",
@@ -202,3 +203,17 @@ async def restore_wiki_page_version(
         raise RuntimeError(f"unknown wiki restore status: {status!r}")
     invalidate_wiki_prompt_cache(user_id)
     return page
+
+
+async def read_wiki_citation(user_id: str, source: str, *, partition: PersonalScopePartition) -> str | None:
+    from framework.citations.read_pages import source_text_sha256
+    from framework.wiki.citation import parse_wiki_citation_locator
+
+    path, updated_at, digest = parse_wiki_citation_locator(source)
+    db = await get_database()
+    content = await db.get_wiki_citation_content(
+        user_id, path, updated_at, scope_partition_key=partition.scope_partition_key
+    )
+    if content is None or source_text_sha256(content) != digest:
+        return None
+    return content

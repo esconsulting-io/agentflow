@@ -23,14 +23,12 @@ import sqlalchemy as sa
 
 from framework.streaming import artifact_parsers
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture
 def isolated_cache(monkeypatch) -> Iterator[None]:
     """Stub tenant context + freeze defaults so tests don't leak into each other."""
     # Pin a tenant so _merged_types uses the tenant cache path.
-    monkeypatch.setattr(artifact_parsers, "get_tenant_context", lambda: ("t1", "u1"))
+    monkeypatch.setattr(artifact_parsers, "resolved_tenant_name", lambda: "t1")
 
     # Reset caches around each test.
     artifact_parsers._default_artifact_types_cache = None
@@ -50,6 +48,24 @@ def _set_defaults(monkeypatch, defaults: dict[str, bool]) -> None:
 
 def _set_tenant_types(tenant_id: str, types: dict[str, bool]) -> None:
     artifact_parsers._tenant_artifact_types_cache[tenant_id] = (types, time.monotonic())
+
+
+async def test_worker_stream_uses_routed_artifact_vocabulary_and_refuses_mislabeled_refresh(monkeypatch):
+    from framework.database.connection import tenant_context
+    from framework.streaming import artifact_middleware
+
+    artifact_parsers.invalidate_artifact_type_caches()
+    _set_defaults(monkeypatch, {})
+    try:
+        _set_tenant_types("tenant-a", {"private_tag": True})
+        async with tenant_context("tenant-a"):
+            assert artifact_middleware._get_tag_open_pattern().match("<private_tag>")
+            with pytest.raises(ValueError, match="matching database tenant"):
+                await artifact_parsers.refresh_tenant_artifact_types("tenant-b")
+        async with tenant_context("tenant-b"):
+            assert not artifact_middleware._get_tag_open_pattern().match("<private_tag>")
+    finally:
+        artifact_parsers.invalidate_artifact_type_caches()
 
 
 def test_tenant_supports_streaming_false_overrides_default_true(isolated_cache, monkeypatch):
@@ -102,7 +118,6 @@ def test_invalidate_tenant_drops_entry_next_call_returns_defaults(isolated_cache
     assert artifact_parsers.get_streaming_artifact_types() == {"draft_email"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "exc",
     [
@@ -121,7 +136,6 @@ async def test_prime_tenant_artifact_types_best_effort_suppresses_operational_fa
     await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")
 
 
-@pytest.mark.asyncio
 async def test_prime_tenant_artifact_types_best_effort_bounds_stalled_refresh(isolated_cache, monkeypatch):
     refresh_started = asyncio.Event()
     refresh_cancelled = asyncio.Event()
@@ -143,7 +157,6 @@ async def test_prime_tenant_artifact_types_best_effort_bounds_stalled_refresh(is
     assert refresh_cancelled.is_set()
 
 
-@pytest.mark.asyncio
 async def test_stale_artifact_type_refreshes_all_expire_at_owner_timeout(isolated_cache, monkeypatch):
     refresh_cancelled = asyncio.Event()
     scheduled: list[asyncio.Task[None]] = []
@@ -182,7 +195,6 @@ async def test_stale_artifact_type_refreshes_all_expire_at_owner_timeout(isolate
     assert refresh_cancelled.is_set()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("exc", [TypeError("bug"), ImportError("missing symbol")])
 async def test_prime_tenant_artifact_types_best_effort_propagates_programming_errors(monkeypatch, exc: Exception):
     async def _fail_refresh(_tenant_id: str) -> None:
@@ -194,7 +206,6 @@ async def test_prime_tenant_artifact_types_best_effort_propagates_programming_er
         await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")
 
 
-@pytest.mark.asyncio
 async def test_prime_tenant_artifact_types_best_effort_propagates_cancellation(monkeypatch):
     async def _fail_refresh(_tenant_id: str) -> None:
         raise asyncio.CancelledError()

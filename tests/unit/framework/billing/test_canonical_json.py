@@ -2,8 +2,6 @@ import pytest
 
 from framework.billing.canonical_json import canonical_json_digest
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize(
     "payload",

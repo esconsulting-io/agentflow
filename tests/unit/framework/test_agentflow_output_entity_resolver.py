@@ -6,8 +6,6 @@ from framework.context.entity_resolvers import build_unresolved_ref
 from framework.context.resolvers import agentflow_output
 from framework.database.base import ArtifactData
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _reader_can_read_every_conversation(monkeypatch):
@@ -34,7 +32,6 @@ def _artifact(artifact_id: str, conversation_id: str, artifact_type: str, conten
     )
 
 
-@pytest.mark.asyncio
 async def test_agentflow_artifact_resolves_full_report_markdown(monkeypatch):
     body = "# Findings\n\n" + ("Detailed analysis paragraph. " * 500)
     report = _artifact(
@@ -65,7 +62,6 @@ async def test_agentflow_artifact_resolves_full_report_markdown(monkeypatch):
     assert entity["content"].endswith("</agentflow_output_context>")
 
 
-@pytest.mark.asyncio
 async def test_agentflow_artifact_body_cannot_close_context_block(monkeypatch):
     # An artifact whose content embeds a literal closing (and opening) delimiter
     # must not be able to terminate the wrapping pseudo-XML block early.
@@ -100,7 +96,6 @@ async def test_agentflow_artifact_body_cannot_close_context_block(monkeypatch):
     assert '<_agentflow_output_context type="evil">' in content
 
 
-@pytest.mark.asyncio
 async def test_agentflow_conversation_body_cannot_close_context_block(monkeypatch):
     # The agentflow_conversation ref type renders through the same
     # _build_entity/_render_body chokepoint, so a non-internal artifact whose
@@ -143,7 +138,6 @@ async def test_agentflow_conversation_body_cannot_close_context_block(monkeypatc
     assert '<_agentflow_output_context type="evil">' in content
 
 
-@pytest.mark.asyncio
 async def test_agentflow_body_plain_angle_brackets_untouched(monkeypatch):
     # Ordinary markdown/JSON angle brackets are not delimiters and stay intact.
     body = "Use `Map<String, Int>` and compare a < b > c. <https://example.com>"
@@ -161,7 +155,6 @@ async def test_agentflow_body_plain_angle_brackets_untouched(monkeypatch):
     assert body in result[0]["content"]
 
 
-@pytest.mark.asyncio
 async def test_agentflow_artifact_label_overrides_title(monkeypatch):
     report = _artifact("art_x", "conv-1", "report", {"title": "Stored Title", "content": "body"})
 
@@ -185,7 +178,6 @@ async def test_agentflow_artifact_label_overrides_title(monkeypatch):
     assert 'title="Prior Step Output"' in result[0]["content"]
 
 
-@pytest.mark.asyncio
 async def test_agentflow_artifact_conversation_mismatch_is_skipped(monkeypatch):
     report = _artifact("art_report1", "conv-OTHER", "report", {"title": "T", "content": "body"})
 
@@ -204,7 +196,6 @@ async def test_agentflow_artifact_conversation_mismatch_is_skipped(monkeypatch):
     assert any("conversation mismatch" in warning for warning in warnings)
 
 
-@pytest.mark.asyncio
 async def test_agentflow_conversation_emits_one_entity_per_non_internal_artifact(monkeypatch):
     report = _artifact("art_report", "conv-1", "report", {"title": "Report", "content": "report body"})
     generic = _artifact("art_generic", "conv-1", "draft_email", {"subject": "Hi", "body": "Hello there"})
@@ -233,7 +224,6 @@ async def test_agentflow_conversation_emits_one_entity_per_non_internal_artifact
     assert "Hello there" in generic_entity["content"]
 
 
-@pytest.mark.asyncio
 async def test_unknown_ref_type_is_skipped(monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(agentflow_output.logger, "warning", lambda message, **_kwargs: warnings.append(message))
@@ -246,7 +236,6 @@ async def test_unknown_ref_type_is_skipped(monkeypatch):
     assert any("Unknown agentflow entity type" in warning for warning in warnings)
 
 
-@pytest.mark.asyncio
 async def test_one_bad_ref_does_not_kill_batch(monkeypatch):
     good = _artifact("art_good", "conv-1", "report", {"title": "Good", "content": "good body"})
 

@@ -371,7 +371,12 @@ async def test_source_api_rejects_invalid_page_requests(source_kb, source_owner,
     response = await _get(kb.id, source_owner, **params)
     assert response.status_code == 422, response.text
     if error == "invalid_source_cursor":
-        assert response.json() == {"code": error, "message": "Use an exact cursor.", "details": None}
+        assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
+            "code": error,
+            "message": "Use an exact cursor.",
+            "details": None,
+        }
     else:
         assert response.json()["code"] == "request_invalid"
         errors = response.json()["details"]["errors"]

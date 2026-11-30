@@ -17,8 +17,6 @@ from framework.wiki.sleep_time_curator import (
 )
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,7 +63,6 @@ def test_small_page_is_supplied_in_full_for_update_reconciliation() -> None:
     assert excerpt == content
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> None:
     llm_mock = AsyncMock(
         side_effect=[
@@ -144,7 +141,6 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
     assert outcomes == ["wiki_updated"]
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_preserves_create_content_bytes(monkeypatch) -> None:
     exact_content = "\n# Acme\n\nDecision: preserve surrounding newlines.\n"
     llm_mock = AsyncMock(
@@ -184,7 +180,6 @@ async def test_wiki_curation_preserves_create_content_bytes(monkeypatch) -> None
     assert upsert_mock.await_args.args[2] == exact_content
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "malformed_payload",
     [
@@ -221,7 +216,6 @@ async def test_wiki_curation_rejects_malformed_decision_output(monkeypatch, malf
     assert outcomes[0][0] == "wiki_skipped_error"
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_rejects_malformed_create_output(monkeypatch) -> None:
     llm_mock = AsyncMock(
         side_effect=[
@@ -258,7 +252,6 @@ async def test_wiki_curation_rejects_malformed_create_output(monkeypatch) -> Non
     assert outcomes[0][0] == "wiki_skipped_error"
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None:
     partition = "scope:v1:sha256:" + "c" * 64
     current_content = (
@@ -350,7 +343,6 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
     )
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_skips_low_confidence_without_reading_or_writing(monkeypatch) -> None:
     llm_mock = AsyncMock(
         return_value=_llm_response(
@@ -386,7 +378,6 @@ async def test_wiki_curation_skips_low_confidence_without_reading_or_writing(mon
     assert outcomes == ["wiki_skipped_low_confidence"]
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_updates_relevant_section_of_large_page(monkeypatch) -> None:
     current = _wiki_page(
         "# Historical notes\n\n" + ("Archived context. " * 1200) + "\n\n# Zeta launch\n\nStatus: legacy."
@@ -441,7 +432,6 @@ async def test_wiki_curation_updates_relevant_section_of_large_page(monkeypatch)
     assert "Archived context." not in update_prompt
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_skips_patch_when_old_text_is_duplicated(monkeypatch) -> None:
     current = _wiki_page("# First\n\nShared launch status.\n\n# Second\n\nShared launch status.")
     llm_mock = AsyncMock(
@@ -488,7 +478,6 @@ async def test_wiki_curation_skips_patch_when_old_text_is_duplicated(monkeypatch
     assert outcomes == [("wiki_skipped_ambiguous_patch", {"occurrences": 2})]
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_skips_empty_replacement(monkeypatch) -> None:
     current = _wiki_page("# Launch\n\nStatus: pending.")
     llm_mock = AsyncMock(
@@ -567,7 +556,6 @@ async def test_empty_content_response_is_not_completed_as_unchanged(monkeypatch,
     write.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeypatch) -> None:
     monkeypatch.setattr(
         sleep_time_curator,
@@ -591,7 +579,6 @@ async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeyp
     assert provider_dispatches == []
 
 
-@pytest.mark.asyncio
 async def test_wiki_curation_attributes_spend_to_main_agent(monkeypatch) -> None:
     from config.settings import MAIN_AGENT_NAME
     from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name

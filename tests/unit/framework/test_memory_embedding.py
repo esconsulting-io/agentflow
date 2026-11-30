@@ -11,10 +11,7 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.memory import embedding
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_memory_vectors_use_tenant_model_and_preserve_cosine_in_existing_storage(monkeypatch):
     from framework.services import tenant_llm_service
 
@@ -51,7 +48,6 @@ async def test_memory_vectors_use_tenant_model_and_preserve_cosine_in_existing_s
     documents.assert_awaited_once_with(["first", "second"])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("dimension", [1023, 1025, 1536])
 async def test_memory_rejects_malformed_provider_vectors_before_padding(monkeypatch, dimension):
     monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", AsyncMock(return_value=[[0.0] * dimension]))
@@ -59,14 +55,12 @@ async def test_memory_rejects_malformed_provider_vectors_before_padding(monkeypa
         await embedding.embed_memory_contents(["fact"], model="bedrock/amazon.titan-embed-text-v2:0")
 
 
-@pytest.mark.asyncio
 async def test_existing_openai_vectors_remain_unchanged(monkeypatch):
     native = [1.0] + [0.0] * 1535
     monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", AsyncMock(return_value=[native]))
     assert await embedding.embed_memory_contents(["fact"], model="openai/text-embedding-3-small") == [native]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("embedding_priced", [True, False])
 async def test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch(monkeypatch, embedding_priced):
     from framework.billing.code_pricing import code_catalog_rate_card
@@ -90,7 +84,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
         AsyncMock(return_value=DEFAULT_EMBEDDING_MODEL),
         raising=False,
     )
-    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lookup)
+    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lookup)
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", dispatch)
     monkeypatch.setattr(litellm_service, "admit_llm_request", reserve)

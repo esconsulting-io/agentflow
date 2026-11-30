@@ -20,10 +20,7 @@ from framework.services.execution_contract import build_execution_part_id, build
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.sub_agents,
-]
+pytestmark = [pytest.mark.integration]
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +58,6 @@ def _make_part(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
     db = await get_database()
     base_ts = utc_now_naive()
@@ -305,7 +301,6 @@ def _contents(parts: list[ConversationPartData]) -> list[str | None]:
     return [part.content for part in parts]
 
 
-@pytest.mark.asyncio
 async def test_running_same_named_invocations_are_not_prior_memory():
     """A queued or running same-named sibling contributes nothing to prior memory."""
     db = await get_database()
@@ -334,7 +329,6 @@ async def test_running_same_named_invocations_are_not_prior_memory():
         await ConversationService.delete_conversation(conversation_id)
 
 
-@pytest.mark.asyncio
 async def test_completed_failed_and_cancelled_invocations_are_prior_memory():
     """Every finished invocation, whatever its outcome, stays in prior memory."""
     db = await get_database()
@@ -379,7 +373,6 @@ async def test_completed_failed_and_cancelled_invocations_are_prior_memory():
         await ConversationService.delete_conversation(conversation_id)
 
 
-@pytest.mark.asyncio
 async def test_sibling_finishing_after_cache_fill_appears_on_next_read():
     """A sibling that finishes after the scoped-history cache fill joins the next read.
 

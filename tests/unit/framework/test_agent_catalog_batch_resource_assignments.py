@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
-
 from tests.utils.postgresql_helpers import make_postgresql_db
-
-pytestmark = pytest.mark.unit
 
 
 class _FakeExecuteResult:
@@ -44,7 +40,6 @@ class _FakeSessionFactory:
         return _FakeSession(self._captured, self._rows)
 
 
-@pytest.mark.asyncio
 async def test_batch_resource_ids_group_rows_and_key_unassigned_agents() -> None:
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -76,7 +71,6 @@ async def test_batch_resource_ids_group_rows_and_key_unassigned_agents() -> None
     assert "ORDER BY agent_id, skill_id" in sql
 
 
-@pytest.mark.asyncio
 async def test_batch_resource_ids_short_circuit_empty_agent_list() -> None:
     db = make_postgresql_db()
 
@@ -89,7 +83,6 @@ async def test_batch_resource_ids_short_circuit_empty_agent_list() -> None:
     assert await db.get_artifacts_by_agent_ids([]) == {}
 
 
-@pytest.mark.asyncio
 async def test_batch_resource_public_wrappers_target_their_junctions() -> None:
     cases = [
         ("get_knowledge_bases_by_agent_ids", "agent_knowledge_bases", "knowledge_base_id"),

@@ -19,8 +19,6 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.component, pytest.mark.regression]
-
 TOOL_NAME = "slow_lookup"
 TOOL_SECONDS = 0.5
 
@@ -87,7 +85,6 @@ async def _run_slow_tool(assignment_config: dict[str, object] | None) -> tuple[l
     return tool_results, progress
 
 
-@pytest.mark.asyncio
 async def test_assignment_execution_timeout_bounds_python_tool_call() -> None:
     tool_results, progress = await _run_slow_tool({"execution_timeout": 0.05})
 
@@ -98,7 +95,6 @@ async def test_assignment_execution_timeout_bounds_python_tool_call() -> None:
     assert progress == ["started"]
 
 
-@pytest.mark.asyncio
 async def test_python_tool_without_assignment_timeout_runs_under_its_own_timeout() -> None:
     tool_results, progress = await _run_slow_tool(None)
 

@@ -1,6 +1,7 @@
 """Protect same-model proposal comparisons and frozen eval inputs across retries."""
 
 from decimal import Decimal
+import json
 import os
 from uuid import uuid4
 
@@ -132,3 +133,138 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
                 )
                 await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run"), {"run": run_id})
         await database.close()
+
+
+@pytest.mark.usefixtures("processing_tenant")
+async def test_promotion_compares_latest_persisted_baseline_and_draft_verdicts(processing_tenant):
+    from fastapi import HTTPException
+
+    from app.endpoints.agent_lab_evaluations import _require_paired_improvement
+    from framework.database.connection import get_async_session
+    from framework.evals.judge_contract import capture_judge_contract
+    from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
+
+    reasoning = ReasoningConfig(mode="effort", effort="low")
+    contract = capture_judge_contract(instructions="Fixture rubric", role="Fixture judge", response_format={})
+    source = EvaluationLabSource(
+        run_id="original",
+        attempt_id="original-attempt",
+        question_id="original-question",
+        turns=[{"question": "Original question", "expected_answer": "Original answer"}],
+        eval_environment=None,
+        judge_model_id="openai/gpt-5.4-mini",
+        judge_reasoning=reasoning,
+        judge_max_tokens=4096,
+        judge_contract=contract,
+        runtime_overrides={
+            "model": "openai/gpt-5.4-mini",
+            "reasoning": reasoning.model_dump(mode="json"),
+            "max_tokens": 4096,
+            "temperature": 1.0,
+        },
+        verdict={"verdict": "fail", "reason": "Original failure"},
+    )
+    link = EvaluationLabRunLink(
+        run_id="original",
+        attempt_id="original-attempt",
+        session_id="session",
+        candidate_ids=["draft"],
+        scope="question_set",
+        baseline_candidate_position=1,
+        validation_question_set_ids=["held-out"],
+    )
+    principal = authenticated_principal_fixture(user_id="owner", tenant_name=processing_tenant)
+    run_id = await EvaluationRunService.create_run(
+        question_set_ids=["held-out"],
+        agent_id="source-agent",
+        candidates=[
+            EvaluationModelConfig(
+                model_id="openai/gpt-5.4-mini",
+                reasoning=reasoning,
+                request_overrides={"max_tokens": 4096, "temperature": value},
+                label=label,
+            )
+            for value, label in [(0.0, "Draft"), (1.0, "Baseline")]
+        ],
+        judge_agent_id="judge",
+        judge=EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=reasoning),
+        execution_principal=principal,
+        idempotency_key=uuid4().hex,
+        max_cost_usd=Decimal("1"),
+        snapshot_questions=[
+            EvaluationQuestionInput(turns=[{"question": "Held-out question", "expected_answer": "Evidence"}])
+        ],
+        source_evaluation=link.model_dump(mode="json", exclude_none=True),
+    )
+
+    async def persist_verdicts(draft, baseline):
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                text("UPDATE evaluation_runs SET status='completed', active_job_id=NULL WHERE id=:run"), {"run": run_id}
+            )
+            await session.execute(
+                text("""
+                UPDATE evaluation_candidate_attempts SET status='completed'
+                WHERE question_id IN (SELECT id FROM evaluation_questions WHERE run_id=:run)
+            """),
+                {"run": run_id},
+            )
+            await session.execute(
+                text("""
+                UPDATE evaluation_judge_attempts j SET status='completed',
+                    model_id=:judge_model, reasoning=CAST(:judge_reasoning AS jsonb),
+                    judge_contract=CAST(:contract AS jsonb), verdict=jsonb_build_object(
+                    'verdict', CASE WHEN a.candidate_position=0 THEN :draft ELSE :baseline END,
+                    'reason','Fixture evidence')
+                FROM evaluation_candidate_attempts a JOIN evaluation_questions q ON q.id=a.question_id
+                WHERE j.candidate_attempt_id=a.id AND q.run_id=:run
+            """),
+                {
+                    "run": run_id,
+                    "draft": draft,
+                    "baseline": baseline,
+                    "contract": contract.model_dump_json(),
+                    "judge_model": source.judge_model_id,
+                    "judge_reasoning": reasoning.model_dump_json(),
+                },
+            )
+        run = await EvaluationRunService.get_run(run_id=run_id)
+        assert run is not None
+        return run
+
+    for draft, baseline in [("fail", "fail"), ("fail", "pass"), ("pass", "pass")]:
+        run = await persist_verdicts(draft, baseline)
+        with pytest.raises(HTTPException) as error:
+            _require_paired_improvement(run, EvaluationLabRunLink.model_validate(run.source_evaluation), 0, source)
+        assert error.value.status_code == 409
+        assert error.value.detail.startswith("No measured improvement over the paired baseline")
+    run = await persist_verdicts("pass", "fail")
+    _require_paired_improvement(run, EvaluationLabRunLink.model_validate(run.source_evaluation), 0, source)
+
+    # A successful score cannot conceal mixed or unknown judge provenance after rejudging one answer.
+    changed_contract = capture_judge_contract(instructions="Changed rubric", role="Fixture judge", response_format={})
+    for changes in (
+        {"judge_contract": None},
+        {"judge_contract": changed_contract.model_dump(mode="json")},
+        {"model_id": "openai/gpt-5.4"},
+        {"reasoning": ReasoningConfig(mode="effort", effort="high").model_dump(mode="json")},
+    ):
+        await persist_verdicts("pass", "fail")
+        key, value = next(iter(changes.items()))
+        assignment = f"{key} = CAST(:value AS jsonb)" if key != "model_id" else "model_id = :value"
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                text(f"""UPDATE evaluation_judge_attempts SET {assignment}
+                    WHERE candidate_attempt_id IN (SELECT a.id FROM evaluation_candidate_attempts a
+                    JOIN evaluation_questions q ON q.id=a.question_id
+                    WHERE q.run_id=:run AND a.candidate_position=0)"""),
+                {"run": run_id, "value": value if key == "model_id" or value is None else json.dumps(value)},
+            )
+        run = await EvaluationRunService.get_run(run_id=run_id)
+        with pytest.raises(HTTPException) as failure:
+            _require_paired_improvement(run, link, 0, source)
+        assert failure.value.status_code == 409
+        assert "rubric" in failure.value.detail
+    run = await persist_verdicts("pass", "fail")
+    with pytest.raises(HTTPException, match="original judge rubric is unversioned"):
+        _require_paired_improvement(run, link, 0, source.model_copy(update={"judge_contract": None}))

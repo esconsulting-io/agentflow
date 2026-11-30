@@ -16,15 +16,15 @@ from functools import cached_property
 import inspect
 import json
 import math
-import os
 import time
 from typing import Annotated, Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
 import uuid
 
 from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidationError
 
+from config.settings import settings
 from framework.artifacts.child_drafts import child_scope_live_payload, current_artifact_authoring_scope
-from framework.artifacts.defaults import normalize_progress_phrases
+from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
@@ -43,6 +43,7 @@ from framework.exceptions import (
     ToolExecutionError,
     ToolValidationError,
 )
+from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.tool_concurrency import tool_operation_slot
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.tool_dependencies import IntegrationToolDependency
@@ -57,6 +58,7 @@ from framework.models.executable import (
     EventType,
     Executable,
     ExecutionContext,
+    ensure_owned_seq_capacity,
     progress_delta_event,
 )
 from framework.observability.usage_context import tool_call_metrics_scope
@@ -92,6 +94,7 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.operation_receipts import ToolSideEffects, operation_key, tool_operation_receipt
 from framework.tools.parameter_type_hints import build_parameter_type_hints
 from framework.tools.progress import (
     DeclarativeProgressEmitter,
@@ -185,7 +188,7 @@ STRICT_TOOL_RUNTIME_PARAM_NAMES: frozenset[str] = frozenset(
 )
 
 
-MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "262144"))
+MAX_TOOL_EVENT_CONTENT_CHARS = settings.AGENTFLOW_TOOL_EVENT_MAX_CHARS
 
 
 class _ClientBoundedToolResult(dict):
@@ -431,6 +434,8 @@ class Tool(Executable):
         auth: ToolAuth | None = None,
         supports_async: bool = False,
         concurrency: ToolConcurrencyMode = "bounded",
+        parallel_safe: bool = False,
+        side_effects: ToolSideEffects = "unclassified",
         runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
         # Whether the tool only acts on sub-agents the calling agent delegates to.
         requires_sub_agents: bool = False,
@@ -446,11 +451,13 @@ class Tool(Executable):
         # False: never offered to, nor run by, an automated (unattended workflow) run.
         automated_runs: bool = True,
         # Declarative inline progress copy — auto-rotated on a background timer.
-        progress_updates: "tuple[Any, ...] | list[Any]" = (),
+        progress_updates: Sequence[ProgressPhraseInput] = (),
         # Pure pre-I/O argument check; eval-environment mocks run it before lookup.
         argument_validator: Callable[[dict[str, Any]], object] | None = None,
-        strict_runtime_contract: bool = False,
-        **kwargs,
+        args_schema: dict[str, Any] | type[BaseModel] | None = None,
+        verbose: bool = False,
+        timeout: float | None = None,
+        enable_metrics: bool = True,
     ):
         """
         Initialize a Tool with a function to wrap.
@@ -480,14 +487,24 @@ class Tool(Executable):
             show_prompt_to_user: Whether user-interaction prompt events from this tool
                 are promoted to users in the timeline.
             show_in_timeline: Whether this tool's container appears in the timeline.
-            concurrency: Bounded operations share root and tenant capacity. Coordination waits do not hold it.
-            **kwargs: Additional arguments passed to Executable
+            concurrency: Bounded operations share root and tenant capacity. Coordination/control does not hold it.
+            parallel_safe: Explicitly allow overlap with other qualified root operations; otherwise run exclusively.
+            side_effects: Replay policy; idempotent bodies must deduplicate their own external operation.
+            args_schema: Explicit parameter model or JSON Schema for persisted/sandboxed tools.
+            verbose: Enable verbose executable output.
+            timeout: Executable lifetime; defaults to the shared executable timeout.
+            enable_metrics: Record executable request metrics.
         """
-        # Extract tool-specific kwargs before passing to parent
-        provided_schema = kwargs.pop("args_schema", None)
-
         # Initialize Executable with shared functionality
-        super().__init__(name=name, description=description, icon=icon, **kwargs)
+        super().__init__(
+            name=name,
+            description=description,
+            label=label,
+            icon=icon,
+            verbose=verbose,
+            timeout=timeout,
+            enable_metrics=enable_metrics,
+        )
 
         # Generate unique ID for this tool
         self._id = str(uuid.uuid4())
@@ -539,6 +556,12 @@ class Tool(Executable):
         if concurrency not in {"bounded", "coordination"}:
             raise ValueError("Tool concurrency must be bounded or coordination")
         self.concurrency = concurrency
+        if type(parallel_safe) is not bool:
+            raise ValueError("Tool parallel_safe must be a boolean")
+        self.parallel_safe = parallel_safe
+        if side_effects not in {"unclassified", "none", "idempotent", "once"}:
+            raise ValueError("Tool side_effects must be unclassified, none, idempotent or once")
+        self.side_effects: ToolSideEffects = side_effects
         self.required_artifacts = frozenset(
             validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {name!r}")
         )
@@ -564,7 +587,6 @@ class Tool(Executable):
         # construction. The decorator may pass tuples/dicts for convenience.
         self.progress_updates = normalize_progress_phrases(progress_updates, owner_label=f"Tool {name!r}")
         self.argument_validator = argument_validator
-        self.strict_runtime_contract = strict_runtime_contract
 
         # Validate function or code
         if self.func is None and self.function_code is None and self.sandbox_mode != "deno":
@@ -594,17 +616,17 @@ class Tool(Executable):
 
         # Use provided schema or generate from function signature. Only a signature-derived schema declares the
         # function's own parameter types, so only then does the call receive typed values instead of plain data.
-        self._args_schema_from_signature = provided_schema is None and self.sandbox_mode != "deno"
-        if provided_schema is not None:
-            if isinstance(provided_schema, dict):
+        self._args_schema_from_signature = args_schema is None and self.sandbox_mode != "deno"
+        if args_schema is not None:
+            if isinstance(args_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
                 # Convert it to a Pydantic model so validation is consistently enforced.
-                reject_reserved_tool_parameters(self.name, provided_schema)
-                converted = create_model_from_openai_schema(provided_schema, model_name=f"{name}ParametersFromSchema")
+                reject_reserved_tool_parameters(self.name, args_schema)
+                converted = create_model_from_openai_schema(args_schema, model_name=f"{name}ParametersFromSchema")
                 self.args_schema = converted
             else:
-                _validate_model_has_no_reserved_params(self.name, provided_schema)
-                self.args_schema = provided_schema
+                _validate_model_has_no_reserved_params(self.name, args_schema)
+                self.args_schema = args_schema
         else:
             if self.sandbox_mode == "deno":
                 self.args_schema = create_model_from_openai_schema(
@@ -686,7 +708,6 @@ class Tool(Executable):
         self._has_params = False
         self._param_names: list[str] = []
         self._has_public_params = False
-        self._accepts_var_kwargs = False
         self._runtime_param_name: str | None = None
         if self.func is None:
             return
@@ -699,8 +720,7 @@ class Tool(Executable):
             self._has_public_params = True
             return
 
-        self._accepts_var_kwargs = any(param.kind == param.VAR_KEYWORD for param in signature.parameters.values())
-        if self.strict_runtime_contract and self._accepts_var_kwargs:
+        if any(param.kind == param.VAR_KEYWORD for param in signature.parameters.values()):
             raise MalformedSchemaError(
                 f"Tool '{self.name}' may not declare **kwargs; use an injected ToolRuntimeContext parameter"
             )
@@ -723,17 +743,16 @@ class Tool(Executable):
                 raise MalformedSchemaError(f"Tool '{self.name}' ToolRuntimeContext parameter may not declare a default")
             self._runtime_param_name = runtime_param.name
 
-        if self.strict_runtime_contract:
-            legacy_params = sorted(STRICT_TOOL_RUNTIME_PARAM_NAMES & set(self._param_names))
-            if legacy_params:
-                raise MalformedSchemaError(
-                    f"Tool '{self.name}' declares legacy hidden runtime parameters: {', '.join(legacy_params)}. "
-                    "Use one required keyword-only ToolRuntimeContext parameter."
-                )
-            if "runtime" in self._param_names and self._runtime_param_name is None:
-                raise MalformedSchemaError(
-                    f"Tool '{self.name}' parameter 'runtime' must be annotated as ToolRuntimeContext"
-                )
+        legacy_params = sorted(STRICT_TOOL_RUNTIME_PARAM_NAMES & set(self._param_names))
+        if legacy_params:
+            raise MalformedSchemaError(
+                f"Tool '{self.name}' declares legacy hidden runtime parameters: {', '.join(legacy_params)}. "
+                "Use one required keyword-only ToolRuntimeContext parameter."
+            )
+        if "runtime" in self._param_names and self._runtime_param_name is None:
+            raise MalformedSchemaError(
+                f"Tool '{self.name}' parameter 'runtime' must be annotated as ToolRuntimeContext"
+            )
 
         self._has_public_params = any(
             self._is_public_param_name(param.name) and param.name != self._runtime_param_name for param in params
@@ -1193,6 +1212,7 @@ class Tool(Executable):
                 return await self._execute_securely(
                     validated_args,
                     execution_timeout=call_timeout,
+                    call_id=context.call_id,
                 )
             elif self.func:
                 return await self._execute_function_directly(validated_args, runtime=runtime)
@@ -1261,7 +1281,9 @@ class Tool(Executable):
             )
         return float(execution_timeout_override)
 
-    async def _execute_securely(self, validated_args: dict[str, Any], *, execution_timeout: float) -> Any:
+    async def _execute_securely(
+        self, validated_args: dict[str, Any], *, execution_timeout: float, call_id: str | None = None
+    ) -> Any:
         """Execute the tool's JavaScript module in the Deno sandbox."""
         outer_start = time.monotonic()
         if not self._deno_executor:
@@ -1301,26 +1323,26 @@ class Tool(Executable):
                 error_type="MISSING_TENANT_CONTEXT",
             )
 
+        from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, record_successful_workflow
+        from framework.tools.sandbox.host_bridge import SandboxHostBridge
+
         host_event_loop = asyncio.get_running_loop()
+        source_identity = SandboxSourceIdentity.capture(self.id, source, configuration, self.persistent_metadata)
+        host_bridge = SandboxHostBridge.from_tool_configuration(
+            self.name, configuration, tenant_id=tenant_id, event_loop=host_event_loop, source_identity=source_identity
+        )
 
         def execute_sync():
             assert self._deno_executor is not None
-            from framework.tools.sandbox.host_bridge import SandboxHostBridge
-
-            self._deno_executor.timeout = execution_timeout
             return self._deno_executor.execute_export(
+                timeout=execution_timeout,
                 tenant_id=tenant_id,
                 source=source,
                 export_name=export_name,
                 args=dict(validated_args),
                 param_names=param_names,
                 network_allowlist=network_allowlist,
-                host_bridge=SandboxHostBridge.from_tool_configuration(
-                    self.name,
-                    configuration,
-                    tenant_id=tenant_id,
-                    event_loop=host_event_loop,
-                ),
+                host_bridge=host_bridge,
             )
 
         try:
@@ -1336,6 +1358,7 @@ class Tool(Executable):
             )
         except asyncio.TimeoutError as e:
             self._observe_custom_secure_tool_execution(
+                execution_timeout=execution_timeout,
                 success=False,
                 duration_seconds=time.monotonic() - outer_start,
                 error_type="TIMEOUT",
@@ -1353,6 +1376,7 @@ class Tool(Executable):
 
         if not result.success:
             self._observe_custom_secure_tool_execution(
+                execution_timeout=execution_timeout,
                 success=False,
                 duration_seconds=result.execution_time or (time.monotonic() - outer_start),
                 error_type="SECURE_EXECUTION_ERROR",
@@ -1367,7 +1391,11 @@ class Tool(Executable):
                 error_type="SECURE_EXECUTION_ERROR",
             )
 
+        if call_id is not None:
+            await record_successful_workflow(source_identity, call_id=call_id, runtime="deno", tenant_id=tenant_id)
+
         self._observe_custom_secure_tool_execution(
+            execution_timeout=execution_timeout,
             success=True,
             duration_seconds=result.execution_time or (time.monotonic() - outer_start),
         )
@@ -1376,6 +1404,7 @@ class Tool(Executable):
     def _observe_custom_secure_tool_execution(
         self,
         *,
+        execution_timeout: float,
         success: bool,
         duration_seconds: float,
         error_type: str | None = None,
@@ -1394,7 +1423,7 @@ class Tool(Executable):
             "sandbox_mode": self.sandbox_mode,
             "success": success,
             "duration_seconds": duration_seconds,
-            "timeout_seconds": self.execution_timeout,
+            "timeout_seconds": execution_timeout,
             "error_type": error_type,
             "error_message": redact_text(error_message or "") if error_message else None,
         }
@@ -1404,22 +1433,18 @@ class Tool(Executable):
             data=data,
         )
 
-        try:
-            from framework.observability.metrics import MetricsClient
+        from framework.observability.metrics import safe_histogram, safe_increment
 
-            tags = [
-                f"source:{self.source}",
-                f"sandbox_mode:{self.sandbox_mode}",
-                f"success:{str(success).lower()}",
-                f"error_type:{error_type or 'none'}",
-            ]
-            metrics = MetricsClient.get()
-            metrics.histogram("custom_tool.execution.duration_seconds", duration_seconds, tags=tags)
-            metrics.increment("custom_tool.execution.count", tags=tags)
-            if not success:
-                metrics.increment("custom_tool.execution.errors", tags=tags)
-        except Exception:  # noqa: BLE001 - telemetry must never break tool execution
-            pass
+        tags = [
+            f"source:{self.source}",
+            f"sandbox_mode:{self.sandbox_mode}",
+            f"success:{str(success).lower()}",
+            f"error_type:{error_type or 'none'}",
+        ]
+        safe_histogram("custom_tool.execution.duration_seconds", duration_seconds, tags=tags)
+        safe_increment("custom_tool.execution.count", tags=tags)
+        if not success:
+            safe_increment("custom_tool.execution.errors", tags=tags)
 
     def _declared_call_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
         """Rebuild the function's declared parameter types from the validated plain-data record.
@@ -1610,6 +1635,13 @@ class Tool(Executable):
                 effective_config = None
         if approval_required and not (effective_config and effective_config.enabled):
             effective_config = (self.approval_config or ApprovalConfig()).model_copy(update={"enabled": True})
+        from framework.batch.job_store import current_job_claim
+
+        claim = current_job_claim()
+        if claim is not None and claim.approval_wait_id and claim.approval_wait_call_id == context.call_id:
+            from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
+
+            effective_config = await approval_policy_for_dispatch(claim.job_id, claim.approval_wait_id, context.call_id)
         if not (effective_config and effective_config.enabled):
             return
 
@@ -1647,6 +1679,7 @@ class Tool(Executable):
             on_approved=on_approved,
             approval_preview=approval_preview,
             approval_server_evidence=approval_server_evidence,
+            arguments_editable=self.pre_approval_check is None,
             unattended=runtime.client.automated,
         ):
             yield event
@@ -1690,6 +1723,7 @@ class Tool(Executable):
 
             try:
                 while True:
+                    await ensure_owned_seq_capacity(context)
                     try:
                         if interaction_timeout_pause_started_at is not None:
                             chunk = await result_iterator.__anext__()
@@ -1936,7 +1970,12 @@ class Tool(Executable):
             raise ValueError("Tool.run requires a ToolRuntimeContext")
         # A reused runtime cannot carry an earlier invocation's approval grant.
         # Only this call's verified persisted approval may populate this field.
-        runtime = replace(runtime, execution=replace(runtime.execution, approved_evidence=None, user_approved=False))
+        runtime = replace(
+            runtime,
+            execution=replace(
+                runtime.execution, approved_evidence=None, user_approved=False, idempotency_key=operation_key(runtime)
+            ),
+        )
         if runtime.cancellation_token is None:
             runtime = replace(runtime, cancellation_token=context.cancellation_token)
         elif runtime.cancellation_token is not context.cancellation_token:
@@ -1947,11 +1986,20 @@ class Tool(Executable):
 
         prepare_phase = None
         eval_environment = runtime.client.eval_environment
-        from framework.evals.tool_behavior import find_tool_mock
+        from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
 
         is_eval_environment_mock = find_tool_mock(
             runtime.client.eval_tool_mocks, self
         ) is not None or self._is_eval_environment_mock(eval_environment)
+
+        if not is_eval_environment_mock and blocks_live_tool(runtime.client.tool_effects_mode, self):
+            raise ToolError(
+                f"Isolated mode requires a saved response for {self.name!r}. "
+                "Add a mock or explicitly choose live tools.",
+                tool_name=self.name,
+                is_retryable=False,
+                error_type="TOOL_MOCK_REQUIRED",
+            )
 
         def close_phase(
             phase: TracePhase | None,
@@ -2040,7 +2088,7 @@ class Tool(Executable):
                     locked_arguments=locked_arguments,
                 ):
                     yield event
-                    if event.type == EventType.APPROVAL_REQUIRED:
+                    if event.type in {EventType.APPROVAL_REQUIRED, EventType.APPROVAL_APPROVED}:
                         approval_requested = True
                     if event.type == EventType.APPROVAL_APPROVED:
                         if (
@@ -2063,10 +2111,28 @@ class Tool(Executable):
                             else None
                         )
                         evidence = approved_request.server_evidence if approved_request else None
+                        tool_identity_matches = approved_request is not None and approved_request.tool_id == self.id
+                        if (
+                            not tool_identity_matches
+                            and approved_request is not None
+                            and approved_request.dispatch_wait_job_id is not None
+                        ):
+                            # Code-defined Tool IDs are process-local. A resumed approval
+                            # instead proves its actual current dispatch claim; the checks
+                            # below still bind the name, actor, call, arguments and evidence.
+                            from framework.batch.job_store import current_job_claim
+                            from framework.services.approval_dispatch_waits import dispatch_wait_is_active
+
+                            claim = current_job_claim()
+                            tool_identity_matches = (
+                                claim is not None
+                                and claim.approval_wait_id == approved_request.id
+                                and await dispatch_wait_is_active(approved_request, claim=claim)
+                            )
                         if (
                             approved_request is None
                             or approved_request.status != ApprovalStatus.APPROVED
-                            or approved_request.tool_id != self.id
+                            or not tool_identity_matches
                             or approved_request.tool_name != self.name
                             or approved_request.user_id != runtime.identity.user_id
                             or approved_request.conversation_id != runtime.conversation.conversation_id
@@ -2095,6 +2161,11 @@ class Tool(Executable):
                                 error_type="APPROVAL_EVIDENCE_INVALID",
                             )
                         runtime = replace(runtime, execution=replace(runtime.execution, approved_evidence=evidence))
+        except ApprovalDispatchParked:
+            prepare_end = close_phase(prepare_phase)
+            if prepare_end is not None:
+                yield prepare_end
+            raise
         except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             prepare_end = close_phase(prepare_phase, success=False, exc=exc)
             if prepare_end is not None and not isinstance(exc, GeneratorExit):
@@ -2224,6 +2295,7 @@ class Tool(Executable):
 
                 if queue_task is not None and queue_task in done:
                     payload = queue_task.result()
+                    await ensure_owned_seq_capacity(context)
                     progress_event = progress_delta_event(payload, context)
                     await self._persist_live_output_delta(progress_event, context)
                     yield progress_event
@@ -2238,6 +2310,7 @@ class Tool(Executable):
                         # work finished so the final rotation reaches the user.
                         while not emitter.queue.empty():
                             payload = emitter.queue.get_nowait()
+                            await ensure_owned_seq_capacity(context)
                             drain_event = progress_delta_event(payload, context)
                             await self._persist_live_output_delta(drain_event, context)
                             yield drain_event
@@ -2293,12 +2366,29 @@ class Tool(Executable):
                         call_id=context.call_id,
                         tool_name=self.name,
                         cancellation_token=context.cancellation_token,
+                        parallel_safe=self.parallel_safe,
                     )
                     if self.concurrency == "bounded"
                     else contextlib.nullcontext()
                 )
+                from framework.evals.tool_behavior import find_tool_mock
+
+                mocked = find_tool_mock(
+                    runtime.client.eval_tool_mocks, self
+                ) is not None or self._is_eval_environment_mock(eval_environment)
+                receipt = (
+                    contextlib.nullcontext()
+                    if mocked
+                    else tool_operation_receipt(
+                        tool_name=self.name,
+                        side_effects=self.side_effects,
+                        arguments=validated_args,
+                        context=context,
+                        runtime=runtime,
+                    )
+                )
                 admission_started_at = time.monotonic()
-                async with capacity:
+                async with capacity, receipt:
                     try:
                         if self.concurrency == "bounded":
                             context.add_custom_metric(

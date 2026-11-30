@@ -7,13 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.artifacts.plans import MAX_PLAN_STEP_CONTENT_CHARS, MAX_PLAN_STEPS, MAX_PLAN_TITLE_CHARS
 from framework.exceptions import ToolError
+from framework.models.executable import EventType
 from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import planning
-from tools.internal.plan_contract import MAX_PLAN_STEP_CONTENT_CHARS, MAX_PLAN_STEPS, MAX_PLAN_TITLE_CHARS
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _CONV_ID = "conv_plan"
 _MSG_ID = "msg_plan"
@@ -56,7 +57,12 @@ async def _run(**call_kwargs) -> list:
 async def test_planning_creates_single_artifact_with_title_and_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     store = _install_store(monkeypatch)
 
-    results = await _run(title="Onboard ACME to health scores", steps=["  Pull ARR  ", "Compute score"], **_KWARGS)
+    tool = planning.planning.get()
+    inputs = {"title": "  Onboard ACME to health scores  ", "steps": ["  Pull ARR  ", "Compute score"]}
+    events = [event async for event in tool.run(input=inputs, **_KWARGS)]
+    tool_result = next(
+        event.content["result"] for event in events if event.type == EventType.END and event.call_id == "call_planning"
+    )
 
     assert len(store.create_calls) == 1, "exactly one artifact is created, no second LLM call"
     call = store.create_calls[0]
@@ -74,7 +80,6 @@ async def test_planning_creates_single_artifact_with_title_and_steps(monkeypatch
     assert "plan_uuid" not in content
     assert "original_query" not in content
 
-    tool_result = results[-1]
     assert tool_result["artifact_ids"] == ["art_plan_1"]
     assert "artifact_id" not in tool_result
     assert "artifact_type" not in tool_result
@@ -100,45 +105,23 @@ async def test_planning_emits_live_delta_before_tool_result(monkeypatch: pytest.
     assert tool_result["artifact_ids"] == ["art_plan_1"]
 
 
-async def test_planning_rejects_empty_title(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("title", "steps", "field"),
+    [
+        ("   ", ["Do it"], "title"),
+        ("x" * (MAX_PLAN_TITLE_CHARS + 1), ["Do it"], "title"),
+        ("Plan", [], "steps"),
+        ("Plan", ["First", "   "], "steps"),
+        ("Plan", ["step"] * (MAX_PLAN_STEPS + 1), "steps"),
+        ("Plan", ["x" * (MAX_PLAN_STEP_CONTENT_CHARS + 1)], "steps"),
+    ],
+)
+async def test_invalid_plan_is_refused_before_persistence(monkeypatch, title, steps, field) -> None:
     store = _install_store(monkeypatch)
-    with pytest.raises(ToolError, match="title is required"):
-        await _run(title="   ", steps=["Do it"], **_KWARGS)
-    assert store.create_calls == []
-
-
-async def test_planning_rejects_oversized_title(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _install_store(monkeypatch)
-    with pytest.raises(ToolError, match="title cannot exceed"):
-        await _run(title="x" * (MAX_PLAN_TITLE_CHARS + 1), steps=["Do it"], **_KWARGS)
-    assert store.create_calls == []
-
-
-async def test_planning_rejects_empty_steps(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _install_store(monkeypatch)
-    with pytest.raises(ToolError, match="steps must be a non-empty list"):
-        await _run(title="Plan", steps=[], **_KWARGS)
-    assert store.create_calls == []
-
-
-async def test_planning_rejects_blank_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _install_store(monkeypatch)
-    with pytest.raises(ToolError, match="step 2 must be a non-empty string"):
-        await _run(title="Plan", steps=["First", "   "], **_KWARGS)
-    assert store.create_calls == []
-
-
-async def test_planning_rejects_too_many_steps(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _install_store(monkeypatch)
-    with pytest.raises(ToolError, match="cannot include more than"):
-        await _run(title="Plan", steps=["step"] * (MAX_PLAN_STEPS + 1), **_KWARGS)
-    assert store.create_calls == []
-
-
-async def test_planning_rejects_oversized_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _install_store(monkeypatch)
-    with pytest.raises(ToolError, match="step 1 cannot exceed"):
-        await _run(title="Plan", steps=["x" * (MAX_PLAN_STEP_CONTENT_CHARS + 1)], **_KWARGS)
+    events = [event async for event in planning.planning.get().run(input={"title": title, "steps": steps}, **_KWARGS)]
+    error = next(event.content for event in events if event.type == EventType.ERROR)
+    assert error["error_type"] == "ToolValidationError"
+    assert field in error["error_message"]
     assert store.create_calls == []
 
 

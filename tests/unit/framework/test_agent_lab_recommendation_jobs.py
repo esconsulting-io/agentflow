@@ -8,7 +8,6 @@ import pytest
 from framework.services import agent_lab_recommendation_jobs as jobs
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
 async def test_stale_attempt_can_retry_when_batch_job_is_terminal(monkeypatch, status):
     monkeypatch.setattr(jobs, "fail_unfinished_job_if_stale", AsyncMock(return_value=False))
@@ -17,7 +16,6 @@ async def test_stale_attempt_can_retry_when_batch_job_is_terminal(monkeypatch, s
     assert await jobs.expire_agent_lab_recommendation_if_stale("job-1") is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["queued", "processing"])
 async def test_active_batch_job_blocks_retry(monkeypatch, status):
     monkeypatch.setattr(jobs, "fail_unfinished_job_if_stale", AsyncMock(return_value=False))
@@ -26,7 +24,6 @@ async def test_active_batch_job_blocks_retry(monkeypatch, status):
     assert await jobs.expire_agent_lab_recommendation_if_stale("job-1") is False
 
 
-@pytest.mark.asyncio
 async def test_malformed_recommendation_job_fails_without_leaving_attempt_queued(monkeypatch):
     ownership = SimpleNamespace(job_id="job-1")
     mark_failed = AsyncMock()
@@ -55,7 +52,6 @@ async def test_malformed_recommendation_job_fails_without_leaving_attempt_queued
     remove_evidence.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_recommendation_failure_publishes_safe_provider_error(monkeypatch):
     ownership = SimpleNamespace(job_id="job-1")
     fail_attempt = AsyncMock()
@@ -89,7 +85,6 @@ async def test_recommendation_failure_publishes_safe_provider_error(monkeypatch)
     mark_failed.assert_awaited_once_with(ownership, "provider credentials unavailable")
 
 
-@pytest.mark.asyncio
 async def test_recommendation_job_failure_marks_batch_job_failed_when_attempt_publish_fails(monkeypatch):
     ownership = SimpleNamespace(job_id="job-1")
     monkeypatch.setattr(jobs, "_fail_attempt", AsyncMock(side_effect=RuntimeError("state store unavailable")))
@@ -139,6 +134,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     failed = AsyncMock()
     monkeypatch.setattr(jobs, "_finalize_failed_recommendation", failed)
     monkeypatch.setattr(jobs, "mark_completed", AsyncMock())
+    monkeypatch.setattr(jobs.ConversationService, "add_system_event_part", AsyncMock())
     monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", AsyncMock())
 
     async def lease(coro, ownership):
@@ -146,10 +142,25 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
 
     monkeypatch.setattr(jobs, "run_with_processing_lease", lease)
 
-    async def recommend(snapshot, *, tenant_id):
+    async def recommend(snapshot, *, tenant_id, analyst_model_id=None):
         assert get_current_budget_context() == funding
         assert get_tenant_id() == tenant_id == "tenant-1"
-        return AgentLabRecommendationResult(proposals=[])
+        from framework.llm.reasoning import ReasoningConfig
+        from framework.models.agent_lab_recommendations import AgentLabRecommendationProvenance
+
+        return AgentLabRecommendationResult(
+            proposals=[],
+            provenance=AgentLabRecommendationProvenance(
+                model_id="openai/gpt-5.4",
+                reasoning=ReasoningConfig(),
+                prompt_name="agent_lab_analyst",
+                prompt_version="v1",
+                prompt_sha256="a" * 64,
+                evidence_sha256="b" * 64,
+                evidence_bytes=8,
+                created_at="2026-11-28T12:00:00Z",
+            ),
+        )
 
     provider = AsyncMock(side_effect=recommend)
     monkeypatch.setattr(agent_lab_recommendations, "recommend_agent_lab_configurations", provider)
@@ -169,6 +180,9 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     if with_funding:
         provider.assert_awaited_once()
         assert updated.await_args.args[1].attempt.status == "completed"
+        assert updated.await_args.args[1].attempt.provenance.evidence_part_id == "evidence-1"
+        saved = jobs.ConversationService.add_system_event_part.await_args.kwargs
+        assert saved["conversation_id"] == "lab-session" and saved["extra_metadata"]["attempt_id"] == "attempt-1"
         failed.assert_not_awaited()
     else:
         provider.assert_not_awaited()
@@ -192,3 +206,4 @@ async def test_recommendation_queue_persists_the_verified_budget_snapshot(monkey
     )
     assert create.await_args.args[3].budget_context == funding.model_dump(mode="json", by_alias=True)
     assert create.await_args.args[3].model_policy_overlay is None
+    assert create.await_args.args[3].config["requested_by_user_id"] == "owner"

@@ -2,7 +2,7 @@
 
 Requests go through the production ``ApiError`` handler, wiki router and service; only the personal-scope dependency
 is replaced, by the unpartitioned context it resolves to when runtime scope partitioning is off. Every expected failure
-must be the standard ``{"code", "message", "details"}`` body, and every invalid input a 422.
+must be the standard ``{"code", "message", "details", "request_id"}`` body, and every invalid input a 422.
 """
 
 from __future__ import annotations
@@ -49,7 +49,8 @@ async def client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
 def _api_error(response: Response, status_code: int, code: str) -> dict[str, Any] | None:
     assert response.status_code == status_code, response.text
     body = response.json()
-    assert set(body) == {"code", "message", "details"}, body
+    assert set(body) == {"code", "message", "details", "request_id"}, body
+    assert body["request_id"] == response.headers["X-Request-ID"]
     assert body["code"] == code
     assert isinstance(body["message"], str) and body["message"]
     return body["details"]
@@ -255,3 +256,90 @@ async def test_tree_and_search_paginate_and_reject_cursors_from_another_listing(
     _api_error(cross_listing, 422, "invalid_wiki_request")
     other_directory = await client.get("/api/v1/wiki/tree", params={"limit": 2, "cursor": tree_cursor})
     _api_error(other_directory, 422, "invalid_wiki_request")
+
+
+async def test_wiki_read_citation_preserves_revision_and_personal_scope(tenant: Tenant, client: AsyncClient) -> None:
+    """A real read handle opens the cited bytes after edits/deletion, never another scope or a replacement."""
+    from datetime import timedelta
+
+    import sqlalchemy as sa
+
+    from framework.database.connection import get_database
+    from framework.database.migration_models import ConversationCitationHandle, WikiPageVersion
+    from framework.execution.runtime_partition import PersonalScopePartition
+    from framework.wiki.history_service import read_wiki_citation
+    from tests.integration.tools.memory_wiki_harness import tool_result
+    from tools.wiki.wiki_tools import load_wiki
+
+    path = "citations/" + "🧭" * 485 + ".md"
+    await tenant.seed_page(path, 'Original fact\n<cite ref="c999"/>')
+    from types import SimpleNamespace
+
+    original = SimpleNamespace(**await tenant.page(path))
+    conversation = await tenant.create_conversation()
+    rendered = tool_result(
+        await tenant.run(load_wiki, {"action": "read", "path": original.path}, conversation_id=conversation)
+    )
+    assert rendered.startswith(f"**Citation handle:** c1\n\npath: {path}")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        stored = await session.scalar(
+            sa.select(ConversationCitationHandle.citation).where(
+                ConversationCitationHandle.conversation_id == conversation,
+            )
+        )
+    assert stored["type"] == "wiki"
+    source = stored["locator"]
+
+    async def read():
+        return await client.get("/api/v1/wiki/citation", params={"source": source})
+
+    queries = []
+
+    def count_read(_connection, _cursor, statement, _parameters, _context, _many):
+        if "wiki_pages" in statement or "wiki_page_versions" in statement:
+            queries.append(statement)
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", count_read)
+    try:
+        first = await read()
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", count_read)
+    assert len(queries) == 1
+    from framework.citations.handles import citation_from_json
+
+    assert dict(citation_from_json(stored).attributes()) == {"url": source, "file": original.path}
+    assert first.status_code == 200, first.text
+    assert first.json()["content"] == original.content
+    replacement = await _save(client, original.path, "Corrected fact", original.updated_at.isoformat())
+    assert replacement.status_code == 200, replacement.text
+    assert (await read()).json()["content"] == original.content
+    deleted = await client.delete(
+        "/api/v1/wiki/page",
+        params={
+            "path": original.path,
+            "expected_updated_at": replacement.json()["updated_at"],
+        },
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert (await read()).json()["content"] == original.content
+    assert await read_wiki_citation(tenant.other_user_id, source, partition=PersonalScopePartition(None)) is None
+    assert (
+        await read_wiki_citation(tenant.user_id, source, partition=PersonalScopePartition("another-partition")) is None
+    )
+    tampered = source[:-1] + ("0" if source[-1] != "0" else "1")
+    refused = await client.get("/api/v1/wiki/citation", params={"source": tampered})
+    assert refused.status_code == 404 and refused.json()["code"] == "wiki_citation_unavailable"
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.update(WikiPageVersion)
+            .where(
+                WikiPageVersion.owner_user_id == tenant.user_id,
+                WikiPageVersion.path == original.path,
+            )
+            .values(recorded_at=sa.func.now() - timedelta(days=31))
+        )
+    expired = await read()
+    assert expired.status_code == 404 and expired.json()["code"] == "wiki_citation_unavailable"
+    invalid = await client.get("/api/v1/wiki/citation", params={"source": "wiki://invalid"})
+    assert invalid.status_code == 422 and invalid.json()["code"] == "invalid_wiki_request"

@@ -14,17 +14,20 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_catalog import get_active_agent_catalog_entry
+from app.conversation_access import require_attachment_upload_access, require_conversation_access
 from app.endpoints.attachment_access import (
     attachment_deletable_by,
     get_authorized_attachment_metadata,
     get_deletable_attachment_metadata,
     require_attachment_access_via_artifact,
 )
-from app.endpoints.document_viewer import get_attachment_document_view
-from app.endpoints.download_headers import download_headers
+from app.endpoints.document_viewer import DocumentViewerResponse, get_attachment_document_view
+from app.endpoints.download_headers import download_headers, download_responses
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
@@ -44,8 +47,6 @@ from framework.attachments import (
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
-from framework.services.access_control_service import require_attachment_upload_access, require_conversation_access
-from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.conversation_service import ConversationService
 from framework.vision.types import VISION_FILE_TYPES
 
@@ -64,21 +65,40 @@ router = APIRouter(
 )
 
 
-class AttachmentResponse(BaseModel):
-    """Response model for file upload."""
-
+class AttachmentMetadata(BaseModel):
     file_id: str
     original_name: str
     file_type: str
     file_size: int
     estimated_tokens: int
-    summary: str
     uploaded_at: str
     processing_status: AttachmentProcessingStatus = "ready"
     processing_error_code: str | None = None
     processing_error: str | None = None
     content_preview_truncated: bool = False
+
+
+class AttachmentResponse(AttachmentMetadata):
+    """Response model for file upload."""
+
+    summary: str
     can_delete: bool
+
+
+class AttachmentDetailMetadata(AttachmentMetadata):
+    conversation_id: str | None
+
+
+class AttachmentContentPreview(BaseModel):
+    summary: str
+    text_preview: str
+    structured: dict[str, Any] | None
+    full_text_length: int
+
+
+class AttachmentDetails(BaseModel):
+    metadata: AttachmentDetailMetadata
+    content: AttachmentContentPreview
 
 
 class AttachmentFileMetadataResponse(BaseModel):
@@ -411,7 +431,28 @@ async def list_attachments(
     )
 
 
-@router.get("/{agent_id}/attachments/{file_id}")
+async def _attachment_details(file_id: str, tenant: str, metadata: dict[str, Any]) -> AttachmentDetails:
+    file_content = await get_attachment_content(
+        file_id,
+        tenant=tenant,
+        metadata=metadata,
+    )
+    if not file_content:
+        raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+    content = file_content["content"]
+    text = content["text"]
+    return AttachmentDetails(
+        metadata=AttachmentDetailMetadata.model_validate(file_content["metadata"]),
+        content=AttachmentContentPreview(
+            summary=content["summary"],
+            text_preview=text[:500] + "..." if len(text) > 500 else text,
+            structured=content.get("structured"),
+            full_text_length=len(text),
+        ),
+    )
+
+
+@router.get("/{agent_id}/attachments/{file_id}", response_model=AttachmentDetails)
 async def get_attachment_details(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., alias="agent_id", description="The agent id"),
@@ -427,37 +468,7 @@ async def get_attachment_details(
     if metadata.get("agent_id") != agent_metadata_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-    file_content = await get_attachment_content(
-        file_id,
-        tenant=current_user.tenant_name,
-        metadata=metadata,
-    )
-    if not file_content:
-        raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
-    metadata = file_content["metadata"]
-    content = file_content["content"]
-
-    return {
-        "metadata": {
-            "file_id": metadata["file_id"],
-            "original_name": metadata["original_name"],
-            "file_type": metadata["file_type"],
-            "file_size": metadata["file_size"],
-            "conversation_id": metadata["conversation_id"],
-            "uploaded_at": metadata["uploaded_at"],
-            "estimated_tokens": metadata["estimated_tokens"],
-            "processing_status": metadata.get("processing_status", "ready"),
-            "processing_error_code": metadata.get("processing_error_code"),
-            "processing_error": metadata.get("processing_error"),
-            "content_preview_truncated": metadata.get("content_preview_truncated", False),
-        },
-        "content": {
-            "summary": content["summary"],
-            "text_preview": (content["text"][:500] + "..." if len(content["text"]) > 500 else content["text"]),
-            "structured": content.get("structured"),
-            "full_text_length": len(content["text"]),
-        },
-    }
+    return await _attachment_details(file_id, current_user.tenant_name, metadata)
 
 
 @router.delete("/{agent_id}/attachments/{file_id}", response_model=MessageResponse)
@@ -487,7 +498,7 @@ async def delete_attachment_endpoint(
     return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
 
-@router.get("/{agent_id}/attachments/{file_id}/content")
+@router.get("/{agent_id}/attachments/{file_id}/content", response_model=DocumentViewerResponse)
 async def get_attachment_content_endpoint(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., alias="agent_id", description="The agent id"),
@@ -497,7 +508,7 @@ async def get_attachment_content_endpoint(
     return await get_attachment_document_view(current_user=current_user, file_id=file_id, agent_id=id)
 
 
-@router.get("/{agent_id}/attachments/{file_id}/download")
+@router.get("/{agent_id}/attachments/{file_id}/download", response_class=Response, responses=download_responses("*/*"))
 async def download_attachment(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., alias="agent_id", description="The agent id"),
@@ -513,6 +524,11 @@ async def download_attachment(
     if metadata.get("agent_id") != agent_metadata_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
+    return await _attachment_download_response(file_id, metadata, current_user.tenant_name)
+
+
+async def _attachment_download_response(file_id: str, metadata: dict, tenant_name: str) -> Response:
+    """Serve bytes after route authorization completes."""
     # Get file from S3 (no local fallback)
     s3_key = metadata.get("s3_key")
     if not s3_key:
@@ -520,7 +536,7 @@ async def download_attachment(
 
     from framework.services.s3_service import get_s3_service
 
-    s3_service = get_s3_service(current_user.tenant_name)
+    s3_service = get_s3_service(tenant_name)
 
     # Get file content directly from S3
     file_content = await s3_service.download_file(s3_key, return_content=True)
@@ -530,9 +546,7 @@ async def download_attachment(
     mime, _ = mimetypes.guess_type(metadata["original_name"])
     media_type = mime or "application/octet-stream"
 
-    from fastapi.responses import Response
-
-    logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
+    logger.debug("Serving attachment download", data={"file_id": file_id})
 
     return Response(
         content=file_content,
@@ -751,7 +765,7 @@ async def get_universal_attachment_file_metadata(
     return _attachment_file_metadata_response(metadata)
 
 
-@universal_router.get("/{file_id}")
+@universal_router.get("/{file_id}", response_model=AttachmentDetails)
 async def get_universal_attachment_details(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
@@ -759,41 +773,11 @@ async def get_universal_attachment_details(
     """Get detailed information about a specific attachment."""
 
     metadata = await get_authorized_attachment_metadata(file_id, current_user)
-    file_content = await get_attachment_content(
-        file_id,
-        tenant=current_user.tenant_name,
-        metadata=metadata,
-    )
-    if not file_content:
-        raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
-    metadata = file_content["metadata"]
-    content = file_content["content"]
-
-    return {
-        "metadata": {
-            "file_id": metadata["file_id"],
-            "original_name": metadata["original_name"],
-            "file_type": metadata["file_type"],
-            "file_size": metadata["file_size"],
-            "conversation_id": metadata["conversation_id"],
-            "uploaded_at": metadata["uploaded_at"],
-            "estimated_tokens": metadata["estimated_tokens"],
-            "processing_status": metadata.get("processing_status", "ready"),
-            "processing_error_code": metadata.get("processing_error_code"),
-            "processing_error": metadata.get("processing_error"),
-            "content_preview_truncated": metadata.get("content_preview_truncated", False),
-        },
-        "content": {
-            "summary": content["summary"],
-            "text_preview": (content["text"][:500] + "..." if len(content["text"]) > 500 else content["text"]),
-            "structured": content.get("structured"),
-            "full_text_length": len(content["text"]),
-        },
-    }
+    return await _attachment_details(file_id, current_user.tenant_name, metadata)
 
 
 # Universal attachment content (no agent requirement)
-@universal_router.get("/{file_id}/content")
+@universal_router.get("/{file_id}/content", response_model=DocumentViewerResponse)
 async def get_universal_attachment_content(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
@@ -851,7 +835,7 @@ async def delete_universal_attachment(
 
 
 # Universal attachment download (no agent requirement)
-@universal_router.get("/{file_id}/download")
+@universal_router.get("/{file_id}/download", response_class=Response, responses=download_responses("*/*"))
 async def download_universal_attachment(
     file_id: str = Path(..., description="The file ID"),
     artifact_id: str | None = Query(
@@ -883,29 +867,4 @@ async def download_universal_attachment(
             reference_message_id=message_id,
         )
 
-    # Get file from S3 (no local fallback)
-    s3_key = metadata.get("s3_key")
-    if not s3_key:
-        raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
-
-    from framework.services.s3_service import get_s3_service
-
-    s3_service = get_s3_service(current_user.tenant_name)
-
-    # Get file content directly from S3
-    file_content = await s3_service.download_file(s3_key, return_content=True)
-
-    # Determine appropriate media type for inline rendering
-
-    mime, _ = mimetypes.guess_type(metadata["original_name"])
-    media_type = mime or "application/octet-stream"
-
-    from fastapi.responses import Response
-
-    logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
-
-    return Response(
-        content=file_content,
-        media_type=media_type,
-        headers=download_headers(metadata["original_name"], media_type),
-    )
+    return await _attachment_download_response(file_id, metadata, current_user.tenant_name)

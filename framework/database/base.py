@@ -37,7 +37,7 @@ _DB_PGBOUNCER_MODE: bool | None = None
 # burst capacity lives in overflow. The admission limit must stay at or below
 # pool + overflow — validated when the managed tenant registry is constructed
 # with the registry enabled.
-DB_POOL_SIZE_DEFAULT = 5
+DB_POOL_SIZE_DEFAULT = 1
 DB_MAX_OVERFLOW_DEFAULT = 10
 
 
@@ -228,6 +228,10 @@ class ArtifactCatalogChangedError(RuntimeError):
     """The artifact definition changed after its policy was loaded."""
 
 
+class ConversationTruncationBlocked(RuntimeError):
+    """An execution still owns work in the conversation tail being replaced."""
+
+
 class AttachmentLinkingError(ValueError):
     """Raised when a conversation part cannot atomically claim its attachments.
 
@@ -266,7 +270,7 @@ def validate_conversation_grant_values(
     access_level: str,
     *,
     allow_owner_grant: bool = False,
-) -> tuple[str, str, str]:
+) -> tuple[ConversationGrantGranteeType, str, ConversationGrantAccessLevel]:
     """Validate the exact conversation grant tuple shared by API and DB paths."""
     if not isinstance(grantee_type, str) or not grantee_type:
         raise ValueError("Conversation grant grantee_type must be 'user' or 'tenant'")
@@ -281,9 +285,9 @@ def validate_conversation_grant_values(
     if access_level != access_level.strip():
         raise ValueError("Conversation grant access_level cannot include leading or trailing whitespace")
 
-    if grantee_type not in CONVERSATION_GRANT_GRANTEE_TYPES:
+    if grantee_type not in ("user", "tenant"):
         raise ValueError("Conversation grant grantee_type must be 'user' or 'tenant'")
-    if access_level not in CONVERSATION_GRANT_ACCESS_LEVELS:
+    if access_level not in ("owner", "editor", "viewer"):
         raise ValueError("Conversation grant access_level must be 'owner', 'editor', or 'viewer'")
     if access_level == "owner" and not allow_owner_grant:
         raise ValueError("Owner grants are reserved for the conversation owner")
@@ -792,10 +796,10 @@ class PromptBlockDefinition(BaseModel):
 
     name: str
     description: str
-    message: str
+    message: Literal["system", "user"]
     type: Literal["static", "dynamic"]
-    mode: str
-    scope: str
+    mode: Literal["cached", "real_time"]
+    scope: Literal["conversation", "turn"]
     tags: list[str]
     order: int | None
     ttl: int | None

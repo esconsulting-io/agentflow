@@ -5,7 +5,7 @@ import litellm
 import pytest
 
 from framework.llm.http_client import capture_request_timing, close_shared_http_client
-from framework.llm.litellm_service import _install_shared_http_client_for_request
+from framework.llm.providers.litellm_transport import shared_request_client
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -39,7 +39,7 @@ async def test_provider_dispatch_uses_owned_pool_and_shutdown_closes_its_connect
     await close_shared_http_client()
     try:
         for _ in range(2):
-            client = _install_shared_http_client_for_request(path="chat_completion", model=model)
+            client = shared_request_client(path="chat_completion", model=model)
             client_kwargs = {"client": client} if client is not None else {}
             with capture_request_timing() as timing, pytest.raises(litellm.NotFoundError):
                 response = await litellm.acompletion(

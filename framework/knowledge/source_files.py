@@ -122,6 +122,7 @@ class SourceRemoval(BaseModel):
 
     object_key: StrictStr
     chunks_deleted: StrictInt = Field(ge=0)
+    deletion_id: UUID | None = None
 
 
 async def register_source_files_in_session(
@@ -144,6 +145,15 @@ async def register_source_files_in_session(
     if len({source.document_id for source in sources}) != len(sources):
         raise ValueError("Source document ids must be unique")
     fingerprint = await lock_kb_source_custody_in_session(session, kb_id=kb_id)
+    pending_cleanup = await session.scalar(
+        sa.text(
+            "SELECT EXISTS(SELECT 1 FROM knowledge_base_object_deletions "
+            "WHERE kb_id=:kb_id AND completed_at IS NULL AND object_keys && CAST(:keys AS text[]))"
+        ),
+        {"kb_id": kb_id, "keys": [source.object_key for source in sources]},
+    )
+    if pending_cleanup:
+        raise SourceGenerationConflict("Source object cleanup is pending; retry after its receipt completes")
     if any(
         source.document_id in denied_document_ids
         or source.original_filename in denied_file_names

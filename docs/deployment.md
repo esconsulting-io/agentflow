@@ -6,51 +6,7 @@ the Make targets and scripts below.
 
 ## Shared Core alpha delivery
 
-All Honeycomb and Syncly Core alpha work branches from and targets `alpha/shared`
-in canonical `esconsulting-io/agentflow`. Fetch the branch before starting. Stable
-upstream work uses the default branch; SDK prereleases follow their separate process.
-Neither alpha version ordering nor commit ancestry alone proves that another release
-line's behavior survived.
-
-Follow the current [shared alpha release workflow](https://github.com/SynclyUS/syncly-engineering-plugin/blob/main/organization/skills/agentflow-alpha-release/SKILL.md)
-and its publication/pin reference directly from `main`; installation is not required.
-This supersedes older repo-local instructions permitting release from any branch or
-using the legacy Syncly integration branch as a publishing source.
-
-Before selecting a release:
-
-1. Read Core and both consumer repositories' current instructions, pins, manifests,
-   compatibility receipts and workflows. Required baselines include both adopted
-   releases, the latest alpha on each legacy line, the latest shared alpha, the
-   fetched shared head, and any unreconciled legacy branch work.
-2. Run the workflow's read-only lineage checker against every required baseline.
-   Review complete two-tree patches and classify removals, replacements, configuration,
-   dependencies and migrations. Preserve both consumers' behavior; intentional removals
-   require explicit reviewed scope. Preserve historical migration bytes and prove both
-   populated upgrade paths on disposable databases. Do not reset or stamp tenants.
-3. Verify Core checks, release contracts, an unpublished installed sample wheel and
-   both consumer compositions. Record the reviewed candidate tree and recheck the
-   eventual merged head against it. Stop for missing evidence or failed compatibility.
-4. Immediately before tagging, refresh all baselines and `origin/alpha/shared`.
-   Publish one unused immutable alpha from only its exact verified merged head through
-   `.github/workflows/alpha-release.yml`. Never move tags or replace release assets.
-5. Prepare separate adoption PRs for requested consumers against that same shared
-   release. `agentflow-package.lock` selects the exact version without `v`; retained
-   `agentflow-source.lock` is a separate legacy source-mode pin. Verify each requested
-   composition against the published artifacts and its current PR head.
-
-A merge that automatically deploys is a rollout action. Syncly extensions `main`
-merges start qualification, immutable image publication and the monitored dev-next
-infrastructure rollout; Core merge or alpha publication alone does not deploy Syncly.
-Follow the current consumer publishing workflows, including exact-digest verification
-and reviewed recovery paths. Never dispatch infrastructure directly. Honeycomb adoption
-and promotion remain separate; do not change an unrequested consumer pin.
-
-Report Core PR/merge, shared alpha publication, per-consumer pin/merge, image publication,
-infrastructure rollout and live verification separately, including exact source SHAs,
-hashes, run URLs and unresolved checks. Preparing a release does not authorize merge or
-deployment. Production promotion requires explicit authorization. `CLAUDE.md` links here;
-maintain canonical instructions rather than duplicating them.
+Syncly and Honeycomb share the Core alpha published from `alpha/shared`. An extensions pin selects the package for each deployment. The release instructions cover lineage checks, compatibility evidence, publication and adoption. [Shared Core alpha PR and delivery process](../AGENTS.md#shared-core-alpha-pr-and-delivery-process)
 
 ## Local Full Stack
 
@@ -103,12 +59,20 @@ maintain canonical instructions rather than duplicating them.
 
 6. Send a first chat: see [First chat](../README.md#first-chat) in the README.
 
-Each tenant database owns its own accounting; there is no shared installation
-database. `/ready` returns `200` once the application has bootstrapped, the
-tenant database is reachable and fully migrated, and every pre-warmed tenant is
-ready. Otherwise it returns `503` with a `reason`. Prices come from the reviewed
-code-owned catalog: no catalog refresh, snapshot poll, or pricing-table lookup is
-needed to serve them, and a price change is a code release.
+Each tenant database owns its accounting. With a single bound tenant, `/ready`
+checks the Core and installed extension migration heads in that database. In a
+fleet, the tenant migration task records the verified heads in PostgreSQL's
+cluster catalog for each business database. Run the task for every tenant
+before starting the new image, including databases already at head that need
+their first receipt. The migration role needs permission to set database
+configuration for these databases. Configure an explicit business-tenant roster
+to make a missing member fail readiness. Without a roster, readiness covers
+registered business databases visible to the configured cluster connection.
+
+Fleet probes read the catalog once and return `503` if a required migration
+receipt is missing or behind. A worker checks the actual tenant schema before
+opening its first pool for that database. Startup and pre-warm checks must also
+pass before `/ready` returns `200`. Prices come from the code-owned catalog.
 
 ### Code-owned standard pricing
 
@@ -289,10 +253,12 @@ WHERE handler = 'provider_dispatch_attempt'
 ORDER BY created_at;
 ```
 
-These rows represent ambiguous post-dispatch outcomes. They intentionally keep
-their admission hold and are never converted into estimated spend or deleted by
-the stale-attempt worker. Alert on them and retain the evidence; provider-cost
-reconciliation is outside this phase.
+At revision 0212 these rows represent unresolved post-dispatch outcomes. Before
+the 0388 cutover, reconcile any outstanding historical reservations. In the
+current funder ledger the worker settles unknown outcomes after 24 hours at
+the reserved ceiling, marks the charge as estimated, and preserves the original
+evidence. A later authoritative receipt produces a linked adjustment. See the
+[funder recovery runbook](operations/funder-recovery.md).
 
 `publish-image.yml` can hand the exact image tag it pushed to a separate
 deployment workflow. It dispatches that workflow with `WORKFLOW_DISPATCH_TOKEN`
@@ -308,6 +274,11 @@ use the same application image and entrypoint:
 | `web` | Yes | No | Each API replica in a multi-replica service. |
 | `worker` | Yes, for probes | Yes | A dedicated background-worker service. Do not register it for application traffic. |
 | `both` | Yes | Yes | An intentionally combined single-replica deployment. |
+
+`WORKER_CONCURRENCY` controls concurrent tenant polls within each polling loop and defaults to `5`.
+It must be a positive integer; zero previously stranded every tenant behind a semaphore with no permits and now
+fails startup validation. Choose `WORKER_MODE=web` for a process without pollers. Background job execution capacity
+continues to use its separate batch-worker capacity settings.
 
 Omitting `WORKER_MODE` defaults to `both` only when `ENVIRONMENT` is `dev`,
 `development`, `test`, `testing`, or `local`. All other environments fail
@@ -560,18 +531,22 @@ so attempted changes fail with a clear message.
 | `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
 | `AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED` | Optional, defaults to `true` | API, workers | Set to `false` only after release and provisioning own catalog convergence for every tenant. Startup and lazy agent/tool loads then read persisted catalog data. Use the existing provisioning or explicit catalog sync path before accepting traffic. Keep older catalog-writing tasks out of service during the ownership cutover. |
 | `AGENTFLOW_RETIRED_DATABASE_NAMES` | Optional, defaults to `agentflow_control` | API, workers, migrations | Database names excluded from tenant discovery. A legacy `AGENTFLOW_CONTROL_DATABASE_URL`, when set, adds its database name to this list and is otherwise unused. |
-| `REDIS_URL` | Yes | API, workers | Shared Redis for budget admission, rate limits, and cancellation. LLM requests are refused with `503` while it is unset or unreachable. |
+| `REDIS_URL` | Yes | API, workers | Shared Redis for budget admission, rate limits, and cancellation. Production-like replicas report unready when a Redis ping fails or exceeds one second. LLM requests are refused with `503` while it is unset or unreachable. |
 | `ENCRYPTION_KEY` | Yes | API, workers | 64 hex characters (`openssl rand -hex 32`). Encrypts tenant secrets: provider keys saved through the API, external API keys, MCP OAuth tokens, Slack credentials, toolkit secrets, and run-completion callback signing secrets (a chat request with `callback_url` is refused with `503` without it). |
-| `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
-| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * warm tenants * DB_POOL_SIZE` held while idle, plus `replicas * bursting tenants * DB_MAX_OVERFLOW` borrowed during bursts (overflow connections close on return), plus one readiness slot per process. Defaults: `5` and `10`. Size against ~80% of the server's `max_connections`; past that, add pgbouncer rather than lowering tenant capacity. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
+| `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`. Workers exclude the configured readiness database from business workloads. |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * warm tenants * DB_POOL_SIZE` held while idle, plus `replicas * bursting tenants * DB_MAX_OVERFLOW` borrowed during bursts (overflow connections close on return), plus one readiness slot per process. Defaults: `1` and `10`. Size against ~80% of the server's `max_connections`; past that, add pgbouncer rather than lowering tenant capacity. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
 | `USAGE_METRICS_DEADLINE_SECONDS` | Optional | API | Opt-in deadline for `GET /api/v1/admin/usage/metrics`, including principal-name enrichment. The report runs 28 aggregate queries on at most 4 sessions: 2 queries per session (14 pool checkouts), or 1 query per session (28 checkouts) when `DB_TENANT_REGISTRY_ENABLED=true`. A nonempty user rollup adds at most one batched profile query and checkout. Unset, empty, or `0` (default) means no deadline: a slow or overlapping report returns `200`. A positive number of seconds covers all reporting-gate waits, pool waits, aggregate queries, and profile enrichment in one budget; a report still unfinished then is cancelled and returns `504` with `Retry-After: 30`. Negative or non-numeric values fail startup. The same deadline applies to `GET /api/v1/admin/usage/latency-stages`. |
 | `USAGE_METRICS_SHARED_GATE` | Optional | API | Opt-in connection bound for `GET /api/v1/admin/usage/metrics`. `false` (default): R overlapping reports use up to 4R pool connections. `true`: aggregate and principal-profile reads for overlapping reports in one tenant database share the same 4-session gate; combine this setting with `USAGE_METRICS_DEADLINE_SECONDS` to bound queue waits. Admission-leased tenant databases always share this gate. `GET /api/v1/admin/usage/latency-stages` uses the same gate. |
 | `DB_POOL_PRE_PING`, `DB_POOL_USE_LIFO` | Optional | API, workers | QueuePool hygiene switches for stale sockets and idle-slot reuse. Both default to `true`. |
-| `DB_TENANT_REGISTRY_ENABLED` | Optional | API, workers | Enables managed session leases, per-tenant/process admission, pool lifecycle metrics, and typed fast saturation. Defaults to `false`, preserving the prior QueuePool behavior for first rollout and rollback. |
-| `DB_TENANT_ADMISSION_LIMIT`, `DB_PROCESS_ADMISSION_LIMIT` | With managed registry | API, workers | Maximum concurrent managed session leases for one tenant and the whole process. Defaults: `12` and `50`. The tenant value must not exceed `DB_POOL_SIZE + DB_MAX_OVERFLOW` (validated when the managed registry is constructed with `DB_TENANT_REGISTRY_ENABLED=true`; violating configs fail loudly. With the registry off the check is skipped, so a stale limit never blocks the `DB_TENANT_REGISTRY_ENABLED=false` rollback). Size it from demand: p95 concurrent in-flight turns for the busiest tenant x ~1.5 connections per turn, plus ~30% headroom; set the process value from the database connection budget described below. |
-| `DB_ADMISSION_TIMEOUT_SECONDS`, `DB_BUSY_RETRY_AFTER_SECONDS` | With managed registry | API, workers | Admission wait before `DatabaseBusyError`; HTTP requests receive `503 database_busy` and `Retry-After`. Defaults: `1.0` and `1` second. |
-| `DB_TENANT_IDLE_EVICTION_ENABLED`, `DB_TENANT_IDLE_TTL_SECONDS`, `DB_TENANT_SWEEP_INTERVAL_SECONDS` | Optional | API, workers | Idle engine eviction is separately opt-in. Defaults: `false`, `900`, and `60` seconds. Only engines with zero managed leases and zero checked-out connections are removed; disposal happens outside the registry lock. |
-| `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | With managed registry | API, workers | Bounded drain for active session leases and in-progress engine initialization before engine disposal. Default: `20` seconds. |
+| `SSE_HEARTBEAT_INTERVAL_SECONDS` | Optional | API | Finite positive seconds of producer silence before a heartbeat; default `15`. Invalid/nonfinite values refuse startup. |
+| `SSE_CONNECTION_SLOT_TTL_SECONDS` | Optional | API | Positive integer distributed slot TTL, default `2100` (30-minute connection lifetime plus five-minute margin). Choose a TTL covering the maximum connection lifetime; zero is invalid because Redis would delete an active slot immediately. |
+| `MAX_SSE_CONNECTIONS`, `MAX_SSE_CONNECTIONS_PER_TENANT`, `MAX_SSE_CONNECTIONS_PER_USER` | Optional | API | Existing global/per-tenant/per-user stream caps, defaults `200`, `50`, `10`. Explicit global zero retains its existing behavior of refusing new streams. |
+| `MAX_TENANT_DATABASE_INSTANCES` | Optional | API, workers | Positive per-process tenant engine-cache bound, default `200`. The validated registry configuration rejects zero before startup; it is not a database connection budget. Idle eviction and bounded admission retain their existing behavior. |
+| `DB_TENANT_REGISTRY_ENABLED` | Optional | API, workers | Enables managed session leases, per-tenant/process admission, pool lifecycle metrics, and typed fast saturation. Defaults to `true`; explicit `false` remains a reviewed rollback override. |
+| `DB_TENANT_ADMISSION_LIMIT`, `DB_PROCESS_ADMISSION_LIMIT` | With managed registry | API, workers | Maximum concurrent managed session leases for one tenant and the whole process. The implicit tenant limit is `min(DB_POOL_SIZE + DB_MAX_OVERFLOW, DB_PROCESS_ADMISSION_LIMIT)` (default `11`); the process default is `50`. Explicit tenant overrides remain authoritative. The tenant value must not exceed `DB_POOL_SIZE + DB_MAX_OVERFLOW` (validated when the managed registry is constructed with `DB_TENANT_REGISTRY_ENABLED=true`; violating configs fail loudly. With the registry off the check is skipped, so a stale limit never blocks the `DB_TENANT_REGISTRY_ENABLED=false` rollback). Size it from measured foreground, child/tool, trace, and worker concurrency; the default is not a connections-per-turn guarantee. Trace-phase writes queue by event loop, tenant and conversation before taking a lease, while PostgreSQL keeps cross-process ordering. Tenant admission precedes process admission so one tenant’s queued borrowers do not occupy global permits. Set the process value from the database connection budget described below. |
+| `DB_ADMISSION_TIMEOUT_SECONDS`, `DB_BUSY_RETRY_AFTER_SECONDS` | With managed registry | API, workers | Admission wait before `DatabaseBusyError`; HTTP requests receive `503 database_busy` and `Retry-After`. Defaults: `1.0` and `1` second. Admission time must be finite and at least `0.001` seconds; retry-after must be a positive integer. |
+| `DB_TENANT_IDLE_EVICTION_ENABLED`, `DB_TENANT_IDLE_TTL_SECONDS`, `DB_TENANT_SWEEP_INTERVAL_SECONDS` | Optional | API, workers | Idle engine eviction defaults to enabled. Defaults: `true`, `900`, and `60` seconds. Only engines with zero managed leases and zero checked-out connections are removed; disposal happens outside the registry lock. TTL and sweep interval must be finite and at least `0.001` seconds. |
+| `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | With managed registry | API, workers | Bounded drain for active session leases and in-progress engine initialization before engine disposal. Default: `20` seconds; finite and nonnegative, including explicit `0` for immediate shutdown. |
 | `AGENTFLOW_ALLOW_NO_DATABASE` | No | API, scripts | Set `true` only for health/docs-only mode. |
 | `OPENAI_API_KEY` | Usually | API | Required for OpenAI-backed LLM calls unless tenant BYOK supplies a key. |
 | `OPENROUTER_API_KEY` | Optional | API | Platform default OpenRouter key; tenants may still store BYO OpenRouter keys. |
@@ -583,6 +558,7 @@ so attempted changes fail with a clear message.
 | `PREWARM_TENANTS` | Recommended | API | Comma or whitespace separated tenants to bootstrap at startup. |
 | `TENANT_DATABASES_EXCLUDE` | Optional | workers, migrations | Comma or whitespace separated non-tenant database names to skip during PostgreSQL discovery. |
 | `BATCH_WORKER_MAX_BACKGROUND_TASKS` | Optional | workers | Process-wide maximum for long-lived asynchronously dispatched batch operations across all tenant workers. Defaults to `20`. PostgreSQL claims remain authoritative; local capacity only defers admission. |
+| `BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT` | Optional | workers | Per-process limit for one tenant across all job operations. Defaults to the process limit. A quota-bound tenant leaves free slots available to other tenants. |
 | `DEV_AUTH_BYPASS` | Local only | API | Must never be true in production. |
 | `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for user JWTs (`issuer\|audience[;audience]`). Load-bearing for `/api/v1` routes. |
 | `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for machine-to-machine JWTs. Load-bearing for internal service calls. |
@@ -590,6 +566,122 @@ so attempted changes fail with a clear message.
 | `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | M2M delegation | API | Additional scope required when a verified M2M token carries signed namespaced `actor_user_id`, `actor_issuer`, and `actor_provider` claims. Defaults to `agentflow:delegate`. |
 | `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Migration | API | Optional AgentFlow Auth service JWT verifier. Matching issuers are verified against the auth-service JWKS; other issuers keep the legacy Auth0 path. |
 | `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
+
+### Tenant migration and worker inventory
+
+The provisioner registers each tenant after its requested migrations and bootstrap succeed. PostgreSQL stores the
+exact tenant name in the database-level setting `agentflow.tenant`. Cluster-wide discovery reads registered databases
+in one catalog query. A scratch database, renamed restore, or template clone requires its own registration.
+
+On adoption, supply the verified existing database names in `TENANT_NAMES` to the deployment migration job. Each
+successful explicit migration registers its database using the database owner's credentials. Verify the returned
+roster with `discover_tenants_from_postgres()` before removing the explicit inventory from workers. `TENANT` and
+`TENANT_NAMES` continue to select an explicit workload. A missing database fails migration and must be provisioned
+through the tenant provisioner. An empty discovered inventory fails the deployment migration job. To remove a
+database from discovery while retaining its data, its owner can run `ALTER DATABASE "acme" RESET agentflow.tenant`
+and remove it from any explicit inventory.
+
+### Retrying partial tenant provisioning
+
+Provisioning creates the tenant database before S3 effects and records a versioned `agentflow.provisioning`
+database setting before each external stage. A failed stage leaves that receipt intact. Retry the same ordinary
+provision command after repairing the failed dependency:
+
+```bash
+uv run python -m framework.database.tenant_provisioning acme
+```
+
+Use the original `--no-s3`, `--no-seed`, or `--no-migrations` options only when that partial setup is intentional.
+The returned `database_created` / `s3_bucket_created` fields describe the current attempt, not historical ownership.
+Retries rerun idempotent migration, storage configuration and bootstrap stages against current code. The initial
+model defaults and clearing their pending intent commit together; later retries preserve saved model choices.
+There is no automatic rollback or deletion of existing resources. S3-first teardown is unchanged.
+High-level provision/deprovision rejects infrastructure names before any connection or storage side effect:
+PostgreSQL system databases, the provisioner's captured admin database, the configured readiness database,
+retired control databases and declared non-tenant exclusions. The existing signed-principal/tenant-bound route
+policy is unchanged. Low-level database creation remains available for explicit installation maintenance.
+
+The database owner can inspect the last attempted phase from an admin connection, even before tenant migrations:
+
+```sql
+SELECT d.datname, item
+FROM pg_catalog.pg_database d
+JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase = d.oid AND s.setrole = 0
+CROSS JOIN LATERAL unnest(s.setconfig) AS item
+WHERE d.datname = 'acme' AND item LIKE 'agentflow.%'
+ORDER BY item;
+```
+
+`GET /api/v1/tenants/acme/provisioning-status` distinguishes existence from readiness. Readiness requires the exact
+tenant membership marker, compatible current migration-head receipts, and a completed provisioning receipt with
+no pending model initialization when a provisioning receipt exists. Previously adopted databases without this new
+receipt remain supported. Concurrent cooperative provisioners fail fast using a tenant-specific session advisory
+lock on one explicit maintenance connection; it does not occupy managed business admission. Drain legacy
+provisioning writers during rollout because older code does not acquire this lock. This receipt does not add a
+new business-request traffic gate or unregister existing tenants during reprovisioning.
+
+PostgreSQL cannot atomically commit `CREATE DATABASE` with its first database setting. If a process stops in that
+small interval, the database exists without a provisioning receipt. Retry treats it as pre-existing and preserves
+its model selections; an operator must verify creation history and intended defaults explicitly. Never infer fresh
+ownership from an empty schema, erase data, or mark a pending receipt complete manually. Normal restore procedures
+must include database-level settings along with tenant data; verify restored membership and migration receipts
+before adoption. No separate admin-database schema or automatic installation migration is introduced.
+
+### Native document parser limits
+
+The normal Core Office/PDF/image paths run native work in fresh child processes: DOCX, XLS/XLSX full and preview
+reads, PPTX native text and package preparation, LibreOffice conversion, slide PDF/OCR/archive creation, PDF native
+text and image-policy preflight/rendering, selected PDF page count/text/cropped views, image inspection and encoding,
+image normalization, and PDF detail-image views. Existing public synchronous helpers remain available for standalone
+callers; Core runtime paths use the bounded async entrypoints. Text, JSON, HTML and CSV attachment extraction and
+uploaded KB HTML use the same worker boundary. Website fetches remain in the host; one worker extracts the fetched
+page's content, metadata and crawl links, retaining the existing host URL/redirect/robots policy without refetching.
+Attachment HTML's preview and complete KB/web HTML intentionally retain their distinct formatting contracts.
+Built-in JSON/HTML-aware chunking also runs its structural parser and splitting in the same child boundary;
+parsed chunk contents, IDs, positions, counts and metadata return through the data-only transport. File ingestion's
+newline normalization and raw async HTML callers' original coordinates remain distinct. Metadata attachment and
+neighbor/provenance assembly remain in the host; semantic/provider work is unchanged. Built-in async structural
+parser timeouts and worker failures become typed chunking failures rather than abandoned host threads.
+Standalone synchronous helpers retain their signatures, and custom chunker implementations retain their existing
+execution contract. Installed extension call sites require their own inventory and migration.
+
+The child receives local paths and data-only JSON, inherits no provider credentials or dotenv configuration, and
+installs limits before importing native parsers. Dates, tuple spans and byte images survive the transport without
+pickle. Fixed-token sizing resolves only the host's existing tokenizer asset-cache path (`TIKTOKEN_CACHE_DIR`,
+then `DATA_GYM_CACHE_DIR`, then the host temporary directory's `data-gym-cache`) into the worker environment.
+Explicit empty cache selection retains the SDK's no-cache behavior. Provider credentials and unrelated SDK
+settings stay stripped. Offline installations still need the existing fixed tokenizer asset provisioned; this
+change neither downloads nor embeds a new encoding. Provider credential resolution, budget admission,
+transcription requests and cache receipts remain in the host. PDF captures have validated ranges and checksums; transcription uses the exact preflight pixels, not a rerender.
+
+`DOCUMENT_PARSER_CPU_SECONDS=60` bounds each process's CPU; `DOCUMENT_PARSER_WALL_SECONDS=120` bounds an admitted
+operation's elapsed work and retains the existing converter deadline. Image inspection retains its 10-second wait,
+and detail-image preparation its 60-second wait. `DOCUMENT_PARSER_MEMORY_MB=1024` sets a Linux address-space ceiling;
+macOS has CPU/wall enforcement without claiming Linux address-space isolation. External converter/OCR children
+inherit the resource limits and process group. Timeout or cancellation kills the group and reaps the worker before
+releasing capacity and removing inputs/outputs. JSON messages/results have a 64 MiB budget; binary slide/package
+outputs retain their existing 128 MiB contract through checksum-verified temporary files, rather than JSON base64.
+Cached slide ZIP decompression and source/slide checks run in the same worker. Its decoded transfer permits exactly
+40 additional framing bytes (manifest length and original archive checksum), while the combined manifest/PDF still
+has the existing 128 MiB limit. The host consumes the bounded, checksum-verified manifest and raw PDF; source and
+rendered checksums, physical slide numbers, Unicode OCR text and public standalone decoder signatures are retained.
+File-source ZIP expansion also runs in that worker, preserving its existing 1,000-member, 100 MiB/member,
+500 MiB/expansion and compression-ratio checks. The extraction directory is allocated only after native admission;
+successful files retain a directory owner for the source's lifetime, while failure/cancellation removes the current
+partial directory after the worker has stopped. The public synchronous ZIP utility remains available for standalone
+callers, and member identities still use the original archive path plus the exact member path.
+
+`DOCUMENT_PARSER_CONCURRENCY=2` limits active native operations per event loop. Admission occurs before serialization
+and temporary staging, so queued operations do not allocate extra files or descriptors. Parser/pipeline capacities
+and single-flight gates respect event-loop lifetime. Size the limits with total API/worker counts and converter/OCR
+children; they are not a fleet-wide memory reservation. CPU limits include cold imports. A costly file can now fail
+within declared resource bounds: tune limits within their startup-validated ranges or split the source. Failures
+never publish partial extraction as complete evidence or new slide assets. Rolling back code needs no data migration.
+
+Public sync utility calls, installed extension usage, and other unlisted extractors require separate
+migration/qualification; this worker does
+not establish a general filesystem or network sandbox. No production parser configuration was changed by the local
+verification.
 
 ### Batch background capacity
 
@@ -605,6 +697,8 @@ Keep `WORKER_MODE=web` on API replicas and run background polling only in explic
 replicas. Paid provider calls remain governed by the durable claim and budget-admission paths; do not treat this
 setting as the billing or duplicate-execution authority.
 
+Tenant workers alternate between interactive-first and oldest-first polling after a successful dispatch. User-requested goal checks, conversation wakes and messaging turns can pass queued bulk work. The next oldest-first poll preserves progress for older jobs. PostgreSQL ownership claims still fence duplicate dispatch across workers.
+
 Capacity admission is non-blocking. A job that cannot start remains queued in PostgreSQL and is reconsidered by the
 normal poll loop. Under contention, tenant names receive FIFO turns, so a tenant can start one job before rejoining
 behind other waiting tenants. Rollback requires no data migration: restore the earlier worker image and review the
@@ -617,25 +711,90 @@ dimensions; job IDs are never used as metric tags.
 
 ### Managed tenant database capacity rollout
 
-The managed registry is an incremental runtime control; it does not change schema or pool defaults. Roll it out in
-two reversible steps:
+The managed registry and idle eviction are enabled by default. Tenant pools retain one idle connection
+(`DB_POOL_SIZE=1`); the existing burst allowance remains `DB_MAX_OVERFLOW=10`, so the physical per-tenant
+checkout maximum is **11**. Implicit managed tenant admission is the smaller of configured physical pool capacity
+and the process limit (**11** per tenant and **50** per process under standard defaults).
+Explicit environment overrides remain authoritative and are validated against actual pool capacity.
+The admission wait remains one second across tenant then process gates; it is not extended to hide saturation.
+Real foreground and three-child background scenarios require the supported burst capacity: the fixed
+five-permit profile saturated concurrent system-event sequence reservation, while physical-capacity admission
+plus trace-write queuing and tenant-first fairness passed all four scenarios. Raising capacity alone did not
+resolve the trace-writer contention. Lease diagnostics also observed worker recovery, child reply polling,
+history reads and root-turn acquisition alongside trace writes.
+Fleet worker polling still touches discovered tenants, so TTL eviction does not make periodically polled engines idle;
+capacity LRU eviction remains the bound when such a fleet exceeds the registry cache. Worker distribution is unchanged.
 
-1. Set `DB_TENANT_REGISTRY_ENABLED=true`, leave idle eviction off, and choose admission limits. A safe tenant limit is
-   at most `DB_POOL_SIZE + DB_MAX_OVERFLOW`. The process limit bounds concurrent leases, not connections retained by
-   idle tenant pools. Without idle eviction, budget the PostgreSQL worst case as
-   `replicas * retained_tenant_engines_per_process * (DB_POOL_SIZE + DB_MAX_OVERFLOW)` plus readiness, migration, and
-   admin reserve. After idle eviction is enabled and observed, use the measured retained-engine high-water mark; do
-   not substitute `DB_PROCESS_ADMISSION_LIMIT` for retained pool capacity.
-2. After observing `database.admission.*`, `database.pool.*`, and `database.session.lease_hold_seconds`, optionally set
-   `DB_TENANT_IDLE_EVICTION_ENABLED=true`. Start with the 900-second TTL and 60-second sweep unless workload data
-   justifies a different value.
+Eviction starts on the first tenant engine creation, sweeps every 60 seconds and closes engines idle for
+900 seconds only when they have no pending/active managed leases or physical checkouts. Capacity pressure can
+also evict an unused least-recently-used engine. Request handlers and workers obtain databases from the same
+registry; its installed session factory wraps both `get_async_session()` and existing `db.async_session_factory()`
+callers. Workers retain `tenant_context` per tick. PGVector borrows that managed factory rather than creating a
+separate per-KB pool. Readiness owns one separately budgeted slot.
+
+Budget the PostgreSQL worst case as `replicas * retained_tenant_engines_per_process * 11`, plus readiness,
+migration and admin reserve. Default managed admission limits leases; it does not replace the idle/physical
+connection budget. Observe `database.admission.*`, `database.pool.*`, `database.registry.*`, and
+`database.session.lease_hold_seconds` across request and worker processes. A connection proxy and NullPool
+remain future infrastructure work and are not configured by this change.
+
+### Runtime tenant cache identity
+
+Tool, agent and KB runtime caches use the same validated tenant identity as
+`get_database()`; there is no shared `_default` cache namespace. A bound task
+tenant takes precedence over configured standalone `TENANT`, then the database
+name in `DATABASE_URL`. Explicit standalone configuration remains supported.
+Cache invalidation from a later bound task reaches entries created through that
+same standalone configuration. With no resolvable tenant, these caches fail
+before loading state; KB registration and replacement fail before initialization.
+
+Authenticated HTTP and MCP entrypoints bind the signed principal's tenant through
+the auth middleware/context adapters. Worker polling and startup prewarming use
+`tenant_context`, which restores the preceding binding when the operation exits.
+Standalone utilities such as `scripts/inspect_agent.py` may use the configured
+database identity without an HTTP principal.
+
+`AGENTFLOW_TENANT_ROUTING_MODE` explicitly selects this boundary. The default
+`configured` preserves standalone `TENANT`/database-name selection. In `context`
+mode, every database/cache access requires the DB task ContextVar: an unbound
+task fails before I/O even when `TENANT` and `DATABASE_URL` are configured.
+Authenticated entrypoints must bind the resolved principal's tenant, and workers
+must enter `tenant_context` before their first business read. A forgotten binding
+cannot select a configured tenant in this mode. The existing signed/tool-tenant
+consistency checks apply in both modes.
+
+Credential caches apply that boundary before returning a warm value: tenant
+external API keys, tenant LLM keys, and resolved provider credential read/write
+entries all check the active database, execution and signed principal identities.
+In configured mode an unbound trusted standalone caller may supply an explicit
+tenant; context mode requires its task binding even on a cache hit. Tenant service
+tier and web-search settings apply the same identity check. User budget configuration reads use the tenant database directly.
+The check adds no database or network round trip and does not change credential
+TTL, rotation, budget caps or provider fallback policy.
+
+Conversation title tasks and MCP OAuth refresh locks use the canonical tenant
+namespace rather than an empty placeholder. A title task retains its selected
+tenant through generation and writes. Idle process-local refresh locks do not
+retain closed event loops; active same-tenant refresh calls still share a lock.
+
+Dynamic prompt-block cache keys also resolve the database tenant before a warm
+lookup, including standalone workers without a tool context. Conflicting bound
+identities fail before cache access. If no tenant resolves, tenant-agnostic blocks
+can still render, but their output is not cached under a shared placeholder.
+
+Qualify authenticated requests, polling/batch-resume workers and extension-owned
+background entrypoints before selecting `context` for a server installation.
+A standalone utility that intentionally relies on its configured DSN may select
+`AGENTFLOW_TENANT_ROUTING_MODE=configured` for that invocation; utilities that
+bind `tenant_context` also work in context-only mode. Explicit operator/provisioner
+connections retain their existing separate authority. No installed routing mode,
+fleet inventory or tenant-discovery policy is changed or inferred here.
 
 Saturation is intentionally handled before SQLAlchemy checkout: admission waits only
 `DB_ADMISSION_TIMEOUT_SECONDS`, then the API returns a retryable `503` instead of inheriting the 30-second
 `DB_POOL_TIMEOUT`. Do not set the admission limits above physical pool capacity; doing so reintroduces QueuePool waits.
-This managed-registry rollout is the operational follow-up for concurrent-evaluation
-`QueuePool limit ... connection timed out` failures; it must be enabled in the
-deployment environment because the source default remains disabled for rollback safety.
+This managed registry is the runtime control for concurrent-evaluation `QueuePool limit ... connection timed out` failures.
+Explicit `DB_TENANT_REGISTRY_ENABLED=false` or `DB_TENANT_IDLE_EVICTION_ENABLED=false` overrides disable those protections.
 Rollback is either `DB_TENANT_REGISTRY_ENABLED=false` plus an ordinary service restart, or an ordinary image rollback.
 Neither path needs a migration. This change does not authorize increasing pool sizes; connection-budget changes remain
 a separate capacity decision.
@@ -742,7 +901,7 @@ tenant/user context through the existing internal headers.
 ```bash
 uv sync --locked
 uv run ruff check . --fix && uv run ruff format .
-uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/unit -m "not real_api and not live" --no-cov
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run python scripts/db_migrate.py
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow TENANT=agentflow uv run python scripts/migrate_tenants.py
 make doctor
@@ -759,9 +918,460 @@ DogStatsD agent to collect metrics. Enabling the managed registry is not require
 
 Compare opens and closes with checkouts, plus hold-time tails under representative mixed traffic. Retaining more
 slots within the same total capacity avoids overflow close/reopen churn, but increases the idle floor across every
-cached tenant engine. Before setting `DB_POOL_SIZE=15, DB_MAX_OVERFLOW=0` instead of `5/10`, verify all replicas and
+cached tenant engine. Before setting `DB_POOL_SIZE=11, DB_MAX_OVERFLOW=0` in place of the default `1/10`, verify all replicas and
 processes, warm/cached tenant counts, background/readiness pools, migration/other clients and actual server
 `max_connections` with headroom. A local same-capacity benchmark alone does not justify that fleet setting.
 The benchmark's fleet calculation includes one readiness slot per declared process, in addition to tenant
 pools; knowledge-base vector reads and writes borrow tenant pool sessions. Account for migrations and other services through `--other-connections`; these cannot be inferred
 from an application-only benchmark.
+
+### Tenant provisioning authority
+
+The operator provisions a tenant through `POST /internal/tenants/{tenant}/provision` using a machine token with
+`agentflow:tenants:provision` bound to that tenant. Restrict ingress to the internal routes to operator traffic.
+
+`DELETE /internal/tenants/{tenant}` is an operator control-plane operation. Issue a signed machine token
+with `agentflow:tenants:deprovision` using the configured trusted machine issuer/audience. Tenant-admin
+permission alone does not authorize teardown. The token's tenant must match both the path and the explicit
+`confirm_tenant` body field; a token for one tenant cannot remove another tenant. Existing installation-side
+`TenantProvisioner` calls remain available to provisioning jobs. Grant this permission only to the installation's
+operator client, never to customer admin clients.
+
+Local security conveniences require explicit `LOCAL_DEVELOPMENT=true`; setting `ENVIRONMENT=development`
+does not enable them. Invalid settings now prevent startup in every environment.
+
+### Sandbox authenticated HTTP migration
+
+`integration.client(id)` now delegates to host `integration.request`. The host enforces the tool's persisted
+integration dependency, tenant availability, runtime integration policy, saved HTTPS origin and network allowlist.
+It injects the saved key only on that destination, refuses redirects, caps request/response bodies at 1 MiB,
+uses the existing public-network resolver for the socket, and redacts saved credential echoes without truncating legitimate API data. Customer code receives API data. The Deno process has `--deny-net`; `fetch` delegates to the
+host transport. Fetch redirects are refused. Saved tools and credentials are not rewritten.
+
+Before adopting this SDK/runtime, inventory and qualify existing `integration.client` and `fetch` callers through
+ordinary owner-approved workflows, including APIs that redirect or transfer bodies above the transport limit.
+This is an adoption gate independently of raw-access retirement: leaving the raw flag true preserves that method,
+not the previous SDK/fetch transport behavior. Hosted workflow compatibility has not been established here.
+
+Raw `integration.credential(id)` is deprecated. On a guard-aware runtime after migration 0393, only tool IDs
+captured in the migration's committed legacy cohort retain compatibility access; newly saved tools are host-only.
+The migration fences tool writes while capturing that cohort and never rewrites saved source. Existing tools keep
+their behavior until verified tenant retirement. **Existing legacy raw exposure remains open** until operators
+complete the following activation sequence; source changes alone do not establish hosted adoption:
+
+1. Inventory every requested consumer tenant's active and archived saved tools/toolkit sources for raw credential
+   calls, including direct RPC and generated wrappers. Monitor `sandbox.raw_integration_credentials_used` (tenant/tool
+   metadata only). Source grep is only a starting point; review owner-maintained source and ordinary runs. Do not print credentials. Hosted inventory has not been established here.
+2. Migrate custom API callers to `integration.client(id)`. Built-in integration callers needing raw credentials
+   require reviewed host-managed operations before retirement; do not silently remove supported capabilities.
+3. Verify ordinary saved-tool behavior and response/auth contracts in the candidate consumer composition. Confirm
+   no supported caller still depends on raw exports.
+4. Retire each verified tenant with the explicit capability-cutover command below. Its row-locked transaction
+   rechecks the exact inventory/review revision, actual workflow proofs for each serving runtime, and a fresh
+   serving-role rollout attestation. Audit failure rolls back retirement. The existing installation-wide
+   `SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED=false` remains an additional kill switch; setting it true cannot
+   reopen a tenant that has retired. Do not flip a fleet-wide flag before all supported tenants are qualified.
+5. Remove the compatibility method and flag only after all consumers have activated retirement. Migration 0393 is
+   not backward compatible with a runtime unaware of tenant admission: do not roll retired tenants back to such
+   a runtime. Recovery is a reviewed forward fix. This source work does not authorize hosted deployment or activation.
+
+Current repository raw-call consumers include the SDK, scope/credential component tests and authoring references;
+those reads do not prove the hosted inventory. Open SugarBun PR #2614 changes the SDK transport and removes Deno.
+Before adoption, preserve the host `integration.request`/`http.request` methods, SDK delegation and retirement gate,
+changing only the `callHost` adapter. Its network policy must enforce the same public-only socket boundary without
+`.internal`/`.local` exceptions. Qualify that composed runtime separately; Deno verification is not SugarBun proof.
+
+
+Memory and Wiki remain separate stores. Memory retains short personal preferences and facts; Wiki retains
+structured durable notes. Their independent curator claims, outcomes and watermarks are preserved. Within one
+maintenance run, identical owner/partition/cursor slices share a single transcript load and citation expansion;
+different bounds or visibility reload independently. Saving a memory no longer suppresses review of unrelated facts
+in the same transcript. Forgetting retains the existing anti-resurrection suppression; targeted forgetting tombstones
+would be a separate change because skipping the entire memory slice still omits unrelated facts after a forget.
+
+### Inspect and review a sandbox credential retirement inventory
+
+Run `PYTHONPATH=. uv run --locked python scripts/sandbox_credential_inventory.py --tenant <tenant>` using that
+installation's existing database configuration. Add `--read-module-blobs` to read the exact hash-verified toolkit
+archives through its configured tenant storage. Use one explicit `--tenant` per requested tenant; the command never
+discovers databases, edits source or converges grants. Default inventory and source-review modes never change
+retirement policy; only the explicit retirement action below may write it. PostgreSQL
+connections set `default_transaction_read_only=on` and verify the actual database name and read-only transaction.
+The query includes custom/toolkit rows and any other persisted code/module reference, including archived rows.
+
+The JSON report contains tool IDs, lifecycle/assignment metadata, code digests and conservative reference flags.
+It never returns source, object keys, credentials or free-text review evidence. Known legacy `metadata` column
+spelling is inspected without migrating the database; missing lifecycle columns are explicitly unknown. A module
+that was not read, failed its hash check or could not be read blocks source completeness. Identical module hashes
+are read once; database query count stays fixed as tool count grows, with one blob read per distinct module.
+
+Every executable source needs owner review because a static JavaScript scan cannot prove absence of dynamic raw
+credential access. Keep that evidence in a private operator manifest with exactly `version` (1), `inventory_sha256`,
+`reviewed_by`, `change_id`, and `tools`. Each tool review contains exactly `tool_id`, `source_sha256`, `decision`
+(`migrated_to_host_client`, `no_raw_access`, or `retired`), and `evidence`. Host-managed native API definitions do
+not need a JavaScript review entry. A retired tool must be unavailable, archived and unassigned. A migrated tool
+must use the host client and have no raw/RPC/dynamic references; ambiguous source requires an explicit owner
+`no_raw_access` review. Neither source nor secrets belong in manifest evidence.
+
+Re-run the command with `--review-manifest <private-manifest.json>` for one tenant. A changed code digest,
+assignment/lifecycle snapshot, missing review or invalid decision makes the command fail with exit status 1. A
+successful review prints only a manifest digest and eligibility for that **requested tenant at that snapshot**.
+It does not establish fleet or consumer completeness. Before setting the installation-wide flag false, enumerate
+and review every supported tenant/consumer, refresh these reports immediately before delivery, and qualify saved
+normal workflows. `integration.client` callers automatically use the new host-managed SDK on the new runtime;
+raw callers must be revised through the existing Tool/Toolkit validation and save/import flow. Source-review
+eligibility alone does not establish runtime/workflow readiness or change tenant state.
+
+### Retire a verified tenant's raw sandbox capability
+
+After the guard-aware Deno or SugarBun composition is adopted, ordinary successful `Tool.run` executions retain
+source/configuration/metadata hashes, runtime, call ID and authenticated actor ID. They store no arguments, results,
+source or credentials. An observed raw call is sticky for that source revision and blocks retirement. Changing
+source, module identity or configuration requires a fresh successful workflow; an inventory or assignment change
+while activation waits makes the old review stale. New tools do not receive legacy grants. Capturing a successful
+run is necessary evidence, not exhaustive proof of arbitrary JavaScript or every user's workflow; owner review
+must still qualify intended behavior. A proof-storage outage leaves a completed tool result intact and blocks
+retirement until a later verified execution produces a proof.
+
+Apply migration 0393 before serving the new runtime. Update every serving and launchable role to a guard-aware
+composition, or stop and disable it; drain older in-flight executions. Keep the exact source/image/task evidence
+and approval reference in a private rollout receipt. It contains `contract_version` (1), `tenant`, UTC `observed_at`
+ending in `Z`, `inventory_complete` (true), `old_launch_paths_disabled` (true), `old_inflight_executions` (0),
+`required_roles`, `roles` and `external_approval_reference`. Every role contains `role`, `runtime` (`deno` or
+`sugarbun`), exact 40-character `source_sha`, `image_digest` (`sha256:` plus 64 hex characters), `reader_capability`
+(`sandbox_raw_credentials_v1`), unique `running_tasks`/`pending_tasks`, empty `old_tasks`, and
+`stopped_and_disabled`. A stopped/disabled role must have no tasks and may report null reader capability rather
+than claim its old image supports the new guard. Roles must exactly cover the declared required-role inventory.
+The receipt must be less than 15 minutes old and match the requested tenant. Its exact file-byte digest is required.
+These checks validate an operator attestation; they do not query or prove cloud inventory. Local tests do not
+establish any consumer's hosted rollout.
+
+Refresh the exact-source manifest against a current inventory, then run one explicit tenant action:
+
+```bash
+PYTHONPATH=. uv run --locked python scripts/sandbox_credential_inventory.py \
+  --tenant TENANT_NAME --read-module-blobs --review-manifest PRIVATE_REVIEW.json \
+  --runtime-rollout-receipt PRIVATE_ROLLOUT.json \
+  --runtime-rollout-sha256 SHA256_OF_EXACT_ROLLOUT_BYTES --retire-raw-credentials
+```
+
+Missing/mismatched/stale source, review, serving-role evidence or current workflow proof refuses the action. Only
+legacy sources explicitly archived, unavailable and unassigned with a `retired` review decision can omit a workflow
+proof; host-managed native API tools need no JavaScript proof. Each active serving runtime needs its own matching
+workflow proof. The transaction writes the tenant retirement receipt and hash-only audit together, without changing
+saved source or credentials. It retains hashes of the source inventory, review, workflow proofs and rollout receipt;
+repeating a completed action returns its existing receipt. The audited actor is the operator CLI service identity,
+with reviewer/change-reference digests retained separately, not a fabricated authenticated human identity.
+
+Tool and assignment mutation triggers serialize against that tenant policy row. Later edits or newly created tools
+cannot re-enable raw exports. Both bridges bind admission to the executed source/configuration/metadata and saved
+ID, so a cached old revision cannot retrieve credentials after the saved definition changes. Retired raw calls
+receive `INTEGRATION_RAW_CREDENTIALS_RETIRED` before credential lookup. Neither setting the global flag true nor
+using the other sandbox backend bypasses the persisted retirement. There is no command to reactivate it.
+
+Admission binds the trusted execution tenant explicitly and rejects a conflicting signed principal or actual
+database name. The bridge checks policy/source before lookup and rechecks them before handing credentials to
+the sandbox. No database connection is held across credential lookup; a concurrent retirement or source edit
+refuses the final handoff, including with a single-connection pool.
+
+Deno and the isolated SugarBun port have local native-worker/SDK plus PostgreSQL admission proof. The newer Linux
+AsyncWorker composition still needs its own complete consumer qualification, and hosted inventory, adoption and
+retirement remain unverified. Do not treat an empty local inventory or a well-formed receipt as fleet completeness.
+
+### Native Bedrock Claude chat transport
+
+Bedrock models whose resolved ID names `anthropic.claude` use the native asynchronous Converse adapter. Other
+Bedrock families retain the existing transport until independently qualified. The adapter uses the shared HTTPX
+pool, AWS SDK SigV4 signing/event framing, explicit source region and exact model/profile ID; bearer credentials
+remain supported. Platform IAM credentials are resolved once and that same frozen material identifies both the
+payer version and the outgoing request. No provider credentials belong in logs or request snapshots.
+
+The adapter preserves signed/redacted thinking, resolved base64 media and native Converse media blocks, tools,
+cache markers and TTL-specific usage. Usage/headers remain separate provider evidence; they are not model output.
+Only the service owns retries, admission and settlement. HTTP rejections retain their HTTP status cause; accepted
+stream errors, missing/duplicate final receipts, malformed cache counters and cancellation close the response
+without inventing a successful request or closing the shared client. Qualifying fixtures use HTTPX MockTransport
+and AWS-framed synthetic events; no provider or customer-data calls are made by those tests.
+
+The supported executable-code paths are:
+
+- Authored tools: Tool/Toolkit validation discovers exports and permissions; save persists inline `function_code`,
+  configuration and grants. Runtime catalog hydration creates the tool executor, which binds one host bridge to
+  the selected tenant and tool configuration before dispatch.
+- Imported toolkits: `customer_toolkit_service` archives immutable module bytes and persists a module digest/locator
+  on each tool. `load_module_source` verifies that digest; the inventory follows the same reference once per digest.
+- SDK clients: `integration.client` calls host `integration.request`; the host resolves saved integration policy and
+  credentials, injects auth and returns redacted API data. Deprecated `integration.credential` remains a separately
+  logged/gated method during migration. Direct host RPC references are included in the source-review classification.
+- Native custom API definitions already call the host integration runtime and contain no customer JavaScript.
+  Python analysis/Pyodide, MCP transports and trusted Python extension implementations are separate execution paths;
+  an inventory of persisted JavaScript does not claim to review those host implementations or their credentials.
+
+Inventory digests bind the explicit tenant, source revision, complete saved execution configuration/module metadata,
+and assignment/lifecycle snapshot. Identical seeded IDs or source bytes in another tenant cannot reuse a review.
+
+Scoped configuration PUT uses optimistic concurrency with the same transaction
+lock as budget PATCH. Read the override's `lock_version` and send it as
+`expected_lock_version` when replacing the document; an absent override uses
+version `0`. Omitting the field is create-only. A stale save returns HTTP 409
+without changing the document, audit trail, or funder policy queue. Reload and
+reapply the intended edit before retrying.
+
+Tenant runtime, discovery/migrations, and provisioning now resolve PostgreSQL
+through `DatabaseEndpoint`. Complete `AURORA_*` settings take priority over
+`DATABASE_URL`; complete `POSTGRES_*` settings are supported when neither is
+configured. If legacy `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, or
+`POSTGRES_PASSWORD` is also supplied, it must agree with the selected runtime
+endpoint. Conflicts fail before connection so provisioning cannot migrate one
+server and bootstrap another. Remove conflicting deployment overrides before
+adopting this release. No tenant database or stored configuration is rewritten.
+
+Approval administration reports durable, published approval artifacts from the
+current tenant database. Dashboard and per-tool statistics use one aggregate
+query, without loading approval arguments or history into the application.
+`total_today` means requests created within the current UTC calendar day;
+response-time averages include only known lifecycle durations, including zero
+seconds, and use deadlines for timeouts while excluding orphan discovery time.
+Non-conversation ephemeral approvals still execute but do not enter these durable
+administrative metrics. A failed durable read returns HTTP 503 rather than
+process-local or fabricated zero counters. No saved approval state is migrated.
+
+`APPROVAL_REDIS_POLL_INTERVAL_SECONDS` defaults to `0.5` and must be finite and strictly positive; invalid values
+fail installation startup before pollers begin.
+
+Approval waiters are bound to the canonical database tenant at registration, including
+configured standalone installations. An unbound context-only caller cannot inspect
+local waiters. The shared Redis poller settles each request under its recorded tenant
+and a maintenance service principal, restoring the poller's prior context afterward.
+Request-bound deployments keep their existing tenant Redis keys. Standalone installations
+that previously registered approvals without a tenant ContextVar used `_global` keys;
+drain those live waiters before mixing old and new replicas. Do not copy global approval
+keys into tenant namespaces or reset durable approval artifacts. Existing orphan/timeout
+reconciliation remains available for interrupted runs; retry the original operation
+through its normal approval flow after confirming its prior outcome.
+
+### Platform LLM API key authority
+
+`PLATFORM_LLM_API_KEY_SOURCE` selects the installation's API key authority:
+
+- `secrets_manager_then_environment` preserves existing genuine-absence behavior: a Secrets Manager
+  `ResourceNotFoundException` permits the provider's documented environment key. This is the default.
+- `secrets_manager` never falls back to environment API keys. A missing secret means no platform API key.
+- `environment` skips Secrets Manager entirely; set this explicitly for local or credential-less environments that
+  intentionally use environment provider keys.
+
+Access denial, AWS credential/transport failure, malformed JSON and missing/invalid `api_key` values raise
+`PlatformSecretUnavailable`. These failures are not negatively cached and cannot silently change the payer to an
+available environment key. Only genuine absence receives the short negative cache. Successful secrets retain the
+existing rotation TTL and explicit cache invalidation behavior. Errors and logs omit secret names, values and AWS
+response text. Source selection is installation configuration, separate from tenant BYO/platform mode. It selects
+API key sources; Bedrock's independently configured IAM credential-chain authentication remains supported.
+
+Before changing an installation's source selector, verify the chosen authority has each required provider key and
+record the intended billing identity. Selecting `environment` is an explicit operator decision, not automatic error
+recovery. No hosted source-selection settings have been changed by this implementation.
+
+### Migration lock and statement limits
+
+Core Alembic migrations commit each revision and its version-row update together. A later revision's failure rolls
+back that revision, releases its locks and leaves earlier completed revisions committed. Re-running the same upgrade
+resumes from the recorded head; it does not replay those completed revisions. Historical migration files and the
+shared-alpha equivalent-revision planner remain unchanged.
+
+`AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` defaults to 5 seconds and must be positive. It bounds how long a DDL
+statement waits for a conflicting chat/worker transaction rather than queuing indefinitely behind it.
+`AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS` defaults to 1800 seconds per SQL statement, not per migration or tenant
+batch. The default of 30 minutes accommodates slow backfills more conservatively than a short request timeout. For an
+identified longer index/backfill, set an explicitly reviewed larger value, or 0 to disable the statement limit for
+that maintenance invocation. PostgreSQL's maximum supported seconds value is 2147483. Individual revisions may impose
+stricter local limits; review those before planning a long operation.
+
+These settings apply only to dedicated migration connections and generated offline SQL. Existing PostgreSQL URL
+options are preserved. Migration startup applies the defaults before beginning migration transactions; it does not
+accidentally open an outer transaction around all revisions. A revision's `SET LOCAL` limits expire at its commit.
+Run generated SQL on a dedicated migration connection, never on an application pool checkout.
+
+On lock/statement timeout, stop the rollout, inspect and drain the conflicting workload or review the slow backfill's
+maintenance budget, then re-run the same supported tenant migration command. Do not stamp the target revision, reset
+tenants or assume the whole pending batch rolled back. Read the actual recorded head first. Automatic retries are
+intentionally avoided here: repeated blocked DDL would requeue locks against live traffic before the operator has
+resolved the cause. Explicit connection or transaction manipulation inside a historical migration can have its own
+commit semantics; this policy does not rewrite immutable history or claim arbitrary external side effects roll back.
+
+Tenant selection also checks any bound execution tenant and rich authenticated principal tenant against the selected
+canonical database/cache tenant. A disagreement fails before database admission or cache lookup; a configured
+standalone tenant cannot silently outrank a different request or worker identity. Explicit standalone TENANT/URL
+configuration remains supported when no conflicting identity is bound. Worker service-principal and database tenant
+contexts must agree. TenantProvisioner's explicit control-plane admin connections remain separate from business
+lookup, and its HTTP target/authority checks remain unchanged.
+
+System-agent convergence preserves tenant-owned `reasoning` and `include_reasoning`. A code-owned model change
+that cannot honor an existing saved choice fails the system-agent bootstrap step before any system-agent row is
+converged. It never clears that choice or substitutes a model default. Before retrying, retain a compatible code
+model or have the authorized tenant administrator explicitly update the saved reasoning configuration; rolling
+back to the compatible code model preserves the stored choice. No automatic saved-state rewrite is performed.
+
+Prompt snapshot convergence batches metadata reads, ownership validation and persistence across target agents.
+Unchanged configurations and owned blocks retain their revisions and timestamps; changed blocks retain their
+previous payload. Convergence still acquires the ordered agent advisory and parent-row publication locks before
+reading mutable prompt state. Those locks preserve a concurrent administrator's committed composition and body;
+this batching change does not claim to eliminate tenant-wide bootstrap lock contention.
+
+Legacy `read_kb_document` pages without published `source_text` reuse extracted text within a worker event loop
+when the indexed original has an exact SHA-256 identity. Every page still resolves current assignment and read
+authority before reuse. The first load verifies that checksum; tenant, KB incarnation, document, object key,
+checksum and source filename isolate reuse, and a newly published checksum selects a new extraction. The existing
+single-flight cache retains at most 16 texts of at most one million characters for five minutes per live event
+loop. Larger texts and legacy rows without a SHA-256 remain readable without caching. This adds no object-store
+writes or permissions. Reindex/backfill into durable published `source_text` remains the long-term migration;
+this local optimization does not prove all hosted legacy sources have been migrated.
+
+Approval records now carry `arguments_editable`. Upgrade the API and approval workers together, or drain
+pending approvals before running mixed versions. Existing pending records can be approved as displayed.
+Changing arguments on a preflight-checked request requires declining it and requesting a fresh preview.
+
+Scoped resource bindings and runtime decisions are projections of one ordered reducer. The runtime decision
+retains disabled state and provenance; the compatibility binding catalog omits removals. Runtime authorization
+applies the decisions, including denials, before exposing catalog resources.
+
+| Binding action | Document | Enablement |
+| --- | --- | --- |
+| `add` | Replaces the prior document | Explicit `enabled` wins; otherwise enabled |
+| `override` | Merges the prior nonremoved document; starts fresh after removal | Explicit `enabled` wins; otherwise inherits the prior state |
+| `remove` | Not inherited by a later override | Disabled |
+
+Knowledge-base removals are terminal for the remaining descendant path, as declared in the scoped resource
+strategy registry; a child add or override cannot restore that KB. Other resource types retain their existing
+explicit reenablement behavior. Both effective binding documents and decisions now discard fields from a removed
+document before applying a later override. The raw binding history remains available for provenance.
+
+Bundled `view_file` uses the service-auth contract for authorized native visual evidence. It reads tenant-scoped
+stored files and prepares their pixels for the model using the existing attachment/KB access checks. Its
+foreground execution no longer depends on the unrelated `INTERNAL_API_TOKEN` integration credential. Internal-auth
+tools and background execution require an available installation-owned proxy. Syncly supplies that capability
+and reads its own API credential. Upgrade the Core package and matching extension together for background jobs. Code-owned tool catalog convergence records the corrected declaration on the
+next normal authorized bootstrap.
+
+### Catalog creation provenance
+
+New audited catalog creates retain an append-only, content-free creation receipt in `catalog_origin_receipts`.
+Tool, skill and custom artifact draft saves bind the receipt to the locked persisted draft and its conversation,
+inside the same transaction as catalog creation, assignment, review completion and audit. Receipt failure rolls
+back the save. Concurrent retries return the existing resource without creating another receipt. Reusing an
+archived resource ID for a new creation adds a new receipt; later definition edits retain their original creation
+link, with mutation history kept in the existing audit log.
+
+`catalog_api` means a direct catalog create, including SDK callers; it does not establish use of the Settings
+browser. `chat_draft` establishes a persisted draft link. Model attribution is recorded only when the verified
+source turn has exactly one distinct successful model in the usage ledger. Missing or multiple-model evidence is
+explicitly unknown; the configured model is never substituted. This is source provenance, not model quality or
+safety approval. Local test receipts do not establish hosted adoption.
+
+The admin-only `GET /api/v1/catalog/{resource_kind}/{resource_id}/origin` supports tools, skills, artifact types,
+agents and prompt blocks and applies their existing catalog visibility. Tool/skill/artifact IDs retain UUID
+validation; agents use their exact string IDs and prompt blocks their canonical slug. An agent-owned prompt read
+passes `owner_agent_id`; it never inherits a shared block's creation receipt merely because the names match.
+Settings shows retained creation details in the selected agent and Prompt Builder inspector as well as tools.
+Prompt owner scope and current admin authority are checked on every read; inaccessible/deleted resources differ
+from accessible historical resources with no creation receipt.
+A source conversation link appears only while the caller can read that conversation. Receipts retain IDs and a
+creation-definition hash after source deletion, without retaining its content, title, source code or credentials.
+Older resources are explicitly unrecorded; this migration does not invent origins or backfill historical model
+claims. Creation paths that do not yet use the audited catalog seam remain outside this receipt coverage.
+
+Agent provenance can additionally expose a content-free `authoring_reference` to a retained Lab review or evaluation.
+This requires the server-captured initial-configuration receipt, the server-owned origin and current source access.
+Lab links verify the immutable promotion part's SHA and exact selected evidence; evaluation links reuse the private
+preview ACL and an indexed candidate-existence probe rather than hydrating answers. Older inherited metadata alone,
+a deleted/malformed source and an inaccessible source yield no link. The selected candidate's model and current
+agent LLM settings never establish the authoring model. Ordinary clones drop `agent_lab_origin`, `evaluation_origin`
+and `initial_configuration`; a genuine new adoption captures its own lineage. No historical source is backfilled.
+These detail reads use bounded queries and contain no mutation, provider traffic or source/credential payload.
+
+### Opt-in asynchronous tenant provisioning
+
+Existing operator POST callers retain the synchronous `200 TenantProvisionResponse`. A caller can send
+`Prefer: respond-async` to the same `/internal/tenants/{tenant}/provision` route. The server honors it only when
+`AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED=true`; otherwise it performs the existing synchronous request.
+With the worker enabled, a client that expects HTTP 200 waits for the same durable operation. Disconnecting that request leaves the queued or running operation available to the worker.
+The default is false. Scope and exact signed-tenant requirements are unchanged. A tenant-bound machine token
+with `agentflow:tenants:provision` can also read the existing provisioning-readiness endpoint; tenant-admin
+read access remains supported. Customer administrator permission does not grant provisioning or teardown.
+
+An honored preference returns `202`, `Preference-Applied: respond-async`, `Retry-After` and a relative `Location`
+for `/internal/tenants/{tenant}/provision-operation`. The body identifies the durable operation and its current
+state. Poll that authenticated operator endpoint, verifying the same `operation_id`, for `queued`, `running`,
+`failed` or `completed`, the last phase, a content-free error code, and the normal result on completion.
+Completion means the requested options completed: callers that explicitly skip migrations must not interpret
+that as full tenant readiness. The existing `provisioning-status` response still separately reports readiness.
+
+HTTP acceptance creates only the database and its durable queued receipt. S3, migrations, model defaults,
+bootstrap and registration run in the control-plane worker. The queue uses the existing per-database
+`agentflow.provisioning` catalog setting; it introduces no tables in the admin database and requires no schema
+migration. A bounded keyset catalog page reads at most 100 database settings through one admin connection;
+polling never opens a connection in each tenant database. Completed/failed receipts cannot starve later pages.
+Each worker executes one operation at a time. Multiple workers coordinate through the existing tenant-specific
+session advisory lock, which teardown now also acquires before storage or database deletion.
+
+Enable the setting on API replicas that may accept the preference and on the intended worker deployment, with
+its existing installation provisioning credentials. The normal worker/both ASGI roles start this lane. A dedicated
+operator process can drain it independently of ASGI tenant startup, including the first tenant:
+
+```bash
+AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED=true \
+  uv run python -m framework.database.tenant_provisioning_jobs
+```
+
+Matching queued/running submissions return the same operation even while a worker holds the lifecycle lock.
+Different pending options receive 409. A failed operation requires explicit POST retry with the same options,
+retaining its ID and one-time model-default receipt. Worker interruption leaves queued/running catalog evidence;
+a new worker resumes it after the old database session releases its lock. Migration subprocesses are terminated
+and drained before a cancelled owner releases that lock. Live teardown cannot race a provisioning stage; it
+receives 409. An authorized teardown after the worker stops removes the queued receipt with the tenant database;
+a stale worker snapshot cannot recreate it.
+
+This endpoint reports the current operation, not an immutable job-history API. An explicit legacy rerun or later
+operation may supersede a completed ticket; pollers must reject an unexpected ID rather than attribute another
+operation's result. CLI and Lambda-style direct `TenantProvisioner` consumers remain synchronous. Existing
+installations' unknown operator clients are not inferred migrated from local source searches. The load harness
+requests the preference, accepts legacy 200, and waits for its matching 202 result before seeding; failure or
+poll timeout leaves the durable operation ID in its ownership ledger for reconciliation.
+
+Roll out compatible control-plane workers before enabling async admission. For rollback, stop new async
+admission and keep a compatible worker draining/reconciling queued operations before retiring that worker or
+reverting receipt readers. Do not delete receipts or mark failed stages complete. Restores must retain database
+settings, as described above. The existing CREATE DATABASE/first-receipt crash window and ownership-unknown
+adoption rules still apply. No cloud deployment, worker enablement, hosted inventory or consumer adoption is
+implied by local PostgreSQL/HTTP/benchmark fixtures.
+
+### Tenant registry configuration validation
+
+`config.tenant_database.TenantDatabaseRegistrySettings` owns the frozen validated
+installation group for registry admission, cache capacity, eviction and shutdown.
+The previous `framework.database.tenant_registry` import remains available.
+`from_env()` preserves existing boolean spellings and integer parsing; constructing
+a record explicitly does not read the environment. NaN, infinity, nonpositive
+cache capacity and out-of-range clocks refuse startup with the setting name.
+The implicit tenant limit still derives from physical pool capacity and process
+admission; an explicit tenant limit remains authoritative. Disabling the registry
+still permits an above-pool admission override for the existing rollback path.
+No stored tenant setting, credential, pool default or saved data is changed.
+Broader application settings/SDK credential environment consolidation is separate.
+
+### Budget, request-capture and reporting switches
+
+`LLM_BUDGET_PER_USER_ENABLED_DEFAULT`, `LLM_REQUEST_SNAPSHOT_ENABLED` and
+`USAGE_METRICS_SHARED_GATE` use the canonical boolean parser. Values `true`, `1`,
+`yes`, `on` and `false`, `0`, `no`, `off` are accepted case-insensitively with
+surrounding whitespace. Unset or blank selects the documented default: user
+budget defaults and request snapshots enabled; optional unmanaged reporting gate
+disabled. An unrecognized value now refuses startup rather than silently
+turning the setting off. Use explicit `false` to disable a default-enabled
+setting. Changing the user-budget default does not rewrite existing persisted
+budget policies; it applies when resolving the default template.
+
+`GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` is a positive integer (default `3`). Zero is
+not a disable switch: a failed goal wake must be able to settle through the
+existing durable retry/terminal-failure path. Invalid values now refuse startup
+rather than failing while that wake is already processing. Existing goal
+reconciliation settings with explicit zero-disable semantics are unchanged.

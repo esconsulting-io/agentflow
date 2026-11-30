@@ -13,7 +13,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import PrincipalRef
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
@@ -106,3 +106,18 @@ async def test_idempotent_insert_race_rejects_different_runtime_scope(monkeypatc
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail == "An existing batch job was created under a different runtime scope."
     assert lookup.await_count == 2
+
+
+async def test_new_batch_rejects_out_of_range_temperature_before_creating_a_job(monkeypatch):
+    create_job = AsyncMock()
+    monkeypatch.setattr(batch_helpers, "create_job", create_job)
+    principal = AuthenticatedPrincipal(
+        identity=PrincipalRef(provider="test", issuer="test://issuer", subject="user-1", kind="human"),
+        tenant_name="tenant-1",
+        runtime_budget_context=tenant_budget_context("selected-funder"),
+    )
+    request = CompletionRequest(items=[{"content": "label this"}], model="anthropic/claude-sonnet-4-6", temperature=1.9)
+    with pytest.raises(HTTPException, match="temperature must be between") as error:
+        await batch_helpers.submit_async_operation(request, principal)
+    assert error.value.status_code == 422
+    create_job.assert_not_awaited()

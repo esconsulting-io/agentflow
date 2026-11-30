@@ -20,6 +20,7 @@ from framework.budget.funder_delivery import (
 )
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget, resolve_tenant_budget_context
 from framework.budget.funder_enrollment_requests import reconcile_requested_funders
+from framework.budget.funder_period_retirement import retire_closed_funder_receipts
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
 from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
@@ -104,7 +105,7 @@ async def _reconcile_user_counters(tenant_id: str, *, only_missing: bool = False
                 SELECT DISTINCT b.period_start FROM funder_delivery_events e
                 JOIN funder_attempt_bindings b USING(attempt_id)
                 JOIN funder_authorities a USING(subject_key,period_start)
-                WHERE a.tenant_name=:tenant AND a.status='active'
+                WHERE a.tenant_name=:tenant
                     AND e.delivered_generation IS NULL AND e.sequence>a.replay_cutoff
                 ORDER BY b.period_start DESC LIMIT 12
             """),
@@ -203,6 +204,7 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
     # slow scope resolver cannot consume the tenant poll budget ahead of them.
     rollover = await roll_over_due_funders(get_async_session, _authority.get())
     reconciliation = await reconcile_due_funders(get_async_session, _authority.get())
+    retirement = await retire_closed_funder_receipts(get_async_session, _authority.get())
     try:
         scoped_enrollment = await reconcile_requested_funders(get_async_session, _authority.get())
     except Exception as exc:  # noqa: BLE001 - preserve independent recovery on infrastructure failure
@@ -239,6 +241,7 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
         "runs": runs,
         "rollover": rollover,
         "reconciliation": reconciliation,
+        "receipt_retirement": retirement,
     }
 
 

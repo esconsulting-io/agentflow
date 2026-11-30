@@ -6,7 +6,6 @@ import time
 
 import pytest
 
-from framework.database.base import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT
 from framework.database.errors import DatabaseBusyError
 import framework.database.tenant_registry as tenant_registry_module
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
@@ -75,20 +74,22 @@ def _registry(*, settings: TenantDatabaseRegistrySettings | None = None, max_ins
     )
 
 
-def test_registry_settings_preserve_defaults_until_explicitly_enabled(monkeypatch) -> None:
+def test_registry_defaults_enable_admission_and_idle_eviction(monkeypatch) -> None:
     for name in (
         "DB_TENANT_REGISTRY_ENABLED",
         "DB_TENANT_IDLE_EVICTION_ENABLED",
         "DB_TENANT_ADMISSION_LIMIT",
         "DB_PROCESS_ADMISSION_LIMIT",
+        "DB_POOL_SIZE",
+        "DB_MAX_OVERFLOW",
     ):
         monkeypatch.delenv(name, raising=False)
 
     settings = TenantDatabaseRegistrySettings.from_env()
 
-    assert settings.enabled is False
-    assert settings.idle_eviction_enabled is False
-    assert settings.tenant_admission_limit == 12
+    assert settings.enabled is True
+    assert settings.idle_eviction_enabled is True
+    assert settings.tenant_admission_limit == 11
     assert settings.process_admission_limit == 50
 
 
@@ -99,15 +100,23 @@ def test_registry_settings_reject_invalid_admission_limit(monkeypatch) -> None:
         TenantDatabaseRegistrySettings.from_env()
 
 
-def test_default_admission_limit_fits_default_pool_capacity(monkeypatch) -> None:
-    """The shipped defaults must satisfy the limit <= pool + overflow invariant."""
-    for name in ("DB_TENANT_ADMISSION_LIMIT", "DB_POOL_SIZE", "DB_MAX_OVERFLOW"):
-        monkeypatch.delenv(name, raising=False)
-
+@pytest.mark.parametrize(
+    "pool,overflow,process,explicit,expected",
+    [(1, 10, 50, None, 11), (2, 3, 4, None, 4), (2, 0, 50, None, 2), (2, 3, 4, 1, 1)],
+)
+def test_implicit_admission_uses_configured_capacity_but_explicit_limit_wins(
+    monkeypatch, pool, overflow, process, explicit, expected
+) -> None:
+    monkeypatch.setenv("DB_POOL_SIZE", str(pool))
+    monkeypatch.setenv("DB_MAX_OVERFLOW", str(overflow))
+    monkeypatch.setenv("DB_PROCESS_ADMISSION_LIMIT", str(process))
+    if explicit is None:
+        monkeypatch.delenv("DB_TENANT_ADMISSION_LIMIT", raising=False)
+    else:
+        monkeypatch.setenv("DB_TENANT_ADMISSION_LIMIT", str(explicit))
     settings = TenantDatabaseRegistrySettings.from_env()
-
-    assert settings.tenant_admission_limit == 12
-    assert settings.tenant_admission_limit <= DB_POOL_SIZE_DEFAULT + DB_MAX_OVERFLOW_DEFAULT
+    assert settings.tenant_admission_limit == expected
+    _registry(settings=settings)
 
 
 def test_admission_limit_above_pool_capacity_fails_the_enabled_registry(monkeypatch) -> None:
@@ -237,8 +246,16 @@ async def test_failure_after_publication_removes_and_closes_tenant_database(monk
 
 
 @pytest.mark.asyncio
-async def test_cancelled_waiter_releases_process_and_tenant_admission() -> None:
-    registry, _ = _registry(settings=_settings(admission_timeout_seconds=1.0))
+@pytest.mark.parametrize("waiting_scope", ["tenant", "process"])
+@pytest.mark.parametrize("grant_at_cancel", [False, True])
+async def test_cancelled_waiter_releases_process_and_tenant_admission(waiting_scope, grant_at_cancel) -> None:
+    registry, _ = _registry(
+        settings=_settings(
+            admission_timeout_seconds=1.0,
+            tenant_admission_limit=1 if waiting_scope == "tenant" else 2,
+            process_admission_limit=2 if waiting_scope == "tenant" else 1,
+        )
+    )
     database = await registry.get_or_create("acme")
     release = asyncio.Event()
     entered = asyncio.Event()
@@ -251,9 +268,16 @@ async def test_cancelled_waiter_releases_process_and_tenant_admission() -> None:
     holder = asyncio.create_task(hold_slot())
     await entered.wait()
     waiter = asyncio.create_task(database.async_session_factory().__aenter__())
-    while registry._entries["acme"].tenant_gate.waiting == 0:
+    gate = registry._entries["acme"].tenant_gate if waiting_scope == "tenant" else registry._process_gate
+    while gate.waiting == 0:
         await asyncio.sleep(0)
-    waiter.cancel()
+    if grant_at_cancel:
+        # Grant admission and cancel in the same event-loop turn. Cancellation
+        # must still reach the caller when the semaphore becomes available.
+        release.set()
+        asyncio.get_running_loop().call_soon(waiter.cancel)
+    else:
+        waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiter
     release.set()
@@ -567,3 +591,26 @@ async def test_managed_registry_keeps_reporting_the_checked_out_gauge(enabled, e
     finally:
         await registry.shutdown()
         sync_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_hot_tenant_waiters_leave_process_capacity_for_another_tenant() -> None:
+    registry, _ = _registry(settings=_settings(admission_timeout_seconds=1.0))
+    hot = await registry.get_or_create("hot")
+    other = await registry.get_or_create("other")
+    async with hot.async_session_factory():
+        waiter = asyncio.create_task(hot.async_session_factory().__aenter__())
+        try:
+            while registry._entries["hot"].tenant_gate.waiting == 0:
+                await asyncio.sleep(0)
+            async with other.async_session_factory():
+                assert other.session_entries == 1
+        finally:
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+    async with hot.async_session_factory():
+        pass
+    assert registry._process_gate.active == 0
+    assert registry._entries["hot"].tenant_gate.active == 0
+    await registry.shutdown()

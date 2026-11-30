@@ -30,7 +30,7 @@ jobs:
       - name: Install the wheel outside the checkout
         shell: bash
         run: |
-          uv export --locked --no-dev --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/core-requirements.txt"
+          uv export --locked --no-dev --extra brand --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/core-requirements.txt"
           uv venv "$RUNNER_TEMP/package-env"
           uv pip install --python "$RUNNER_TEMP/package-env/bin/python" -r "$RUNNER_TEMP/core-requirements.txt" dist/*.whl
       - name: Verify package-only runtime

@@ -28,7 +28,7 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.background_sub_agents import get_agent_progress
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @contextmanager

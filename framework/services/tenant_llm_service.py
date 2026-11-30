@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings as config_settings
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_pricing_model_id,
@@ -40,7 +41,12 @@ from framework.billing.provider_rate_cards import (
 )
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-from framework.database.connection import get_current_tenant, get_database, tenant_context
+from framework.database.connection import (
+    get_current_tenant,
+    get_database,
+    require_matching_tenant_identity,
+    tenant_context,
+)
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.council_models import validate_council_models
@@ -60,20 +66,17 @@ from framework.llm.model_registry import (
     is_agentflow_model_catalog_id,
     is_model_catalog_candidate,
     normalize_supported_model_id,
-    normalize_temperature_for_model,
     sort_model_ids_for_display,
     supports_json_object_response_format,
     supports_json_schema_response_format,
     supports_tools,
     supports_vision,
+    temperature_range_error,
     validate_image_generation_model_id,
 )
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.llm.reasoning import agent_turn_reasoning
-from framework.logging.enhanced_logger import get_logger
-from framework.security.fingerprints import credential_fingerprint
-from framework.services.bedrock_llm import (
+from framework.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
@@ -97,6 +100,9 @@ from framework.services.bedrock_llm import (
     validate_bedrock_region,
     validate_bedrock_secret_value,
 )
+from framework.llm.reasoning import agent_turn_reasoning
+from framework.logging.enhanced_logger import get_logger
+from framework.security.fingerprints import credential_fingerprint
 from framework.services.secrets_manager import (
     SecretsManagerService,
     resolve_platform_provider_api_key,
@@ -140,7 +146,7 @@ SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
     """Resolve the AWS principal and frozen credential material that will pay Bedrock."""
     try:
-        from framework.services.bedrock_identity import resolve_platform_bedrock_identity
+        from framework.llm.providers.bedrock_identity import resolve_platform_bedrock_identity
 
         return resolve_platform_bedrock_identity(region)
     except Exception as exc:  # noqa: BLE001 - credential providers expose heterogeneous failures
@@ -593,23 +599,11 @@ def openrouter_litellm_params(api_key: str | None = None) -> dict[str, Any]:
 
 
 def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
-    """Emit a hit/miss counter for a TenantLLMService internal cache layer.
+    """Record tenant key-cache outcomes without coupling resolution to DogStatsD."""
+    from framework.observability.metrics import safe_increment
 
-    Fire-and-forget: any DataDog client failure is swallowed so tenant key
-    resolution never fails due to observability plumbing. Used by the
-    ``_key_cache`` read path to give us hit-rate data in production,
-    confirming the short TTL is still earning its keep on agent chat traffic.
-    """
-    try:
-        from framework.observability.metrics import MetricsClient
-
-        outcome = "hit" if hit else "miss"
-        MetricsClient.get().increment(
-            "tenant_llm.cache",
-            tags=[f"cache:{cache_name}", f"outcome:{outcome}"],
-        )
-    except Exception:  # noqa: BLE001 — fire-and-forget: a broken metrics client must never break tenant key resolution
-        pass
+    outcome = "hit" if hit else "miss"
+    safe_increment("tenant_llm.cache", tags=[f"cache:{cache_name}", f"outcome:{outcome}"])
 
 
 # Process-wide cache of resolved LiteLLM credentials for the LLM hot path.
@@ -640,6 +634,7 @@ def cached_tenant_litellm_credentials(tenant_id: str | None, model: str) -> Reso
     """Return cached credentials for ``(tenant_id, model)``, or ``None`` on miss/expiry."""
     if not tenant_id:
         return None
+    require_matching_tenant_identity(tenant_id)
     cache_key = (tenant_id, model)
     entry = _credential_cache.get(cache_key)
     if entry is None:
@@ -678,6 +673,7 @@ def store_tenant_litellm_credentials(
     """
     if not tenant_id:
         return
+    require_matching_tenant_identity(tenant_id)
     if len(_credential_cache) >= _KEY_CACHE_MAX:
         _credential_cache.popitem(last=False)
     _credential_cache[(tenant_id, model)] = (
@@ -1124,7 +1120,7 @@ class TenantLLMService:
                 region = resolve_effective_platform_bedrock_region()
             except RuntimeError:
                 return False
-            from framework.services.bedrock_identity import platform_aws_credentials_available
+            from framework.llm.providers.bedrock_identity import platform_aws_credentials_available
 
             return await asyncio.to_thread(platform_aws_credentials_available, region)
 
@@ -1227,7 +1223,9 @@ class TenantLLMService:
         state = await self._lock_model_policy_state_in_session(session)
         policy = await self._get_model_policy_in_session(session, state)
         if not policy.is_model_enabled(model):
-            raise ValueError(f"Model {model!r} is not available in this tenant. Select an enabled model.")
+            raise AgentConfigurationConflict(
+                f"Model {model!r} is not available in this tenant. Select an enabled model."
+            )
 
     async def _validate_model_policy_transition_in_session(
         self, session, previous: TenantModelPolicy, following: TenantModelPolicy
@@ -2392,6 +2390,7 @@ class TenantLLMService:
         Results are cached for _KEY_CACHE_TTL seconds per (tenant_id, provider)
         to avoid redundant DB queries during multi-call agent chats.
         """
+        require_matching_tenant_identity(tenant_id)
         cache_key = (tenant_id, provider)
         cached = self._key_cache.get(cache_key)
         if cached is not None:
@@ -2750,13 +2749,16 @@ class TenantLLMService:
             params["api_key"] = default_key
         region = resolve_effective_platform_bedrock_region()
         params["aws_region_name"] = region
+        components = await self._platform_bedrock_credential_components(api_key=default_key, region=region)
+        # Dispatch the same frozen credentials whose version identifies the payer; never resolve the SDK chain again.
+        if not default_key:
+            params.update({key: components[key] for key in ("aws_access_key_id", "aws_secret_access_key")})
+            if "aws_session_token" in components:
+                params["aws_session_token"] = components["aws_session_token"]
         identity = platform_billing_identity(
             tenant_id=tenant_id,
             provider=provider,
-            credential_components=await self._platform_bedrock_credential_components(
-                api_key=default_key,
-                region=region,
-            ),
+            credential_components=components,
         )
         return await self._resolved_credentials(
             params,
@@ -3577,15 +3579,9 @@ def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str
         return value if value is not None else provider_default
 
     stored_temperature = llm_config.get("temperature")
-    temperature = None
-    if model is not None:
-        temperature = (
-            normalize_temperature_for_model(model, stored_temperature)
-            if stored_temperature is not None
-            else spec.default_temperature
-            if spec is not None
-            else None
-        )
+    temperature = spec.default_temperature if spec is not None else None
+    if model is not None and stored_temperature is not None and not temperature_range_error(model, stored_temperature):
+        temperature = stored_temperature
     from framework.agents.conversation_memory import MemoryConfig
 
     max_tokens = (

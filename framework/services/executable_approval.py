@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -274,6 +275,7 @@ async def handle_executable_approval_workflow(
     root_call_id: str | None = None,
     approval_preview: dict[str, Any] | None = None,
     approval_server_evidence: dict[str, Any] | None = None,
+    arguments_editable: bool = True,
     unattended: bool,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
@@ -361,6 +363,7 @@ async def handle_executable_approval_workflow(
         tool_id=tool_id,
         tool_name=tool_name,
         arguments=requested_arguments,
+        arguments_editable=arguments_editable and server_evidence is None,
         server_evidence=server_evidence,
         description=description,
         conversation_id=context.conversation_id,
@@ -369,20 +372,61 @@ async def handle_executable_approval_workflow(
         call_id=event_call_id,
         timeout_seconds=timeout,
     )
-    try:
-        future = await mgr.register_pending_request(
-            approval_request,
-            escalate_on_timeout=approval_config.escalate_on_timeout,
-        )
-    except ApprovalOrphanedError as exc:
-        raise _approval_orphaned_tool_error(
-            tool_name=tool_name,
-            arguments=requested_arguments,
-            execution_id=event_call_id,
-            approval_request_id=approval_request.id,
-            reason=str(exc),
-        ) from exc
+    from framework.batch.job_store import current_job_claim
+    from framework.execution.approval_dispatch import ApprovalDispatchParked
+    from framework.services.approval_dispatch_waits import prepare_dispatch_approval
+    from framework.services.conversation_root_turn_service import current_root_turn
 
+    claim = current_job_claim()
+    durable_required = (
+        settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED and claim is None and current_root_turn() is not None
+    ) or (
+        claim is not None
+        and (
+            settings.AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED
+            or claim.approval_wait_id is not None
+            or claim.operation in {"foreground_approval", "foreground_continuation"}
+        )
+    )
+
+    def unsupported_durable_approval() -> ToolExecutionError:
+        return ToolExecutionError(
+            message="This action cannot pause safely for approval in this execution mode.",
+            tool_name=tool_name,
+            inputs=redact_value(arguments),
+            execution_id=event_call_id,
+            is_retryable=False,
+            error_type="DURABLE_APPROVAL_UNSUPPORTED",
+        )
+
+    if durable_required and approval_config.escalate_on_timeout:
+        raise unsupported_durable_approval()
+    durable = await prepare_dispatch_approval(
+        approval_request, context=context, escalate_on_timeout=approval_config.escalate_on_timeout
+    )
+    if durable is not None:
+        approval_request = durable.request
+        timeout = approval_request.timeout_seconds
+        server_evidence = approval_request.server_evidence
+        future = asyncio.get_running_loop().create_future()
+        if durable.response is not None:
+            future.set_result(durable.response)
+    else:
+        if durable_required:
+            raise unsupported_durable_approval()
+        try:
+            future = await mgr.register_pending_request(
+                approval_request,
+                escalate_on_timeout=approval_config.escalate_on_timeout,
+            )
+        except ApprovalOrphanedError as exc:
+            raise _approval_orphaned_tool_error(
+                tool_name=tool_name,
+                arguments=requested_arguments,
+                execution_id=event_call_id,
+                approval_request_id=approval_request.id,
+                reason=str(exc),
+            ) from exc
     escalation_emitted = False
     escalation_task: asyncio.Task[bool] | None = None
     heartbeat_task: asyncio.Task[None] | None = None
@@ -392,24 +436,33 @@ async def handle_executable_approval_workflow(
     # row's ``started_at``.
     approval_requested_at = utc_now_naive()
     try:
-        yield Event(
-            type=EventType.APPROVAL_REQUIRED,
-            call_id=event_call_id,
-            parent_call_id=event_parent_call_id,
-            root_call_id=event_root_call_id,
-            content={
-                "id": approval_request.id,
-                "tool_id": tool_id,
-                "tool_name": tool_name,
-                "arguments": dict(requested_arguments),
-                "timeout": timeout,
-                "conversation_id": context.conversation_id,
-                "call_id": event_call_id,
-                **({"approval_preview": approval_preview} if approval_preview is not None else {}),
-            },
-            metadata=_approval_metadata(display_metadata, description="Waiting for approval..."),
-            seq=context.next_seq(),
-        )
+        if durable is None or durable.response is None:
+            waiting_metadata = _approval_metadata(display_metadata, description="Waiting for approval...")
+            if durable is not None and durable.protocol == "foreground_v1":
+                waiting_metadata = replace(
+                    waiting_metadata, additional_data={"approval_wait_protocol": "foreground_v1"}
+                )
+            yield Event(
+                type=EventType.APPROVAL_REQUIRED,
+                call_id=event_call_id,
+                parent_call_id=event_parent_call_id,
+                root_call_id=event_root_call_id,
+                content={
+                    "id": approval_request.id,
+                    "tool_id": tool_id,
+                    "tool_name": tool_name,
+                    "arguments": dict(requested_arguments),
+                    "arguments_editable": approval_request.arguments_editable,
+                    "timeout": timeout,
+                    "conversation_id": context.conversation_id,
+                    "call_id": event_call_id,
+                    **({"approval_preview": approval_preview} if approval_preview is not None else {}),
+                },
+                metadata=waiting_metadata,
+                seq=context.next_seq(),
+            )
+        if durable is not None and durable.response is None:
+            raise ApprovalDispatchParked(durable.job_id)
         if approval_config.escalate_on_timeout:
             escalation_task = asyncio.create_task(mgr.wait_for_escalation(approval_request.id, future))
         response_task = asyncio.create_task(_await_approval_response(future, context))
@@ -476,8 +529,9 @@ async def handle_executable_approval_workflow(
             response_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await response_task
-        with contextlib.suppress(Exception):
-            await mgr.cleanup_request(approval_request.id)
+        if durable is None:
+            with contextlib.suppress(Exception):
+                await mgr.cleanup_request(approval_request.id)
 
     # The gate is resolved and the work — if any — begins now. Every caller
     # wrote its execution request row before reaching this helper, so the row's
@@ -573,7 +627,9 @@ async def handle_executable_approval_workflow(
         updated_args = dict(modified_arguments)
         if validate_modified_arguments is not None:
             updated_args = validate_modified_arguments(updated_args)
-        if server_evidence is not None and not json_values_equal(updated_args, server_evidence.arguments):
+        if (not approval_request.arguments_editable or server_evidence is not None) and not json_values_equal(
+            updated_args, requested_arguments
+        ):
             raise ToolExecutionError(
                 message="The approved arguments changed. Request a new preview and approval before retrying.",
                 tool_name=tool_name,

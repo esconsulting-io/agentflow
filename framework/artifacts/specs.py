@@ -45,7 +45,8 @@ from framework.artifacts.defaults import (
     ArtifactViewDefiner,
     AuthoredContentPreparer,
     EditableContentView,
-    ProgressPhrase,
+    ProgressPhraseInput,
+    discovering_artifact_name,
     normalize_progress_phrases,
     register_default,
 )
@@ -228,7 +229,7 @@ def artifact(
     auto_open: ArtifactAutoOpen = "on_complete",
     stream_progress: bool = False,
     stream_result: bool = True,
-    progress_updates: Sequence[ProgressPhrase | tuple[str, str] | dict[str, str]] = (),
+    progress_updates: Sequence[ProgressPhraseInput] = (),
     progress_update_interval_bytes: int = 1600,
     backend_actions: Sequence[str] = (),
     backend_action_routes: Mapping[str, ArtifactBackendActionRoute] | None = None,
@@ -376,6 +377,9 @@ def artifact(
       naming the view-controllable maps and visuals of a saved artifact, or
       ``None`` when it has none.
     """
+    folder = discovering_artifact_name.get()
+    if folder is not None and folder != name:
+        raise ValueError(f"Artifact folder {folder!r} must declare @artifact(name={folder!r}, ...), got {name!r}.")
     if not name or not ARTIFACT_TYPE_PATTERN.fullmatch(name):
         raise ValueError(
             f"@artifact(name={name!r}) must be lowercase alphanumeric with underscores "
@@ -854,10 +858,10 @@ def _resolve_teaching_body(name: str, fn: Summarizer, spec: str | None) -> str:
     """Return the teaching body for an ``@artifact`` function.
 
     ``spec`` is the code-built body and must be the type's only body source.
-    Otherwise a sibling ``PROMPT.md`` in the same folder as the ARTIFACT.py
-    wins when present — easier to author than a Python docstring for content
+    Otherwise declare a sibling ``PROMPT.md`` in the same folder as ARTIFACT.py
+    or a summarizer docstring, never both. Markdown is convenient for content
     that includes XML tags, backticks, and multi-paragraph guidance. Fallback
-    is the decorated function's docstring (``inspect.cleandoc`` strips the
+    uses the decorated function's docstring (``inspect.cleandoc`` strips the
     common indent left by the source layout).
 
     Returns an empty string when none is available, which registration
@@ -875,6 +879,11 @@ def _resolve_teaching_body(name: str, fn: Summarizer, spec: str | None) -> str:
             )
         return spec.strip()
     if prompt_path is not None:
+        if fn.__doc__:
+            raise ValueError(
+                f"@artifact(name={name!r}) has both a sibling PROMPT.md and a summarizer docstring; "
+                "declare the teaching body in exactly one place."
+            )
         return prompt_path.read_text(encoding="utf-8").strip()
     return inspect.cleandoc(fn.__doc__ or "")
 

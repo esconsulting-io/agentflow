@@ -1,0 +1,111 @@
+"""User-requested advisory answer comparisons and their durable receipts."""
+
+import json
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+
+from app import agent_lab_sessions
+from app.endpoints import agent_lab
+from app.endpoints.execution_principal import get_execution_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.budget.contributed_context import resolve_budget_context
+from framework.execution.request_lock import RequestLockUnavailable
+from framework.models.agent_lab_comparisons import (
+    AgentLabComparisonList,
+    AgentLabComparisonReceipt,
+    AgentLabComparisonRequest,
+)
+from framework.plugins.principal_adapter import to_plugin_auth_principal
+from framework.services.agent_lab_comparisons import (
+    ComparisonInput,
+    compare_answers,
+    completed_answer_texts,
+    list_receipts,
+)
+from framework.services.conversation_service import ConversationService
+
+router = APIRouter(prefix="/agent-lab", tags=["Agent Lab"])
+
+
+async def comparison_input(session_id: str, message_id: str, current_user: AuthenticatedPrincipal) -> ComparisonInput:
+    conversation = await agent_lab._require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    await agent_lab_sessions.require_writable_agent_lab_session(conversation)
+    part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
+    if (
+        part is None
+        or part.extra_metadata.get(agent_lab_sessions.AGENT_LAB_EVENT_KEY) != agent_lab_sessions.AGENT_LAB_MESSAGE_EVENT
+    ):
+        raise HTTPException(404, "Agent Lab message not found")
+    stored_candidates = agent_lab_sessions.stored_candidates(conversation)
+    candidates = {candidate.id: candidate for candidate in stored_candidates}
+    if len(candidates) != len(stored_candidates):
+        raise HTTPException(409, "Agent Lab candidate identities are duplicated")
+    responses = agent_lab_sessions.stored_message_responses(part)
+    if len({response.candidate_id for response in responses}) != len(responses):
+        raise HTTPException(409, "Agent Lab response identities are duplicated")
+    if any(response.candidate_id not in candidates for response in responses):
+        raise HTTPException(409, "Agent Lab response references an unavailable candidate")
+    pairs = [
+        (candidates[response.candidate_id].conversation_id, response.message_id)
+        for response in responses
+        if not response.observed
+    ]
+    texts = await completed_answer_texts(
+        pairs, session_id=session_id, scope_partition_key=conversation.scope_partition_key
+    )
+    answers, response_ids = {}, {}
+    for response in responses:
+        text = (
+            response.content
+            if response.observed
+            else texts.get((candidates[response.candidate_id].conversation_id, response.message_id))
+        )
+        if text and text.strip():
+            answers[response.candidate_id] = text
+            response_ids[response.candidate_id] = response.message_id
+    if not 2 <= len(answers) <= 6:
+        raise HTTPException(409, "Comparison requires between two and six completed, nonempty answers")
+    evidence = ComparisonInput(session_id, message_id, part.content or "", answers, response_ids)
+    if len(json.dumps({"prompt": evidence.prompt, "answers": evidence.answers})) > 500_000:
+        raise HTTPException(422, "These answers are too large for an advisory comparison")
+    return evidence
+
+
+@router.post("/sessions/{session_id}/messages/{message_id}/comparisons", response_model=AgentLabComparisonReceipt)
+async def create_comparison(
+    request: AgentLabComparisonRequest,
+    http_request: Request,
+    session_id: str,
+    message_id: str,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> AgentLabComparisonReceipt:
+    current_user = await get_execution_principal(http_request, current_user)
+    evidence = await comparison_input(session_id, message_id, current_user)
+    if current_user.runtime_budget_context is None:
+        if current_user.runtime_scope_path:
+            raise HTTPException(409, "The selected scope has no trusted budget context")
+        funding = await resolve_budget_context(
+            principal=to_plugin_auth_principal(current_user),
+            tenant_name=current_user.tenant_name,
+            scope_path=None,
+        )
+        current_user = current_user.model_copy(update={"runtime_budget_context": funding})
+    try:
+        return await compare_answers(evidence, principal=current_user, idempotency_key=idempotency_key)
+    except RequestLockUnavailable as exc:
+        raise HTTPException(503, "Comparison admission is unavailable; no model request was started") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/sessions/{session_id}/comparisons", response_model=AgentLabComparisonList)
+async def list_comparisons(
+    session_id: str,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> AgentLabComparisonList:
+    await agent_lab._require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
+    receipts, has_more = await list_receipts(session_id)
+    return AgentLabComparisonList(receipts=receipts, has_more=has_more)

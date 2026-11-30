@@ -21,7 +21,6 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.regression,
     pytest.mark.usefixtures("processing_tenant"),
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
@@ -510,7 +509,7 @@ async def test_catalog_title_repair_preserves_concurrent_tool_edits(
 @pytest.mark.parametrize("repair_timing", ["conversation_start", "in_flight"])
 async def test_oauth_title_repair_preserves_captured_execution_authority(processing_tenant, monkeypatch, repair_timing):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+    from unittest.mock import ANY, AsyncMock
 
     from framework.agents.agent import Agent as RuntimeAgent
     from framework.context.tool_context import clear_context
@@ -610,19 +609,22 @@ async def test_oauth_title_repair_preserves_captured_execution_authority(process
         assert repaired.updated_at > before.updated_at
         # Exercise the same canonical recheck used by dispatch, with the pre-refresh snapshot.
         await require_active_agent_tools(db, agent_id, [tool.name], expected)
-        result = await tool._execute_with_retry(
+        result_stream = await tool._execute_with_retry(
             {},
             ExecutionContext(call_id=suffix, tenant_id=processing_tenant),
             runtime=build_tool_runtime_context(call_id=suffix, tenant_id=processing_tenant, user_id=user_id),
             call_timeout=tool.timeout,
         )
-        assert result == {"content": [], "isError": False}
+        result = await result_stream
+        assert result == {"content": [], "isError": False, "content_trust": "untrusted_external"}
         client.call_tool.assert_awaited_once_with(
             server.endpoint_url,
             remote_tool_name="sales",
             arguments={},
             headers={"Authorization": "Bearer fixture-token"},
+            progress_callback=ANY,
         )
+        assert callable(client.call_tool.await_args.kwargs["progress_callback"])
         assert not await McpService.user_can_access_tool(
             tool,
             user_id=canonical_test_user_id(f"other-{suffix}"),

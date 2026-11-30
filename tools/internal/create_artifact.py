@@ -19,7 +19,7 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
-from framework.tools.draft import ToolDraftGenerationError
+from framework.tools.draft import ToolDraftGenerationError, ToolDraftValidationUnavailableError
 
 
 @tool(
@@ -120,7 +120,10 @@ async def create_artifact(
                 error_type="ArtifactTemplateUnavailable",
             )
         content = deepcopy(spec.example_data)
-    assert content is not None
+    if content is None:
+        raise ToolError(
+            "Artifact content is required.", tool_name="create_artifact", error_type="ArtifactContentInvalid"
+        )
     try:
         prepared = await AuthoredArtifactContent(conversation_id).prepare(artifact_type, content)
         saved = await ArtifactService.create_artifact_with_context(
@@ -130,6 +133,10 @@ async def create_artifact(
             created_by_part_id=message_id,
             state=terminal_artifact_state(artifact_type, "complete"),
         )
+    except ToolDraftValidationUnavailableError as exc:
+        raise ToolError(
+            str(exc), tool_name="create_artifact", error_type="ArtifactValidationUnavailable", is_retryable=True
+        ) from exc
     except (ArtifactContentValidationError, AuthoredArtifactValidationError, ToolDraftGenerationError) as exc:
         raise ToolError(
             artifact_content_error_message(exc),

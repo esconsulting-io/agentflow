@@ -202,7 +202,7 @@ def get_user_id() -> str | None:
 def get_effective_user_subject() -> str | None:
     """Return the verified human subject used by external user-owned contracts."""
     principal = current_auth_principal.get()
-    if principal is None or principal.principal_kind != "human" or principal.identity.provider == "slack":
+    if principal is None or not principal.has_personal_account:
         return None
     return principal.identity.subject
 

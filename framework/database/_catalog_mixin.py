@@ -11,6 +11,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.artifacts.history import (
+    ARTIFACT_DEFINITION_FIELDS,
+    ArtifactTypeRevisionConflict,
+    archive_artifact_definition,
+)
 from framework.database.errors import AgentsNotFoundError
 from framework.guardrails.definition import GuardrailDefinition
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
@@ -43,7 +48,7 @@ _DB_ARTIFACT_COLUMNS = (
     "in_progress_status, actions, requires_review, review_resolves_on, "
     "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
     "available, is_active, "
-    "created_by_user_id, created_at, updated_at, owner_scope"
+    "created_by_user_id, created_at, updated_at, owner_scope, revision"
 )
 
 
@@ -223,6 +228,7 @@ class _ContentCatalogMixin:
         is_system_skill: bool = False,
         creation_scope_path: tuple[ScopeRef, ...] = (),
         agent_ids: Sequence[str] = (),
+        session: AsyncSession | None = None,
     ) -> dict[str, Any]:
         """Idempotent upsert of a skill row + its support files, assigned to ``agent_ids`` in the same transaction.
 
@@ -231,8 +237,9 @@ class _ContentCatalogMixin:
         nothing) when any of ``agent_ids`` is not an active agent.
         """
         owner_path = catalog_owner_path(creation_scope_path)
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 await guard_owned_catalog_write(
                     session, "skill", id, owner_scope=owner_path[-1] if owner_path else None
                 )
@@ -337,12 +344,11 @@ class _ContentCatalogMixin:
                     )
 
                 if agent_ids:
-                    await self.lock_active_agents_in_session(session, agent_ids)
-                    for agent_id in agent_ids:
-                        await self.assign_skill(agent_id, id, session=session)
+                    await self.assign_skill_to_agents(agent_ids, id, session=session)
                 await sync_agents_for_tool_skill(self, name, session=session)
-                await session.commit()
-            return await self.get_db_skill(id=id, include_unavailable=True) or {}
+                if owns_session:
+                    await session.commit()
+                return await self.get_db_skill(id=id, include_unavailable=True, session=session) or {}
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert skill {id!r}: {e}")
             raise
@@ -353,11 +359,12 @@ class _ContentCatalogMixin:
         id: str | None = None,
         name: str | None = None,
         include_unavailable: bool = False,
+        session: AsyncSession | None = None,
     ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_skill requires id= or name=")
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
                 if id:
                     result = await session.execute(
@@ -400,6 +407,7 @@ class _ContentCatalogMixin:
         created_by_user_id: str | None,
         creation_scope_path: tuple[ScopeRef, ...] = (),
         agent_ids: Sequence[str] = (),
+        session: AsyncSession | None = None,
     ) -> dict[str, Any]:
         return await self.upsert_db_skill(
             id=str(uuid.uuid4()),
@@ -416,6 +424,7 @@ class _ContentCatalogMixin:
             is_system_skill=False,
             creation_scope_path=creation_scope_path,
             agent_ids=agent_ids,
+            session=session,
         )
 
     async def lock_active_agents_in_session(self, session: AsyncSession, agent_ids: Sequence[str]) -> None:
@@ -446,7 +455,9 @@ class _ContentCatalogMixin:
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
         available: bool | None = None,
+        actor_user_id: str | None = None,
         expected_revision: int | None = None,
+        session: AsyncSession | None = None,
     ) -> dict[str, Any] | None:
         """Apply the given changes in one transaction; ``None`` when the skill is gone or the revision moved."""
         sets: list[str] = []
@@ -479,15 +490,17 @@ class _ContentCatalogMixin:
         if frontmatter is not None:
             sets.append("frontmatter = CAST(:frontmatter AS jsonb)")
             params["frontmatter"] = json.dumps(validate_skill_frontmatter(frontmatter))
+        changes_definition = bool(sets or upsert_files or delete_file_paths)
         if available is not None:
             sets.append("available = :available")
             params["available"] = available
 
         if not sets and upsert_files is None and delete_file_paths is None:
-            return await self.get_db_skill(id=skill_id, include_unavailable=True)
+            return await self.get_db_skill(id=skill_id, include_unavailable=True, session=session)
 
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
                 if changes_requirements or available is not None:
                     await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
@@ -496,18 +509,22 @@ class _ContentCatalogMixin:
                     if available is not None
                     else []
                 )
-                if expected_revision is not None or changes_requirements:
-                    lock = await session.execute(
-                        text(
-                            "SELECT name, revision FROM skills "
-                            "WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
-                        ),
-                        {"id": skill_id},
-                    )
-                    current = lock.first()
-                    if current is None or (expected_revision is not None and current.revision != expected_revision):
+                lock = await session.execute(
+                    text(
+                        "SELECT name, revision, is_system_skill FROM skills "
+                        "WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
+                    ),
+                    {"id": skill_id},
+                )
+                current = lock.first()
+                if current is None or (expected_revision is not None and current.revision != expected_revision):
+                    if owns_session:
                         await session.rollback()
-                        return None
+                    return None
+                if changes_definition and not current.is_system_skill:
+                    from framework.skills.history import archive_skill_definition
+
+                    await archive_skill_definition(session, skill_id, actor_user_id)
                 if required_tools is not None:
                     await lock_catalog_resource_assignments(session, tool_names=required_tools)
                 if sets:
@@ -517,27 +534,25 @@ class _ContentCatalogMixin:
                         text(f"UPDATE skills SET {', '.join(sets)} WHERE {' AND '.join(where_parts)}"),
                         params,
                     )
-                files_changed = False
-                if upsert_files is not None:
-                    for path, content in upsert_files.items():
-                        await session.execute(
-                            text(
-                                "INSERT INTO skill_files (skill_id, path, content) "
-                                "VALUES (CAST(:id AS uuid), :path, :content) "
-                                "ON CONFLICT (skill_id, path) DO UPDATE SET "
-                                "content = EXCLUDED.content, updated_at = CURRENT_TIMESTAMP"
-                            ),
-                            {"id": skill_id, "path": path, "content": content},
-                        )
-                    files_changed = True
-                if delete_file_paths is not None:
-                    for path in delete_file_paths:
-                        await session.execute(
-                            text("DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid) AND path = :path"),
-                            {"id": skill_id, "path": path},
-                        )
-                    files_changed = True
-                if files_changed and not sets:
+                if upsert_files:
+                    await session.execute(
+                        text(
+                            "INSERT INTO skill_files (skill_id, path, content) "
+                            "SELECT CAST(:id AS uuid), key, value FROM jsonb_each_text(CAST(:files AS jsonb)) "
+                            "ON CONFLICT (skill_id, path) DO UPDATE SET content = EXCLUDED.content, "
+                            "updated_at = CURRENT_TIMESTAMP"
+                        ),
+                        {"id": skill_id, "files": json.dumps(upsert_files)},
+                    )
+                if delete_file_paths:
+                    await session.execute(
+                        text(
+                            "DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid) "
+                            "AND path = ANY(CAST(:paths AS text[]))"
+                        ),
+                        {"id": skill_id, "paths": delete_file_paths},
+                    )
+                if (upsert_files or delete_file_paths) and not sets:
                     await session.execute(
                         text(
                             "UPDATE skills SET updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "
@@ -549,15 +564,17 @@ class _ContentCatalogMixin:
                     await sync_agents_for_tool_skill(self, current.name, session=session)
                 if available is not None:
                     await sync_agent_tool_requirements(self, agent_ids=consumer_agent_ids, session=session)
-                await session.commit()
+                if owns_session:
+                    await session.commit()
+                return await self.get_db_skill(id=skill_id, include_unavailable=True, session=session)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update skill {skill_id!r}: {e}")
             raise
-        return await self.get_db_skill(id=skill_id, include_unavailable=True)
 
-    async def delete_db_skill(self, skill_id: str) -> bool:
+    async def delete_db_skill(self, skill_id: str, *, session: AsyncSession | None = None) -> bool:
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
@@ -569,7 +586,8 @@ class _ContentCatalogMixin:
                     {"id": skill_id},
                 )
                 await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
-                await session.commit()
+                if owns_session:
+                    await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete skill {skill_id!r}: {e}")
@@ -592,61 +610,72 @@ class _ContentCatalogMixin:
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
-        render_spec: dict[str, Any] | None = None,
-        example_content: dict[str, Any] | None = None,
         mdx_source: str | None = None,
         example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None = None,
         available: bool = True,
         owner_scope: ScopeRef | None = None,
         agent_ids: Sequence[str] = (),
+        session: AsyncSession | None = None,
     ) -> dict[str, Any]:
         """Idempotent upsert of an artifact catalog row, assigned to ``agent_ids`` in the same transaction."""
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 if owner_scope is not None:
                     await validate_scope_writes_in_session(session, (ScopeWriteRequest(scope=owner_scope),))
                 await guard_owned_catalog_write(session, "artifact_type", id, owner_scope=owner_scope)
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 bound_agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", id)
+                fields = {
+                    "name": name,
+                    "description": description,
+                    "body": body,
+                    "label": label,
+                    "icon": icon,
+                    "default_status": default_status,
+                    "in_progress_status": in_progress_status,
+                    "actions": json.dumps(actions or {}),
+                    "requires_review": requires_review,
+                    "review_resolves_on": json.dumps(list(review_resolves_on or ())),
+                    "supports_streaming": supports_streaming,
+                    "display_mode": display_mode,
+                    "summarizer_name": summarizer_name,
+                    "mdx_source": mdx_source,
+                    "example_data": json.dumps(example_data) if example_data is not None else None,
+                    "created_by_user_id": created_by_user_id,
+                    "available": available,
+                    "owner_scope": json.dumps(owner_scope.model_dump()) if owner_scope is not None else None,
+                    "is_active": True,
+                }
+                previous = await self.get_db_artifact(
+                    id=id, include_unavailable=True, include_archived=True, session=session
+                )
+                if previous is not None and previous["created_by_user_id"] is not None:
+                    incoming = {
+                        **fields,
+                        "actions": actions or {},
+                        "review_resolves_on": list(review_resolves_on or ()),
+                        "example_data": example_data,
+                    }
+                    if any(previous[key] != incoming[key] for key in ARTIFACT_DEFINITION_FIELDS if key in incoming):
+                        await archive_artifact_definition(session, previous, None)
+                        fields["revision"] = previous["revision"] + 1
                 await self._upsert_catalog_row(
                     session,
                     table="artifacts",
                     row_id=id,
-                    fields={
-                        "name": name,
-                        "description": description,
-                        "body": body,
-                        "label": label,
-                        "icon": icon,
-                        "default_status": default_status,
-                        "in_progress_status": in_progress_status,
-                        "actions": json.dumps(actions or {}),
-                        "requires_review": requires_review,
-                        "review_resolves_on": json.dumps(list(review_resolves_on or ())),
-                        "supports_streaming": supports_streaming,
-                        "display_mode": display_mode,
-                        "summarizer_name": summarizer_name,
-                        "render_spec": json.dumps(render_spec) if render_spec is not None else None,
-                        "example_content": json.dumps(example_content) if example_content is not None else None,
-                        "mdx_source": mdx_source,
-                        "example_data": json.dumps(example_data) if example_data is not None else None,
-                        "created_by_user_id": created_by_user_id,
-                        "available": available,
-                        "owner_scope": json.dumps(owner_scope.model_dump()) if owner_scope is not None else None,
-                        "is_active": True,
-                    },
+                    fields=fields,
                     jsonb_fields=frozenset(
                         {
                             "actions",
                             "review_resolves_on",
-                            "render_spec",
-                            "example_content",
                             "example_data",
                             "owner_scope",
                         }
                     ),
-                    update_fields=frozenset(
+                    update_fields=frozenset({"revision"} if "revision" in fields else ())
+                    | frozenset(
                         {
                             "name",
                             "description",
@@ -661,8 +690,6 @@ class _ContentCatalogMixin:
                             "supports_streaming",
                             "display_mode",
                             "summarizer_name",
-                            "render_spec",
-                            "example_content",
                             "mdx_source",
                             "example_data",
                             "is_active",
@@ -674,8 +701,9 @@ class _ContentCatalogMixin:
                     await self.lock_active_agents_in_session(session, agent_ids)
                     for agent_id in agent_ids:
                         await self.assign_artifact(agent_id, id, session=session)
-                await session.commit()
-            artifact = await self.get_db_artifact(id=id, include_unavailable=True)
+                if owns_session:
+                    await session.commit()
+                artifact = await self.get_db_artifact(id=id, include_unavailable=True, session=session)
             if artifact is None:
                 raise RuntimeError(f"Upserted artifact {id!r} not found")
             return artifact
@@ -1030,11 +1058,12 @@ class _ContentCatalogMixin:
         name: str | None = None,
         include_unavailable: bool = False,
         include_archived: bool = False,
+        session: AsyncSession | None = None,
     ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_artifact requires id= or name=")
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
                 active_filter = "" if include_archived else " AND is_active = true"
                 if id:
@@ -1077,14 +1106,13 @@ class _ContentCatalogMixin:
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
-        render_spec: dict[str, Any] | None = None,
-        example_content: dict[str, Any] | None = None,
         mdx_source: str | None = None,
         example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None,
         available: bool,
         owner_scope: ScopeRef | None = None,
         agent_ids: Sequence[str] = (),
+        session: AsyncSession | None = None,
     ) -> dict[str, Any]:
         return await self.upsert_db_artifact(
             id=str(uuid.uuid4()),
@@ -1101,14 +1129,13 @@ class _ContentCatalogMixin:
             supports_streaming=supports_streaming,
             display_mode=display_mode,
             summarizer_name=summarizer_name,
-            render_spec=render_spec,
-            example_content=example_content,
             mdx_source=mdx_source,
             example_data=example_data,
             created_by_user_id=created_by_user_id,
             available=available,
             owner_scope=owner_scope,
             agent_ids=agent_ids,
+            session=session,
         )
 
     async def _update_db_artifact_in_session(
@@ -1128,17 +1155,35 @@ class _ContentCatalogMixin:
         supports_streaming: bool | None = None,
         display_mode: str | None = None,
         summarizer_name: str | None = None,
-        render_spec: dict[str, Any] | None = None,
-        example_content: dict[str, Any] | None = None,
         mdx_source: str | None = None,
         example_data: dict[str, Any] | None = None,
         available: bool | None = None,
+        expected_revision: int | None = None,
+        actor_user_id: str | None = None,
+        clear_summarizer_name: bool = False,
     ) -> dict[str, Any] | None:
         await guard_owned_catalog_write(session, "artifact_type", artifact_id)
         consumer_agent_ids: list[str] = []
         if available is not None:
             await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
             consumer_agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
+        locked = (
+            (
+                await session.execute(
+                    text(
+                        f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
+                        "WHERE id=CAST(:id AS uuid) AND is_active=true FOR UPDATE"
+                    ),
+                    {"id": artifact_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if locked is None:
+            return None
+        if expected_revision is not None and locked["revision"] != expected_revision:
+            raise ArtifactTypeRevisionConflict(locked["revision"])
         sets: list[str] = []
         params: dict[str, Any] = {"id": artifact_id}
         if description is not None:
@@ -1177,32 +1222,24 @@ class _ContentCatalogMixin:
         if summarizer_name is not None:
             sets.append("summarizer_name = :summarizer_name")
             params["summarizer_name"] = summarizer_name
-        if render_spec is not None:
-            sets.append("render_spec = CAST(:render_spec AS jsonb)")
-            params["render_spec"] = json.dumps(render_spec)
-        if example_content is not None:
-            sets.append("example_content = CAST(:example_content AS jsonb)")
-            params["example_content"] = json.dumps(example_content)
+        elif clear_summarizer_name:
+            sets.append("summarizer_name = NULL")
         if mdx_source is not None:
             sets.append("mdx_source = :mdx_source")
             params["mdx_source"] = mdx_source
         if example_data is not None:
             sets.append("example_data = CAST(:example_data AS jsonb)")
             params["example_data"] = json.dumps(example_data)
+        changes_definition = bool(sets)
         if available is not None:
             sets.append("available = :available")
             params["available"] = available
         if not sets:
-            result = await session.execute(
-                text(
-                    f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
-                    "WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
-                ),
-                params,
-            )
-            row = result.mappings().first()
-            return dict(row) if row else None
+            return dict(locked)
         sets.append("updated_at = CURRENT_TIMESTAMP")
+        if changes_definition and locked["created_by_user_id"] is not None:
+            await archive_artifact_definition(session, dict(locked), actor_user_id)
+            sets.append("revision = revision + 1")
 
         result = await session.execute(
             text(

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.migration_models import SlackUserLink
 from framework.services.admin_audit_log_service import record_audit_event
-from framework.services.slack_user_link_service import (
+from framework.slack.user_links import (
     SlackUserLinkConfigurationError,
     SlackUserLinkConflictError,
     SlackUserLinkError,

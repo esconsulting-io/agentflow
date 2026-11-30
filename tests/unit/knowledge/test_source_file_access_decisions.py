@@ -7,7 +7,6 @@ import pytest
 from framework.knowledge import source_files
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["denied_document_ids", "denied_file_names"])
 @pytest.mark.parametrize("value", [None, False])
 async def test_invalid_file_access_decisions_fail_before_database_read(monkeypatch, field, value):

@@ -32,7 +32,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJob
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
-from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.catalog_scope_policy import catalog_owner_path
 
 
@@ -41,6 +41,7 @@ from framework.services.catalog_scope_policy import catalog_owner_path
     status_code=202,
     response_model=KnowledgeBaseCreateJobResponse,
     responses=api_error_responses(400, 422, 503),
+    openapi_extra={"x-agentflow-heavy-route": True},
 )
 async def create_kb_from_url(
     request: Request,

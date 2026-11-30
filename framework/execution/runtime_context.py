@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from framework.budget.context import BudgetContext
 from framework.database.base import PromptBlockDefinition
@@ -15,7 +15,11 @@ from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
 from framework.models.memory_policy import MemoryPolicy
+from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
 from framework.vision.slide_context import AutomaticSlideContext
+
+if TYPE_CHECKING:
+    from framework.models.skill_preview import SkillPreviewDefinition
 
 
 class AgentInvocationMode(StrEnum):
@@ -33,10 +37,14 @@ class StoredSystemPrompt:
     cache_breakpoint_offsets: tuple[int, ...]
     # Names of the runtime prompt blocks rendered into ``content``.
     block_names: tuple[str, ...]
+    provenance: SystemPromptProvenance | None = None
+    scope_key: str | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.content, str):
             raise ValueError("A stored system prompt must have string content")
+        if self.provenance is not None and self.provenance.sha256 != prompt_sha256(self.content):
+            raise ValueError("Stored system prompt provenance does not match its content")
         offsets = tuple(self.cache_breakpoint_offsets)
         if any(type(offset) is not int or not 0 < offset < len(self.content) for offset in offsets):
             raise ValueError("A stored system prompt's cache breakpoint offsets must lie inside its content")
@@ -46,12 +54,15 @@ class StoredSystemPrompt:
         )
 
     @classmethod
-    def from_system_message(cls, message: Mapping[str, Any], *, block_names: list[str]) -> StoredSystemPrompt:
+    def from_system_message(
+        cls, message: Mapping[str, Any], *, block_names: list[str], provenance: SystemPromptProvenance | None = None
+    ) -> StoredSystemPrompt:
         offsets = message.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY)
         return cls(
             content=message["content"],
             cache_breakpoint_offsets=() if offsets is None else (offsets,) if isinstance(offsets, int) else offsets,
             block_names=tuple(block_names),
+            provenance=provenance,
         )
 
     def system_message(self) -> dict[str, Any]:
@@ -93,6 +104,8 @@ class RuntimeContext:
     knowledge_bases: list[str] | None = None
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None
     skills: list[str] | None = None
+    # Trusted preview dispatch only; generic durable snapshots must not revive draft authority.
+    skill_preview: SkillPreviewDefinition | None = None
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
     # Tools the automation's owner pre-authorized for this unattended run (effective grants only).
@@ -104,10 +117,12 @@ class RuntimeContext:
     # children, so background-only tools are offered in exactly that run.
     background_task_id: str | None = None
     origin_type: str | None = None
+    origin_surface: str | None = None
     # A received agent update retains its causal wake budget through tools and delegated work.
     agent_message_chain_id: str | None = None
     eval_environment: str | None = None
     eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
+    tool_effects_mode: Literal["live", "isolated"] = "live"
     prompt_block_overrides: dict[str, PromptBlockDefinition] = field(default_factory=dict)
     db_prompt_block_rows: list[PromptBlockDefinition] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
@@ -143,6 +158,9 @@ class RuntimeContext:
     stores_system_prompt: bool = False
     # ``request_scope_digest`` of the chat request this run serves; part of every stored-prompt scope key it uses.
     system_prompt_request_scope: str | None = None
+    # Captured from the tenant DB before first render; never restored from queued input.
+    core_memory_withdrawal_revision: str | None = None
+    system_prompt_configuration_sha256: str | None = None
 
     def __post_init__(self) -> None:
         self.user_company = _optional_string(self.user_company, "user_company")
@@ -166,6 +184,11 @@ class RuntimeContext:
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
         self.knowledge_base_scope = _optional_knowledge_base_scope(self.knowledge_base_scope)
         self.skills = _optional_exact_string_list(self.skills, "skills")
+        if self.skill_preview is not None:
+            from framework.models.skill_preview import SkillPreviewDefinition
+
+            if not isinstance(self.skill_preview, SkillPreviewDefinition):
+                raise ValueError("Skill preview requires a trusted accepted definition")
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.owner_pre_authorized_tools = _optional_exact_string_list(
@@ -175,8 +198,11 @@ class RuntimeContext:
         self.interactive_client = _optional_bool(self.interactive_client, "interactive_client")
         self.background_task_id = _optional_string(self.background_task_id, "background_task_id")
         self.origin_type = _optional_string(self.origin_type, "origin_type")
+        self.origin_surface = _optional_string(self.origin_surface, "origin_surface")
         self.agent_message_chain_id = _optional_string(self.agent_message_chain_id, "agent_message_chain_id")
         self.eval_environment = _optional_string(self.eval_environment, "eval_environment")
+        if self.tool_effects_mode not in {"live", "isolated"}:
+            raise ValueError("Invalid tool effects mode")
         from framework.evals.tool_behavior import EvaluationToolMock
 
         self.eval_tool_mocks = [
@@ -219,6 +245,12 @@ class RuntimeContext:
         self.system_prompt_request_scope = _optional_string(
             self.system_prompt_request_scope, "system_prompt_request_scope"
         )
+        self.core_memory_withdrawal_revision = _optional_string(
+            self.core_memory_withdrawal_revision, "core_memory_withdrawal_revision"
+        )
+        self.system_prompt_configuration_sha256 = _optional_string(
+            self.system_prompt_configuration_sha256, "system_prompt_configuration_sha256"
+        )
         if self.stored_system_prompt is not None and not isinstance(self.stored_system_prompt, StoredSystemPrompt):
             raise ValueError("Runtime context field 'stored_system_prompt' must be a StoredSystemPrompt")
 
@@ -247,6 +279,8 @@ class RuntimeContext:
         copied = RuntimeContext.from_payload(self.to_payload())
         # The stored prompt is not part of the async-job payload: a queued run reads it again by its scope key.
         copied.stored_system_prompt = self.stored_system_prompt
+        copied.core_memory_withdrawal_revision = self.core_memory_withdrawal_revision
+        copied.system_prompt_configuration_sha256 = self.system_prompt_configuration_sha256
         return copied
 
     def require_memory_policy(self) -> MemoryPolicy:
@@ -330,10 +364,13 @@ class RuntimeContext:
             payload["interactive_client"] = context.interactive_client
         _set_optional(payload, "background_task_id", context.background_task_id)
         _set_optional(payload, "origin_type", context.origin_type)
+        _set_optional(payload, "origin_surface", context.origin_surface)
         _set_optional(payload, "agent_message_chain_id", context.agent_message_chain_id)
         _set_optional(payload, "eval_environment", context.eval_environment)
         if context.eval_tool_mocks:
             payload["eval_tool_mocks"] = context.eval_tool_mocks
+        if context.tool_effects_mode != "live":
+            payload["tool_effects_mode"] = context.tool_effects_mode
         if context.knowledge_base_scope is not None:
             payload["knowledge_base_scope"] = context.knowledge_base_scope.to_payload()
         for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies", "owner_pre_authorized_tools"):
@@ -451,6 +488,9 @@ class RuntimeContext:
         )
         child.background_task_id = None
         child.stored_system_prompt = None
+        child.core_memory_withdrawal_revision = None
+        child.system_prompt_configuration_sha256 = None
+        child.system_prompt_override = None
         # The parent's turn-only blocks describe the parent's turn; a child renders its own override block.
         child.replace_runtime_prompt_blocks(
             {
@@ -467,7 +507,7 @@ class RuntimeContext:
         child.set_archival_recall_items([item for item in child.archival_recall_items if item["scope"] == "user"])
         child.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(
             child.user_prompt_reminder_blocks,
-            {"<archival_memory>", "<past_conversations>", "<artifact_view>"},
+            {"<archival_memory>", "<past_conversations>", "<artifact_view>", "<resource_catalog_update "},
         )
         return child
 
@@ -489,7 +529,11 @@ class RuntimeContext:
         self.archival_recall_items = _archival_recall_items(items)
 
 
-_RUNTIME_CONTEXT_FIELD_NAMES = frozenset(field_info.name for field_info in fields(RuntimeContext))
+_RUNTIME_CONTEXT_FIELD_NAMES = frozenset(
+    field_info.name
+    for field_info in fields(RuntimeContext)
+    if field_info.name not in {"core_memory_withdrawal_revision", "system_prompt_configuration_sha256", "skill_preview"}
+)
 _PROMPT_BLOCK_DEFINITION_FIELDS = frozenset(PromptBlockDefinition.model_fields)
 
 

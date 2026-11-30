@@ -13,8 +13,6 @@ from framework.agents.trace_phases import (
 )
 from framework.models.executable import Event, EventType, ExecutionContext
 
-pytestmark = pytest.mark.unit
-
 
 def test_completed_phase_events_rejects_bool_start_seq():
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")

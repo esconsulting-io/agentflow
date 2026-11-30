@@ -1,0 +1,195 @@
+# Product evaluation CLI and regression receipts
+
+`python -m scripts.eval.product` uses the authenticated in-app evaluation API. It has no independent judge, rubric, replay engine or TSV format. The dashboard runner uses this same product lifecycle. The former standalone replay and five-dimension judge commands are retired.
+
+Set `AGENTFLOW_TOKEN` to the caller's bearer token and pass the API origin with `--base-url` (or `AGENTFLOW_URL`). The client does not load `.env`, resolve provider credentials or follow redirects. Remote origins require HTTPS; loopback HTTP supports disposable local qualification.
+
+Prepare a JSON object matching `POST /api/v1/evals/runs`: saved question-set IDs, agent ID, candidate model/reasoning settings, optional explicit judge settings and an exact `max_cost_usd`. Use IDs from the target deployment's current catalogs.
+
+```sh
+python -m scripts.eval.product --base-url https://CANDIDATE preflight \
+  --request-file run-request.json
+
+# Explicitly consent to candidate and judge model calls. Retain the key for retries.
+python -m scripts.eval.product --base-url https://CANDIDATE start \
+  --request-file run-request.json --idempotency-key STABLE_REQUEST_KEY \
+  --confirm-model-calls
+
+python -m scripts.eval.product --base-url https://CANDIDATE show --run-id RUN_ID
+python -m scripts.eval.product --base-url https://CANDIDATE snapshot \
+  --run-id RUN_ID --output tmp/evals/candidate-receipt.json
+```
+
+Preflight does not launch work. Start submits one server-owned run and returns without polling or retrying execution. Reusing its request key preserves the product API's idempotency contract. Show and snapshot are read-only. A saved receipt contains the public run payload, including questions and answers; keep it in a private ignored location.
+
+## Export product scores
+
+Score a retained snapshot with the same scorer used by the product dashboard queue:
+
+```sh
+python -m scripts.eval.product score \
+  --receipt tmp/evals/candidate-receipt.json --candidate-position 0
+```
+
+This offline command returns the canonical content-free `ProductScoringReceipt`: the recorded configuration,
+question/reference hashes, selected candidate and judge attempt IDs, model/reasoning identities, judge-contract
+hashes and binary verdicts. It invokes no model or API and does not convert product verdicts into legacy five-dimension
+scores. Every selected candidate and latest judge must be complete with consistent per-turn evidence and a recorded
+judge contract. Missing, ambiguous or unversioned evidence returns exit 2 with `status: incomparable`.
+
+## Paired verdict comparison
+
+Export a baseline and candidate receipt from completed product runs, then compare them without model or network calls:
+
+```sh
+python -m scripts.eval.product compare \
+  --baseline tmp/evals/baseline-receipt.json \
+  --candidate tmp/evals/candidate-receipt.json
+```
+
+The default candidate slot is zero in each run; `--baseline-position` and `--candidate-position` select another explicit slot. This checks a same-configuration replay: frozen agent configuration, each question/reference/fixture input, candidate model/reasoning and exact per-call settings digest, judge model/reasoning and retained judge contract must agree. Every selected candidate and its latest judge must complete, with consistent per-turn evidence. Missing, ambiguous, changed or unversioned evidence is incomparable, never a passing zero-row result.
+
+Current candidate responses include `request_overrides_sha256`, computed from the exact persisted per-call override object (including explicit null). Comparisons check that digest as well as model and reasoning, so a changed output limit, temperature, prompt overlay or resource selection cannot silently count as a same-configuration replay. Raw override payloads are not exported. Older snapshot files lacking both a digest and retained override evidence remain readable, but cannot authorize a comparison: take a fresh read-only snapshot of the same saved run to obtain the existing stored evidence. No new candidate or judge call is needed. This does not change immutable promotion/scoring receipts or infer provider-resolved defaults.
+
+Each question's latest verdict is compared separately. Any baseline pass that becomes a fail returns exit 1, even when another question improves and the aggregate pass rate is unchanged. Comparable runs without regressions return 0. Incomparable or malformed input returns 2; HTTP request failure returns 3. The JSON report includes both run IDs, exact receipt hashes, reference hashes and the attempt/judge IDs behind each decision.
+
+Migration `0390_evaluation_judge_contract` adds nullable retained judge provenance. The worker captures the framework instructions, static judge role, response schema, serialization version and their digest in the claimed attempt's transaction before dispatch. Existing attempts remain null; reading them never invents the current rubric. Increment `JUDGE_SERIALIZATION_VERSION` whenever section framing, identity blinding, redaction or truncation semantics change.
+
+This is a comparison of persisted product verdicts. It does not attest which source revision was deployed behind an API origin, calibrate stochastic judge accuracy, or provide a candidate deployment. A required PR/release model-quality gate still needs an isolated candidate target, pinned source and dataset baseline, explicit spend authorization, and retained run receipts. The remote dashboard dispatch workflow is not that gate.
+
+Lab evaluation seeds retain the source attempt’s judge contract. Promotion requires every selected and paired-baseline verdict to retain that same contract, judge model and reasoning. Rejudging one side under a different rubric cannot authorize promotion. Existing Lab sessions with an unversioned source remain readable, but require a new versioned baseline and Lab session before promotion; historical provenance is never inferred from current code.
+
+Calibrate the product judge against human labels without another model call:
+
+```bash
+python -m scripts.eval.product calibrate \
+  --receipt baseline.json --receipt candidate.json --labels human-labels.json
+```
+
+A signed-in tenant reviewer can record a verdict on a completed, versioned judge attempt. Start with revision zero for an unreviewed attempt. To correct a label, supply the revision returned by the API. Conflicting edits require reloading the label. Each correction retains the prior reviewer, verdict and timestamp.
+
+```sh
+python -m scripts.eval.product review --run-id RUN_ID --judge-attempt-id ATTEMPT_ID --verdict fail --expected-revision 0
+python -m scripts.eval.product labels --run-id RUN_ID > tmp/evals/human-labels.json
+python -m scripts.eval.product agreement --run-id RUN_ID
+```
+
+The exported labels can be passed directly to `calibrate --labels`. An empty current export produces the same
+zero-label, empty-group diagnostic as the API; it provides no agreement or quality measurement. Automated scores
+and promotion decisions continue to use the original model verdict. Calibration compares it with the reviewer’s assessment.
+
+The labels file identifies the exact persisted attempt, including an older attempt when that is what the reviewer inspected:
+
+```json
+{"labels":[{"run_id":"eval_run_id","judge_attempt_id":"judge_attempt_id","annotator_id":"reviewer-id","verdict":"fail"}]}
+```
+
+The agreement endpoint groups the latest human review of each labelled attempt by judge model, reasoning and retained rubric. Each group reports the sample count, confusion matrix, agreement, true-positive and true-negative rates, and Cohen’s kappa. A rate with no observations in its denominator is null. An unlabelled run returns zero labels and an empty group list. Rejudging a question counts only when a reviewer labels the new attempt.
+
+The offline command computes the same measures from exported receipts, retains exact attempt references and hashes the bytes it evaluates. It refuses missing or unversioned attempts and ambiguous labels. Exported labels can be edited locally. The authenticated run report reads reviews from the product database.
+
+The former TSV calibration command used dashboard scenario IDs and could not identify an exact product judge attempt. For existing TSV studies, retain the historical report. New studies use product run and judge-attempt IDs.
+
+## Experiment consumer
+
+`scripts.eval.experiment` now starts and observes product runs through the same client. It no longer launches
+`run.py`, a standalone judge or a dashboard upload. Its execution interface uses a product request and retained
+baseline snapshot; the former Cloudflare dataset/tag flags are deliberately not translated into unrelated product
+question-set IDs or fabricated quality dimensions.
+
+```sh
+python -m scripts.eval.experiment --base-url https://CANDIDATE \
+  --baseline tmp/evals/baseline-receipt.json --request-file run-request.json \
+  --idempotency-key REVIEWED_EXPERIMENT_KEY --confirm-model-calls \
+  --output tmp/evals/experiment-comparison.json
+
+# Review an already accepted run; this mode never starts candidate or judge work.
+python -m scripts.eval.experiment --base-url https://CANDIDATE \
+  --baseline tmp/evals/baseline-receipt.json --candidate-run-id RUN_ID \
+  --output tmp/evals/existing-run-comparison.json
+```
+
+A new execution requires an explicit positive `max_cost_usd`, available capped preflight, spend consent and a
+stable key. The output's `.operation.json` sidecar binds the exact request-file and baseline bytes, API origin,
+key and selected positions. A lost acceptance response retries the same request/key. Once an accepted ID is
+saved, recovery only reads that run. Failure and timeout retain its identity; they never rerun or rejudge it.
+The completed `.candidate.json` snapshot is retained, so reopening a completed comparison uses the same scored
+attempts without a request or silent replacement by a later rejudge. A different request, baseline or target needs
+a separate output location. Output paths cannot overwrite the request or baseline. No bearer/provider key is
+written into the operation receipt. Run snapshots can contain private eval inputs and answers; protect those
+local files as you would an explicit product snapshot.
+
+The comparison remains a same-configuration regression replay: source configuration, question/reference/fixture
+content, candidate model/reasoning and versioned judge contract must match. It reports every new failure even
+when another question improves. A changed source, model, rubric or unversioned baseline is incomparable, rather
+than a quality improvement. Use Lab's paired validation workflow for an authored configuration change. Exit0
+means no regression in comparable retained evidence, exit1 a regression, and exit2 a failed, pending, malformed or
+incomparable operation. Neither this client nor its receipt attests the deployed source revision or establishes
+hosted model quality.
+
+Historical scored TSVs and existing dashboard reports remain readable without another judge:
+
+```sh
+python -m scripts.eval.report --results historical-scored.tsv --compare BASELINE_TAG CANDIDATE_TAG
+```
+
+The old TSV reader/report/upload modules and historical dashboard routes are preserved. The migrated experiment
+command does not append binary product results into the older five-dimension TSV history.
+
+## Paired dashboard consumer and remaining adoption boundary
+
+The isolated `agentflow-evals` candidate based on `468c11060adda2cc02260caf81d62c5ccc1fb584` now has an explicit
+Product runs queue and binary-result view. Core's compatible local runner advertises `product_eval_v1`; old runners
+cannot claim product jobs, while historical replay/judge jobs and five-dimension D1 rows remain readable.
+Product input names saved product question sets and a saved agent, requires a positive cap and explicit consent,
+and binds the exact API origin, request hash and request key. The product result records exact run/candidate/judge
+IDs, binary verdicts, and versioned reference/rubric hashes, without copying questions, answers or credentials into D1.
+
+Set `EVAL_PRODUCT_API_ORIGIN` (or the existing `EVAL_RUNNER_FORCE_BASE_URL`) to the exact trusted API origin before
+attaching credentials. `EVAL_PRODUCT_TOKEN` accepts an existing effective-human bearer; otherwise the existing
+user/M2M resolver is used. Only the bearer is forwarded: unsigned tenant/user headers do not establish delegation.
+The product API verifies the actual effective human. Recovery binds its retained authority hash and refuses an
+identity/scope change rather than creating work under another actor.
+
+Core migration `0419_eval_request_receipts` retains caller-owned request identities after terminal job deletion,
+with a tombstone after explicit run removal. `GET /evals/requests/{key}` recovers a retained acceptance and
+`POST /evals/requests/{key}/cancel` durably fences cancellation before attempting normal run cancellation. The
+capture trigger also protects mixed-version creates. Backfill releases source/FK locks after each indexed 512-row
+page; incomplete/conflicting historical evidence refuses migration without erasing prior evidence.
+The dashboard's additive `0011_product_eval_receipts.sql` stores claim fencing, product execution metadata and
+binary evidence on existing queue jobs. Recovery requeues the same job/key; cancellation revokes a current claim
+and reuses that queue. Neither operation schedules a second candidate or a standalone judge.
+
+Targeted local proof covers actual SQLite queue/migrations, normal Core PostgreSQL run creation and worker
+execution with a scripted provider, lost acceptance, owner changes, missing auth, cancellation and native browser
+display of the retained binary result. No external paid model was invoked. The hosted workflow, current deployed
+consumer/API versions, actual signed service delegation, product question-set selection and hosted adoption are
+separate installation evidence. No hosted settings, workflow, dataset or deployment was changed. Legacy queued jobs record a migration failure before execution; legacy enqueue and schedule execution return an actionable conflict. Historical reports and schedule records remain readable. Old workers cannot claim jobs from the updated dashboard. No binary verdict is converted into fake 5D scores.
+
+`failure_report/summarizer.py` uses its report prose LLM client, but produces explanatory prose after scores
+are loaded. It is not another scorer or calibration verdict and the experiment command does not invoke it.
+
+
+## Retiring the standalone live lane
+
+This version removes `scripts.eval.run`, `scripts.eval.judge` and their separate rubric.
+The product worker owns candidate execution, the binary judge, retained rubric receipts
+and human calibration. Dashboard enqueue, recovery and cancellation use the existing
+queue-drain workflow; each explicit request issues at most one workflow dispatch.
+Retrying dispatch targets the same fenced queue job and product request key. A missing
+GitHub configuration or dispatch failure is visible without losing queue acceptance.
+
+Legacy enqueue and schedule execution return `legacy_eval_migration_required`; old
+workers cannot claim new jobs. Compatible workers mark retained legacy jobs failed
+with migration guidance before any model call. Job/run links, historical scores and
+schedule records remain available. Dataset IDs are never remapped into product
+question-set IDs. Import refuses local argument predicates and other controls absent
+from the product question schema rather than dropping their meaning. The generic
+recorded-trace predicate replay and source-bound held-out safety gate remain non-paid
+engineering checks, not alternative judges.
+
+Adopt compatible dashboard and Core workers together, retain historical artifacts,
+and drain older live runners under the installation's rollout process. Configure the
+trusted product API origin, effective-human credential, existing workflow target and
+reviewed product question sets. Hosted adoption, required-check settings and paid model
+quality qualification remain installation evidence; this change modifies none of them.

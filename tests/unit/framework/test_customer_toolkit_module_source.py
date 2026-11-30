@@ -5,15 +5,12 @@ import pytest
 
 from framework.tools.sandbox import module_source
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _clear_module_source_cache() -> None:
     module_source._MODULE_SOURCE_CACHE.clear()
 
 
-@pytest.mark.asyncio
 async def test_module_source_requires_canonical_metadata() -> None:
     with pytest.raises(RuntimeError, match="module_s3_key"):
         await module_source.load_module_source(
@@ -27,7 +24,6 @@ async def test_module_source_requires_canonical_metadata() -> None:
         await module_source.load_module_source({"module_s3_key": "modules/acme/module.ts"})
 
 
-@pytest.mark.asyncio
 async def test_module_source_uses_canonical_metadata_and_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     downloads: list[str] = []
 

@@ -25,7 +25,9 @@ class DenoValidationUnavailable(DenoDiscoverError):
 _UNSUPPORTED_TAG_RE = re.compile(r"^@([A-Za-z0-9_.-]+)(?:\s+(.*))?$")
 
 
-def discover_exported_tools_from_source(source: str, *, filename: str = "module.ts") -> list[dict[str, Any]]:
+def discover_exported_tools_from_source(
+    source: str, *, filename: str = "module.ts", single_export: bool = False
+) -> list[dict[str, Any]]:
     """Return raw tool discovery payloads parsed from Deno's documentation JSON."""
     if not source.strip():
         raise DenoDiscoverError("source cannot be blank")
@@ -72,7 +74,7 @@ def discover_exported_tools_from_source(source: str, *, filename: str = "module.
         except json.JSONDecodeError as exc:
             raise DenoDiscoverError("deno doc returned invalid JSON") from exc
 
-    return _extract_exported_functions(payload)
+    return _extract_exported_functions(payload, single_export=single_export)
 
 
 def _validate_sandbox_runtime_binding(deno_path: str, module_path: str, bundle_config: str | None) -> None:
@@ -156,7 +158,7 @@ def _raise_discovery_error(message: str, module_path: str, *, cause: Exception |
     raise DenoDiscoverError(message) from cause
 
 
-def _extract_exported_functions(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def _extract_exported_functions(payload: dict[str, Any], *, single_export: bool = False) -> list[dict[str, Any]]:
     nodes = payload.get("nodes")
     if not isinstance(nodes, dict):
         raise DenoDiscoverError("deno doc JSON is missing nodes")
@@ -183,6 +185,8 @@ def _extract_exported_functions(payload: dict[str, Any]) -> list[dict[str, Any]]
                 if declaration.get("declarationKind") != "export":
                     continue
                 if declaration.get("kind") != "function":
+                    if single_export and declaration.get("kind") not in {"typeAlias", "interface"}:
+                        raise DenoDiscoverError("An inline tool may export only its named JavaScript function")
                     continue
                 function_def = declaration.get("def")
                 if not isinstance(function_def, dict):
@@ -197,6 +201,8 @@ def _extract_exported_functions(payload: dict[str, Any]) -> list[dict[str, Any]]
                 )
                 break
 
+    if single_export and len(tools) != 1:
+        raise DenoDiscoverError("An inline tool must export exactly one named JavaScript function")
     if not tools:
         raise DenoDiscoverError("No exported functions found in source")
     return tools

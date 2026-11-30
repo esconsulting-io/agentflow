@@ -11,10 +11,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services.admin_audit_log_service import AdminAuditEvent
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-
-@pytest.mark.asyncio
 async def test_queue_depths_report_only_live_queue_subsystems(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(admin, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(
@@ -38,7 +35,6 @@ async def test_queue_depths_report_only_live_queue_subsystems(monkeypatch: pytes
     }
 
 
-@pytest.mark.asyncio
 async def test_list_admin_audit_events_threads_offset_to_service(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, dict[str, Any]] = {}
     since = datetime(2026, 6, 1, tzinfo=timezone.utc)
@@ -104,7 +100,6 @@ def test_admin_router_does_not_expose_provider_cost_reconciliation() -> None:
     assert not any(path.startswith("/admin/provider-cost-reconciliations") for path in paths)
 
 
-@pytest.mark.asyncio
 async def test_list_provider_batch_recoveries_is_tenant_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     principal = authenticated_principal_fixture(user_id="user-1", tenant_name="tenant_a")
     monkeypatch.setattr(admin, "require_tenant_admin_principal", AsyncMock())
@@ -133,7 +128,6 @@ async def test_list_provider_batch_recoveries_is_tenant_scoped(monkeypatch: pyte
     assert response.recoveries[0].correlation_id == "job-1"
 
 
-@pytest.mark.asyncio
 async def test_attach_provider_batch_recovery_passes_provider_evidence_and_actor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -162,7 +156,6 @@ async def test_attach_provider_batch_recovery_passes_provider_evidence_and_actor
     assert response.status == "submitted"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "expected_status"),
     [

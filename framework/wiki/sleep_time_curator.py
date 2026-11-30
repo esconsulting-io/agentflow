@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.billing.errors import ModelPricingMissingError
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
 from framework.execution.runtime_partition import PersonalScopePartition
-from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger

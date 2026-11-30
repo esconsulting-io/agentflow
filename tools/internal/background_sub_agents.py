@@ -32,6 +32,7 @@ from framework.services.sub_agent_progress_service import build_progress_snapsho
 @tool(
     name="get_agent_progress",
     label="Get Agent Progress",
+    concurrency="coordination",
     requires_sub_agents=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -112,6 +113,7 @@ async def message_sub_agent(
 
 @tool(
     label="Stop Agent",
+    concurrency="coordination",
     requires_sub_agents=True,
     progress_updates=(ProgressPhrase(phase="stopping", status="Stopping the sub-agent..."),),
     tags=["sub_agent", "background", "capability"],

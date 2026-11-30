@@ -16,6 +16,7 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.tools.result_serialization import completed_without_output_tool_result
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
@@ -24,6 +25,9 @@ class _FakeMemoryManager:
 
 
 class _FakeTool:
+    args_schema = None
+    side_effects = "none"
+    parallel_safe = True
     name = "search_web"
     role = ExecutionType.TOOL
     auth = "service"
@@ -133,10 +137,12 @@ class _OrderingToolManager(_FakeToolManager):
 
 class _HangingTool(_FakeTool):
     def __init__(self):
+        self.calls = []
         self.started = asyncio.Event()
         self.cancelled = asyncio.Event()
 
     async def run(self, **kwargs):
+        self.calls.append(kwargs["call_id"])
         self.started.set()
         try:
             await asyncio.sleep(60)
@@ -158,7 +164,7 @@ class _HangingToolManager(_FakeToolManager):
 
 @pytest.fixture
 def background_execution_context(monkeypatch):
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+    configure_test_internal_proxy(monkeypatch)
     set_full_context_fixture(
         bearer_token="foreground-token-not-persisted",
         tenant_id="tenant_a",
@@ -415,7 +421,9 @@ async def test_malformed_tool_call_dropped_before_assistant_message(tool_call_id
     # tool_calls message was appended (so no orphan is sent to the next turn).
     assert tool.ran is False
     assert events == []
-    assert context.conversation_history == []
+    [notice] = context.conversation_history
+    assert notice["role"] == MessageRole.USER
+    assert "were not executed" in notice["content"]
 
     persistence_errors = context.get_custom_metrics().get("persistence_errors") or []
     assert len(persistence_errors) == 1
@@ -484,8 +492,8 @@ async def test_user_auth_tool_requires_live_bearer_token():
 
 
 @pytest.mark.asyncio
-async def test_internal_auth_tool_requires_internal_token(monkeypatch):
-    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+async def test_internal_auth_tool_requires_installation_proxy(monkeypatch):
+    configure_test_internal_proxy(monkeypatch, available=False)
     set_full_context_fixture(bearer_token=None, tenant_id="tenant_a", user_id=canonical_test_user_id("auth0|user_123"))
     tool = _ProbeTool()
     tool.auth = "internal"
@@ -505,14 +513,13 @@ async def test_internal_auth_tool_requires_internal_token(monkeypatch):
     ]
 
     try:
-        with patch("framework.tools.auth.get_internal_api_token", return_value=""):
-            events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+        events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
     finally:
         clear_context()
 
     assert tool.ran is False
     assert any(event.type == EventType.ERROR for event in events)
-    assert "requires INTERNAL_API_TOKEN" in context.conversation_history[-1]["content"]
+    assert "requires the installation’s internal proxy authentication" in context.conversation_history[-1]["content"]
 
 
 @pytest.mark.asyncio
@@ -936,9 +943,9 @@ async def test_blocking_tool_is_interrupted_when_root_token_is_cancelled_mid_cal
 
 
 @pytest.mark.asyncio
-async def test_cancelled_batch_adds_tool_results_for_calls_waiting_on_concurrency(monkeypatch):
-    monkeypatch.setattr("framework.agents.tool_executor.MAX_CONCURRENT_TOOLS", 1)
+async def test_cancelled_batch_keeps_one_terminal_result_for_each_admitted_call(monkeypatch):
     tool = _HangingTool()
+    tool.parallel_safe = False
     executor = ToolExecutor(
         tool_manager=_HangingToolManager(tool),
         memory_manager=_FakeMemoryManager(),
@@ -979,6 +986,7 @@ async def test_cancelled_batch_adds_tool_results_for_calls_waiting_on_concurrenc
         token.set()
         await asyncio.wait_for(collect_task, timeout=1.0)
 
+    assert tool.calls == ["tool_call_batch_1"]
     tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
     assert {message["tool_call_id"] for message in tool_messages} == {"tool_call_batch_1", "tool_call_batch_2"}
     for message in tool_messages:
@@ -1085,7 +1093,7 @@ async def test_force_cancel_records_result_even_when_terminal_put_is_blocked(mon
                 await asyncio.sleep(0)
             token.set()
             release_consumer.set()
-            await asyncio.wait_for(collect_task, timeout=5.0)
+            events = await asyncio.wait_for(collect_task, timeout=5.0)
         finally:
             release_consumer.set()
             if not collect_task.done():
@@ -1103,20 +1111,17 @@ async def test_force_cancel_records_result_even_when_terminal_put_is_blocked(mon
     assert payload["status"] == "cancelled"
     _assert_user_stopped_result(payload["output_data"])
 
+    terminals = [
+        event
+        for event in events
+        if event.call_id == "tool_call_flood_cancel" and event.type in (EventType.END, EventType.ERROR)
+    ]
+    assert len(terminals) == 1
+
 
 @pytest.mark.asyncio
 async def test_tool_dispatch_failure_before_single_tool_does_not_stall_queue(monkeypatch):
-    class _BrokenSemaphore:
-        def __init__(self, _value):
-            pass
-
-        async def __aenter__(self):
-            raise RuntimeError("semaphore unavailable")
-
-        async def __aexit__(self, _exc_type, _exc, _tb):
-            return None
-
-    monkeypatch.setattr("framework.agents.tool_executor.asyncio.Semaphore", _BrokenSemaphore)
+    monkeypatch.setattr(ToolExecutor, "_run_single_tool", AsyncMock(side_effect=RuntimeError("dispatch unavailable")))
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
         memory_manager=_FakeMemoryManager(),
@@ -1375,8 +1380,9 @@ def _active_tool_assignment_authority(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_successful_batch_finishes_after_full_queue_drops_completion_sentinel(monkeypatch):
-    """A successful verbose tool must not incur the hung-tool timeout when delivery is slow."""
+@pytest.mark.parametrize("dispatch_failure", [False, True])
+async def test_slow_consumer_receives_terminal_failure_and_batch_does_not_stall(monkeypatch, dispatch_failure):
+    """Saturated progress cannot hide a terminal dispatch failure or wedge successful completion."""
     real_queue = asyncio.Queue
     sentinel_attempted = asyncio.Event()
 
@@ -1398,6 +1404,8 @@ async def test_successful_batch_finishes_after_full_queue_drops_completion_senti
         await release.wait()
         for index in range(200):
             batch.event_queue.put_nowait(Event.delta(call_id=call["id"], content=str(index), seq=context.next_seq()))
+        if dispatch_failure:
+            raise RuntimeError("dispatch runner unavailable")
         batch.tool_results[call["id"]] = {"tool_name": "search_web", "result": {"ok": True}, "success": True}
 
     monkeypatch.setattr(executor, "_run_single_tool", run_tool)
@@ -1410,9 +1418,19 @@ async def test_successful_batch_finishes_after_full_queue_drops_completion_senti
     await asyncio.wait_for(sentinel_attempted.wait(), timeout=1)
     try:
         remaining = await asyncio.wait_for(_collect_stream(stream), timeout=1)
-        assert [event.content for event in remaining] == [str(index) for index in range(200)]
+        assert [event.content for event in remaining if event.type == EventType.DELTA] == [
+            str(index) for index in range(200)
+        ]
+        terminals = [event for event in remaining if event.type in (EventType.END, EventType.ERROR)]
         tool_results = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
-        assert json.loads(tool_results[0]["content"]) == {"ok": True}
+        result = json.loads(tool_results[0]["content"])
+        if dispatch_failure:
+            assert len(terminals) == 1 and terminals[0].type == EventType.ERROR
+            assert terminals[0].call_id == "full-success"
+            assert result["terminal_outcome"] == "incomplete"
+        else:
+            assert terminals == []
+            assert result == {"ok": True}
     finally:
         await stream.aclose()
 

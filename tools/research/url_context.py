@@ -21,8 +21,10 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.knowledge.sources.public_fetch_policy import PublicFetchPolicyError
-from framework.knowledge.sources.url_safety import (
+from framework.logging.enhanced_logger import get_logger
+from framework.security.public_fetch_policy import PublicFetchPolicyError
+from framework.security.redaction import redact_text
+from framework.security.url_safety import (
     PublicNetworkResolver,
     SafeUrlFetchResult,
     UnsafeUrlError,
@@ -31,8 +33,6 @@ from framework.knowledge.sources.url_safety import (
     UrlResponseTooLargeError,
     fetch_text_with_safe_redirects,
 )
-from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils import pdf_pages
@@ -375,6 +375,8 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
                 include_links=True,
                 with_metadata=True,
             )
+            if isinstance(document, dict):
+                raise TypeError("HTML extraction returned a mapping in document mode")
             title, text = (None, "") if document is None else (document.title, document.text)
     except (ValueError, TypeError, RuntimeError) as exc:
         # Malformed HTML can crash Trafilatura's parser internals. PDFium refuses corrupt PDFs (RuntimeError) and

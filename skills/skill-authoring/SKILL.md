@@ -18,7 +18,7 @@ that action in the Settings editor.
 
 1. If the request does not give the intended trigger, representative requests, or important constraints, ask one concise question for what is missing and wait before drafting. Otherwise draft immediately from the trigger and the two or three representative requests it implies.
 2. Ask only for missing information that materially changes the instructions or bundled resources.
-3. Identify reusable scripts, references, or assets only when they prevent repeated work or provide necessary domain
+3. Identify reusable references or assets only when they prevent repeated work or provide necessary domain
    context. Keep the main instructions concise and use progressive disclosure for detailed references.
 4. Emit one `draft_skill` artifact as a raw XML tag containing one complete JSON object. Omit `id` for a new draft.
    Follow the `draft_skill` spec's complete JSON example and escaping
@@ -32,7 +32,7 @@ that action in the Settings editor.
    patch or the complete updated content. Preserve unchanged fields, support files, `required_tools` and the user's local edits.
    Update a support file by changing its string value in the JSON `files` map; encode newlines inside strings as `\n`.
    Conversation artifacts are not workspace files: do not use `edit_file` or `write_file`, or invent an
-   `__artifact__/art_...` path. Do not ask the user to paste JSON when `get_cached_result` is available and the draft
+   `__artifact__/art_...` path. Do not ask the user to paste JSON when `read_artifact` is available and the draft
    can be read. If the tool is unavailable or cannot return the complete draft, explain the specific limitation
    before asking for missing content; never reconstruct unchanged fields from the summary.
 5. Explain any important design choice briefly, then let the user edit and create the skill from the artifact.
@@ -48,8 +48,8 @@ that action in the Settings editor.
   or tags does not declare the requirement. Do not invent names or substitute display labels for runtime names.
 - `body` is Markdown instruction content without YAML frontmatter.
 - `files` maps relative POSIX support-file paths to UTF-8 text content. Do not include `SKILL.md` in `files`.
-- Put essential procedure in the body. Put detailed schemas, policies, and examples in `references/`; deterministic
-  repeated operations in `scripts/`; and output materials in `assets/`.
+- Put essential procedure in the body, detailed schemas, policies, and examples in `references/`, and output
+  materials in `assets/`. Skill support files cannot execute; use an available tool for deterministic operations.
 - Do not add process documentation such as README, changelog, installation, or quick-reference files.
 
 ## Writing rules

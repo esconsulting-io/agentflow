@@ -12,18 +12,21 @@ from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.docx import read_docx
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
 
-pytestmark = pytest.mark.unit
-
 
 def _chunking_overrides() -> ChunkingOverrides:
     return ChunkingOverrides(chunk_size=200, overlap=0.25)
 
 
 @pytest.mark.parametrize("suffix", [".html", ".htm"])
-@pytest.mark.asyncio
 async def test_uploaded_html_preserves_all_sections_and_table_columns_without_page_chrome(
-    tmp_path: Path, suffix: str
+    tmp_path: Path, suffix: str, monkeypatch
 ) -> None:
+    from framework.knowledge.metadata_extractor import MetadataExtractor
+
+    async def forbid_parent_metadata(*_args, **_kwargs):
+        raise AssertionError("Metadata parsing escaped the owned child")
+
+    monkeypatch.setattr(MetadataExtractor, "extract_metadata", forbid_parent_metadata)
     path = tmp_path / f"allocation{suffix}"
     original = """<html><head><title>Allocation handbook</title>
       <style>.cost { color: red; }</style></head>
@@ -64,7 +67,6 @@ async def test_uploaded_html_preserves_all_sections_and_table_columns_without_pa
     assert path.read_text() == original
 
 
-@pytest.mark.asyncio
 async def test_uploaded_html_with_only_scripts_has_no_searchable_source_document(tmp_path: Path) -> None:
     path = tmp_path / "shell.html"
     path.write_text('<html><body><script>const pricing = "fiction";</script><nav>menu</nav></body></html>')
@@ -89,7 +91,6 @@ def _write_metrics_xlsx(xlsx_path: Path, *, rows: int = 50) -> None:
         products.to_excel(writer, sheet_name="Products", index=False)
 
 
-@pytest.mark.asyncio
 async def test_excel_ingestion_indexes_every_sheet_beyond_preview_row_limit(tmp_path: Path) -> None:
     xlsx_path = tmp_path / "metrics.xlsx"
     _write_metrics_xlsx(xlsx_path, rows=1105)
@@ -111,7 +112,6 @@ async def test_excel_ingestion_indexes_every_sheet_beyond_preview_row_limit(tmp_
     assert [sheet["rows"] for sheet in metadata["sheets"]] == [1105, 1105]
 
 
-@pytest.mark.asyncio
 async def test_docx_short_paragraphs_stay_body_text(tmp_path: Path) -> None:
     document = docx_lib.Document()
     document.add_heading("Quarterly Report", level=1)
@@ -129,7 +129,6 @@ async def test_docx_short_paragraphs_stay_body_text(tmp_path: Path) -> None:
     assert content.count("Revenue grew 12%.") == 2
 
 
-@pytest.mark.asyncio
 async def test_docx_keeps_tables_between_their_headings_and_explanatory_notes(tmp_path: Path) -> None:
     """Financial figures must remain beside their units and disclosure qualifications."""
     document = docx_lib.Document()
@@ -194,7 +193,6 @@ async def test_docx_keeps_tables_between_their_headings_and_explanatory_notes(tm
     assert path.read_bytes() == original
 
 
-@pytest.mark.asyncio
 async def test_docx_content_controls_keep_selected_blocks_and_exclude_unselected_properties(tmp_path: Path) -> None:
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -251,7 +249,6 @@ def test_indexing_errors_stay_per_kb_during_system_kb_reindex() -> None:
     assert issubclass(IndexingError, _best_effort_reindex_exception_types())
 
 
-@pytest.mark.asyncio
 async def test_corrupt_excel_file_fails_the_load_and_names_the_file(tmp_path: Path) -> None:
     import pandas as pd
 
@@ -266,7 +263,6 @@ async def test_corrupt_excel_file_fails_the_load_and_names_the_file(tmp_path: Pa
         _ = [document async for document in source.load()]
 
 
-@pytest.mark.asyncio
 async def test_excel_chunk_metadata_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     xlsx_path = tmp_path / "metrics.xlsx"
     _write_metrics_xlsx(xlsx_path)
@@ -291,3 +287,68 @@ async def test_excel_chunk_metadata_contract(monkeypatch: pytest.MonkeyPatch, tm
     assert metadata["chunking_strategy"] == "recursive"
     assert metadata["token_count"] == 2
     assert metadata["character_count"] == 17
+
+
+@pytest.mark.parametrize("style_kind", ["missing", "unnamed"])
+async def test_docx_metadata_keeps_core_properties_when_body_style_has_no_name(tmp_path: Path, style_kind: str) -> None:
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml.ns import qn
+
+    from framework.knowledge.metadata_extractor import MetadataExtractor
+
+    document = docx_lib.Document()
+    document.core_properties.title = "Authored title"
+    document.core_properties.author = "Document owner"
+    paragraph = document.add_paragraph("Unstyled body")
+    if style_kind == "missing":
+        document.styles["Normal"]._element.attrib.pop(qn("w:default"))
+    else:
+        style = document.styles.add_style("Body without a name", WD_STYLE_TYPE.PARAGRAPH)
+        paragraph.style = style
+        style._element.remove(style._element.find(qn("w:name")))
+    path = tmp_path / f"{style_kind}.docx"
+    document.save(path)
+
+    metadata = await MetadataExtractor().extract_metadata(str(path), content="Unstyled body")
+
+    assert metadata.title == "Authored title"
+    assert metadata.author == "Document owner"
+    assert metadata.headers == []
+    assert metadata.word_count == 2
+
+
+@pytest.mark.parametrize(
+    ("content", "author"),
+    [
+        ("---\nauthor: Analyst\n---\n# Report\nBody", "Analyst"),
+        ("---\nauthor: ---literal---\n---\n# Report\nBody", "---literal---"),
+        ("---\n# Report\nBody", None),
+    ],
+)
+async def test_markdown_metadata_uses_delimiter_lines_without_mistaking_horizontal_rules_for_yaml(
+    tmp_path: Path, content: str, author: str | None
+) -> None:
+    from framework.knowledge.metadata_extractor import MetadataExtractor
+
+    path = tmp_path / "report.md"
+    path.write_text(content)
+
+    metadata = await MetadataExtractor().extract_metadata(str(path), content=content)
+
+    assert metadata.author == author
+    assert metadata.title == "Report"
+    assert metadata.headers == ["# Report"]
+
+
+@pytest.mark.parametrize("frontmatter", ["title: [unterminated", "- not a mapping", ""])
+async def test_markdown_metadata_reports_malformed_frontmatter_instead_of_discarding_it(
+    tmp_path: Path, frontmatter: str
+) -> None:
+    from framework.knowledge.metadata_extractor import MetadataExtractor
+
+    path = tmp_path / "invalid.md"
+    content = f"---\n{frontmatter}\n---\n# Report"
+    path.write_text(content)
+
+    with pytest.raises(ValueError, match="frontmatter"):
+        await MetadataExtractor().extract_metadata(str(path), content=content)

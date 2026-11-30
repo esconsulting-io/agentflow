@@ -36,23 +36,36 @@ Before activation, a repository administrator must enable **immutable releases**
 repository is private, a consumer needs read access to its contents/releases through a GitHub App token or
 fine-grained token. Keep that token in CI secrets or the developer's credential store. Nothing in a running container needs it.
 
-From a feature or bug-fix branch containing the package/release baseline:
-
-```bash
-# Example only: choose a new, repository-wide alpha number for every candidate.
-git tag v0.3.0a1 <feature-commit>
-git push origin v0.3.0a1
-```
-
-The tag triggers a clean build of that commit with package version `0.3.0a1`, without modifying the branch's version
-or merging it into main. CI verifies the installed runtime before publishing a prerelease containing the wheel,
-`core-requirements.txt`, and `core-release.json` (version, source commit, artifact hashes). Published assets and the tag
+The release source is the exact verified merged head of `alpha/shared` in
+`esconsulting-io/agentflow`. Follow the [shared Core release process](../AGENTS.md#shared-core-alpha-pr-and-delivery-process)
+for lineage, consumer qualification, release authorization and tag selection.
+After an authorized tag, the workflow checks the current shared head during
+build and again at publication. The prerelease contains the installed-runtime
+wheel, `core-requirements.txt` and `core-release.json`, including source
+provenance and asset hashes. Published assets and the tag
 are locked by GitHub. Existing releases are never overwritten; failed drafts are left for inspection, and retries
 use a new tag. Consumers reject mutable releases. Never move or reuse an alpha tag.
 
-Follow-up commits can use `v0.3.0a2`. Different branches must choose different alpha numbers; a timestamp-sized alpha
-number is valid. Publishing does not change a consumer's selected version or deploy an application. Each consumer's package image
-path selects the version to build. Beta/stable promotion and database-drift handling are deferred.
+Select an unused alpha version after refreshing the shared head and immutable release inventory. Each
+consumer adopts the published package through its own pin PR and deployment workflow.
+
+## Retiring the shared alpha branch
+
+A transition to publication from `main` requires a reviewed release-policy change. Record the exact shared
+wheel and hashes adopted by both Honeycomb and Syncly, the two adoption commits, and the migration heads
+actually reached in their supported installations. Use those revisions as the candidate's upgrade baselines.
+A shared alpha version number alone cannot establish compatibility.
+
+Before switching the publisher, reconcile both adopted trees and any newer shared work into the candidate
+on `main`. Run populated upgrades from both baselines, preserve historical revision bytes, and qualify the
+installed candidate wheel in both consumer compositions. Record the accepted head, compatibility receipts
+and rollback pins in the transition PR. If any installation still depends on a legacy path, retain its
+upgrade coverage until the owner qualifies that installation.
+
+Switch the publisher's allowed source, branch protections and release instructions together after approval.
+Subsequent releases can use a reviewed Core PR into `main`, an immutable tag on the verified merged head,
+and a separate exact pin PR per consumer. Keep package installation, migration and composition checks on
+that path. The existing shared-alpha publishing workflow remains authoritative until the transition lands.
 
 Pull requests run the same build/install smoke with an **unpublished** sample version. To reproduce a build locally:
 

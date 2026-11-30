@@ -6,8 +6,6 @@ import pytest
 
 from scripts.eval import fetch_dataset as fetch_module
 
-pytestmark = pytest.mark.unit
-
 
 def test_parse_tool_calls_accepts_json_string():
     parsed = fetch_module._parse_tool_calls('["RecordsAgent","search_records"]')

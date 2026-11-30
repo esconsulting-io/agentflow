@@ -15,8 +15,6 @@ from framework.attachments.parsers import AttachmentParseError, ImageParser
 from framework.vision.image_utils import inspect_image_file
 from framework.vision.types import MAX_IMAGE_DIMENSION, MAX_IMAGE_FRAMES
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.security]
-
 
 def _png_chunk(chunk_type: bytes, payload: bytes) -> bytes:
     checksum = zlib.crc32(chunk_type)
@@ -51,7 +49,6 @@ def test_supported_attachment_images_are_fully_decoded(tmp_path, extension: str,
     assert metadata.frame_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("extension", "image_format"),
     [(".jpg", "JPEG"), (".png", "PNG"), (".webp", "WEBP")],
@@ -78,7 +75,6 @@ async def test_truncated_attachment_never_reaches_vision(
         await parser.parse(str(image_path))
 
 
-@pytest.mark.asyncio
 async def test_decompression_bomb_header_never_reaches_vision(tmp_path, monkeypatch) -> None:
     image_path = tmp_path / "bomb.png"
     image_path.write_bytes(_png_with_dimensions(50_000, 50_000))
@@ -93,7 +89,6 @@ async def test_decompression_bomb_header_never_reaches_vision(tmp_path, monkeypa
         await parser.parse(str(image_path))
 
 
-@pytest.mark.asyncio
 async def test_dimension_limit_rejects_valid_skinny_image_before_vision(tmp_path, monkeypatch) -> None:
     image_path = tmp_path / "too-wide.png"
     Image.new("RGB", (MAX_IMAGE_DIMENSION + 1, 1), color="red").save(image_path, "PNG")
@@ -108,7 +103,6 @@ async def test_dimension_limit_rejects_valid_skinny_image_before_vision(tmp_path
         await parser.parse(str(image_path))
 
 
-@pytest.mark.asyncio
 async def test_frame_limit_rejects_animated_webp_before_vision(tmp_path, monkeypatch) -> None:
     image_path = tmp_path / "too-many-frames.webp"
     frames = [Image.new("RGB", (2, 2), color=(index, 0, 0)) for index in range(MAX_IMAGE_FRAMES + 1)]
@@ -131,7 +125,6 @@ async def test_frame_limit_rejects_animated_webp_before_vision(tmp_path, monkeyp
         await parser.parse(str(image_path))
 
 
-@pytest.mark.asyncio
 async def test_image_processing_timeout_fails_closed(tmp_path, monkeypatch) -> None:
     image_path = tmp_path / "slow.png"
     Image.new("RGB", (1, 1), color="red").save(image_path, "PNG")

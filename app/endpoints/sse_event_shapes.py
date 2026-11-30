@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from framework.streaming.run_contract import AcceptedFrame, DetachedFrame, RunStartedFrame
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.utils.datetime_utils import utc_now_aware
 
@@ -25,19 +26,25 @@ def stream_detached_event(
     reason: str,
     timestamp: str | None = None,
 ) -> dict[str, Any]:
-    return {
-        "type": "stream_detached",
-        "call_id": root_call_id,
-        "root_call_id": root_call_id,
-        "content": {
-            "terminal": True,
-            "reason": reason,
-            "conversation_id": conversation_id,
-            "recovery_stream": conversation_recovery_stream_url(conversation_id),
-            "message": "Live event delivery detached because the subscriber fell behind.",
-        },
-        "timestamp": timestamp or utc_event_timestamp(),
-    }
+    return DetachedFrame.model_validate(
+        {
+            "type": "stream_detached",
+            "call_id": root_call_id,
+            "root_call_id": root_call_id,
+            "content": {
+                "terminal": True,
+                "reason": reason,
+                "conversation_id": conversation_id,
+                "recovery_stream": conversation_recovery_stream_url(conversation_id),
+                "message": (
+                    "Live event delivery detached because the subscriber fell behind."
+                    if reason == "subscriber_overrun"
+                    else "Live events are unavailable. Reconnect to the conversation."
+                ),
+            },
+            "timestamp": timestamp or utc_event_timestamp(),
+        }
+    ).model_dump(exclude_unset=True)
 
 
 def stream_accepted_event(
@@ -55,13 +62,15 @@ def stream_accepted_event(
     }
     if conversation_run_id is not None:
         content["conversation_run_id"] = conversation_run_id
-    return {
-        "type": "stream_accepted",
-        "call_id": root_call_id,
-        "root_call_id": root_call_id,
-        "content": content,
-        "timestamp": timestamp or utc_event_timestamp(),
-    }
+    return AcceptedFrame.model_validate(
+        {
+            "type": "stream_accepted",
+            "call_id": root_call_id,
+            "root_call_id": root_call_id,
+            "content": content,
+            "timestamp": timestamp or utc_event_timestamp(),
+        }
+    ).model_dump(exclude_unset=True)
 
 
 def stream_run_started_event(
@@ -71,17 +80,19 @@ def stream_run_started_event(
     conversation_run_id: str,
     timestamp: str | None = None,
 ) -> dict[str, Any]:
-    return {
-        "type": "stream_run_started",
-        "call_id": root_call_id,
-        "root_call_id": root_call_id,
-        "content": {
-            "conversation_id": conversation_id,
-            "conversation_run_id": conversation_run_id,
-            "recovery_stream": conversation_recovery_stream_url(conversation_id),
-        },
-        "timestamp": timestamp or utc_event_timestamp(),
-    }
+    return RunStartedFrame.model_validate(
+        {
+            "type": "stream_run_started",
+            "call_id": root_call_id,
+            "root_call_id": root_call_id,
+            "content": {
+                "conversation_id": conversation_id,
+                "conversation_run_id": conversation_run_id,
+                "recovery_stream": conversation_recovery_stream_url(conversation_id),
+            },
+            "timestamp": timestamp or utc_event_timestamp(),
+        }
+    ).model_dump(exclude_unset=True)
 
 
 def stream_progress_event(

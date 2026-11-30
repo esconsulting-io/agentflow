@@ -18,10 +18,6 @@ from framework.models.executable import ExecutionContext
 from framework.registry import tool_registry
 
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.unit,
-    pytest.mark.smoke,
-]
 
 
 @sub_agent(

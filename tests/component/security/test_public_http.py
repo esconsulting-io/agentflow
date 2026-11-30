@@ -8,8 +8,8 @@ import httpcore
 import httpx
 import pytest
 
-from framework.knowledge.sources import url_safety
 from framework.mcp import client as mcp_client, oauth_flow
+from framework.security import url_safety
 
 
 def _addresses(address: str):

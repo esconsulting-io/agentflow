@@ -56,6 +56,10 @@ def stub_attachment_fetch(monkeypatch):
             raise FileNotFoundError(file_id)
         return store[file_id]
 
+    async def _metadata(file_id, tenant=None):
+        return {"conversation_id": "test-conversation", "file_size": len(store.get(file_id, b""))}
+
+    monkeypatch.setattr(markdown_render, "get_attachment_metadata", _metadata)
     monkeypatch.setattr(markdown_render, "fetch_attachment_bytes", _fake_fetch)
     return store
 
@@ -77,23 +81,27 @@ def capture_attachment_fetch_tenant(monkeypatch):
             raise FileNotFoundError(file_id)
         return store[file_id]
 
+    async def _metadata(file_id, tenant=None):
+        return {"conversation_id": "test-conversation", "file_size": len(store.get(file_id, b""))}
+
+    monkeypatch.setattr(markdown_render, "get_attachment_metadata", _metadata)
     monkeypatch.setattr(markdown_render, "fetch_attachment_bytes", _fake_fetch)
     return store, seen_tenants
 
 
 class TestMarkdownToDocx:
     async def test_title_appears_as_heading(self, stub_attachment_fetch):
-        doc = _load_docx(await markdown_to_docx("Content here", title="My Report"))
+        doc = _load_docx(await markdown_to_docx("Content here", title="My Report", conversation_id="test-conversation"))
         assert doc.paragraphs[0].text == "My Report"
         assert doc.paragraphs[0].style.name in ("Title", "Heading 0")
 
     async def test_no_title_skips_heading(self, stub_attachment_fetch):
-        doc = _load_docx(await markdown_to_docx("Just content"))
+        doc = _load_docx(await markdown_to_docx("Just content", conversation_id="test-conversation"))
         assert doc.paragraphs[0].text == "Just content"
 
     async def test_headings_mapped_to_levels(self, stub_attachment_fetch):
         md = "# H1\n\n## H2\n\n### H3"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         headings = [p for p in doc.paragraphs if p.style.name.startswith("Heading")]
         assert len(headings) == 3
         assert headings[0].text == "H1"
@@ -102,25 +110,29 @@ class TestMarkdownToDocx:
 
     async def test_paragraphs(self, stub_attachment_fetch):
         md = "First paragraph.\n\nSecond paragraph."
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "First paragraph." in text
         assert "Second paragraph." in text
 
     async def test_bold_text(self, stub_attachment_fetch):
-        doc = _load_docx(await markdown_to_docx("This is **bold** text."))
+        doc = _load_docx(await markdown_to_docx("This is **bold** text.", conversation_id="test-conversation"))
         runs = [r for p in doc.paragraphs for r in p.runs]
         bold_runs = [r for r in runs if r.bold]
         assert any("bold" in r.text for r in bold_runs)
 
     async def test_italic_text(self, stub_attachment_fetch):
-        doc = _load_docx(await markdown_to_docx("This is *italic* text."))
+        doc = _load_docx(await markdown_to_docx("This is *italic* text.", conversation_id="test-conversation"))
         runs = [r for p in doc.paragraphs for r in p.runs]
         italic_runs = [r for r in runs if r.italic]
         assert any("italic" in r.text for r in italic_runs)
 
     async def test_inline_code(self, stub_attachment_fetch):
-        doc = _load_docx(await markdown_to_docx("Use `pip  install` to install.\n\n- Run `echo  東京`."))
+        doc = _load_docx(
+            await markdown_to_docx(
+                "Use `pip  install` to install.\n\n- Run `echo  東京`.", conversation_id="test-conversation"
+            )
+        )
         runs = [r for p in doc.paragraphs for r in p.runs]
         code_runs = [r for r in runs if r.font.name == "Courier New"]
         assert [r.text for r in code_runs] == ["pip  install", "echo  東京"]
@@ -128,14 +140,14 @@ class TestMarkdownToDocx:
     async def test_code_block(self, stub_attachment_fetch):
         code = 'def check():\n    label = "Café, Québec — 東京"\n\n    return  0.75\n'
         md = f"```python\n{code}```"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         runs = [r for p in doc.paragraphs for r in p.runs]
         code_runs = [r for r in runs if r.font.name == "Courier New"]
         assert [r.text for r in code_runs] == [code]
 
     async def test_unordered_list_uses_bullet_style(self, stub_attachment_fetch):
         md = "- Item one\n- Item two\n- Item three"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         list_paras = [p for p in doc.paragraphs if "List Bullet" in (p.style.name or "")]
         assert len(list_paras) == 3
         assert list_paras[0].text == "Item one"
@@ -150,7 +162,7 @@ class TestMarkdownToDocx:
             f"{start + 2}. Third\n\n## Another list\n\n1. Restart first\n2. Restart second\n\n"
             "- Preserve Unicode.\n- Finish review."
         )
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         numbered = [p for p in doc.paragraphs if "List Number" in p.style.name]
         assert [(p.text, p.style.name) for p in numbered] == [
             ("First", "List Number"),
@@ -183,7 +195,7 @@ class TestMarkdownToDocx:
 
     async def test_table_created(self, stub_attachment_fetch):
         md = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         assert len(doc.tables) == 1
         table = doc.tables[0]
         assert len(table.rows) == 3  # header + 2 data rows
@@ -192,25 +204,25 @@ class TestMarkdownToDocx:
         assert table.rows[1].cells[0].text == "1"
 
     async def test_empty_table_skipped(self, stub_attachment_fetch):
-        doc = _load_docx(await markdown_to_docx("Just text, no table."))
+        doc = _load_docx(await markdown_to_docx("Just text, no table.", conversation_id="test-conversation"))
         assert len(doc.tables) == 0
 
     async def test_blockquote(self, stub_attachment_fetch):
         md = "> This is a quote"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         quote_paras = [p for p in doc.paragraphs if p.style.name == "Quote"]
         assert len(quote_paras) == 1
         assert "This is a quote" in quote_paras[0].text
 
     async def test_horizontal_rule(self, stub_attachment_fetch):
         md = "Before\n\n---\n\nAfter"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "___" in text  # rendered as underscores
 
     async def test_link_text_preserved(self, stub_attachment_fetch):
         md = "Visit [example](https://example.com) for details."
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "example" in text
         assert _hyperlink_targets(doc) == ["https://example.com"]
@@ -220,7 +232,7 @@ class TestMarkdownToDocx:
 
     async def test_list_link_is_clickable_and_styled(self, stub_attachment_fetch):
         md = "- Read [the filing](https://example.com/filing)"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
 
         assert _hyperlink_targets(doc) == ["https://example.com/filing"]
         assert "the filing" in _all_text(doc)
@@ -233,7 +245,7 @@ class TestMarkdownToDocx:
         self, stub_attachment_fetch, tag
     ):
         md = f"<{tag}><li>Before<{tag}><li>Child</li></{tag}>After</li></{tag}>"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
 
         paragraphs = [p for p in doc.paragraphs if p.text.strip()]
         assert [p.text for p in paragraphs] == ["Before", "Child", "After"]
@@ -242,7 +254,7 @@ class TestMarkdownToDocx:
 
     async def test_chart_block_without_file_id_renders_placeholder(self, stub_attachment_fetch):
         md = 'Before chart.\n\n```chart\n{"type":"bar","series":[{"data":[1,2]}]}\n```\n\nAfter chart.'
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "Before chart." in text
         assert "After chart." in text
@@ -264,7 +276,7 @@ class TestMarkdownToDocx:
             '{"type":"bar","series":[{"data":[1]}],"_rendered_png_file_id":"abc-123"}'
             f"\n{fence}\n\nFooter."
         )
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "Header." in text
         assert "Footer." in text
@@ -279,14 +291,14 @@ class TestMarkdownToDocx:
     async def test_chart_block_with_unknown_file_id_renders_placeholder(self, stub_attachment_fetch):
         # The store is empty — fetcher raises FileNotFoundError.
         md = '```chart\n{"type":"bar","series":[],"_rendered_png_file_id":"never-uploaded"}\n```'
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "Chart preview not available" in text
         assert _embedded_image_count(doc) == 0
 
     async def test_chart_block_with_invalid_json_renders_placeholder(self, stub_attachment_fetch):
         md = "```chart\nthis is not valid json\n```"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "Chart preview not available" in text
         assert _embedded_image_count(doc) == 0
@@ -299,7 +311,7 @@ class TestMarkdownToDocx:
             "Middle.\n\n"
             '```chart\n{"type":"line","_rendered_png_file_id":"fid-B"}\n```'
         )
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "Middle." in text
         assert "Chart preview not available" in text
@@ -309,7 +321,7 @@ class TestMarkdownToDocx:
     async def test_img_with_attachment_uri_embeds_picture(self, stub_attachment_fetch):
         stub_attachment_fetch["img-1"] = _PNG_BYTES
         md = "Some text.\n\n![alt](attachment://img-1)\n\nMore text."
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "Some text." in text
         assert "More text." in text
@@ -317,7 +329,7 @@ class TestMarkdownToDocx:
 
     async def test_img_with_external_url_is_skipped(self, stub_attachment_fetch):
         md = "Before.\n\n![alt](https://example.com/chart.png)\n\nAfter."
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert "Before." in text
         assert "After." in text
@@ -326,12 +338,12 @@ class TestMarkdownToDocx:
 
     async def test_img_with_unknown_attachment_id_is_skipped(self, stub_attachment_fetch):
         md = "![alt](attachment://does-not-exist)"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         # Fetcher raises FileNotFoundError → soft failure → no embed, no exception.
         assert _embedded_image_count(doc) == 0
 
     async def test_empty_input(self, stub_attachment_fetch):
-        result = await markdown_to_docx("")
+        result = await markdown_to_docx("", conversation_id="test-conversation")
         assert isinstance(result, bytes)
         doc = _load_docx(result)
         assert (len(doc.paragraphs), len(doc.tables), _embedded_image_count(doc)) == (0, 0, 0)
@@ -369,7 +381,7 @@ Revenue grew **14%** to $2.1M in Q2.
 
 For questions, contact the team.
 """
-        doc = _load_docx(await markdown_to_docx(md, title="Q2 Performance"))
+        doc = _load_docx(await markdown_to_docx(md, title="Q2 Performance", conversation_id="test-conversation"))
         # Title heading
         assert doc.paragraphs[0].text == "Q2 Performance"
         # Has table
@@ -398,7 +410,7 @@ class TestMarkdownToDocxTenantThreading:
         store["chart-1"] = _PNG_BYTES
         md = '```chart\n{"type":"bar","_rendered_png_file_id":"chart-1"}\n```'
 
-        doc = _load_docx(await markdown_to_docx(md, tenant="acme"))
+        doc = _load_docx(await markdown_to_docx(md, tenant="acme", conversation_id="test-conversation"))
 
         assert seen_tenants == ["acme"]
         assert _embedded_image_count(doc) == 1
@@ -433,7 +445,7 @@ class TestMarkdownToDocxTenantThreading:
 
         try:
             # Endpoint passes the tenant from ``current_user.tenant_name``.
-            doc = _load_docx(await markdown_to_docx(md, title="Q2", tenant="acme"))
+            doc = _load_docx(await markdown_to_docx(md, title="Q2", tenant="acme", conversation_id="test-conversation"))
         finally:
             # Cleanup so context bleed does not affect later tests in the module.
             set_current_tenant(None)
@@ -458,7 +470,7 @@ class TestExportHardeningRegression:
         truncated = _PNG_BYTES[:24]
         stub_attachment_fetch["trunc-1"] = truncated
         md = "Before.\n\n![alt](attachment://trunc-1)\n\nAfter."
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         text = _all_text(doc)
         assert markdown_render.IMAGE_PLACEHOLDER_TEXT in text
         assert "Before." in text
@@ -476,7 +488,7 @@ class TestExportHardeningRegression:
         monkeypatch.setattr(markdown_render, "MAX_EMBEDDED_IMAGE_BYTES", 8)
         stub_attachment_fetch["big-1"] = _PNG_BYTES  # > 8 bytes
         md = "![alt](attachment://big-1)"
-        doc = _load_docx(await markdown_to_docx(md))
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
         assert _embedded_image_count(doc) == 0
 
     async def test_is_supported_image_bytes_allowlist(self):
@@ -530,7 +542,7 @@ async def test_footnotes_keep_numbered_references_destinations_and_separate_note
         "[^other]: Independent evidence.\n\n"
         "[^review]: Checked by **Alex Reviewer**.\n\n    A second paragraph with a [record](https://example.com/review).\n"
     )
-    doc = _load_docx(await markdown_to_docx(md))
+    doc = _load_docx(await markdown_to_docx(md, conversation_id="test-conversation"))
     paragraphs = [p.text for p in doc.paragraphs]
     assert paragraphs[:2] == ["Heading[1]", "Read the review[1:1]."]
     assert doc.tables[0].cell(1, 0).text == "Regional[2]"
@@ -569,7 +581,7 @@ async def test_footnotes_keep_numbered_references_destinations_and_separate_note
     ],
 )
 async def test_internal_links_reach_rendered_block_destinations(block):
-    doc = _load_docx(await markdown_to_docx(f"[Jump](#destination)\n\n{block}"))
+    doc = _load_docx(await markdown_to_docx(f"[Jump](#destination)\n\n{block}", conversation_id="test-conversation"))
     links = doc.element.xpath(".//w:hyperlink[@w:anchor]")
     assert len(links) == 1
     namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -578,3 +590,14 @@ async def test_internal_links_reach_rendered_block_destinations(block):
     assert [anchor.get(namespace + "name") for anchor in anchors] == [destination]
     target_paragraph = anchors[0].getparent()
     assert "Target" in "".join(target_paragraph.itertext())
+
+
+async def test_export_without_conversation_never_fetches_tenant_attachment(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    fetch = AsyncMock(return_value=_PNG_BYTES)
+    monkeypatch.setattr(markdown_render, "fetch_attachment_bytes", fetch)
+    doc = _load_docx(await markdown_to_docx("![image](attachment://file-123)", conversation_id=None))
+    assert _embedded_image_count(doc) == 0
+    assert markdown_render.IMAGE_PLACEHOLDER_TEXT in _all_text(doc)
+    fetch.assert_not_awaited()

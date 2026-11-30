@@ -14,8 +14,6 @@ import pytest
 
 from framework.vision import file_views
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _METADATA = {
     "conversation_id": "conv_visual",
     "source": "artifact_image",
@@ -58,7 +56,6 @@ def _image_parts(result):
     return [part for part in result[-1]["content"] if part["type"] == "image_url"]
 
 
-@pytest.mark.asyncio
 async def test_inspection_sends_only_two_newest_distinct_images_without_changing_history(storage):
     old, first, newest = [str(uuid4()) for _ in range(3)]
     messages = [
@@ -81,7 +78,6 @@ async def test_inspection_sends_only_two_newest_distinct_images_without_changing
     assert "1 older artifact inspection captures from this turn are not re-sent" in json.dumps(result[-1]["content"])
 
 
-@pytest.mark.asyncio
 async def test_new_user_turn_does_not_automatically_resend_previous_inspection(storage):
     messages = [
         tool_image(str(uuid4())),
@@ -92,7 +88,6 @@ async def test_new_user_turn_does_not_automatically_resend_previous_inspection(s
     storage.metadata.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reason",
     [
@@ -139,7 +134,6 @@ async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_
         assert storage.downloads == []
 
 
-@pytest.mark.asyncio
 async def test_nonvision_model_gets_explicit_notice_without_reading_images(storage):
     result = await _project([tool_image(str(uuid4()))], model="text-only-test")
     assert "does not support vision" in result[-1]["content"]
@@ -147,7 +141,6 @@ async def test_nonvision_model_gets_explicit_notice_without_reading_images(stora
     storage.metadata.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid", [{}, {"images": None}, {"images": []}, {"images": [{"file_id": "bad", "caption": "Map"}]}]
 )
@@ -171,7 +164,6 @@ async def test_malformed_inspection_is_explicit_and_a_fresh_capture_can_recover(
     assert messages == before
 
 
-@pytest.mark.asyncio
 async def test_inspection_storage_cancellation_propagates(storage, monkeypatch):
     async def cancelled(_key):
         raise asyncio.CancelledError

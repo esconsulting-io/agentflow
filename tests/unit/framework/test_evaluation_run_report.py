@@ -8,8 +8,6 @@ import pytest
 
 from framework.services.evaluation_run_service import _AttemptMeasures, build_evaluation_run_report
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _judge(
     *,

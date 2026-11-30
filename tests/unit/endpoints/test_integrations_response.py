@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import pytest
-
 from app.endpoints.integrations import _runtime_availability_response
 from framework.integrations.availability import IntegrationAvailability
-
-pytestmark = pytest.mark.unit
 
 
 def test_runtime_availability_response_preserves_shared_source() -> None:

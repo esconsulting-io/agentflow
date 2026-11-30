@@ -4,16 +4,16 @@ from collections.abc import Iterable
 from html import escape
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
-from framework.integrations.availability import get_integration_availability
 from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
 from framework.mentions.models import (
     MentionDataObject,
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,
-    MentionOptionHover,
     MentionSearchContext,
 )
+from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
+from framework.mentions.templates import render_mention_template
 
 
 @runtime_checkable
@@ -23,10 +23,6 @@ class MentionDataObjectCatalogProvider(Protocol):
     key: str
 
     async def list_data_objects(self) -> list[MentionDataObject]: ...
-
-
-class MentionProviderError(RuntimeError):
-    """A mention provider cannot serve the request (misconfigured, unregistered, or upstream failure)."""
 
 
 class MentionSourceUnavailableError(MentionProviderError):
@@ -43,68 +39,6 @@ class MentionContext(TypedDict):
     name: str
     mention_type_id: str
     content: str
-
-
-class MentionSearchProvider:
-    """Developer-authored adapter for a searchable mention source."""
-
-    key: str
-    label: str
-    description: str
-    generic_search_available = True
-    generic_hydration_available = True
-    custom_config_available = True
-    config_schema: dict[str, Any] = {}
-    integration_id: str | None = None
-
-    def validate_source_config(self, source_config: dict[str, Any]) -> None:
-        _ = source_config
-
-    async def validate_configurable_source_available(self, source_config: dict[str, Any]) -> None:
-        _ = source_config
-
-    async def search(
-        self,
-        definition: MentionDefinition,
-        *,
-        query: str,
-        limit: int = 10,
-        context: MentionSearchContext | None = None,
-    ) -> list[MentionOption]:
-        _ = (definition, query, limit, context)
-        return []
-
-    async def hydrate(
-        self,
-        definition: MentionDefinition,
-        *,
-        ref_id: str,
-        ref: dict[str, Any] | None = None,
-    ) -> MentionHydrationResult | None:
-        """Resolve a ref id to its current name and fields, or ``None`` if it no longer exists.
-
-        There is deliberately no default implementation: a provider that cannot
-        look an id up must say so rather than echo the caller's stale label back
-        as if it were freshly resolved.
-        """
-        _ = (definition, ref_id, ref)
-        raise NotImplementedError(f"{type(self).__name__} does not implement mention hydration")
-
-    async def hover(
-        self,
-        definition: MentionDefinition,
-        *,
-        ref_id: str,
-    ) -> MentionOptionHover | None:
-        """Detail rows to show when someone hovers a badge of this type.
-
-        Separate from ``hydrate`` because it is fetched lazily, on hover, rather
-        than for every badge in a transcript: hover detail is entity content, and
-        pulling it to render a pill is the cost this split exists to avoid.
-        Providers with nothing configured return ``None``.
-        """
-        _ = (definition, ref_id)
-        return None
 
 
 class StaticOptionsMentionProvider(MentionSearchProvider):
@@ -253,7 +187,7 @@ def is_mention_provider_registered(provider_key: str) -> bool:
 
 
 def register_placeholder_mention_provider(key: str, label: str, description: str) -> None:
-    _PROVIDERS[key] = PlaceholderMentionProvider(key=key, label=label, description=description)
+    register_mention_provider(PlaceholderMentionProvider(key=key, label=label, description=description))
 
 
 def register_mention_provider(provider: MentionSearchProvider) -> None:
@@ -261,6 +195,17 @@ def register_mention_provider(provider: MentionSearchProvider) -> None:
         raise ValueError(
             f"Mention provider '{provider.key}' references unknown integration id '{provider.integration_id}'."
         )
+    existing = _PROVIDERS.get(provider.key)
+    if existing is provider:
+        return
+    if isinstance(existing, PlaceholderMentionProvider):
+        if isinstance(provider, PlaceholderMentionProvider):
+            if (existing.label, existing.description) == (provider.label, provider.description):
+                return
+            raise ValueError(f"Mention provider {provider.key!r} has conflicting placeholder definitions")
+        # A concrete adapter may deliberately complete a previously declared placeholder.
+    elif existing is not None:
+        raise ValueError(f"Mention provider {provider.key!r} already has a concrete registered adapter")
     _PROVIDERS[provider.key] = provider
 
 
@@ -317,6 +262,8 @@ def get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
 async def _mention_provider_unavailable_reason(provider: MentionSearchProvider) -> str | None:
     if provider.integration_id is None:
         return None
+    from framework.integrations.availability import get_integration_availability
+
     availability = await get_integration_availability(provider.integration_id)
     if availability.configured:
         return None
@@ -358,13 +305,6 @@ async def search_mentions(
     return [result.model_dump(mode="json") for result in results]
 
 
-def _render_template(template: str, fields: dict[str, Any]) -> str:
-    result = template
-    for key, value in fields.items():
-        result = result.replace("{" + key + "}", escape("" if value is None else str(value)))
-    return result
-
-
 async def hydrate_mention_context(
     definition: MentionDefinition,
     *,
@@ -380,7 +320,7 @@ async def hydrate_mention_context(
     fields = {**hydrated.fields, "id": hydrated.id, "name": hydrated.name}
     template = definition.enrichment_config.get("template")
     if isinstance(template, str) and template.strip():
-        content = _render_template(template, fields)
+        content = render_mention_template(template, fields, escape_values=True)
     else:
         content = "\n".join(
             f"{escape(str(key))}: {escape(str(value))}"

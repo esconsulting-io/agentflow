@@ -7,8 +7,6 @@ from framework.knowledge import knowledge_base as knowledge_base_module
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
-pytestmark = [pytest.mark.unit]
-
 
 @pytest.fixture(autouse=True)
 def clear_shared_embedder_cache():

@@ -15,6 +15,7 @@ from app.middleware.request_size_limit import (
     RequestSizeLimitMiddleware,
     get_max_request_body_bytes,
 )
+from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
 async def _echo_size(request: Request) -> JSONResponse:
@@ -52,7 +53,6 @@ def test_body_under_limit_reaches_endpoint():
     assert response.json() == {"size": 5}
 
 
-@pytest.mark.asyncio
 async def test_streaming_body_without_content_length_is_counted():
     async def app(scope: Scope, receive, send) -> None:
         request = Request(scope, receive=receive)
@@ -101,20 +101,19 @@ def test_size_limit_can_be_disabled():
 
 
 def test_get_max_request_body_bytes_rejects_invalid_config(monkeypatch):
-    monkeypatch.setenv("AGENTFLOW_MAX_REQUEST_BODY_BYTES", "nope")
 
-    with pytest.raises(RuntimeError, match="AGENTFLOW_MAX_REQUEST_BODY_BYTES"):
-        get_max_request_body_bytes()
+    with pytest.raises(ValueError, match="AGENTFLOW_MAX_REQUEST_BODY_BYTES"):
+        configure_process_settings(monkeypatch, AGENTFLOW_MAX_REQUEST_BODY_BYTES="nope")
 
 
 def test_get_max_request_body_bytes_accepts_zero_as_disabled(monkeypatch):
-    monkeypatch.setenv("AGENTFLOW_MAX_REQUEST_BODY_BYTES", "0")
+    configure_process_settings(monkeypatch, AGENTFLOW_MAX_REQUEST_BODY_BYTES="0")
 
     assert get_max_request_body_bytes() == 0
 
 
 def test_default_body_limit_is_production_safe(monkeypatch):
-    monkeypatch.delenv("AGENTFLOW_MAX_REQUEST_BODY_BYTES", raising=False)
+    reset_process_settings(monkeypatch, "AGENTFLOW_MAX_REQUEST_BODY_BYTES")
 
     assert get_max_request_body_bytes() == DEFAULT_MAX_REQUEST_BODY_BYTES
     assert DEFAULT_MAX_REQUEST_BODY_BYTES == 104 * 1024 * 1024

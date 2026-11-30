@@ -128,20 +128,22 @@ def test_multi_kb_result_has_rrf_score_kind_and_canonical_locator() -> None:
     }
 
 
-def test_missing_stored_chunk_index_never_gets_a_fabricated_citation() -> None:
+def test_missing_stored_identities_never_get_fabricated_document_or_chunk_citations() -> None:
     class _KB:
         id = "kb-1"
         name = "Docs"
         source_type = "file"
 
     results = _format_search_results(
-        [Document(id="chunk-7", content="answer", metadata={"kb_id": "kb-1", "score": 0.1})],
+        [Document(id="chunk-7", content="answer", metadata={"kb_id": "kb-1", "doc_id": "alias", "score": 0.1})],
         [_KB()],
     )
 
     assert results[0]["chunk"]["chunk_index"] == 0
     assert "citation_id" not in results[0]["chunk"]
     assert "viewer_locator" not in results[0]["chunk"]
+    assert "document_id" not in results[0]["chunk"]
+    assert "source" not in results[0]["chunk"]
 
 
 def test_multi_kb_result_requires_the_stamped_kb_id() -> None:

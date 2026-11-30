@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import execution as execution_module
-from app.endpoints.execution import _resolve_and_validate_tools, _resolve_selected_tools_for_request
+from app import agent_start_service as execution_module
+from app.agent_start_service import _resolve_and_validate_tools, _resolve_selected_tools_for_request
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.execution.runtime_context import RuntimeContext
@@ -16,8 +16,6 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 GOAL_TOOL = "checkpoint_goal"
 REGULAR_TOOL = "search_web"
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _GoalAwareToolCatalog:
@@ -141,7 +139,6 @@ def test_goal_tool_preflight_rejects_forcing_surfaces_without_active_goal(
     assert GOAL_TOOL in str(exc_info.value.detail)
 
 
-@pytest.mark.asyncio
 async def test_fresh_origin_forced_goal_failure_precedes_conversation_or_assignment_mutation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -183,7 +180,6 @@ async def test_fresh_origin_forced_goal_failure_precedes_conversation_or_assignm
     sync_refs.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_origin_create_race_reloads_goal_visibility_before_staged_sync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

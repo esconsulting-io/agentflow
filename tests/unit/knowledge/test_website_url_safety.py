@@ -6,10 +6,8 @@ from yarl import URL
 
 from framework.knowledge.chunking import get_document_type_config
 from framework.knowledge.sources.html_text import extract_html_text
-from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
-
-pytestmark = pytest.mark.unit
+from framework.security.url_safety import UnsafeUrlError
 
 
 class _Session:
@@ -31,6 +29,7 @@ def _source() -> WebsiteKnowledgeSource:
     )
 
 
+@pytest.mark.protected_behavior("security-0529")
 def test_should_crawl_url_preserves_start_netloc_scope() -> None:
     source = WebsiteKnowledgeSource(
         "https://example.test:8080",
@@ -43,6 +42,7 @@ def test_should_crawl_url_preserves_start_netloc_scope() -> None:
     assert not source._should_crawl_url("https://www.example.test:9000/admin", depth=1)
 
 
+@pytest.mark.protected_behavior("security-0528")
 def test_should_crawl_url_allows_common_www_redirect_scope() -> None:
     source = WebsiteKnowledgeSource(
         "http://example.test",
@@ -54,6 +54,7 @@ def test_should_crawl_url_allows_common_www_redirect_scope() -> None:
     assert not source._should_crawl_url("https://www.example.test:9000/admin", depth=1)
 
 
+@pytest.mark.protected_behavior("security-0526")
 def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
     text = extract_html_text(
         BeautifulSoup(
@@ -66,7 +67,7 @@ def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
     assert text == "# Contact\n\nContact our customer success team today."
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0527")
 async def test_seed_page_unsafe_redirect_is_propagated(monkeypatch) -> None:
     async def _allow_url(url: str) -> str:
         return url
@@ -81,7 +82,7 @@ async def test_seed_page_unsafe_redirect_is_propagated(monkeypatch) -> None:
         await _source()._fetch_page_content(_Session(), "https://example.test", raise_unsafe=True)
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0525")
 async def test_discovered_page_unsafe_redirect_is_skipped(monkeypatch) -> None:
     async def _allow_url(url: str) -> str:
         return url
@@ -99,7 +100,7 @@ async def test_discovered_page_unsafe_redirect_is_skipped(monkeypatch) -> None:
     assert "non-public" in metadata["error"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0524")
 async def test_crawl_uses_configured_delay_between_requests(monkeypatch) -> None:
     async def _allow_url(url: str) -> str:
         return url
@@ -149,7 +150,7 @@ async def test_crawl_uses_configured_delay_between_requests(monkeypatch) -> None
     assert observed_delays == [0.25]
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0523")
 async def test_crawl_reuses_fetched_html_for_link_discovery(monkeypatch) -> None:
     async def _allow_url(url: str) -> str:
         return url
@@ -205,7 +206,7 @@ async def test_crawl_reuses_fetched_html_for_link_discovery(monkeypatch) -> None
     assert all("_crawl_links" not in metadata for _, metadata in results.values())
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0522")
 async def test_crawl_queues_links_when_fetched_page_has_no_main_content(monkeypatch) -> None:
     async def _allow_url(url: str) -> str:
         return url
@@ -245,7 +246,7 @@ async def test_crawl_queues_links_when_fetched_page_has_no_main_content(monkeypa
     assert set(results) == {"https://example.test/pricing"}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0521")
 async def test_crawl_normalizes_response_url_objects_to_strings(monkeypatch) -> None:
     async def _allow_url(url: str) -> str:
         return url
@@ -279,7 +280,7 @@ async def test_crawl_normalizes_response_url_objects_to_strings(monkeypatch) -> 
     assert results["https://example.test"][1]["url"] == "https://example.test"
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0520")
 async def test_client_shell_uses_only_server_returned_html(monkeypatch) -> None:
     async def _allow_url(url: str) -> str:
         return url

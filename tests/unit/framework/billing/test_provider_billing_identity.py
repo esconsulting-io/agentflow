@@ -7,8 +7,6 @@ from framework.billing.provider_billing_identity import (
     platform_billing_identity,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_platform_scope_survives_rotation_while_credential_version_changes() -> None:
     first = platform_billing_identity(

@@ -6,8 +6,6 @@ from framework.knowledge.kb_config import RemovedKnowledgeSourceTypeError
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
-pytestmark = [pytest.mark.unit]
-
 _MESSAGE = (
     "Knowledge base 'Legacy URL KB' uses the removed 'url' source type. "
     "Recreate it as a website knowledge base and delete this one."
@@ -24,7 +22,6 @@ def _legacy_url_kb(source_paths: list[str] | None = None) -> KnowledgeBase:
     )
 
 
-@pytest.mark.asyncio
 async def test_runtime_initialization_rejects_url_source_type() -> None:
     kb = _legacy_url_kb()
 

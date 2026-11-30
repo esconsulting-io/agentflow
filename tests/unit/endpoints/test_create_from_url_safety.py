@@ -13,8 +13,6 @@ from framework.knowledge.base import Document
 from framework.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture
 def client() -> TestClient:
@@ -39,6 +37,7 @@ def client() -> TestClient:
         set_current_tenant(None)
 
 
+@pytest.mark.protected_behavior("security-0239")
 def test_create_from_url_rejects_private_network_targets_before_database(client: TestClient) -> None:
     response = client.post(
         "/api/v1/knowledge-bases/from-url",
@@ -53,6 +52,7 @@ def test_create_from_url_rejects_private_network_targets_before_database(client:
     assert "non-public" in response.text
 
 
+@pytest.mark.protected_behavior("security-0235")
 def test_all_kb_metadata_request_boundaries_reject_reserved_ownership_keys(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -92,6 +92,7 @@ def test_all_kb_metadata_request_boundaries_reject_reserved_ownership_keys(
         assert "reserved ownership" in response.text
 
 
+@pytest.mark.protected_behavior("security-0237")
 def test_create_from_url_persists_crawl_config_and_overlap(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -181,6 +182,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     assert created["owner_scope"] is None
 
 
+@pytest.mark.protected_behavior("security-0240")
 @pytest.mark.parametrize(
     ("field", "value", "expected_detail"),
     [
@@ -215,6 +217,7 @@ def test_create_from_url_validates_crawl_bounds(
     assert expected_detail in response.text
 
 
+@pytest.mark.protected_behavior("security-0236")
 def test_create_from_url_allows_single_page_no_delay_crawl(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -269,6 +272,7 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     assert created["source_config"]["website"]["crawl_delay"] == 0.0
 
 
+@pytest.mark.protected_behavior("security-0238")
 def test_create_from_url_rejects_non_string_pattern_items(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -291,6 +295,7 @@ def test_create_from_url_rejects_non_string_pattern_items(
     assert "include_patterns must only contain strings" in response.text
 
 
+@pytest.mark.protected_behavior("security-0243")
 def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -358,6 +363,7 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
     assert body["suggestions"]["llm_enrichment_recommended"] is True
 
 
+@pytest.mark.protected_behavior("security-0241")
 def test_website_preview_maps_terminal_ingestion_failure_to_502(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -387,6 +393,7 @@ def test_website_preview_maps_terminal_ingestion_failure_to_502(
     assert response.json()["detail"] == "no website HTML content found"
 
 
+@pytest.mark.protected_behavior("security-0242")
 def test_website_preview_rejects_invalid_raw_crawl_controls(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

@@ -1,13 +1,10 @@
 from fastapi.security import HTTPAuthorizationCredentials
-import pytest
 
 from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
 from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.identity.principal import DelegatedActor, PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = pytest.mark.unit
 
 
 async def test_set_request_tool_context_binds_database_tenant_context():

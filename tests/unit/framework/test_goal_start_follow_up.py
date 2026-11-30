@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
@@ -20,8 +21,6 @@ from framework.services.goal_start_follow_up import (
     run_goal_start_follow_up,
 )
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture(autouse=True)
@@ -92,8 +91,10 @@ def _stub_follow_up_context(monkeypatch: pytest.MonkeyPatch, module: object, sna
     monkeypatch.setattr(module, "ensure_goal_background_run_slot", AsyncMock())
 
 
+@pytest.mark.parametrize("deferred", [False, True])
 async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     monkeypatch: pytest.MonkeyPatch,
+    deferred: bool,
 ) -> None:
     from framework.services import goal_start_follow_up
 
@@ -116,17 +117,29 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
+    if deferred:
+        trigger_follow_up.side_effect = BackgroundTurnDeferred("foreground admitted")
+        record_checkpoint = AsyncMock()
+        monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+        with pytest.raises(BackgroundTurnDeferred):
+            await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
+        record_checkpoint.assert_not_awaited()
+        enforce_contract.assert_not_awaited()
+        return
+
     result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
 
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs
+    assert follow_up_kwargs["background"] is True
+    assert follow_up_kwargs["run_on_incomplete_duplicate_seed"] is True
     assert follow_up_kwargs["conversation_id"] == "conv_1"
     assert follow_up_kwargs["seed_part_id"] == goal_start_follow_up_part_id("goal_1")
     assert follow_up_kwargs["trigger_type"] == "goal_started"
     assert follow_up_kwargs["trigger_display"] == "Goal started"
     assert follow_up_kwargs["call_id_prefix"] == "goal_start"
     assert follow_up_kwargs["root_call_id"] == goal_start_follow_up_call_id("goal_1")
-    assert follow_up_kwargs["run_on_duplicate_seed"] is True
+    assert follow_up_kwargs["run_on_incomplete_duplicate_seed"] is True
     assert follow_up_kwargs["extra_metadata"] == {"goal_id": "goal_1"}
     assert follow_up_kwargs["conversation_run_id"] == "run_1"
     assert "Book the meeting" in follow_up_kwargs["prompt"]

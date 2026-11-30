@@ -18,6 +18,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.bootstrap import tenant_bootstrap
+from framework.content_sources import ContentSource
 from framework.database.connection import get_database
 from framework.knowledge import kb_templates
 from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, load_tenant_system_kb_specs
@@ -61,7 +62,12 @@ async def test_concurrent_tenant_kb_specs_stay_with_their_tenant(owned_tenant, m
     _write_template(
         root, key="other_docs", kb_id="d1c2b3a4-0000-4000-8000-000000000002", name="Other Docs", tenant=OTHER_TENANT
     )
-    monkeypatch.setattr(kb_templates, "extension_content_roots", lambda _kind: [root])
+    content_sources = kb_templates.content_sources
+    monkeypatch.setattr(
+        kb_templates,
+        "content_sources",
+        lambda kind, **kwargs: (*content_sources(kind, **kwargs), ContentSource("extension", root)),
+    )
     framework_specs = dict(SYSTEM_KB_SPECS)
 
     owned_specs, other_specs = await asyncio.gather(

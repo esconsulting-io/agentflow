@@ -4,8 +4,6 @@ import pytest
 
 from framework.batch import processor
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_optional_bool_from_payload_accepts_only_booleans() -> None:
     assert processor._optional_bool_from_payload(None, "persist_trace_phases") is False  # noqa: SLF001

@@ -1,26 +1,63 @@
 """Native predictions use the same durable service as standalone workflow steps."""
 
+from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, uuid5
+
+from pydantic import BeforeValidator, Field
 
 from framework import ToolRuntimeContext
 from framework.context.tool_context import current_auth_principal, get_auth_principal
 from framework.decisions.jobs import submit_decisions
-from framework.decisions.models import DecisionItem, DecisionQuestion, DecisionSubmission
+from framework.decisions.models import (
+    ChoiceQuestion,
+    DecisionItem,
+    DecisionModel,
+    DecisionSubmission,
+    PredicateQuestion,
+    ScoreQuestion,
+    Text,
+)
 from framework.decorators.tool import tool
 from framework.observability.usage_context import LLMUsageContext
 
 
-@tool(auth="service", supports_async=True, cache="never", label="Evaluate Decisions", icon="keyword-tag")
+class ProbabilityQuestion(DecisionModel):
+    type: Literal["probability"]
+    instructions: Text
+
+
+def _read_saved_question(value: object) -> object:
+    # A background tool job can carry arguments validated before the tool schema changed.
+    if isinstance(value, dict) and value.get("type") == "noul":
+        return {**value, "type": "probability"}
+    return value
+
+
+ToolDecisionQuestion = Annotated[
+    ProbabilityQuestion | ChoiceQuestion | ScoreQuestion,
+    Field(discriminator="type"),
+    BeforeValidator(_read_saved_question),
+]
+
+
+@tool(
+    auth="service",
+    supports_async=True,
+    side_effects="idempotent",
+    cache="never",
+    label="Evaluate Decisions",
+    icon="keyword-tag",
+)
 async def evaluate_decisions(
     items: list[DecisionItem],
-    questions: dict[str, DecisionQuestion],
+    questions: dict[str, ToolDecisionQuestion],
     model: str | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict:
     """Predict named probabilities, choices or rubric scores for a batch of text states.
 
-    Each item needs a unique id and state. Questions have type noul (probability of true), choice
+    Each item needs a unique id and state. Questions have type probability (chance the statement is true), choice
     (instructions plus named criteria), or score (instructions plus an ordered criteria list).
     Model must be an enabled decision model, or omitted to use the workspace decision default.
     Failures/refusals are not negative answers. A prediction does not authorize any subsequent action.
@@ -45,7 +82,12 @@ async def evaluate_decisions(
                     )
                 ),
                 items=items,
-                questions=questions,
+                questions={
+                    name: PredicateQuestion(type="noul", instructions=question.instructions)
+                    if isinstance(question, ProbabilityQuestion)
+                    else question
+                    for name, question in questions.items()
+                },
                 model=model,
                 blocking=True,
             ),
@@ -60,6 +102,15 @@ async def evaluate_decisions(
             ),
             cancellation_token=runtime.cancellation_token,
         )
-        return response.model_dump(mode="json")
+        result = response.model_dump(mode="json")
+        for question in result["questions"].values():
+            if question["type"] == "noul":
+                question["type"] = "probability"
+        for item in result["results"]:
+            for answer in item["answers"].values():
+                if answer["type"] == "noul":
+                    answer["type"] = "probability"
+                    answer["probability"] = answer.pop("noul")
+        return result
     finally:
         current_auth_principal.reset(token)

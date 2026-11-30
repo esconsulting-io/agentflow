@@ -1,8 +1,8 @@
 name: Load profiles
 
-# Runs tests/load against a disposable AgentFlow. The job fails when a profile breaks a limit in
-# tests/load/acceptance.json or the checkout budget, or when the harness's own checks
-# (tests/load/self_check.py) fail. Latency is reported, not gated.
+# Runs benchmarks/load against a disposable AgentFlow. The job fails when a profile breaks a limit in
+# benchmarks/load/acceptance.json or the checkout budget, or when the harness's own checks
+# (benchmarks/load/self_check.py) fail. Latency is reported, not gated.
 #
 # Fork-safe by construction: it needs no secrets, the server is started with only the
 # stand-in model provider, and every organisation-specific value is an optional repository
@@ -24,7 +24,7 @@ on:
       - "agents/**"
       - "tools/**"
       - "migrations/**"
-      - "tests/load/**"
+      - "benchmarks/load/**"
       - "uv.lock"
       - ".github/workflows/load-profiles.yml"
   pull_request:
@@ -35,7 +35,7 @@ on:
       - "agents/**"
       - "tools/**"
       - "migrations/**"
-      - "tests/load/**"
+      - "benchmarks/load/**"
       - "uv.lock"
       - ".github/workflows/load-profiles.yml"
 
@@ -92,14 +92,14 @@ jobs:
           if [[ -n "$DD_API_KEY" && "$GITHUB_EVENT_NAME" != "pull_request" && "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]]; then
             args+=(--datadog)
           fi
-          tests/load/run_local.sh "${args[@]}"
+          benchmarks/load/run_local.sh "${args[@]}"
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           LOAD_SELF_CHECK: "1"
 
       - name: Summarise results
         if: always()
-        run: uv run python tests/load/run.py summary tests/results/load >> "$GITHUB_STEP_SUMMARY"
+        run: uv run python benchmarks/load/run.py summary tests/results/load >> "$GITHUB_STEP_SUMMARY"
 
       # Results, dataset manifests and the run's server, migration and stand-in logs.
       - name: Upload results and logs

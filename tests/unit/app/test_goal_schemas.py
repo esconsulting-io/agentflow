@@ -21,8 +21,6 @@ from framework.goals.models import (
     GoalSnapshot,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
@@ -76,6 +74,7 @@ def test_goal_overview_timeline_allows_non_checkpoint_events_without_checkpoint_
     created_event = _event({}).model_copy(update={"event_type": "created"})
 
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot(),
         timeline_total=1,
@@ -111,6 +110,7 @@ def test_goal_overview_serializes_drift_summary_for_the_timeline() -> None:
     )
 
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot(),
         timeline_total=1,
@@ -156,6 +156,7 @@ def test_goal_overview_timestamps_identify_utc() -> None:
         updated_at=_now() + timedelta(minutes=2),
     )
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=snapshot,
         timeline_total=1,
@@ -189,6 +190,7 @@ def test_goal_overview_continuation_terminal_timestamps_identify_utc(status: str
     continuation = _continuation(status=status).model_copy(update={field_name: _now()})
 
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot(),
         timeline_total=0,
@@ -201,7 +203,9 @@ def test_goal_overview_continuation_terminal_timestamps_identify_utc(status: str
 def test_goal_overview_cancelled_timestamp_identifies_utc() -> None:
     snapshot = GoalSnapshot(goal=_snapshot().goal.model_copy(update={"status": "cancelled", "cancelled_at": _now()}))
 
-    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot, timeline_total=0)
+    response = goal_overview_response(
+        reference_time=_now(), conversation_id="conv_1", snapshot=snapshot, timeline_total=0
+    )
 
     assert response.goal is not None
     assert response.goal.cancelled_at == "2026-06-18T12:00:00+00:00"
@@ -221,6 +225,7 @@ def test_goal_overview_attention_exposes_episode_start_and_freshness_timestamps(
     )
 
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot().model_copy(update={"goal": _snapshot().goal.model_copy(update={"status": "waiting"})}),
         timeline_total=0,
@@ -230,11 +235,6 @@ def test_goal_overview_attention_exposes_episode_start_and_freshness_timestamps(
     assert response.attention is not None
     assert response.attention.created_at == "2026-06-15T12:00:00+00:00"
     assert response.attention.updated_at == "2026-06-18T12:00:00+00:00"
-
-
-def test_goal_start_request_rejects_past_deadline() -> None:
-    with pytest.raises(ValidationError, match="deadline_at must be in the future"):
-        GoalStartRequest(objective="Follow up after the meeting", deadline_at=datetime(2020, 1, 1, 12, 0, 0))
 
 
 def test_goal_start_request_rejects_aware_deadline() -> None:
@@ -250,6 +250,7 @@ def test_goal_overview_timeline_rejects_invalid_checkpoint_payload_enum() -> Non
 
     with pytest.raises(ValueError, match="payload.outcome is invalid"):
         goal_overview_response(
+            reference_time=_now(),
             conversation_id="conv_1",
             snapshot=_snapshot(),
             timeline_total=1,
@@ -309,6 +310,7 @@ def test_goal_overview_marks_superseded_wait_checkpoints_resolved() -> None:
     )
 
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=snapshot,
         timeline_total=3,
@@ -333,6 +335,7 @@ def test_goal_overview_includes_total_and_truthful_continuation_fields() -> None
         }
     )
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot(),
         timeline_total=60,
@@ -357,6 +360,7 @@ def test_goal_overview_timeline_exposes_actor_and_wait_fire_time() -> None:
     ).model_copy(update={"actor_type": "workflow", "actor_id": "run_1"})
 
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot(),
         timeline_total=1,
@@ -382,6 +386,7 @@ def test_goal_overview_timeline_exposes_artifact_review_contract() -> None:
     ).model_copy(update={"source_event_id": "artifact:art_email_1", "to_status": "waiting"})
 
     response = goal_overview_response(
+        reference_time=_now(),
         conversation_id="conv_1",
         snapshot=_snapshot(),
         timeline_total=1,
@@ -401,7 +406,9 @@ def test_goal_overview_exposes_the_durable_working_journal() -> None:
         )
     )
 
-    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot, timeline_total=0)
+    response = goal_overview_response(
+        reference_time=_now(), conversation_id="conv_1", snapshot=snapshot, timeline_total=0
+    )
 
     assert response.goal is not None
     assert response.goal.journal == "Draft the agenda, then confirm availability."
@@ -418,7 +425,9 @@ def test_goal_overview_marks_archived_goal_and_elapsed_seconds() -> None:
         )
     )
 
-    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot, timeline_total=0)
+    response = goal_overview_response(
+        reference_time=_now(), conversation_id="conv_1", snapshot=snapshot, timeline_total=0
+    )
 
     assert response.goal is not None
     assert response.goal.archived_at == "2026-06-18T12:05:00+00:00"

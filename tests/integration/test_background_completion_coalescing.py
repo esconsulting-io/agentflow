@@ -7,6 +7,7 @@ Only the provider SDK is substituted.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import os
 import re
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from framework.batch import background_follow_up, job_store
 from framework.database.connection import get_database
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.llm.providers import litellm_transport
 from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
@@ -36,7 +38,7 @@ from tests.integration.conftest import (
 from tests.integration.test_background_completion_follow_up_recovery import poll_then_crash, run_queued_jobs
 from tests.integration.test_chat_turn_admission import _post, chat  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def queue_follow_up(state: CompletionIntent, payload: dict) -> str:
@@ -159,8 +161,19 @@ async def test_active_root_reads_completed_peer_evidence_and_a_completion_seam_r
         assert provider_user_text(provider_call).count(saved.content) == 1
 
     calls_after_success = len(state.provider_calls)
-    for job_id in deliveries:
-        await make_runnable(job_id)
+    # One poll can dispatch both receipts: the loser correctly defers at the lease.
+    # Drive at most one successful dispatch per receipt, independent of winner order.
+    for _ in deliveries:
+        queued = []
+        for job_id in deliveries:
+            status = (await job_store.get_status(job_id))["status"]
+            assert status in {"queued", "completed"}
+            if status == "queued":
+                queued.append(job_id)
+        if not queued:
+            break
+        for job_id in queued:
+            await make_runnable(job_id)
         await run_queued_jobs(state)
     assert len(state.provider_calls) == calls_after_success
     assert {job_id: (await job_store.get_status(job_id))["status"] for job_id in deliveries} == dict.fromkeys(
@@ -173,17 +186,23 @@ async def test_admitted_foreground_run_defers_the_job_without_spending_attempts(
     state = completion_intent
     foreground = await start_foreground_run(state, "waiting_human")
     job_id = await queue_follow_up(state, state.payload)
+    await make_runnable(job_id)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        before_attempts = await session.scalar(
+            sa.text("SELECT failed_attempts FROM batch_jobs WHERE id=:id"), {"id": job_id}
+        )
 
     await run_queued_jobs(state)
 
-    db = await get_database()
     async with db.async_session_factory() as session:
         job = (
             await session.execute(
                 sa.text("SELECT status, run_after, failed_attempts FROM batch_jobs WHERE id=:id"), {"id": job_id}
             )
         ).one()
-    assert (job.status, job.failed_attempts) == ("queued", 0) and job.run_after is not None
+    assert job.status == "queued" and job.run_after is not None
+    assert job.failed_attempts == before_attempts
     assert state.provider_calls == []
     saved = await receipt(state, state.source_id)
     assert saved is not None
@@ -383,7 +402,7 @@ async def test_successful_chat_turn_consumes_the_receipts_in_its_input(chat, mon
 
         return chunks()
 
-    monkeypatch.setattr(litellm_service._litellm_any, "aresponses", provider)
+    monkeypatch.setattr(litellm_transport.litellm, "aresponses", provider)
     client, agent_id, conversation_id = chat
     try:
         seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
@@ -405,7 +424,6 @@ async def test_successful_chat_turn_consumes_the_receipts_in_its_input(chat, mon
         conversation = await ConversationService.get_conversation(conversation_id)
         assert unconsumed_receipt_seqs(conversation.metadata) == frozenset()
     finally:
-        await litellm_service.close_litellm_request_cache()
         await close_funder_runtime()
         await redis_pool.close_shared_redis()
 
@@ -453,3 +471,75 @@ async def test_yielded_background_turn_settles_its_run_without_failure(completio
     assert len(state.provider_calls) == 1
     assert (settled.status, settled.error_info) == ("cancelled", None)
     assert await unconsumed(state) == {seed.seq}
+
+
+async def test_a_yielded_logical_goal_turn_retries_with_a_new_run_and_one_budget_entry(completion_intent):
+    """A foreground interruption must not strand the immutable run or replay an already-completed seed."""
+    from framework.utils.datetime_utils import utc_now_naive
+    from tests.integration.tools.background_children import count_database_statements
+
+    state = completion_intent
+    await assign_calculator(state.agent_id)
+    state.calculator_calls = {1}
+    foreground = []
+
+    async def admit_human():
+        foreground.append(await start_foreground_run(state, "goal_interruption"))
+
+    state.on_call[1] = admit_human
+    logical_root = f"goal_progress_{uuid4().hex}"
+    seed = f"msg_goal_{uuid4().hex}"
+
+    async def attempt():
+        with bound_scope_partition(state.partition):
+            return await trigger_agent_follow_up(
+                conversation_id=state.cid,
+                prompt="Continue this logical goal.",
+                seed_part_id=seed,
+                trigger_type="goal_progress",
+                trigger_display="Continuing goal",
+                call_id_prefix="goal_progress",
+                root_call_id=logical_root,
+                run_user_id=state.owner,
+                background=True,
+                run_on_incomplete_duplicate_seed=True,
+            )
+
+    with pytest.raises(BackgroundTurnDeferred):
+        await attempt()
+    first = await ConversationService.get_run_by_root_call_id(logical_root)
+    assert first is not None and first.status == "cancelled"
+    assert len(state.provider_calls) == 1
+    cutoff = utc_now_naive() - timedelta(hours=24)
+    async with count_database_statements() as before_statements:
+        before = await ConversationService.count_goal_background_turns(
+            state.cid, since=cutoff, exclude_root_call_id="other"
+        )
+    assert before["total_count"] == before["daily_count"] == 1
+
+    await ConversationService.finalize_run(foreground[0], status="completed")
+    state.on_call.clear()
+    result = await attempt()
+    assert not result.failed and not result.skipped
+    assert result.root_call_id != logical_root
+    second = await ConversationService.get_run_by_root_call_id(result.root_call_id)
+    assert second is not None and second.status == "completed" and second.message_id == seed
+    assert (await ConversationService.get_run(first.id)).status == "cancelled"
+    assert len(state.provider_calls) == 2
+
+    repeated = await attempt()
+    assert repeated.skipped and repeated.root_call_id == result.root_call_id
+    assert len(state.provider_calls) == 2
+    async with count_database_statements() as after_statements:
+        after = await ConversationService.count_goal_background_turns(
+            state.cid, since=cutoff, exclude_root_call_id="other"
+        )
+    assert after["total_count"] == after["daily_count"] == 1
+    assert len(before_statements) == len(after_statements) == 1
+    excluded = await ConversationService.count_goal_background_turns(
+        state.cid, since=cutoff, exclude_root_call_id=logical_root, exclude_seed_part_id=seed
+    )
+    assert excluded["total_count"] == 0
+    with bound_scope_partition(state.partition):
+        parts = await ConversationService.get_conversation_parts(state.cid)
+    assert len([part for part in parts if part.id == seed]) == 1

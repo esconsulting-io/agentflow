@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -27,30 +28,27 @@ from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.smoke,
-    pytest.mark.streaming,
-    pytest.mark.unit,
-]
 
 APPROVAL_TEST_USER_ID = canonical_test_user_id("tester")
 
 
 def _set_approval_context() -> None:
     set_full_context_fixture(bearer_token=None, tenant_id="test-tenant", user_id=APPROVAL_TEST_USER_ID)
+    set_current_tenant("test-tenant")
 
 
 @pytest.fixture(autouse=True)
 def approval_context():
+    previous_tenant = get_current_tenant()
     clear_context()
     _set_approval_context()
     try:
         yield
     finally:
         clear_context()
+        set_current_tenant(previous_tenant)
 
 
-@pytest.mark.asyncio
 async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monkeypatch):
     """Malformed approval terminal metadata must not fall through to tool execution."""
     t = _approval_calc_tool()
@@ -110,7 +108,6 @@ def _approval_optional_tool() -> Tool:
     )
 
 
-@pytest.mark.asyncio
 async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_execution(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -154,7 +151,6 @@ async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_exe
     execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
     from framework.services import executable_approval
 
@@ -182,7 +178,6 @@ async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
     await agen.aclose()
 
 
-@pytest.mark.asyncio
 async def test_tool_skips_approval_when_current_run_policy_is_never():
     clear_context()
     _set_approval_context()
@@ -211,7 +206,6 @@ async def test_tool_skips_approval_when_current_run_policy_is_never():
     assert result_delta.content == 5
 
 
-@pytest.mark.asyncio
 async def test_tool_requires_approval_when_current_run_policy_is_always():
     clear_context()
     _set_approval_context()
@@ -254,7 +248,6 @@ async def test_tool_requires_approval_when_current_run_policy_is_always():
     assert result_delta.content == 5
 
 
-@pytest.mark.asyncio
 async def test_approval_modified_arguments_are_validated_and_executed():
     t = _approval_calc_tool()
     agen = t.run(
@@ -290,7 +283,6 @@ async def test_approval_modified_arguments_are_validated_and_executed():
     assert result_delta.content == 15
 
 
-@pytest.mark.asyncio
 async def test_tool_emits_denial_reason_as_terminal_result():
     t = _approval_calc_tool()
     agen = t.run(
@@ -339,7 +331,6 @@ async def test_tool_emits_denial_reason_as_terminal_result():
     assert result["reason"] == denial_reason
 
 
-@pytest.mark.asyncio
 async def test_tool_emits_approval_timeout_as_terminal_result():
     t = _approval_calc_tool()
     agen = t.run(
@@ -387,7 +378,6 @@ async def test_tool_emits_approval_timeout_as_terminal_result():
     assert result["timeout"] == 30
 
 
-@pytest.mark.asyncio
 async def test_cancelled_approval_does_not_execute_tool():
     """A cancelled approval must fail closed, not fall through to execution."""
     t = _approval_calc_tool()
@@ -431,7 +421,6 @@ async def test_cancelled_approval_does_not_execute_tool():
     assert result["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
 
 
-@pytest.mark.asyncio
 async def test_human_response_rejects_backend_owned_status():
     """A non-decision lifecycle status must be rejected at the response boundary."""
     t = _approval_calc_tool()
@@ -463,7 +452,6 @@ async def test_human_response_rejects_backend_owned_status():
             pass
 
 
-@pytest.mark.asyncio
 async def test_tool_runtime_scope_is_released_while_waiting_for_approval(monkeypatch):
     """ContextVar tokens must not span the approval wait (cross-Context reset bug)."""
     import framework.tools.tool as tool_mod

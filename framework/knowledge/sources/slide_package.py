@@ -17,21 +17,24 @@ from PIL import Image
 import tinycss2
 from tinycss2 import ast as css_ast
 
+from framework.document_parsing.office_package import (
+    MAX_EXPANDED_PACKAGE_BYTES,
+    OfficePackageError,
+    validate_package_directory as validate_office_package_directory,
+)
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 
 CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
-MAX_PACKAGE_BYTES = 256 * 1024 * 1024
+MAX_PACKAGE_BYTES = MAX_EXPANDED_PACKAGE_BYTES
 RASTER_FORMATS = frozenset({"PNG", "JPEG", "GIF", "BMP", "TIFF", "WEBP"})
 
 
 def validate_package_directory(package: zipfile.ZipFile, *, max_bytes: int) -> list[zipfile.ZipInfo]:
     """Reject expansion and ambiguous members before any package contents are read."""
-    entries = package.infolist()
-    if sum(info.file_size for info in entries) > max_bytes:
-        raise SlidePreparationError("PowerPoint expanded package exceeds the extraction limit")
-    if len({info.filename for info in entries}) != len(entries):
-        raise SlidePreparationError("PowerPoint contains duplicate package entries. Upload a valid copy.")
-    return entries
+    try:
+        return validate_office_package_directory(package, max_bytes=max_bytes, format_name="PowerPoint")
+    except OfficePackageError as error:
+        raise SlidePreparationError(str(error)) from error
 
 
 def _read_xml(payload: bytes) -> ElementTree._Element:

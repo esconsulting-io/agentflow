@@ -17,8 +17,6 @@ from framework.prompts.runtime_blocks import (
     extract_persisted_runtime_user_context_blocks,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)

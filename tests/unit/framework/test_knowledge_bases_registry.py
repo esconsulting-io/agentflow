@@ -1,12 +1,8 @@
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from framework.context.tool_context import clear_context
-from framework.knowledge_bases import registry
-
-pytestmark = pytest.mark.unit
+from framework.knowledge import catalog as registry
 
 
 class _Result:
@@ -68,7 +64,6 @@ def _row(
     )
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_registry_internal_listing_is_not_read_filtered():
     clear_context()
     session = _Session([_row("private-kb", "Private KB")])
@@ -83,7 +78,6 @@ async def test_agent_kb_registry_internal_listing_is_not_read_filtered():
     assert session.params[0] == {"agent_id": "agent-db-id"}
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_registry_preserves_availability_value():
     session = _Session([_row("disabled-kb", "Disabled KB", available=False)])
 
@@ -92,7 +86,6 @@ async def test_agent_kb_registry_preserves_availability_value():
     assert result[0].available is False
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_registry_projects_immutable_owner_scope():
     session = _Session(
         [
@@ -117,7 +110,6 @@ async def test_agent_kb_registry_projects_immutable_owner_scope():
     assert "kb.owner_provider" in str(session.statements[0])
 
 
-@pytest.mark.asyncio
 async def test_name_lookup_fails_closed_when_name_is_ambiguous_across_scopes():
     session = _Session(
         [
@@ -142,7 +134,6 @@ async def test_name_lookup_fails_closed_when_name_is_ambiguous_across_scopes():
     assert "LIMIT 2" in str(session.statements[0])
 
 
-@pytest.mark.asyncio
 async def test_name_lookup_prefers_ownerless_legacy_row_over_scoped_duplicate():
     session = _Session(
         [
@@ -164,7 +155,6 @@ async def test_name_lookup_prefers_ownerless_legacy_row_over_scoped_duplicate():
     assert "(owner_provider IS NULL) DESC" in str(session.statements[0])
 
 
-@pytest.mark.asyncio
 async def test_name_lookup_does_not_return_a_sole_scoped_row_without_scope_context():
     session = _Session(
         [
@@ -181,7 +171,6 @@ async def test_name_lookup_does_not_return_a_sole_scoped_row_without_scope_conte
     assert await registry.get_knowledge_base(_Db(session), "Parking Policy") is None
 
 
-@pytest.mark.asyncio
 async def test_exact_id_lookup_wins_over_a_uuid_shaped_name_collision():
     target_id = "7f9a6f4e-2a39-4e83-80f5-e9246ea5b8cc"
     session = _Session(
@@ -210,7 +199,6 @@ async def test_exact_id_lookup_wins_over_a_uuid_shaped_name_collision():
     assert "ORDER BY (id::text = :v) DESC" in str(session.statements[0])
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_registry_user_facing_listing_applies_read_filter():
     session = _Session([_row("readable-kb", "Readable KB")])
 
@@ -227,7 +215,6 @@ async def test_agent_kb_registry_user_facing_listing_applies_read_filter():
     assert session.params[0] == {"agent_id": "agent-db-id", "user_id": "auth0|reader"}
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_registry_admin_listing_with_read_policy_is_unfiltered():
     session = _Session([_row("private-kb", "Private KB")])
 
@@ -245,7 +232,6 @@ async def test_agent_kb_registry_admin_listing_with_read_policy_is_unfiltered():
     assert session.params[0] == {"agent_id": "agent-db-id"}
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_registry_user_facing_listing_without_user_context_is_public_only():
     clear_context()
     session = _Session([_row("public-kb", "Public KB")])

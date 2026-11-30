@@ -1,21 +1,7 @@
-"""
-LiteLLM Embedder - Multi-provider embeddings via LiteLLM
+"""Tenant-scoped embeddings with exact declared vector/request capabilities and mandatory accounting.
 
-Supports 100+ embedding providers through LiteLLM:
-- OpenAI (text-embedding-3-small, text-embedding-ada-002)
-- Cohere (embed-english-v3.0, embed-multilingual-v3.0)
-- AWS Bedrock (amazon.titan-embed-text-v1)
-- Azure OpenAI (custom deployments)
-- Vertex AI (textembedding-gecko)
-- Voyage AI (voyage-01, voyage-02)
-- And many more...
-
-Benefits:
-- Consistent API across all supported providers
-- Better embedding quality (state-of-the-art models)
-- No local model downloads
-- Automatic retry and error handling
-- Cost tracking built-in
+Native OpenRouter and LiteLLM transports share the code-owned capability catalog and explicit extension declarations.
+Unknown model names cannot infer dimensions or query/document input types from another provider's spelling.
 """
 
 import asyncio
@@ -26,39 +12,31 @@ import time
 from typing import Any
 import uuid
 
-import litellm
-from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
-from openai import AsyncOpenAI
-
+from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
+from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.billing.provider_receipts import (
-    PROVIDER_COST_RECEIPT_HIDDEN_KEY,
-    ProviderCostReceipt,
-    openrouter_embedding_receipt_from_response,
-    provider_for_model,
-    requires_exact_provider_cost_receipt,
-)
+from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
+from framework.billing.provider_usage_recording import record_raw_embedding_usage
+from framework.billing.usage_recording import record_llm_usage_event, record_provider_attempt_failure
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.internals.concurrency import semaphore_gather
-from framework.llm.embedding_dimensions import embedding_model_accepts_dimensions, embedding_model_dimension
+from framework.llm.embedding_dimensions import (
+    embedding_model_accepts_dimensions,
+    embedding_model_capabilities,
+    embedding_model_dimension,
+)
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.litellm_service import (
-    LLMUsageAccountingError,
-    ModelPricingMissingError,
-    ProviderChargePlan,
     admit_llm_request,
-    arm_provider_dispatch_accounting,
     attach_provider_request_correlation,
-    capture_provider_charge_plan,
-    provider_rejection_proves_no_spend,
-    record_llm_usage_event,
-    record_provider_attempt_failure,
-    record_raw_embedding_usage,
     require_provider_execution_accounting,
 )
+from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.llm.usage_helpers import embedding_input_cost_per_token
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
+    ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
     TenantModelPolicy,
     resolve_tenant_litellm_credentials,
@@ -67,93 +45,6 @@ from framework.services.tenant_llm_service import (
 from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
-
-
-class _SingleAttemptAsyncOpenAI(AsyncOpenAI):
-    """OpenAI SDK client that sends each request exactly once.
-
-    LiteLLM's OpenAI embedding path resolves ``max_retries`` as ``max_retries or DEFAULT_MAX_RETRIES``, so an
-    explicit ``0`` becomes the SDK default of 2 retries, and it writes that value onto any client it is handed. The
-    retry count is therefore pinned here and LiteLLM's assignment is ignored.
-    """
-
-    @property
-    def max_retries(self) -> int:
-        return 0
-
-    @max_retries.setter
-    def max_retries(self, _value: int) -> None:
-        return None
-
-
-class _SingleAttemptAsyncHTTPHandler(AsyncHTTPHandler):
-    """Keep LiteLLM's HTTP embedding adapters without its connection-error redispatch."""
-
-    async def post(self, url: str, **kwargs: Any) -> Any:
-        kwargs.pop("logging_obj", None)
-        stream = kwargs.pop("stream", False)
-        data = kwargs.pop("data", None)
-        if isinstance(data, (str, bytes)):
-            kwargs["content"] = data
-        elif data is not None:
-            kwargs["data"] = data
-        if kwargs.get("timeout") is None:
-            kwargs["timeout"] = self.timeout
-        request = self.client.build_request("POST", url, **kwargs)
-        response = await self.client.send(request, stream=stream)
-        response.raise_for_status()
-        return response
-
-
-async def _aembedding_single_attempt(**kwargs: Any) -> Any:
-    provider = provider_for_model(kwargs["model"])
-    if provider != "openai":
-        raise ValueError(f"single-attempt embedding dispatch supports only OpenAI models, not {provider}")
-    shared_http_client = litellm.aclient_session
-    client = _SingleAttemptAsyncOpenAI(
-        api_key=kwargs.get("api_key"), base_url=kwargs.get("api_base"), http_client=shared_http_client
-    )
-    try:
-        return await litellm.aembedding(client=client, **kwargs)
-    finally:
-        if shared_http_client is None:
-            await client.close()
-
-
-async def aembedding_with_exact_provider_receipt(*, single_attempt: bool, **kwargs: Any) -> Any:
-    """Use LiteLLM while retaining OpenRouter's raw decimal embedding charge.
-
-    ``single_attempt`` disables LiteLLM retries and pins the OpenAI SDK and HTTP adapters to one attempt.
-    """
-    provider = provider_for_model(kwargs["model"])
-    if single_attempt:
-        kwargs["num_retries"] = 0
-    if single_attempt and provider == "openai":
-        return await _aembedding_single_attempt(**kwargs)
-    if not single_attempt and provider != "openrouter":
-        return await litellm.aembedding(**kwargs)
-
-    exact_receipt: ProviderCostReceipt | None = None
-
-    async def capture_raw_receipt(response: Any) -> None:
-        nonlocal exact_receipt
-        await response.aread()
-        if provider == "openrouter":
-            exact_receipt = openrouter_embedding_receipt_from_response(response.content)
-
-    handler = _SingleAttemptAsyncHTTPHandler if single_attempt else AsyncHTTPHandler
-    http_client = handler(event_hooks={"response": [capture_raw_receipt]})
-    try:
-        response = await litellm.aembedding(client=http_client, **kwargs)
-    finally:
-        await http_client.close()
-    if exact_receipt is not None:
-        hidden_params = getattr(response, "_hidden_params", None)
-        if not isinstance(hidden_params, dict):
-            hidden_params = {}
-            response._hidden_params = hidden_params
-        hidden_params[PROVIDER_COST_RECEIPT_HIDDEN_KEY] = exact_receipt
-    return response
 
 
 class LiteLLMEmbedder:
@@ -213,12 +104,9 @@ class LiteLLMEmbedder:
         # Detect if model supports asymmetric embeddings
         self.supports_input_type = self._check_input_type_support(model)
 
-        # LRU cache for query embeddings, keyed by (model, query). Including
-        # the model in the key keeps stale entries from being returned if the
-        # embedder's model attribute is rotated in place — entries cached
-        # against the old model simply won't match the new key and sit
-        # unused until LRU eviction clears them.
-        self._query_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+        # The shared memory embedder must never reuse another tenant/payer's vectors.
+        # Billing identity contains opaque scope/version IDs, not credential material.
+        self._query_cache: OrderedDict[tuple[str, str, str, str, str], list[float]] = OrderedDict()
 
         logger.debug(f"LiteLLMEmbedder initialized with model: {model}")
 
@@ -244,39 +132,15 @@ class LiteLLMEmbedder:
         )
 
     def _emit_cache_metric(self, *, hit: bool) -> None:
-        """Emit a hit/miss counter for the per-embedder query LRU cache.
+        """Record query-cache outcomes without coupling embeddings to DogStatsD."""
+        from framework.observability.metrics import safe_increment
 
-        Fire-and-forget: any failure in the metrics pipeline must not break
-        an embedding call, so every exception path is swallowed. Tagged with
-        the configured model so dashboards can split hit rate by provider.
-        """
-        try:
-            from framework.observability.metrics import MetricsClient
-
-            outcome = "hit" if hit else "miss"
-            MetricsClient.get().increment(
-                "embedder.query_cache",
-                tags=[f"model:{self.model}", f"outcome:{outcome}"],
-            )
-        except Exception:  # noqa: BLE001 — fire-and-forget: a broken metrics client must never break embeddings
-            pass
+        outcome = "hit" if hit else "miss"
+        safe_increment("embedder.query_cache", tags=[f"model:{self.model}", f"outcome:{outcome}"])
 
     def _check_input_type_support(self, model: str) -> bool:
-        """
-        Check if model supports input_type parameter for asymmetric embeddings.
-
-        Providers that support it:
-        - Cohere: input_type="search_document" | "search_query"
-        - Voyage AI: input_type="document" | "query"
-        - Some others
-
-        Providers that don't:
-        - OpenAI: Symmetric only
-        - Bedrock Titan: Symmetric only
-        """
-        model_lower = model.lower()
-
-        return bool("cohere" in model_lower or "voyage" in model_lower)
+        capabilities = embedding_model_capabilities(model)
+        return capabilities is not None and capabilities.document_input_type is not None
 
     @classmethod
     def _require_embedding_pricing(cls, model: str) -> None:
@@ -514,6 +378,7 @@ class LiteLLMEmbedder:
         tenant_id: str | None,
         resolved_model: "ResolvedTenantModel",
         input_count: int,
+        credentials: ResolvedLiteLLMCredentials | None = None,
         on_provider_dispatch: Callable[[], None] | None = None,
     ) -> Any:
         """Send one embedding request and durably account for its outcome.
@@ -523,6 +388,8 @@ class LiteLLMEmbedder:
         failed, or outcome-uncertain before returning or re-raising. The caller
         builds ``kwargs`` and consumes the logical request's RPM slot.
         """
+        from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
+
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         request_start = time.perf_counter()
         provider_started = False
@@ -531,7 +398,8 @@ class LiteLLMEmbedder:
         provider_dispatch_attempt: ProviderDispatchAttempt | None = None
         charge_plan: ProviderChargePlan | None = None
         try:
-            credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
+            if credentials is None:
+                credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
             kwargs.update(credentials.params)
             charge_plan = (
                 await capture_provider_charge_plan(
@@ -620,25 +488,18 @@ class LiteLLMEmbedder:
     def _document_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
         kwargs = self._embedding_kwargs(resolved_model, inputs)
 
-        if self._check_input_type_support(resolved_model):
-            if "cohere" in resolved_model.lower():
-                kwargs["input_type"] = "search_document"
-            elif "voyage" in resolved_model.lower():
-                kwargs["input_type"] = "document"
+        capabilities = embedding_model_capabilities(resolved_model)
+        if capabilities is not None and capabilities.document_input_type is not None:
+            kwargs["input_type"] = capabilities.document_input_type
 
         return kwargs
 
     def _query_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
-        from framework.knowledge.search_config import get_performance_constant
-
         kwargs = self._embedding_kwargs(resolved_model, inputs)
-        kwargs["max_retries"] = int(get_performance_constant("query_embedding_max_retries", 2))
 
-        if self._check_input_type_support(resolved_model):
-            if "cohere" in resolved_model.lower():
-                kwargs["input_type"] = "search_query"
-            elif "voyage" in resolved_model.lower():
-                kwargs["input_type"] = "query"
+        capabilities = embedding_model_capabilities(resolved_model)
+        if capabilities is not None and capabilities.query_input_type is not None:
+            kwargs["input_type"] = capabilities.query_input_type
         self._apply_request_timeout(kwargs)
         return kwargs
 
@@ -646,21 +507,33 @@ class LiteLLMEmbedder:
         if self.request_timeout_seconds is not None:
             kwargs["timeout"] = self.request_timeout_seconds
 
+    @staticmethod
+    def _query_cache_key(
+        tenant_id: str | None, model: str, credentials: ResolvedLiteLLMCredentials, query: str
+    ) -> tuple[str, str, str, str, str] | None:
+        if tenant_id is None or credentials.billing_scope_id is None or credentials.credential_version_id is None:
+            return None
+        return tenant_id, model, credentials.billing_scope_id, credentials.credential_version_id, query
+
     async def _embed_query_resolved(
         self,
         query: str,
         *,
         tenant_id: str | None,
         resolved_model: "ResolvedTenantModel",
+        credentials: ResolvedLiteLLMCredentials | None = None,
         emit_cache_metric: bool = True,
         on_provider_dispatch: Callable[[], None] | None = None,
     ) -> list[float]:
         if not query or not query.strip():
             return []
 
-        cache_key = (resolved_model.model, query)
-        cached = self._query_cache.get(cache_key)
+        if credentials is None:
+            credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
+        cache_key = self._query_cache_key(tenant_id, resolved_model.model, credentials, query)
+        cached = self._query_cache.get(cache_key) if cache_key is not None else None
         if cached is not None:
+            assert cache_key is not None
             self._query_cache.move_to_end(cache_key)
             if emit_cache_metric:
                 self._emit_cache_metric(hit=True)
@@ -675,13 +548,15 @@ class LiteLLMEmbedder:
             tenant_id=tenant_id,
             resolved_model=resolved_model,
             input_count=1,
+            credentials=credentials,
             on_provider_dispatch=on_provider_dispatch,
         )
         embedding = response.data[0]["embedding"]
 
-        self._query_cache[cache_key] = list(embedding)
-        if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
-            self._query_cache.popitem(last=False)
+        if cache_key is not None:
+            self._query_cache[cache_key] = list(embedding)
+            if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
+                self._query_cache.popitem(last=False)
 
         logger.debug(
             f"Embedded query via LiteLLM ({self.model})"
@@ -710,11 +585,9 @@ class LiteLLMEmbedder:
 
         try:
             tenant_id = get_tenant_id()
-            # Resolve first so the cache key reflects the actual model the
-            # request will hit (BYO policy can rewrite `self.model` to a
-            # different effective model). Cache hits skip the rest of the
-            # request — including rate-limit admission, since no provider
-            # spend will occur.
+            # Revalidate model policy before looking up a tenant/payer-scoped vector.
+            # The query helper resolves credentials once for lookup and any dispatch.
+            # Hits spend nothing and need no provider rate-limit/admission slot.
             resolved_model = await self._resolve_model(tenant_id)
             self.effective_model = resolved_model.model
             return await self._embed_query_resolved(
@@ -745,6 +618,8 @@ class LiteLLMEmbedder:
         """
         if not queries:
             return []
+        if not any(query and query.strip() for query in queries):
+            return [None] * len(queries)
         if len(queries) == 1:
             query = queries[0]
             if not query or not query.strip():
@@ -757,6 +632,7 @@ class LiteLLMEmbedder:
         tenant_id = get_tenant_id()
         resolved_model = await self._resolve_model(tenant_id)
         self.effective_model = resolved_model.model
+        credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
 
         embeddings: list[list[float] | None] = [None] * len(queries)
         miss_indices: list[int] = []
@@ -766,9 +642,10 @@ class LiteLLMEmbedder:
             for idx, query in enumerate(queries):
                 if not query or not query.strip():
                     continue
-                cache_key = (resolved_model.model, query)
-                cached = self._query_cache.get(cache_key)
+                cache_key = self._query_cache_key(tenant_id, resolved_model.model, credentials, query)
+                cached = self._query_cache.get(cache_key) if cache_key is not None else None
                 if cached is not None:
+                    assert cache_key is not None
                     self._query_cache.move_to_end(cache_key)
                     self._emit_cache_metric(hit=True)
                     embeddings[idx] = list(cached)
@@ -787,16 +664,18 @@ class LiteLLMEmbedder:
                 tenant_id=tenant_id,
                 resolved_model=resolved_model,
                 input_count=len(miss_queries),
+                credentials=credentials,
             )
 
             for offset, item in enumerate(response.data):
                 idx = miss_indices[offset]
                 embedding = item["embedding"]
                 embeddings[idx] = embedding
-                cache_key = (resolved_model.model, queries[idx])
-                self._query_cache[cache_key] = list(embedding)
-                if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
-                    self._query_cache.popitem(last=False)
+                cache_key = self._query_cache_key(tenant_id, resolved_model.model, credentials, queries[idx])
+                if cache_key is not None:
+                    self._query_cache[cache_key] = list(embedding)
+                    if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
+                        self._query_cache.popitem(last=False)
 
             return embeddings
 
@@ -813,6 +692,7 @@ class LiteLLMEmbedder:
                         query,
                         tenant_id=tenant_id,
                         resolved_model=resolved_model,
+                        credentials=credentials,
                         emit_cache_metric=False,
                     )
                     for query in miss_queries

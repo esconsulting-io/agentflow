@@ -11,6 +11,8 @@ from sqlalchemy import text
 from framework.conversation_topics import runner, store
 from framework.conversation_topics.models import Classification, NewTopic, TopicSettings, TopicWrite
 from framework.database.connection import get_async_session
+from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 
@@ -145,7 +147,7 @@ async def test_run_lease_and_due_retry_fence(conversation):
 @pytest.mark.parametrize("dispatched", [False, True])
 async def test_provider_failure_retries_only_when_no_dispatch(conversation, monkeypatch, dispatched):
     monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
-    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+    monkeypatch.setattr(runner, "count_local_tokens", lambda **_: 20)
 
     async def provider(**kwargs):
         if dispatched:
@@ -165,7 +167,7 @@ async def test_provider_failure_retries_only_when_no_dispatch(conversation, monk
 
 async def test_first_model_topic_is_available_to_next_conversation(conversation, monkeypatch):
     monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
-    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+    monkeypatch.setattr(runner, "count_local_tokens", lambda **_: 20)
 
     async def provider(**kwargs):
         kwargs["_on_provider_dispatch"]()
@@ -210,7 +212,7 @@ async def test_selection_and_claim_reject_ineligible_conversations(conversation,
 
 async def test_oversized_input_is_terminal_without_provider_call(conversation, monkeypatch):
     monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
-    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 40000)
+    monkeypatch.setattr(runner, "count_local_tokens", lambda **_: 40000)
     service = SimpleNamespace(create_chat_completion=AsyncMock())
     assert (
         await runner.classify_one(conversation, "test", SimpleNamespace(model="openai/gpt-5.4-mini"), service)
@@ -235,7 +237,7 @@ async def test_disable_stops_scheduler_and_preserves_completion_gate(conversatio
 @pytest.mark.parametrize("refusal", [runner.BudgetLimitReached, runner.RunBudgetReached])
 async def test_budget_deferral_does_not_exhaust_conversation_retries(conversation, monkeypatch, refusal):
     monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
-    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+    monkeypatch.setattr(runner, "count_local_tokens", lambda **_: 20)
     await sql(
         "INSERT INTO conversation_topic_progress(conversation_id,status,claim_token,failure_streak,retry_not_before) "
         "VALUES (:id,'retry',gen_random_uuid(),7,now()-interval '1 day')",
@@ -272,7 +274,7 @@ async def test_replicas_drain_all_batches_and_each_call_sees_committed_topics(
         id=conversation,
     )
     monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
-    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+    monkeypatch.setattr(runner, "count_local_tokens", lambda **_: 20)
     calls = []
 
     async def provider(**kwargs):
@@ -372,7 +374,6 @@ async def test_color_edit_preserves_inflight_classification_and_completed_progre
 
 async def test_haiku_preflight_preserves_unpaid_conversation(conversation, monkeypatch):
     """A supported helper must fit the output cap before financial admission."""
-    from framework.llm import litellm_service as llm
     from framework.llm.helper_models import AgentFlowLLMHelper
     from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
 
@@ -388,15 +389,13 @@ async def test_haiku_preflight_preserves_unpaid_conversation(conversation, monke
     model = TenantLLMService.helper_model_for_policy(policy, helpers, AgentFlowLLMHelper.CONVERSATION_TOPICS)
     assert model is not None
     monkeypatch.setattr(llm, "require_provider_execution_accounting", lambda **_: None)
-    monkeypatch.setattr(llm, "_install_shared_http_client_for_request", lambda **_: None)
     admission = AsyncMock(side_effect=runner.BudgetLimitReached())
     monkeypatch.setattr(llm, "_resolve_cached_litellm_credentials", admission)
     provider = AsyncMock()
-    monkeypatch.setattr(llm.litellm, "acompletion", provider)
+    monkeypatch.setattr(litellm_transport.litellm, "acompletion", provider)
     service = llm.LiteLLMService.__new__(llm.LiteLLMService)
     service.default_model = name
     service.request_timeout = 45
-    service.enable_cost_tracking = True
 
     assert await runner.classify_one(conversation, "test", model, service) == "budget_deferred"
     admission.assert_awaited_once()

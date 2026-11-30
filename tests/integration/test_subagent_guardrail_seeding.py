@@ -8,6 +8,8 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.agents import configuration_service as agent_configuration_service
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -15,14 +17,11 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
-from framework.services import subagent_service
-from framework.services.subagent_service import SubAgentService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.regression,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
@@ -35,7 +34,7 @@ async def _first_active_agent_id(db: object) -> str:
 
 
 async def _create(db: object, parent_id: str, *, guardrail_ids: list[str]):
-    return await SubAgentService.create_agent(
+    return await AgentConfigurationService.create_agent(
         user_id="guardrail-disposable-test",
         name=f"Guardrail Test {uuid.uuid4().hex}",
         description="disposable guardrail integration agent",
@@ -134,7 +133,7 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
         for suffix, selected, message in cases:
             agent_name = f"Guardrail Invalid {suffix} {uuid.uuid4().hex}"
             with pytest.raises(ValueError, match=message):
-                await SubAgentService.create_agent(
+                await AgentConfigurationService.create_agent(
                     user_id="guardrail-disposable-test",
                     name=agent_name,
                     description="must roll back",
@@ -160,10 +159,10 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
         async def _return_unavailable_selection(*_args: object, **_kwargs: object) -> list[str]:
             return [str(unavailable["id"])]
 
-        monkeypatch.setattr(subagent_service, "validate_guardrail_ids", _return_unavailable_selection)
+        monkeypatch.setattr(agent_configuration_service, "validate_guardrail_ids", _return_unavailable_selection)
         raced_name = f"Guardrail Invalid Race {uuid.uuid4().hex}"
         with pytest.raises(ValueError, match="unavailable and not already assigned"):
-            await SubAgentService.create_agent(
+            await AgentConfigurationService.create_agent(
                 user_id="guardrail-disposable-test",
                 name=raced_name,
                 description="must roll back after a validation race",
@@ -196,7 +195,7 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
 
         monkeypatch.setattr(db, "assign_guardrails_in_session", _fail_seeding)
         with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
-            await SubAgentService.create_agent(
+            await AgentConfigurationService.create_agent(
                 user_id="guardrail-disposable-test",
                 name=agent_name,
                 description="must roll back",

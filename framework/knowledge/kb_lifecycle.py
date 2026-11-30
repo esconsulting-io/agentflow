@@ -1,39 +1,15 @@
-"""KB delete lifecycle — single source of truth for the multi-step teardown
-shared by the API endpoint, the test fixtures, and the cleanup script.
-
-Handles, in this order:
-
-1. Registry: ``kb_registry.unregister``.
-2. Database: drops ``kb_documents`` chunks, ``agent_knowledge_bases`` and
-   ``scoped_resource_bindings`` rows, revokes affected runtime snapshots, and
-   deletes the ``knowledge_bases`` row in one transaction so partial access
-   control state never persists.
-3. S3: deletes per-KB objects (unverified when there's no tenant context).
-4. Local filesystem: ``cleanup_kb_data`` removes UUID-keyed staging and, when
-   explicitly requested, ``cleanup_legacy_kb_source_paths`` removes tracked
-   legacy name-keyed files without recursively deleting shared directories.
-5. Prompt block cache: invalidates the tenant's cached blocks (no-op when
-   there's no tenant context).
-
-S3, filesystem, and cache steps are best-effort: a failure in any one
-logs a warning and continues so callers still benefit from the steps
-that did succeed. The DB block is the load-bearing one — its failure
-propagates so the caller knows the row may still exist.
-"""
+"""Commit logical KB removal with a durable, independently retryable physical purge."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
-from botocore.exceptions import NoCredentialsError
 import sqlalchemy as sa
 
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseModel, ScopedResourceBindingModel
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -53,22 +29,39 @@ class ResourceCleanupOutcome:
 @dataclass(frozen=True)
 class KBCleanupResult:
     outcomes: tuple[ResourceCleanupOutcome, ...]
+    deletion_id: str
 
     @property
     def verified(self) -> bool:
         return all(outcome.status in {"deleted", "absent"} for outcome in self.outcomes)
 
 
-async def _delete_kb_database_state(kb_id: str, kb_name: str) -> tuple[dict[str, Any] | None, ResourceCleanupOutcome]:
+async def _delete_kb_database_state(
+    kb_id: str, kb_name: str, *, requested_by_user_id: str | None = None, include_legacy_uploads: bool = True
+) -> str:
     """Remove KB ownership and its managed capabilities in one transaction."""
     db = await get_database()
     async with db.async_session_factory() as session:
         await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-        persisted_config = (
+        from framework.knowledge.kb_purge import lock_kb_identity, request_purge_in_session
+
+        await lock_kb_identity(session, kb_id)
+        row = (
             await session.execute(
-                sa.select(KnowledgeBaseModel.config).where(KnowledgeBaseModel.id == kb_id).with_for_update()
+                sa.select(KnowledgeBaseModel.created_at, KnowledgeBaseModel.config)
+                .where(KnowledgeBaseModel.id == kb_id)
+                .with_for_update()
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
+        deletion_id = await request_purge_in_session(
+            session,
+            kb_id=kb_id,
+            kb_name=kb_name,
+            kb_created_at=row.created_at if row is not None else None,
+            config=row.config if row is not None else None,
+            requested_by_user_id=requested_by_user_id,
+            include_legacy_uploads=include_legacy_uploads,
+        )
         agent_ids = list(
             (
                 await session.execute(
@@ -122,18 +115,12 @@ async def _delete_kb_database_state(kb_id: str, kb_name: str) -> tuple[dict[str,
         await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
         await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=session)
         await session.commit()
-        remaining = int(
-            (
-                await session.execute(
-                    sa.text("SELECT count(*) FROM knowledge_bases WHERE id = CAST(:kb_id AS uuid)"),
-                    {"kb_id": kb_id},
-                )
-            ).scalar_one()
-        )
-        outcome = ResourceCleanupOutcome("database", "absent" if remaining == 0 else "failed")
-    logger.info(f"Deleted KB '{kb_name}' (ID: {kb_id}) from database")
-
-    return persisted_config, outcome
+    logger.info(
+        "Committed logical KB deletion",
+        event="kb_logical_deletion_committed",
+        data={"kb_id": kb_id, "deletion_id": deletion_id},
+    )
+    return deletion_id
 
 
 async def delete_kb_resources_by_identity(
@@ -141,6 +128,8 @@ async def delete_kb_resources_by_identity(
     kb_id: str,
     kb_name: str,
     include_legacy_uploads: bool = True,
+    requested_by_user_id: str | None = None,
+    wait_for_purge: bool = True,
 ) -> KBCleanupResult:
     """Tear down a persisted or provisional KB resource by stable identity.
 
@@ -149,63 +138,45 @@ async def delete_kb_resources_by_identity(
     those unpublished rows on the same canonical teardown path as published
     knowledge bases.
     """
-    outcomes: list[ResourceCleanupOutcome] = []
+    from uuid import UUID
+
+    from framework.database.migration_models import KnowledgeBaseDeletion
+    from framework.knowledge.kb_purge import process_kb_purge_job
+
+    tenant = require_resolved_tenant_name()
+    deletion_id = await _delete_kb_database_state(
+        kb_id, kb_name, requested_by_user_id=requested_by_user_id, include_legacy_uploads=include_legacy_uploads
+    )
     kb_registry.unregister(kb_id=kb_id, kb_name=kb_name)
-    outcomes.append(ResourceCleanupOutcome("registry", "absent"))
-
-    persisted_config, database_outcome = await _delete_kb_database_state(kb_id, kb_name)
-    outcomes.append(database_outcome)
-
-    tenant = get_current_tenant()
-    if tenant:
-        try:
-            from framework.services.s3_service import get_s3_service
-
-            deleted = await get_s3_service(tenant).delete_kb_files(kb_id)
-            outcomes.append(ResourceCleanupOutcome("s3", "deleted" if deleted else "absent"))
-            if deleted:
-                logger.info(f"Deleted {deleted} S3 files for KB '{kb_id}'")
-        except (ConnectionError, NoCredentialsError, TimeoutError, OSError) as e:
-            logger.warning(f"Could not delete S3 files for KB '{kb_id}': {e}")
-            outcomes.append(ResourceCleanupOutcome("s3", "failed", type(e).__name__))
-    else:
-        outcomes.append(ResourceCleanupOutcome("s3", "failed", "tenant_unavailable"))
-
-    try:
-        if not tenant:
-            raise RuntimeError("tenant_unavailable")
-        await cleanup_kb_data(tenant=tenant, kb_id=kb_id)
-        source_paths = persisted_config.get("source_paths", []) if isinstance(persisted_config, dict) else []
-        legacy_verified = (
-            cleanup_legacy_kb_source_paths(
-                kb_name=kb_name,
-                source_paths=source_paths if isinstance(source_paths, list) else [],
-            )
-            if include_legacy_uploads
-            else True
-        )
-        outcomes.append(
-            ResourceCleanupOutcome(
-                "filesystem",
-                "absent" if legacy_verified else "failed",
-                None if legacy_verified else "legacy_residuals_require_operator_cleanup",
-            )
-        )
-    except (OSError, RuntimeError, ValueError) as e:
-        logger.warning(f"Could not clean up local kb_data for KB '{kb_name}': {e}")
-        outcomes.append(ResourceCleanupOutcome("filesystem", "failed", type(e).__name__))
-
-    if tenant:
-        invalidate_tenant_prompt_block_cache(tenant)
-    outcomes.append(ResourceCleanupOutcome("cache", "absent"))
-    return KBCleanupResult(tuple(outcomes))
+    invalidate_tenant_prompt_block_cache(tenant)
+    complete = False
+    if wait_for_purge:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            receipt = await session.get(KnowledgeBaseDeletion, UUID(deletion_id))
+            if receipt is None or receipt.job_id is None:
+                raise RuntimeError("Committed KB deletion has no durable purge job")
+            job_id = receipt.job_id
+        await process_kb_purge_job(job_id=job_id, request_payload={"deletion_id": deletion_id}, tenant_id=tenant)
+        async with db.async_session_factory() as session:
+            receipt = await session.get(KnowledgeBaseDeletion, UUID(deletion_id))
+            if receipt is None:
+                raise RuntimeError("Committed KB deletion receipt is missing")
+            complete = receipt.completed_at is not None
+    return KBCleanupResult(
+        (
+            ResourceCleanupOutcome("database", "absent"),
+            ResourceCleanupOutcome("physical_purge", "absent" if complete else "pending"),
+            ResourceCleanupOutcome("registry", "absent"),
+            ResourceCleanupOutcome("cache", "absent"),
+        ),
+        deletion_id,
+    )
 
 
-async def delete_kb_resources(kb: KnowledgeBase) -> KBCleanupResult:
-    """Tear down every resource owned by ``kb`` across registry, DB, S3, fs, and cache.
-
-    Idempotent: safe to call on a partially-initialized KB whose DB rows
-    weren't fully written. ``kb.id`` and ``kb.name`` are populated in
-    ``KnowledgeBase.__init__`` so the cleanup queries are always well-formed.
-    """
-    return await delete_kb_resources_by_identity(kb_id=kb.id, kb_name=kb.name)
+async def delete_kb_resources(
+    kb: KnowledgeBase, *, requested_by_user_id: str | None = None, wait_for_purge: bool = True
+) -> KBCleanupResult:
+    return await delete_kb_resources_by_identity(
+        kb_id=kb.id, kb_name=kb.name, requested_by_user_id=requested_by_user_id, wait_for_purge=wait_for_purge
+    )

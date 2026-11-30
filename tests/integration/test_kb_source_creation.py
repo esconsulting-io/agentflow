@@ -97,7 +97,7 @@ def pipeline(monkeypatch):
     embedding_calls = []
     downloads = []
 
-    async def upload(*, kb_id, local_file_path, original_filename):
+    async def upload(*, kb_id, local_file_path, original_filename, expected_kb_created_at=None):
         object_key = build_s3_key("knowledge_bases", kb_id, Path(local_file_path).name)
         stored[object_key] = Path(local_file_path).read_bytes()
         uploads.append((object_key, original_filename))
@@ -107,12 +107,12 @@ def pipeline(monkeypatch):
         embedding_calls.append(list(documents))
         return [[0.1] * 1536 for _ in documents]
 
-    async def upload_bytes(content, file_type, *parts, metadata=None, content_type=None):
+    async def upload_bytes(content, file_type, *parts, metadata=None, content_type=None, expected_kb_created_at=None):
         object_key = build_s3_key(file_type, *parts)
         stored[object_key] = content
         return object_key
 
-    async def upload_bytes_if_absent(content, object_key, *, content_type):
+    async def upload_bytes_if_absent(content, object_key, *, content_type, expected_kb_created_at=None):
         if object_key in stored:
             return False
         stored[object_key] = content
@@ -162,6 +162,7 @@ def pipeline(monkeypatch):
         download_file=download,
         delete_file=delete,
         delete_kb_files=delete_kb_files,
+        purge_kb_files=delete_kb_files,
         download_kb_file=download_kb_file,
     )
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
@@ -431,7 +432,8 @@ async def test_initial_admission_keeps_round_trips_bounded_and_admits_once(sourc
                 session, kb_id=UUID(kb.id), sources=list(sources.values()), processing_fingerprint=fingerprint
             )
             await session.commit()
-        assert len(statements) == 5
+        # The exact-key pending-cleanup fence adds one constant query for either batch size.
+        assert len(statements) == 6
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
     assert [version.document_id for version in admitted] == [source.document_id for source in sources.values()]

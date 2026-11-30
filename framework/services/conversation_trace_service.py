@@ -24,6 +24,7 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
+from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.services.artifact_draft_projection import (
     load_artifact_privacy_context,
     public_request_snapshot_payload,
@@ -203,7 +204,7 @@ def _child_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str 
     return None
 
 
-async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
+async def _load_usage_events(conversation_id: str, *, call_ids: list[str] | None = None) -> list[dict[str, Any]]:
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = (
@@ -215,6 +216,7 @@ async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
                             SELECT {", ".join(_USAGE_COLUMNS)}
                             FROM llm_usage_events
                             WHERE conversation_id = :conversation_id
+                            {"AND call_id = ANY(CAST(:call_ids AS text[]))" if call_ids is not None else ""}
                         ),
                         event_adjustments AS (
                             SELECT adjustment.usage_event_id,
@@ -242,50 +244,68 @@ async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
                             GROUP BY adjustment.usage_event_id
                         )
                         SELECT {", ".join(f"event.{column}" for column in _USAGE_COLUMNS)},
-                               COALESCE(adjustments.adjustments, '[]'::jsonb) AS adjustments
+                               COALESCE(adjustments.adjustments, '[]'::jsonb) AS adjustments,
+                               parameters.saved_agent_id,parameters.saved_agent_revision
                         FROM conversation_events event
                         LEFT JOIN event_adjustments adjustments ON adjustments.usage_event_id = event.id
+                        LEFT JOIN llm_parameter_receipts parameters ON parameters.usage_event_key=event.usage_event_key
+                          AND parameters.conversation_id=event.conversation_id AND parameters.call_id=event.call_id
+                          AND parameters.saved_agent_id=event.agent_id
                         ORDER BY event.created_at ASC, event.id ASC
                         """
                     ),
-                    {"conversation_id": conversation_id},
+                    {"conversation_id": conversation_id, "call_ids": call_ids},
                 )
             )
             .mappings()
             .all()
         )
     return [
-        {**{key: _json_value(row[key]) for key in _USAGE_COLUMNS}, "adjustments": _json_value(row["adjustments"])}
+        {
+            **{key: _json_value(row[key]) for key in _USAGE_COLUMNS},
+            "adjustments": _json_value(row["adjustments"]),
+            "saved_agent_definition": (
+                SavedAgentDefinition(agent_id=row["saved_agent_id"], revision=row["saved_agent_revision"]).model_dump()
+                if row["saved_agent_id"] is not None
+                else None
+            ),
+        }
         for row in rows
     ]
 
 
-async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
+async def get_conversation_trace(
+    conversation_id: str, *, call_ids: list[str] | None = None, min_seq: int | None = None, max_seq: int | None = None
+) -> dict[str, Any]:
     """Return usage calls joined to request snapshots, phases, and parts."""
-    usage_events = await _load_usage_events(conversation_id)
+    usage_events = await _load_usage_events(conversation_id, call_ids=call_ids)
     # Summarized tool outputs (up to every row of a dataset) stay out of the trace; their cached summary
     # remains in extra_metadata and the rows are served by the conversation dataset endpoint.
     parts, artifact_privacy = await asyncio.gather(
         ConversationService.get_conversation_parts(
-            conversation_id, part_types=_TRACE_VIEW_PART_TYPES, omit_summarized_tool_output=True
+            conversation_id,
+            part_types=_TRACE_VIEW_PART_TYPES,
+            omit_summarized_tool_output=True,
+            min_seq=min_seq,
+            max_seq=max_seq,
         ),
         load_artifact_privacy_context(conversation_id),
     )
     parts = withhold_drafts_from_parts(parts, artifact_privacy)
     parts = await expand_visible_citation_parts(parts, surface="conversation_trace")
-    call_ids = {event["call_id"] for event in usage_events if isinstance(event.get("call_id"), str)}
+    usage_call_ids = {event["call_id"] for event in usage_events if isinstance(event.get("call_id"), str)}
 
-    phases_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
-    child_parts_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
+    phases_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in usage_call_ids}
+    child_parts_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in usage_call_ids}
     phase_parent_call_ids = _phase_parent_call_ids(parts)
     for part in parts:
         if part.part_type in TRACE_PHASE_PART_TYPES:
-            owner_call_id = _phase_owner_call_id(part, call_ids, phase_parent_call_ids)
+            owner_call_id = _phase_owner_call_id(part, usage_call_ids, phase_parent_call_ids)
             if owner_call_id is not None:
                 phases_by_call_id[owner_call_id].append(_part_payload(part))
             continue
 
-        owner_call_id = _child_owner_call_id(part, call_ids)
+        owner_call_id = _child_owner_call_id(part, usage_call_ids)
         if owner_call_id is not None:
             child_parts_by_call_id[owner_call_id].append(_part_payload(part))
 
@@ -325,8 +345,14 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
                 "usage_event_key": usage_event["usage_event_key"],
                 "request_snapshot": snapshot_payload,
                 "usage": _public_usage_event(usage_event),
-                "phase_timings": phases_by_call_id.get(call_id, []) if include_execution_parts else [],
-                "child_parts": child_parts_by_call_id.get(call_id, []) if include_execution_parts else [],
+                "phase_timings": (
+                    phases_by_call_id.get(call_id, []) if include_execution_parts and isinstance(call_id, str) else []
+                ),
+                "child_parts": (
+                    child_parts_by_call_id.get(call_id, [])
+                    if include_execution_parts and isinstance(call_id, str)
+                    else []
+                ),
             }
         )
 

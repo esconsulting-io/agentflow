@@ -27,8 +27,6 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict
 from framework.services import outbox_handlers, outbox_service
 
-pytestmark = pytest.mark.unit
-
 
 def _payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
@@ -48,18 +46,18 @@ def _payload(**overrides: Any) -> dict[str, Any]:
         "cached_tokens": 17,
         "cache_write_tokens": 5,
         "reasoning_tokens": 11,
-        "input_cost_usd": 0.001,
-        "output_cost_usd": 0.002,
-        "cached_cost_usd": 0.0001,
-        "cache_write_cost_usd": 0.0002,
-        "total_cost_usd": 0.0033,
+        "input_cost_usd": 0,
+        "output_cost_usd": 0,
+        "cached_cost_usd": 0,
+        "cache_write_cost_usd": 0,
+        "total_cost_usd": 0,
         "pricing_version": "catalog-2026-08-15",
         "pricing_basis": {"service_tier": "batch", "rate_tier": "standard"},
         "duration_ms": 987,
-        "success": True,
+        "success": False,
         "error_type": None,
         "metadata": {"operation": "provider_batch", "item_count": 4},
-        "accounting_contract_version": 0,
+        "accounting_contract_version": 1,
     }
     payload.update(overrides)
     return payload
@@ -188,21 +186,11 @@ def test_execution_charge_requires_complete_billing_identity(field_name: str) ->
         LlmUsageOutboxPayload.decode(_payload(total_cost_usd="0.003", **charge_fields))
 
 
-def test_legacy_contract_accepts_null_envelope_but_rejects_charge_identity() -> None:
-    assert LlmUsageOutboxPayload.decode(_payload()).execution_charge is None
-
-    with pytest.raises(ValueError, match="without an execution charge"):
-        LlmUsageOutboxPayload.decode(_payload(installation_id="installation-primary"))
-
-
-def test_versionless_success_decodes_as_legacy_during_expand_rollout() -> None:
+def test_versionless_receipt_requires_reconciliation() -> None:
     payload = _payload()
-    payload.pop("accounting_contract_version")
-
-    usage_event = LlmUsageOutboxPayload.decode(payload)
-
-    assert usage_event.accounting_contract_version == 0
-    assert usage_event.execution_charge is None
+    del payload["accounting_contract_version"]
+    with pytest.raises(ValueError, match="accounting_contract_version=1"):
+        LlmUsageOutboxPayload.decode(payload)
 
 
 def test_current_failed_payload_is_versioned_without_inventing_a_charge() -> None:
@@ -270,7 +258,7 @@ def test_exact_charge_rejects_invented_or_inconsistent_legacy_cost_projections()
     receipt_fields["charge_digest"] = receipt.digest
 
     with pytest.raises(ValueError, match="cannot invent allocated component costs"):
-        LlmUsageOutboxPayload.decode(_payload(total_cost_usd="0.003", **receipt_fields))
+        LlmUsageOutboxPayload.decode(_payload(input_cost_usd="0.001", total_cost_usd="0.003", **receipt_fields))
     with pytest.raises(ValueError, match="component costs must sum"):
         LlmUsageOutboxPayload.decode(
             _payload(
@@ -303,7 +291,7 @@ def test_failed_execution_can_retain_authoritative_exact_charge() -> None:
     assert usage_event.execution_charge.total == Decimal("0.003")
 
 
-@pytest.mark.parametrize("version", [None, -1, 2, True, "1"])
+@pytest.mark.parametrize("version", [None, -1, 0, 2, True, "1"])
 def test_accounting_contract_rejects_unknown_or_malformed_versions(version: object) -> None:
     with pytest.raises(ValueError, match="accounting_contract_version"):
         LlmUsageOutboxPayload.decode(_payload(accounting_contract_version=version))
@@ -380,13 +368,6 @@ def test_every_cost_rejects_non_finite_values(field_name: str, value: float) -> 
         LlmUsageOutboxPayload.decode(_payload(**{field_name: value}))
 
 
-def test_legacy_float_cost_is_decimalized_without_binary_artifacts() -> None:
-    usage_event = LlmUsageOutboxPayload.decode(_payload(total_cost_usd=0.123456789))
-
-    assert usage_event.total_cost_usd == Decimal("0.123456789")
-    assert usage_event.to_payload()["total_cost_usd"] == "0.123456789"
-
-
 @pytest.mark.parametrize(
     "field_name",
     [
@@ -449,7 +430,7 @@ def test_principal_enum_rejects_other_values(principal_type: object) -> None:
         LlmUsageOutboxPayload.decode(_payload(principal_type=principal_type))
 
 
-def test_legacy_queued_payload_defaults_are_explicit_and_stable() -> None:
+def test_failed_receipt_defaults_are_explicit_and_stable() -> None:
     legacy_payload = _payload()
     for field_name in (
         "principal_type",
@@ -576,10 +557,9 @@ class _CapturingSession:
         return _ScalarResult("00000000-0000-0000-0000-000000000001")
 
 
-@pytest.mark.asyncio
 async def test_enqueue_index_and_handler_use_identical_codec_projections(monkeypatch) -> None:
     monkeypatch.setattr(outbox_handlers, "get_current_tenant", lambda: "tenant-a")
-    payload = _payload(cached_cost_usd=0, cache_write_cost_usd=0, total_cost_usd=0.003, **_charge_fields())
+    payload = _payload(input_cost_usd=0.001, output_cost_usd=0.002, total_cost_usd=0.003, **_charge_fields())
     usage_event = LlmUsageOutboxPayload.decode(payload)
     enqueue_session = _CapturingSession()
     handler_session = _CapturingSession()
@@ -599,7 +579,6 @@ async def test_enqueue_index_and_handler_use_identical_codec_projections(monkeyp
     assert handler_session.calls[0][1] == usage_event.sql_bind_projection()
 
 
-@pytest.mark.asyncio
 async def test_handler_propagates_the_canonical_writer_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(outbox_handlers, "get_current_tenant", lambda: "tenant-a")
     conflict = LlmUsageEventConflict("different exact charge")

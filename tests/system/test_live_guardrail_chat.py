@@ -22,7 +22,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-pytestmark = [pytest.mark.system, pytest.mark.live, pytest.mark.real_api, pytest.mark.llm_integration]
+pytestmark = [pytest.mark.live, pytest.mark.real_api]
 
 REPLACEMENT = "This request was blocked by the live test guardrail. Please revise it."
 
@@ -125,7 +125,6 @@ async def chat(
     return conversation_id, events
 
 
-@pytest.mark.asyncio
 async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agent) -> None:
     """Fails if a background prompt block does not cancel the turn and durably replace its answer."""
     await assign(client, agent[1], "pii_detection")
@@ -161,7 +160,6 @@ async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agen
     assert assistants[0]["metadata"]["guardrails"]["triggered_guardrail_ids"] == ["pii_detection"]
 
 
-@pytest.mark.asyncio
 async def test_background_adherence_understands_short_follow_up(client, agent) -> None:
     slug = "adherence_detection"
     await assign(client, agent[1], slug)

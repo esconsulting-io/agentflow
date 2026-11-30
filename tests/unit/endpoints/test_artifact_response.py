@@ -9,8 +9,6 @@ import pytest
 from app.endpoints import _artifact_response as artifact_response
 from framework.database.base import ArtifactData
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 async def test_custom_instance_title_is_returned_without_changing_form_fields() -> None:
     title = "Alex Riviera Membership Freeze Form"

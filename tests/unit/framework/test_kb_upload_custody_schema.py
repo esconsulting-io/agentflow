@@ -5,8 +5,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _ScalarResult:
     def scalar_one(self) -> bool:

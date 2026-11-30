@@ -116,12 +116,12 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
 
 
 def _runtime_error_types(base: type) -> list[str]:
-    from framework.llm import litellm_service
+    from framework.billing import errors as billing_errors
 
     return sorted(
         value.__name__
-        for value in vars(litellm_service).values()
-        if isinstance(value, type) and issubclass(value, base) and value.__module__ == litellm_service.__name__
+        for value in vars(billing_errors).values()
+        if isinstance(value, type) and issubclass(value, base) and value.__module__ == billing_errors.__name__
     )
 
 
@@ -132,10 +132,10 @@ def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_di
     ``model_policy``: evaluations treat that category as "nothing was sent", so
     real provider spend was reported as a failed attempt with $0 known cost.
     """
-    from framework.llm import litellm_service
+    from framework.billing import errors as billing_errors
 
-    refusal_types = _runtime_error_types(litellm_service.ModelPricingMissingError)
-    unknown_charge_types = _runtime_error_types(litellm_service.ProviderChargeUnknownError)
+    refusal_types = _runtime_error_types(billing_errors.ModelPricingMissingError)
+    unknown_charge_types = _runtime_error_types(billing_errors.ProviderChargeUnknownError)
     assert refusal_types == ["ModelPricingMissingError"]
     assert unknown_charge_types == [
         "ProviderBillableUsageMissingError",
@@ -145,12 +145,12 @@ def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_di
     ]
 
     categories = {
-        error_type: classify_agent_chat_error(exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"))
+        error_type: classify_agent_chat_error(exc=getattr(billing_errors, error_type)("openai/gpt-5.4-mini"))
         for error_type in [*refusal_types, *unknown_charge_types]
         if error_type != "ProviderChargeUnknownError"
     }
     categories["ProviderChargeUnknownError"] = classify_agent_chat_error(
-        exc=litellm_service.ProviderChargeUnknownError("openai/gpt-5.4-mini", "served model has no price")
+        exc=billing_errors.ProviderChargeUnknownError("openai/gpt-5.4-mini", "served model has no price")
     )
     # A failure persisted before the fix carries only its type name, as does a
     # generic accounting failure that may follow dispatch.
@@ -655,4 +655,21 @@ def test_coordination_unavailability_keeps_retry_delay_and_specific_category(tra
         "retryable": True,
         "user_message": "Request coordination is temporarily unavailable. Retry shortly.",
         "retry_after_seconds": 60,
+    }
+
+
+@pytest.mark.parametrize("transported", [False, True])
+def test_platform_credential_failure_is_safe_retryable_before_provider_dispatch(transported):
+    from framework.services.secrets_manager import PlatformSecretUnavailable
+
+    exc = PlatformSecretUnavailable("private-secret-authority-marker")
+    result = classify_agent_chat_error(
+        **({"error_type": type(exc).__name__, "error_message": str(exc)} if transported else {"exc": exc})
+    )
+    assert result == {
+        "error_source": "agentflow",
+        "error_category": "required_context",
+        "retryable": True,
+        "user_message": "Platform credentials are temporarily unavailable. Retry shortly.",
+        "retry_after_seconds": 30,
     }

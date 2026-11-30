@@ -24,8 +24,6 @@ from framework.tools.integration_dependencies import (
 )
 from framework.tools.tool import Tool
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 _NO_APPROVAL = {"mode": "none", "pre_authorizable": False, "asks_when": None, "fingerprint": None}
 
 
@@ -260,7 +258,6 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     ]
 
 
-@pytest.mark.asyncio
 async def test_artifacts_manifest_includes_event_only_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = Artifact(
         id="44444444-5555-6666-7777-888888888888",
@@ -292,7 +289,6 @@ async def test_artifacts_manifest_includes_event_only_actions(monkeypatch: pytes
     }
 
 
-@pytest.mark.asyncio
 async def test_artifacts_manifest_filters_policy_hidden_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
     visible = Artifact(
         id="44444444-5555-6666-7777-888888888888",
@@ -330,7 +326,6 @@ async def test_artifacts_manifest_filters_policy_hidden_assignments(monkeypatch:
     assert [entry["name"] for entry in result] == [visible.name]
 
 
-@pytest.mark.asyncio
 async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_artifacts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

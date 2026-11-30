@@ -15,7 +15,17 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from framework.attachments.parsers import AttachmentParseError, ImageParser, MediaParser, get_parser
+from framework.attachments.parsers import (
+    AttachmentParseError,
+    DocxParser,
+    ExcelParser,
+    ImageParser,
+    MediaParser,
+    PDFParser,
+    PowerPointParser,
+    get_parser,
+    preview_full_document,
+)
 from framework.services.s3_service import S3Service, is_s3_object_missing_error
 
 EXTRACTED_TEXT_VERSION = "text-v1"
@@ -68,7 +78,7 @@ def file_sha256(file_path: str) -> str:
 async def extract_attachment_text(
     file_path: str, *, original_key: str, original_sha256: str, file_name: str, source: str | None
 ) -> StoredExtraction:
-    """Parse a local copy of an original once into its preview and full text.
+    """Build the preview/full snapshot, sharing document extraction and bounded tabular previews.
 
     Images and media have no fuller text than their preview, so their parser runs once; for an uploaded image that
     single run is the upload-time vision description. ``chart_png`` and ``artifact_image`` images keep metadata only.
@@ -77,8 +87,14 @@ async def extract_attachment_text(
     if source in METADATA_ONLY_IMAGE_SOURCES:
         if not isinstance(parser, ImageParser):
             raise ValueError(f"{source} source requires an image upload, got {Path(file_name).suffix.lower()}")
-        preview = parser.parse_metadata_only(file_path, file_name)
+        preview = await parser.parse_metadata_only_async(file_path, file_name)
         full_text = preview["text"]
+    elif isinstance(parser, ExcelParser):
+        preview, full_text = await parser.parse_snapshot(file_path)
+    elif isinstance(parser, (DocxParser, PowerPointParser, PDFParser)):
+        full = await parser.parse_full(file_path)
+        full_text = full["text"]
+        preview = preview_full_document(full)
     else:
         preview = await parser.parse(file_path)
         if isinstance(parser, (ImageParser, MediaParser)):

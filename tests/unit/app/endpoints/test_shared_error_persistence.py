@@ -4,14 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
-import pytest
-
 from app.endpoints import shared
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_persist_error_assistant_message_emits_each_diagnostic_once(monkeypatch):
     record_segment = AsyncMock(return_value=None)
     monkeypatch.setattr(shared.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=42))
@@ -50,7 +45,6 @@ async def test_persist_error_assistant_message_emits_each_diagnostic_once(monkey
     assert "error_info" not in extra_metadata
 
 
-@pytest.mark.asyncio
 async def test_persist_error_assistant_message_classifies_when_no_error_info_given(monkeypatch):
     record_segment = AsyncMock(return_value=None)
     monkeypatch.setattr(shared.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=7))

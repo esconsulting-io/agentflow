@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 import jwt
 import pytest
 
-from app.endpoints import runtime_auth
+from app.endpoints import execution as execution_routes, runtime_auth
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware import auth0_middleware
@@ -16,6 +16,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config import settings as config_settings
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant
+from framework.execution.runtime_scope_keys import canonical_scope_partition, policy_digest
 from framework.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     RuntimeSessionSnapshot,
@@ -35,7 +36,6 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import ProviderKind, plugin_registry
 from framework.services import runtime_session_service as runtime_sessions
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition, policy_digest
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceBinding,
@@ -45,22 +45,21 @@ from framework.services.scoped_config_effective_service import (
 )
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) -> None:
     providers = plugin_registry.snapshot()
     plugin_registry.restore({**providers, kind: {**providers[kind], provider_id: provider}})
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0280")
 async def test_signed_customer_session_cannot_discover_or_execute_admin_only_agent(configured_runtime, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
     from agents.artifact_author_agent import ArtifactAuthorAgent
     from agents.main_agent import MainAgent
-    from app.endpoints import agents, execution, shared
+    from app import agent_start_service as execution
+    from app.endpoints import agents, shared
 
     main = MainAgent()
     author = ArtifactAuthorAgent()
@@ -91,7 +90,7 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
     _mount_agent_catalog(app)
-    app.include_router(execution.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
         assert exchanged.status_code == 200, exchanged.text
@@ -466,7 +465,7 @@ def _test_app(
     return app
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0257")
 @pytest.mark.parametrize("partition_enabled", [True, False])
 async def test_runtime_exchange_issues_scoped_session_for_existing_principal(
     configured_runtime, monkeypatch, partition_enabled
@@ -630,7 +629,7 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(
     assert probe_body["context"]["effectiveConfig"]["features"]["runtimeScoped"] is True
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0265")
 async def test_runtime_exchange_rotation_invalidates_old_token_in_same_session_family(configured_runtime):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -659,7 +658,7 @@ async def test_runtime_exchange_rotation_invalidates_old_token_in_same_session_f
     assert claims["generation"] == 2
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0269")
 async def test_runtime_refresh_requires_live_session(configured_runtime, monkeypatch):
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     app = _test_app(_FakeEffectiveConfigService())
@@ -672,7 +671,7 @@ async def test_runtime_refresh_requires_live_session(configured_runtime, monkeyp
     assert configured_runtime.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0270")
 async def test_runtime_refresh_rotates_live_session_without_reusing_external_assertion(configured_runtime):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -714,7 +713,7 @@ async def test_runtime_refresh_rotates_live_session_without_reusing_external_ass
     assert claims["generation"] == 2
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0273")
 async def test_runtime_request_admission_rejects_a_changed_hierarchy(configured_runtime):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -731,7 +730,7 @@ async def test_runtime_request_admission_rejects_a_changed_hierarchy(configured_
     assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0274")
 async def test_runtime_request_admission_rejects_a_changed_scope_provider(configured_runtime, monkeypatch):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -749,7 +748,7 @@ async def test_runtime_request_admission_rejects_a_changed_scope_provider(config
     assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0272")
 async def test_runtime_request_admission_fails_closed_during_scope_provider_outage(configured_runtime):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -766,7 +765,7 @@ async def test_runtime_request_admission_fails_closed_during_scope_provider_outa
     assert denied.json() == {"detail": "Runtime session scope verification is temporarily unavailable."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0271")
 @pytest.mark.parametrize("partition_enabled", [False, True])
 async def test_runtime_request_admission_allows_an_explicit_tenant_level_session(
     configured_runtime, monkeypatch, partition_enabled
@@ -789,7 +788,7 @@ async def test_runtime_request_admission_allows_an_explicit_tenant_level_session
     assert admitted.status_code == 200, admitted.text
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0275")
 async def test_runtime_request_admission_rejects_a_malformed_scope_path(configured_runtime):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -808,7 +807,7 @@ async def test_runtime_request_admission_rejects_a_malformed_scope_path(configur
     assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0266")
 async def test_runtime_refresh_rebuilds_effective_resources_without_reusing_external_assertion(configured_runtime):
     old_binding = _resource_binding(
         binding_id="binding-old",
@@ -880,7 +879,7 @@ async def test_runtime_refresh_rebuilds_effective_resources_without_reusing_exte
     assert configured_runtime.scope_resolver.validation_calls
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0268")
 async def test_runtime_refresh_rejects_changed_tenant_mapping(configured_runtime):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -897,7 +896,7 @@ async def test_runtime_refresh_rejects_changed_tenant_mapping(configured_runtime
     assert refreshed.json() == {"detail": "Runtime session tenant authority changed."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0277")
 @pytest.mark.parametrize(
     ("replacement_provider", "expected_status", "expected_detail"),
     [
@@ -939,7 +938,7 @@ async def test_scoped_refresh_requires_current_tenant_mapping_authority(
     assert refreshed.json() == {"detail": expected_detail}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0281")
 @pytest.mark.parametrize(
     ("replacement_provider", "expected_status", "expected_detail"),
     [
@@ -979,7 +978,7 @@ async def test_tenant_level_refresh_requires_current_mapping_authority(
     assert refreshed.json() == {"detail": expected_detail}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0282")
 async def test_tenant_level_refresh_supports_builtin_noop_tenant_mapper(configured_runtime, monkeypatch):
     configured_runtime.assert_scope = False
     configured_runtime.tenant_name = "runtime_tenant"
@@ -1001,7 +1000,7 @@ async def test_tenant_level_refresh_supports_builtin_noop_tenant_mapper(configur
     assert refreshed.json()["scopedContext"]["scopePath"] == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0267")
 async def test_runtime_refresh_rejects_an_invalid_persisted_scope_leaf(configured_runtime):
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -1020,7 +1019,7 @@ async def test_runtime_refresh_rejects_an_invalid_persisted_scope_leaf(configure
     assert refreshed.json() == {"detail": "Runtime session scope authority is stale or invalid."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0276")
 @pytest.mark.parametrize(
     ("provider_name", "expected_status", "expected_detail"),
     [
@@ -1055,7 +1054,7 @@ async def test_scoped_exchange_fails_closed_without_current_tenant_mapping_autho
     assert response.json() == {"detail": expected_detail}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0259")
 async def test_runtime_exchange_projects_effective_resource_policy_into_chat_request(configured_runtime):
     inherited_kb_add = _resource_binding(
         binding_id="binding-kb-product",
@@ -1163,7 +1162,7 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
     }
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0260")
 async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_empty(configured_runtime):
     remove_binding = _resource_binding(
         binding_id="binding-kb-account",
@@ -1192,7 +1191,7 @@ async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_emp
     assert detail["governedResourceTypes"] == ["knowledge_base"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0262")
 async def test_runtime_exchange_rejects_requested_scope_that_differs_from_authenticated_assertion(
     configured_runtime,
 ):
@@ -1211,7 +1210,7 @@ async def test_runtime_exchange_rejects_requested_scope_that_differs_from_authen
     assert response.json() == {"detail": "Requested runtime scope does not match authenticated scope."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0261")
 async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime):
     effective_service = _FakeEffectiveConfigService({"settings": {"general": {"showReasoning": "yes"}}})
     app = _test_app(effective_service, configured_runtime.snapshot_service)
@@ -1226,7 +1225,7 @@ async def test_runtime_exchange_rejects_invalid_effective_settings(configured_ru
     assert response.json() == {"detail": "Runtime effective config violates the settings contract."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0258")
 async def test_runtime_exchange_migrates_legacy_scoped_show_reasoning_override(configured_runtime):
     effective_service = _FakeEffectiveConfigService(
         {
@@ -1255,7 +1254,7 @@ async def test_runtime_exchange_migrates_legacy_scoped_show_reasoning_override(c
     }
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0256")
 async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resolution_fails(
     configured_runtime,
 ):
@@ -1283,7 +1282,7 @@ async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resoluti
     assert effective_service.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0264")
 async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(
     configured_runtime,
 ):
@@ -1305,7 +1304,7 @@ async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(
     assert effective_service.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0263")
 async def test_runtime_exchange_rejects_requested_scope_when_canonical_validation_fails(
     configured_runtime,
 ):
@@ -1329,7 +1328,7 @@ async def test_runtime_exchange_rejects_requested_scope_when_canonical_validatio
     assert effective_service.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0255")
 async def test_runtime_exchange_fails_closed_when_budget_provider_is_unavailable(
     configured_runtime,
 ):
@@ -1354,7 +1353,7 @@ async def test_runtime_exchange_fails_closed_when_budget_provider_is_unavailable
     assert response.json() == {"detail": "Runtime budget context could not be resolved."}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0253")
 async def test_runtime_exchange_accepts_authorization_bearer_token(configured_runtime):
     effective_service = _FakeEffectiveConfigService()
     app = _test_app(effective_service, configured_runtime.snapshot_service)
@@ -1370,7 +1369,7 @@ async def test_runtime_exchange_accepts_authorization_bearer_token(configured_ru
     assert configured_runtime.calls[0]["token"] == "external-runtime-token"
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0254")
 @pytest.mark.parametrize(
     "provider_scopes",
     [
@@ -1423,16 +1422,19 @@ class TestRuntimePrincipalMetadataIsProviderOwned:
         defaults.update(overrides)
         return AuthPrincipal(**defaults)  # type: ignore[arg-type]
 
+    @pytest.mark.protected_behavior("security-0248")
     def test_forwards_only_the_keys_the_provider_declares(self) -> None:
         result = runtime_sessions._runtime_principal_metadata(self._principal())
 
         assert result == {"alpha": "a", "beta": "b"}
 
+    @pytest.mark.protected_behavior("security-0246")
     def test_a_provider_declaring_nothing_exposes_nothing(self) -> None:
         result = runtime_sessions._runtime_principal_metadata(self._principal(runtime_metadata_keys=()))
 
         assert result == {}
 
+    @pytest.mark.protected_behavior("security-0247")
     def test_declared_but_absent_keys_are_skipped(self) -> None:
         result = runtime_sessions._runtime_principal_metadata(
             self._principal(runtime_metadata_keys=("alpha", "never_set"))
@@ -1441,7 +1443,7 @@ class TestRuntimePrincipalMetadataIsProviderOwned:
         assert result == {"alpha": "a"}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0251")
 @pytest.mark.parametrize("grants", [("agentflow:conversations",), ()])
 async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_runtime, monkeypatch, grants):
     original = configured_runtime.authenticate
@@ -1483,7 +1485,7 @@ async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_
         assert len(configured_runtime.snapshot_service.snapshots) == 1
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0252")
 @pytest.mark.parametrize("principal_type", ["machine", "service"])
 async def test_machine_exchange_requires_active_partitioning(configured_runtime, monkeypatch, principal_type):
     from unittest.mock import Mock
@@ -1508,6 +1510,7 @@ async def test_machine_exchange_requires_active_partitioning(configured_runtime,
     encode.assert_not_called()
 
 
+@pytest.mark.protected_behavior("security-0279")
 def test_session_serialization_and_browser_adapter_exclude_server_authority():
     import json
 
@@ -1544,13 +1547,13 @@ def test_session_serialization_and_browser_adapter_exclude_server_authority():
     }
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0250")
 @pytest.mark.parametrize("grants", [("agentflow:agent:chat",), ("agentflow:conversations",)])
 async def test_machine_chat_approval_authority_matches_legacy(configured_runtime, monkeypatch, grants):
     from fastapi import HTTPException
     from starlette.requests import Request
 
-    from app.endpoints.execution import _bind_tool_approval_policies
+    from app.agent_start_service import _bind_tool_approval_policies
     from app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
     from framework.context.tool_context import (
         apply_tool_approval_policy,
@@ -1622,7 +1625,7 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
         set_tool_approval_policies(None)
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0249")
 @pytest.mark.parametrize("principal_type", ["user", "machine"])
 @pytest.mark.parametrize("account_override", [False, True])
 @pytest.mark.parametrize("selected_account", ["account", "sibling"])
@@ -1632,7 +1635,8 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from app.endpoints import agents, direct_runs, execution
+    from app import agent_start_service as execution, sub_agent_start_service as direct_runs
+    from app.endpoints import agents, direct_runs as direct_run_routes
     from framework.models.enums import ExecutionType
     from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 
@@ -1668,19 +1672,19 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
                 binding_action="add",
             )
         )
-    service = ScopedConfigEffectiveService()
-    monkeypatch.setattr(service, "_list_overrides_for_path", AsyncMock(return_value=[]))
-    monkeypatch.setattr(
-        service,
-        "_list_bindings_for_path",
-        AsyncMock(
-            side_effect=lambda **kwargs: [
-                binding
-                for binding in bindings
-                if any(
-                    ref.scope_type == binding.scope_type and ref.scope_id == binding.scope_id for ref in kwargs["path"]
-                )
-            ]
+    service = ScopedConfigEffectiveService(
+        override_service=SimpleNamespace(list_overrides_for_path=AsyncMock(return_value=[])),
+        resource_binding_service=SimpleNamespace(
+            list_bindings_for_path=AsyncMock(
+                side_effect=lambda **kwargs: [
+                    binding
+                    for binding in bindings
+                    if any(
+                        ref.scope_type == binding.scope_type and ref.scope_id == binding.scope_id
+                        for ref in kwargs["path"]
+                    )
+                ]
+            )
         ),
     )
     monkeypatch.setattr(configured_runtime.scope_resolver, "resolve_validated_scope_path", AsyncMock(return_value=path))
@@ -1737,12 +1741,12 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     parent.with_runtime_tool_catalog = AsyncMock(return_value=parent)
     load_agent = AsyncMock(side_effect=lambda target_id: parent if target_id == parent_id else agent)
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
+    monkeypatch.setattr(direct_run_routes, "get_agent_by_id", load_agent)
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService())
     _mount_agent_catalog(app)
-    app.include_router(execution.router, prefix="/api/v1")
-    monkeypatch.setattr(direct_runs, "get_agent_by_id", load_agent)
+    app.include_router(execution_routes.router, prefix="/api/v1")
     monkeypatch.setattr(direct_runs, "require_sub_agent", AsyncMock(return_value=agent))
     lifecycle = execution._ExecutionLifecycle(tenant_name="runtime_tenant")
     acquire = AsyncMock(return_value=lifecycle)
@@ -1828,7 +1832,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     assert admitted.status_code == (200 if allowed else 404), admitted.text
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0278")
 @pytest.mark.parametrize("damage", ["empty_path", "missing_detail", "missing_decisions", "invalid_decisions"])
 async def test_scoped_snapshot_cannot_lose_policy_and_become_unscoped(configured_runtime, damage):
     app = _test_app(_FakeEffectiveConfigService())

@@ -11,8 +11,6 @@ from app.endpoints import conversation_changes as changes, conversations
 from framework.streaming import conversation_stream_notifications as notifications
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.core, pytest.mark.unit]
-
 
 @pytest.fixture
 def store(monkeypatch):
@@ -36,7 +34,6 @@ async def _stream():
     )
 
 
-@pytest.mark.asyncio
 async def test_idle_chat_coalesces_fast_external_completion_and_reconnects(store):
     state, db = store
     stream = await _stream()
@@ -66,7 +63,6 @@ async def test_idle_chat_coalesces_fast_external_completion_and_reconnects(store
         await stream.aclose()
 
 
-@pytest.mark.asyncio
 async def test_missing_hint_recovers_on_bounded_scalar_checks_without_idle_events(store, monkeypatch):
     state, db = store
     waits = []
@@ -91,7 +87,6 @@ async def test_missing_hint_recovers_on_bounded_scalar_checks_without_idle_event
         await stream.aclose()
 
 
-@pytest.mark.asyncio
 async def test_revoked_viewer_receives_no_recovered_change(store, monkeypatch):
     state, _ = store
 
@@ -109,7 +104,6 @@ async def test_revoked_viewer_receives_no_recovered_change(store, monkeypatch):
     assert error.value.detail == "Conversation not found"
 
 
-@pytest.mark.asyncio
 async def test_route_authorizes_before_reading_revision_or_acquiring_capacity(monkeypatch):
     denied = AsyncMock(side_effect=HTTPException(status_code=404, detail="Conversation not found"))
     revision = AsyncMock()
@@ -126,7 +120,6 @@ async def test_route_authorizes_before_reading_revision_or_acquiring_capacity(mo
     capacity.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_initial_revision_failure_releases_the_observer_capacity(monkeypatch):
     lease = SimpleNamespace(release=Mock())
     monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock())

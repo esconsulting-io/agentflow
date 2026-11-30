@@ -23,8 +23,6 @@ from framework.integrations.manifests import (
 )
 from framework.services import tenant_external_api_key_service as external_key_service
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _valid_field() -> IntegrationField:
     return IntegrationField(

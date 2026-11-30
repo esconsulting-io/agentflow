@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
+from framework.utils.serialization import cleanup_json_response
+
 
 class RequiredProvider:
     """Marker for an ``extract_provider`` call that names no fallback for a bare model id."""
@@ -26,3 +31,16 @@ def extract_provider(model: str, *, default: str | None | RequiredProvider = PRO
     if isinstance(default, RequiredProvider):
         raise ValueError(f"Cannot determine the provider of model {model!r}: it has no provider prefix")
     return default
+
+
+def parse_batch_json_response(content: str) -> Any:
+    """Parse the existing batch JSON/fence contract for both fan-out and provider jobs."""
+    stripped = cleanup_json_response(content)
+    if stripped.startswith("```json"):
+        start = stripped.find("{")
+        end = stripped.rfind("}") + 1
+        if end > start:
+            stripped = stripped[start:end]
+    elif stripped.startswith("```"):
+        stripped = "\n".join(line for line in stripped.splitlines() if not line.strip().startswith("```"))
+    return json.loads(stripped)

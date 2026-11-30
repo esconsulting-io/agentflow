@@ -27,6 +27,7 @@ from framework.services.child_notice_receipts import attach_child_notice_result,
 from framework.services.conversation_root_turn_service import bind_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
@@ -35,9 +36,8 @@ from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import create_completed_sub_agent_source
 from tests.integration.test_child_artifact_drafts import _create_report, _present
 from tests.integration.test_sub_agent_closed_progress import statements_for
-from tools.internal.cached_result import get_cached_result
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_active_receipts_revalidate_current_authority_without_query_fanout(completion_intent):

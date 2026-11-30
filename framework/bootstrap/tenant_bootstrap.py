@@ -12,19 +12,19 @@ for all other tenants. Safe to call repeatedly.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 import uuid
 
 from sqlalchemy import Row, text
 
-from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.identity import is_main_agent_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.artifacts.defaults import ArtifactDefault, artifact_id_for, load_artifact_defaults
-from framework.bootstrap.composition import validate_composition
+from framework.bootstrap.composition import composed_agent_relationships, validate_composition
 from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
 from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
@@ -42,7 +42,6 @@ from framework.llm.llm_config import (
 )
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
-    ReasoningNotSupportedError,
     configured_llm_reasoning,
     resolve_reasoning,
 )
@@ -57,16 +56,15 @@ from framework.prompts.catalog import build_agent_prompt_block_catalog, default_
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.brand_profile_service import get_brand_profile
+from framework.services.brand_profile_service import get_persisted_brand_profile
 from framework.services.brand_template_renderer import render_brand_skill
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
-from framework.services.tenant_config_service import get_brand_assets
+from framework.services.tenant_config_service import get_persisted_brand_assets
 from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
 )
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
-from framework.toolkits.discovery import import_toolkit_modules
 from framework.tools.discovery import import_tool_modules
 from framework.utils.scheduled_job_time import calculate_next_run
 from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
@@ -74,7 +72,8 @@ from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.base import PromptBlockData, PromptBlockDefinition
+    from framework.database.postgresql import PostgreSQLDatabase, PromptSnapshotSeed
 
 
 @dataclass
@@ -90,7 +89,7 @@ class BootstrapResult:
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
     scheduled_jobs_seeded: int = 0
-    reserved_name_collisions: int = 0
+    reserved_name_collisions: int | None = None
 
 
 class TenantBootstrapError(RuntimeError):
@@ -143,9 +142,8 @@ def _merge_tenant_owned_llm_config(name: str, agent_data: dict[str, Any], existi
     """Carry the tenant's reasoning choice onto the code-owned ``llm_config``.
 
     Reasoning is tenant-owned on system agents; every other key converges from
-    code. A saved choice the code-owned model can no longer honour is dropped
-    with a warning so the agent falls back to that model's default rather than
-    failing every turn.
+    code. A model change that cannot honour a saved choice refuses convergence;
+    bootstrap must never replace that choice with a model default.
     """
     if not isinstance(existing_llm_config, dict):
         return
@@ -172,12 +170,11 @@ def _merge_tenant_owned_llm_config(name: str, agent_data: dict[str, Any], existi
         if reasoning is not None and model is not None:
             resolve_reasoning(reasoning, get_model_spec(model))
         agent_data["llm_config"] = build_llm_config(merged)
-    except (ReasoningNotSupportedError, ValueError) as exc:
-        logger.warning(
-            f"Dropped saved reasoning for system agent '{name}': not valid for code-owned model '{model}'",
-            event="tenant_bootstrap.system_agent_reasoning_dropped",
-            data={"agent_name": name, "model": model, "saved": tenant_owned, "error": str(exc)},
-        )
+    except ValueError as exc:
+        raise ValueError(
+            f"System agent '{name}' has saved reasoning incompatible with code-owned model '{model}'. "
+            "Keep a compatible model or explicitly update the tenant's reasoning before retrying bootstrap."
+        ) from exc
 
 
 def _system_agent_ids_by_name(rows: Iterable[Row]) -> dict[str, str]:
@@ -227,7 +224,7 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
         agent_config = cls._agent_config
         if agent_config is None:
             raise ValueError(f"System agent {name!r} has no @agent or @sub_agent configuration")
-        if name == MAIN_AGENT_NAME and agent_config.tenant_configurable_llm:
+        if is_main_agent_name(name) and agent_config.tenant_configurable_llm:
             raise ValueError(f"System agent {name!r} cannot opt into tenant-configurable llm_config")
         configs[name] = agent_config
 
@@ -241,7 +238,7 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
         )
         existing_by_name = {row.name.lower(): row for row in rows}
 
-    upserted = 0
+    prepared: list[dict[str, Any]] = []
     for name, agent_config in configs.items():
         agent_data = _build_agent_data(name, agent_config)
         existing = existing_by_name.get(name.lower())
@@ -268,32 +265,12 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
                 agent_data.pop("llm_config")
             else:
                 _merge_tenant_owned_llm_config(name, agent_data, existing.llm_config)
+        prepared.append(agent_data)
+
+    # Validate every saved choice before converging any of this catalog's agent rows.
+    for agent_data in prepared:
         await db.upsert_agent(agent_data, preserve_system_overrides=True)
-        upserted += 1
-
-    return upserted
-
-
-async def _delete_orphaned_system_agents(db: PostgreSQLDatabase) -> int:
-    """Hard-delete system agent rows whose Python class no longer exists.
-
-    Reconciliation convergence: when an implementation is removed from code,
-    its DB row must go with it. FKs on ``agent_subagents``, ``agent_tools``,
-    ``agent_knowledge_bases``, ``agent_skills``, ``agent_artifacts``, and
-    ``prompt_configs`` cascade; ``conversations.agent_id`` is set to NULL by
-    its own FK rule.
-    """
-    desired_names = list(AgentFactory.list_implementations().keys())
-    if not desired_names:
-        return 0
-
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            text("DELETE FROM agents WHERE is_system_agent = true AND NOT (name = ANY(:names))"),
-            {"names": desired_names},
-        )
-        await session.commit()
-        return result.rowcount or 0
+    return len(prepared)
 
 
 async def _report_reserved_attribution_name_collisions(db: PostgreSQLDatabase, tenant: str) -> int:
@@ -336,26 +313,15 @@ async def _sync_relationships(db: PostgreSQLDatabase) -> int:
     """Sync agent_subagents from each sub-agent's declared parents.
 
     Each `@sub_agent(parents=...)` can list one or more parents. Parents may be
-    main agents or other sub-agents — the relationship graph is arbitrary
-    (multi-parent, nested) and the DB table is a plain (parent_id, child_id)
-    many-to-many so all topologies are supported. Every declared name is a
+    main agents or other sub-agents — the relationship graph supports multiple
+    roots, multiple parents and nesting, but not cycles. Every declared name is a
     registered implementation (startup composition validation); an
     implementation with no active system row in this tenant is skipped with a
     warning. Edges between active system agents that code no longer declares
     are removed.
     """
     implementations = AgentFactory.list_implementations()
-    parent_children: dict[str, set[str]] = {}
-    for child_name, cls in implementations.items():
-        if not issubclass(cls, SubAgentBase):
-            continue
-        for parent_name in cls._sub_agent_definition.parents:
-            parent_children.setdefault(parent_name, set()).add(child_name)
-    for parent_name, child_names in extension_contribution_registry.agent_relationship_defaults().items():
-        parent_children.setdefault(parent_name, set()).update(child_names)
-    for parent_name, child_names in extension_contribution_registry.agent_relationship_exclusions().items():
-        if parent_name in parent_children:
-            parent_children[parent_name].difference_update(child_names)
+    parent_children = composed_agent_relationships(implementations)
 
     async with db.async_session_factory() as session:
         rows = await session.execute(
@@ -432,20 +398,112 @@ async def _sync_sub_agent_counts(db: PostgreSQLDatabase) -> int:
         return result.rowcount or 0
 
 
+def _prompt_snapshot_seeds(
+    agent_rows: Sequence[Row[Any]], prompt_rows: Sequence[PromptBlockDefinition], system_roles: dict[str, str]
+) -> list[PromptSnapshotSeed]:
+    """Derive the same desired snapshots for preflight and locked convergence."""
+    seeds: list[PromptSnapshotSeed] = []
+    for row in agent_rows:
+        if row.is_system_agent and row.name not in system_roles:
+            # Another release or extension may own this persisted agent during a rolling deployment.
+            continue
+        role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
+        catalog_rows = [
+            block
+            for block in prompt_rows
+            if row.configuration_source != "system_default" or block.owner_agent_id != row.id
+        ]
+        catalog = build_agent_prompt_block_catalog(
+            agent_name=row.name,
+            owner_agent_id=row.id,
+            role=role,
+            db_prompt_blocks=catalog_rows,
+        )
+        if row.block_ids is None and row.configuration_source is not None:
+            raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
+        if row.block_ids is not None and row.configuration_source is None:
+            raise ValueError(f"Agent {row.name!r} has block_ids without a configuration source")
+        stored_block_ids = (
+            None
+            if row.block_ids is None
+            else validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
+        )
+        if stored_block_ids is None or row.configuration_source == "system_default":
+            block_ids = default_prompt_block_ids(catalog, agent_name=row.name)
+            configuration_source = "system_default"
+        else:
+            block_ids = stored_block_ids
+            configuration_source = cast(str, row.configuration_source)
+        snapshot_blocks = prompt_block_snapshots(catalog, block_ids)
+        seeds.append(
+            {
+                "agent_id": row.id,
+                "block_ids": block_ids,
+                "snapshot_blocks": snapshot_blocks,
+                "actor_user_id": None,
+                "configuration_source": configuration_source,
+            }
+        )
+    return seeds
+
+
+def _prompt_snapshot_is_current(
+    seed: PromptSnapshotSeed, agent_row: Row[Any], owned: dict[str, PromptBlockData]
+) -> bool:
+    if agent_row.block_ids is None or (
+        agent_row.configuration_source == "system_default" and agent_row.block_ids != seed["block_ids"]
+    ):
+        return False
+    fields = ("description", "message", "type", "mode", "scope", "tags", "order", "ttl", "body")
+    return all(
+        block["block_id"] in owned
+        and owned[block["block_id"]].available
+        and all(getattr(owned[block["block_id"]], field) == block[field] for field in fields)
+        for block in seed["snapshot_blocks"]
+    )
+
+
 async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
-    """Backfill immutable prompt snapshots without changing existing agents."""
+    """Converge changed snapshots, leaving already-current agents free of publication locks."""
     implementations = AgentFactory.list_implementations()
     system_roles = {
         name: ExecutionType.SUB_AGENT.value if issubclass(agent_cls, SubAgentBase) else ExecutionType.AGENT.value
         for name, agent_cls in implementations.items()
     }
-    synced = 0
-    snapshot_block_ids: set[str] = set()
+    agent_query = (
+        "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids, "
+        "prompt_configs.configuration_source "
+        "FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id "
+        "AND prompt_configs.user_id IS NULL WHERE agents.is_active = true "
+    )
+    # One coherent, nonlocking snapshot is the no-op linearization point. Changed candidates are reread below.
     async with db.async_session_factory() as session:
-        selected = await session.execute(text("SELECT agents.id FROM agents WHERE agents.is_active = true"))
-        agent_ids = [row.id for row in selected]
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        agent_rows = (
+            await session.execute(
+                text(agent_query + "AND (agents.is_system_agent IS NOT TRUE OR agents.name = ANY(:system_names))"),
+                {"system_names": list(system_roles)},
+            )
+        ).all()
+        if not agent_rows:
+            return 0
+        prompt_rows = await db.list_prompt_blocks(include_all_owned=True, session=session)
+        seeds = _prompt_snapshot_seeds(agent_rows, prompt_rows, system_roles)
+        owned: dict[str, dict[str, PromptBlockData]] = {row.id: {} for row in agent_rows}
+        for block in prompt_rows:
+            if block.owner_agent_id in owned:
+                owned[block.owner_agent_id][block.name] = block
+        rows_by_id = {row.id: row for row in agent_rows}
+        agent_ids = [
+            seed["agent_id"]
+            for seed in seeds
+            if not _prompt_snapshot_is_current(seed, rows_by_id[seed["agent_id"]], owned[seed["agent_id"]])
+        ]
+    if not agent_ids:
+        return 0
+    async with db.async_session_factory() as session:
         await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
-        # Prompt publication also uses parent row locks; take them before reading mutable prompt state.
+        # Publication and concurrent bootstrap must finish before deriving any changed agent's desired state.
         await session.execute(
             text(
                 "SELECT agents.id FROM agents WHERE agents.id = ANY(:agent_ids) AND agents.is_active = true "
@@ -453,60 +511,19 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
             ),
             {"agent_ids": agent_ids},
         )
-        result = await session.execute(
-            text(
-                "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids, "
-                "prompt_configs.configuration_source "
-                "FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id "
-                "AND prompt_configs.user_id IS NULL WHERE agents.id = ANY(:agent_ids) "
-                "AND agents.is_active = true ORDER BY agents.id"
-            ),
-            {"agent_ids": agent_ids},
-        )
-        agent_rows = result.all()
+        agent_rows = (
+            await session.execute(
+                text(agent_query + "AND agents.id = ANY(:agent_ids) ORDER BY agents.id"),
+                {"agent_ids": agent_ids},
+            )
+        ).all()
         prompt_rows = await db.list_prompt_blocks(include_all_owned=True, session=session)
-        for row in agent_rows:
-            if row.is_system_agent and row.name not in system_roles:
-                raise ValueError(f"Active system agent {row.name!r} has no registered implementation")
-            role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
-            catalog_rows = (
-                [block for block in prompt_rows if block.owner_agent_id != row.id]
-                if row.configuration_source == "system_default"
-                else prompt_rows
-            )
-            catalog = build_agent_prompt_block_catalog(
-                agent_name=row.name,
-                owner_agent_id=row.id,
-                role=role,
-                db_prompt_blocks=catalog_rows,
-            )
-            if row.block_ids is None and row.configuration_source is not None:
-                raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
-            if row.block_ids is not None and row.configuration_source is None:
-                raise ValueError(f"Agent {row.name!r} has block_ids without a configuration source")
-            stored_block_ids = (
-                None
-                if row.block_ids is None
-                else validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
-            )
-            if stored_block_ids is None or row.configuration_source == "system_default":
-                block_ids = default_prompt_block_ids(catalog, agent_name=row.name)
-                configuration_source = "system_default"
-            else:
-                block_ids = stored_block_ids
-                configuration_source = row.configuration_source
-            snapshot_blocks = prompt_block_snapshots(catalog, block_ids)
-            snapshot_block_ids.update(block["block_id"] for block in snapshot_blocks)
-            synced += await db.seed_agent_prompt_snapshot_in_session(
-                session,
-                agent_id=row.id,
-                block_ids=block_ids,
-                snapshot_blocks=snapshot_blocks,
-                actor_user_id=None,
-                configuration_source=configuration_source,
-            )
+        seeds = _prompt_snapshot_seeds(agent_rows, prompt_rows, system_roles)
+        synced = await db.seed_agent_prompt_snapshots_in_session(session, seeds)
         await session.commit()
-    await invalidate_prompt_block_caches(snapshot_block_ids, tenant_name=tenant)
+    await invalidate_prompt_block_caches(
+        {block["block_id"] for seed in seeds for block in seed["snapshot_blocks"]}, tenant_name=tenant
+    )
     return synced
 
 
@@ -521,7 +538,7 @@ async def _seed_scheduled_jobs(db: PostgreSQLDatabase, tenant: str) -> int:
     seeded to the next cron occurrence so freshly bootstrapped tenants do not fire
     every job at once on deploy.
     """
-    specs = get_scheduled_job_specs()
+    specs = get_scheduled_job_specs(tenant)
     rows = [
         {
             "job_type": spec["job_type"],
@@ -579,18 +596,30 @@ async def _upsert_resource_defaults(db: PostgreSQLDatabase) -> tuple[list[SkillD
     Returns the defaults the tenant accepted: a default whose name a tenant
     resource already uses is skipped by ``sync_resource_defaults`` with a warning.
     """
+    from framework.first_party import BRAND_MODULE, first_party_enabled
+    from framework.services.brand_profile_service import validate_brand_rendering
+
+    validate_brand_rendering()
     skill_defaults = load_skill_defaults()
     rendered_overrides: dict[str, RenderedSkill] = {}
     templated = [default for default in skill_defaults if default.is_templated]
     if templated:
-        brand_profile = await get_brand_profile()
-        brand_assets = await get_brand_assets()
+        brand_profile = await get_persisted_brand_profile()
+        brand_assets = await get_persisted_brand_assets()
         for default in templated:
             body, files = render_brand_skill(brand_profile, brand_assets, default)
             rendered_overrides[default.id] = RenderedSkill(body=body, files=files)
 
     skills, artifacts = await sync_resource_defaults(db, skill_defaults, load_artifact_defaults(), rendered_overrides)
-    retired_skill_count = await _retire_removed_system_skills(db, active_skill_ids=[default.id for default in skills])
+    # Keep grants as durable user intent while an optional managed skill is unavailable.
+    unavailable = (
+        [skill_id_for("brand")]
+        if not first_party_enabled(BRAND_MODULE) and not any(default.name == "brand" for default in skill_defaults)
+        else []
+    )
+    retired_skill_count = await _retire_removed_system_skills(
+        db, active_skill_ids=[default.id for default in skills], unavailable_skill_ids=unavailable
+    )
     if retired_skill_count:
         logger.info(f"Retired {retired_skill_count} removed system skill(s)")
     return skills, artifacts
@@ -689,12 +718,15 @@ async def _sync_guardrail_catalog(db: PostgreSQLDatabase, tenant: str) -> int:
     return len(synced)
 
 
-async def _retire_removed_system_skills(db: PostgreSQLDatabase, *, active_skill_ids: list[str]) -> int:
+async def _retire_removed_system_skills(
+    db: PostgreSQLDatabase, *, active_skill_ids: list[str], unavailable_skill_ids: list[str] | tuple[str, ...] = ()
+) -> int:
     """Deactivate bootstrap-owned skills no longer shipped by the current code, with their grants.
 
-    An empty keep-set means no shipped skill was accepted; it never retires every system skill.
+    An empty keep-set never retires every system skill. Explicitly unavailable optional
+    skills retain their grants so re-enabling the contribution restores prior user decisions.
     """
-    if not active_skill_ids:
+    if not active_skill_ids and not unavailable_skill_ids:
         return 0
 
     async with db.async_session_factory() as session:
@@ -707,7 +739,8 @@ async def _retire_removed_system_skills(db: PostgreSQLDatabase, *, active_skill_
                         updated_at = CURRENT_TIMESTAMP
                     WHERE is_system_skill = true
                       AND is_active = true
-                      AND NOT (id = ANY(CAST(:active_skill_ids AS uuid[])))
+                      AND ((:has_active AND NOT (id = ANY(CAST(:active_skill_ids AS uuid[]))))
+                           OR id = ANY(CAST(:unavailable_skill_ids AS uuid[])))
                     RETURNING id
                 ),
                 retired_grants AS (
@@ -715,12 +748,17 @@ async def _retire_removed_system_skills(db: PostgreSQLDatabase, *, active_skill_
                     SET is_active = false,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE skill_id IN (SELECT id FROM stale)
+                      AND NOT (skill_id = ANY(CAST(:unavailable_skill_ids AS uuid[])))
                       AND is_active = true
                 )
                 SELECT count(*) FROM stale
                 """
             ),
-            {"active_skill_ids": active_skill_ids},
+            {
+                "active_skill_ids": active_skill_ids,
+                "has_active": bool(active_skill_ids),
+                "unavailable_skill_ids": list(unavailable_skill_ids),
+            },
         )
         retired_count = result.scalar_one()
         await session.commit()
@@ -743,8 +781,7 @@ async def _register_code_definitions() -> None:
     """
     load_configured_extensions()
     AgentFactory.ensure_implementations_registered()
-    import_tool_modules("tools")
-    import_toolkit_modules()
+    import_tool_modules()
     validate_composition(AgentFactory.list_implementations())
 
 
@@ -771,7 +808,6 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
         ("code definitions", _register_code_definitions),
         ("system agents", lambda: _upsert_system_agents(db)),
         ("budget policies", lambda: _initialize_budget_policies(db)),
-        ("orphaned system agents", lambda: _delete_orphaned_system_agents(db)),
         ("relationships", lambda: _sync_relationships(db)),
         ("tools", lambda: tool_registry.sync_system_tools_to_db(db)),
         ("resource catalog", lambda: _sync_resource_catalog(db, tenant)),
@@ -801,7 +837,6 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
     skills_synced, artifacts_synced = outcomes["resource catalog"]
     result = BootstrapResult(
         agents_upserted=outcomes["system agents"],
-        orphans_deleted=outcomes["orphaned system agents"],
         relationships_synced=outcomes["relationships"],
         tools_synced=outcomes["tools"],
         kbs_synced=kb_stats["kbs_upserted"],
@@ -816,7 +851,11 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
     try:
         result.reserved_name_collisions = await _report_reserved_attribution_name_collisions(db, tenant)
     except Exception as exc:  # noqa: BLE001 - reporting must never block tenant bootstrap
-        logger.warning(f"Tenant bootstrap: reserved name check failed: {exc}")
+        logger.warning(
+            "Tenant bootstrap: reserved-name collision report unavailable",
+            event="tenant_bootstrap.reserved_name_report_failed",
+            data={"tenant": tenant, "error_type": type(exc).__name__},
+        )
 
     logger.info(
         f"Tenant bootstrap: {result.agents_upserted} agents upserted, "
@@ -827,6 +866,7 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
         f"{result.guardrails_synced} guardrails, "
         f"{result.prompt_defaults_seeded} prompt defaults, "
         f"{result.scheduled_jobs_seeded} scheduled jobs, "
-        f"{result.reserved_name_collisions} reserved-name collisions"
+        f"{result.reserved_name_collisions if result.reserved_name_collisions is not None else 'unknown'} "
+        "reserved-name collisions"
     )
     return result

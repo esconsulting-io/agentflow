@@ -1,8 +1,7 @@
-"""Dump the current tool-agent mapping for meta-loop proposals.
+"""Dump the current tool-agent mapping.
 
 Introspects tool definitions and joins them to the consumer-side bundled agent
-defaults. Used by the meta-loop to give the autonomous agent context about
-tool-level levers.
+defaults.
 
 Usage:
     uv run python -m scripts.eval.tool_map
@@ -121,7 +120,7 @@ def print_table(agent_map: dict, filter_agent: str | None = None) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Dump tool-agent mapping for meta-loop proposals")
+    parser = argparse.ArgumentParser(description="Dump tool-agent mapping")
     parser.add_argument("--format", choices=["table", "json"], default="table", help="Output format")
     parser.add_argument("--output", default=None, help="Write output to file (default: stdout)")
     parser.add_argument("--agent", default=None, help="Filter to a specific agent")

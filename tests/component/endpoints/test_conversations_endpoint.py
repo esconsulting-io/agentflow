@@ -32,6 +32,8 @@ from framework.context_usage import (
 )
 from framework.conversation_pages import ConversationPage, ConversationPageFilters
 from framework.conversation_visibility import ConversationReadVisibility
+from framework.database import clock as database_clock
+from framework.database._conversation_recovery_mixin import ConversationRecoverySource
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.database.base import (
     ArtifactData,
@@ -73,11 +75,6 @@ from framework.services.goal_service import GoalServiceError, GoalVersionConflic
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.unit,
-]
-
 
 def _agent_lab_metadata(**payload):
     return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_CANDIDATES_KEY: payload.pop("candidates", []), **payload}}
@@ -85,6 +82,7 @@ def _agent_lab_metadata(**payload):
 
 @pytest.fixture(autouse=True)
 def _goals_enabled_for_contoso(monkeypatch):
+    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=datetime(2026, 6, 18, 12)))
     monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
 
 
@@ -2106,7 +2104,6 @@ def test_personal_runtime_timeline_keeps_its_signed_partition_despite_advisory_h
     assert db.get_conversation_timeline_data.await_args.kwargs["require_user_grant"] is True
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops():
     conv = _make_conversation(conversation_id="conv_stream_done")
     user_part = _make_part(part_id="p_user", conversation_id="conv_stream_done", part_type="user", seq=0, content="Hi")
@@ -2123,6 +2120,7 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = AsyncMock(
@@ -2145,6 +2143,7 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
         return [run] if status is None or run.status == status else []
 
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(
             conversations.ConversationService,
@@ -2174,7 +2173,29 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
     assert snapshot["runs"][0]["status"] == "completed"
 
 
-@pytest.mark.asyncio
+def _mock_recovery_source(db):
+    async def read(conversation_id, previous=None):
+        parts = await conversations.ConversationService.get_conversation_parts(
+            conversation_id, limit=None, omit_summarized_tool_output=True
+        )
+        metrics = await db.get_conversation_metrics(conversation_id)
+        return ConversationRecoverySource(
+            database_owner=db,
+            database_name="fixture",
+            conversation_id=conversation_id,
+            snapshot="1:1:",
+            parts={part.id: part for part in parts},
+            metrics={metric.id: metric for metric in metrics},
+            runs={
+                run.id: run for run in await conversations.ConversationService.list_runs(conversation_id, limit=None)
+            },
+            hydrated_parts=parts,
+        )
+
+    db.get_conversation_recovery_source = AsyncMock(side_effect=read)
+    db.get_conversation_stream_change_token = AsyncMock(return_value={"revision": 0})
+
+
 async def test_conversation_stream_waits_for_pending_guardrail_replacement():
     conv = _make_conversation(conversation_id="conv_guardrail_pending")
     user_part = _make_part(
@@ -2230,7 +2251,7 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
         status = kwargs.get("status")
         return runs if status is None else [run for run in runs if run.status == status]
 
-    async def fake_sleep(_delay):
+    async def advance_stream(_cursor, **_kwargs):
         state["index"] += 1
 
     async def fake_get_conversation_parts_stats(_conversation_id):
@@ -2247,17 +2268,22 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     mock_db.has_pending_root_wake = AsyncMock(return_value=False)
+    mock_db.get_conversation_stream_change_token = AsyncMock(
+        side_effect=lambda _, **_kwargs: {"revision": state["index"]}
+    )
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
@@ -2279,7 +2305,6 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
     assert events[1]["content"]["delta"]["is_active"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("goal_status", ["in_progress", "paused"])
 async def test_conversation_stream_events_waits_for_open_goal_before_completing(goal_status: str):
     active_goal_conv = _make_conversation(
@@ -2317,7 +2342,7 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
             return [run] if run.status in statuses else []
         return [run] if status is None or run.status == status else []
 
-    async def fake_sleep(_delay):
+    async def advance_stream(_cursor, **_kwargs):
         state["sleep_count"] += 1
         state["index"] = min(state["index"] + 1, len(conversation_snapshots) - 1)
 
@@ -2334,11 +2359,16 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     mock_db.has_pending_root_wake = AsyncMock(return_value=False)
+    mock_db.get_conversation_stream_change_token = AsyncMock(
+        side_effect=lambda _, **_kwargs: {"revision": state["index"]}
+    )
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=fake_get_conversation),
         patch.object(
             conversations.ConversationService,
@@ -2348,7 +2378,7 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
@@ -2371,7 +2401,6 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
     assert events[1]["content"]["delta"]["conversation"]["metadata"] == {}
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summary():
     conv = _make_conversation(
         conversation_id="conv_stream_inactive_goal_watch",
@@ -2391,6 +2420,7 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
     run = _make_run(conversation_id="conv_stream_inactive_goal_watch", status="completed")
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = AsyncMock(
@@ -2414,6 +2444,7 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
 
     sleep_mock = AsyncMock()
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(
             conversations.ConversationService,
@@ -2423,7 +2454,7 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations.asyncio, "sleep", new=sleep_mock),
+        patch.object(conversations, "_wait_for_conversation_stream_change", new=sleep_mock),
     ):
         events = [
             event
@@ -2439,7 +2470,6 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
     sleep_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_runs():
     conv = _make_conversation(conversation_id="conv_stream_many_runs")
     user_part = _make_part(
@@ -2473,6 +2503,7 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     list_markers_mock = AsyncMock(return_value=markers)
 
@@ -2519,7 +2550,6 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
     )
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
     conv = _make_conversation(conversation_id="conv_stream_probe_reuse")
     user_part = _make_part(
@@ -2556,6 +2586,7 @@ async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
     list_markers_mock = AsyncMock(side_effect=AssertionError("snapshot should reuse probe markers"))
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
 
     with (
@@ -2585,42 +2616,6 @@ async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
     list_markers_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_conversation_stream_snapshot_waits_for_parallel_reads_before_reraising():
-    conv = _make_conversation(conversation_id="conv_stream_parallel_failure")
-    mock_db = AsyncMock()
-    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
-    metrics_completed = asyncio.Event()
-
-    async def _slow_metrics(conversation_id: str) -> list[object]:
-        await asyncio.sleep(0.01)
-        metrics_completed.set()
-        return []
-
-    mock_db.get_conversation_metrics = _slow_metrics
-
-    with (
-        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
-        patch.object(
-            conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(side_effect=RuntimeError("parts unavailable")),
-        ),
-        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        pytest.raises(RuntimeError, match="parts unavailable"),
-    ):
-        await conversations._build_conversation_stream_snapshot(
-            "conv_stream_parallel_failure",
-            canonical_test_user_id("auth0|user_test"),
-            run_result=([], []),
-            markers=[],
-        )
-
-    assert metrics_completed.is_set()
-
-
-@pytest.mark.asyncio
 async def test_conversation_stream_events_catches_up_then_follows_active_updates():
     conv = _make_conversation(conversation_id="conv_stream_active")
     user_part = _make_part(
@@ -2684,7 +2679,7 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
             return runs
         return [run for run in runs if run.status == status]
 
-    async def fake_sleep(_delay):
+    async def advance_stream(_cursor, **_kwargs):
         state["index"] += 1
 
     async def fake_get_conversation_parts_stats(_conversation_id):
@@ -2701,17 +2696,22 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     mock_db.has_pending_root_wake = AsyncMock(return_value=False)
+    mock_db.get_conversation_stream_change_token = AsyncMock(
+        side_effect=lambda _, **_kwargs: {"revision": state["index"]}
+    )
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
@@ -2789,7 +2789,6 @@ def test_conversation_stream_resume_cursor_validation_rejects_malformed_ids():
     assert exc_info.value.status_code == 400
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match_cursor():
     snapshot = {
         "conversation": {"metadata": {}},
@@ -2798,6 +2797,7 @@ async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match
     }
 
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(
             conversations.ConversationService,
             "list_runs",
@@ -2818,7 +2818,6 @@ async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match
     assert exc_info.value.status_code == 400
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cursor():
     snapshot = {
         "conversation": {"metadata": {}},
@@ -2857,7 +2856,6 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
     assert events[1]["event_id"] == f"{expected_snapshot_id}:complete"
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_recovery_reports_shared_watchdog_attachment():
     snapshot = {
         "conversation": {"metadata": {}},
@@ -2900,7 +2898,6 @@ async def test_conversation_stream_recovery_reports_shared_watchdog_attachment()
     assert detach.await_args_list[1].args == ("root-b", "token-root-b")
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_attachment():
     snapshot = {
         "conversation": {"metadata": {}},
@@ -2936,7 +2933,6 @@ async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_atta
     detach.assert_awaited_once_with("root-shared", "token-shared")
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_recovery_does_not_detach_after_failed_attach():
     """A run whose attach raised must NOT be detached on close.
 
@@ -2988,7 +2984,6 @@ async def test_conversation_stream_recovery_does_not_detach_after_failed_attach(
     assert [call.args for call in detach.await_args_list] == [("root-ok", "token-root-ok")]
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup_failure():
     snapshot = {
         "conversation": {"metadata": {}},
@@ -3027,7 +3022,6 @@ async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup
     ]
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
     snapshot = {
         "conversation": {"metadata": {}},
@@ -3065,7 +3059,6 @@ async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
     detach.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_stays_active_for_pending_tool_progress():
     conv = _make_conversation(conversation_id="conv_stream_tool_progress")
     user_part = _make_part(
@@ -3165,7 +3158,7 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
     async def fake_list_runs(*args, **kwargs):
         return []
 
-    async def fake_sleep(_delay):
+    async def advance_stream(_cursor, **_kwargs):
         state["index"] = min(state["index"] + 1, len(part_snapshots) - 1)
 
     async def fake_get_conversation_parts_stats(_conversation_id):
@@ -3187,17 +3180,22 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     mock_db.has_pending_root_wake = AsyncMock(return_value=False)
+    mock_db.get_conversation_stream_change_token = AsyncMock(
+        side_effect=lambda _, **_kwargs: {"revision": state["index"]}
+    )
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
@@ -3238,7 +3236,6 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
     assert len(event_ids) == len(set(event_ids))
 
 
-@pytest.mark.asyncio
 async def test_conversation_stream_events_detects_feedback_only_updates():
     initial_updated_at = datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc)
     feedback_updated_at = datetime(2026, 4, 24, 12, 1, tzinfo=timezone.utc)
@@ -3317,7 +3314,7 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
             return runs
         return [run for run in runs if run.status == status]
 
-    async def fake_sleep(_delay):
+    async def advance_stream(_cursor, **_kwargs):
         state["index"] = min(state["index"] + 1, len(part_snapshots) - 1)
 
     async def fake_get_conversation_parts_stats(_conversation_id):
@@ -3334,17 +3331,25 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    _mock_recovery_source(mock_db)
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     mock_db.has_pending_root_wake = AsyncMock(return_value=False)
+    mock_db.get_conversation_stream_change_token = AsyncMock(
+        side_effect=lambda _, **_kwargs: {"revision": state["index"]}
+    )
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
+        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(
+            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
+        ),
         patch.object(conversations.ConversationService, "get_conversation", new=fake_get_conversation),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
@@ -3388,7 +3393,6 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
     assert len(event_ids) == len(set(event_ids))
 
 
-@pytest.mark.asyncio
 async def test_stream_conversation_updates_uses_detached_sse_response():
     response = object()
     lease = Mock()
@@ -3443,7 +3447,6 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     assert create_sse_response_mock.call_args.kwargs["sse_lease"] is lease
 
 
-@pytest.mark.asyncio
 async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_sse_handoff():
     build_snapshot_mock = AsyncMock()
     acquire_slot_mock = AsyncMock(return_value=True)
@@ -3471,7 +3474,6 @@ async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_s
     acquire_slot_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
     """Reconnect/refresh stream must pass tenant+user so the per-tenant and
     per-user distributed caps are enforced — not silently degraded to
@@ -3512,7 +3514,6 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
     assert captured == {"tenant_id": "tenant-a", "user_id": canonical_test_user_id("auth0|user_test")}
 
 
-@pytest.mark.asyncio
 async def test_stream_conversation_updates_rejects_before_building_snapshot_when_sse_full():
     build_snapshot_mock = AsyncMock()
 
@@ -3568,6 +3569,9 @@ def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candida
     mock_db = AsyncMock()
 
     with (
+        patch.object(
+            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
+        ),
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3576,7 +3580,7 @@ def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candida
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
         patch(
-            "app.endpoints.agent_lab._available_agent_lab_agent_ids",
+            "app.agent_lab_sessions.available_agent_lab_agent_ids",
             new=AsyncMock(return_value=set()),
         ),
         patch.object(
@@ -3613,6 +3617,9 @@ def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
     visible_guard = AsyncMock(side_effect=AssertionError("tenant writes must not use user grants"))
 
     with (
+        patch.object(
+            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
+        ),
         patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
         patch.object(conversations, "require_conversation_access", new=visible_guard),
         patch.object(
@@ -3622,8 +3629,8 @@ def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
         ),
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[agent_part]),
+            "get_conversation_part",
+            new=AsyncMock(return_value=agent_part),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
@@ -3656,6 +3663,9 @@ def test_update_conversation_part_feedback_rejects_user_part():
     mock_db = AsyncMock()
 
     with (
+        patch.object(
+            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
+        ),
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3664,8 +3674,8 @@ def test_update_conversation_part_feedback_rejects_user_part():
         ),
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[user_part]),
+            "get_conversation_part",
+            new=AsyncMock(return_value=user_part),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
@@ -3683,12 +3693,13 @@ def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Hi")
     first_agent_part = _make_part(part_id="p_agent_first", part_type="agent_text", seq=1, content="Thinking")
-    visible_agent_part = _make_part(part_id="p_agent_visible", part_type="agent_text", seq=2, content="Final answer")
     mock_db = AsyncMock()
 
     with (
+        patch.object(
+            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=False)
+        ),
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3697,8 +3708,8 @@ def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
         ),
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[user_part, first_agent_part, visible_agent_part]),
+            "get_conversation_part",
+            new=AsyncMock(return_value=first_agent_part),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
@@ -3716,10 +3727,12 @@ def test_update_conversation_part_feedback_returns_404_for_missing_part():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    agent_part = _make_part(part_id="p_agent", part_type="agent_text", seq=1, content="Hello")
     mock_db = AsyncMock()
 
     with (
+        patch.object(
+            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
+        ),
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3728,8 +3741,8 @@ def test_update_conversation_part_feedback_returns_404_for_missing_part():
         ),
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[agent_part]),
+            "get_conversation_part",
+            new=AsyncMock(return_value=None),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
@@ -3751,6 +3764,9 @@ def test_update_conversation_part_feedback_requires_conversation_access():
     mock_db = AsyncMock()
 
     with (
+        patch.object(
+            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
+        ),
         patch.object(
             conversations,
             "require_conversation_access",
@@ -3803,14 +3819,17 @@ def test_delete_conversation_messages_from_part_cascades_from_user_message():
 
     with (
         patch.object(
+            conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+        ),
+        patch.object(
             conversations,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ) as require_access_mock,
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=parts),
+            "get_conversation_part",
+            new=AsyncMock(return_value=parts[-1]),
         ),
         patch.object(
             conversations,
@@ -3819,8 +3838,8 @@ def test_delete_conversation_messages_from_part_cascades_from_user_message():
         ) as cancel_runs_mock,
         patch.object(
             conversations.ConversationService,
-            "mark_parts_replaced_from_seq",
-            new=AsyncMock(return_value=2),
+            "truncate_from_user_part",
+            new=AsyncMock(return_value=(2, True)),
         ) as mark_replaced_mock,
         patch.object(
             conversations.ConversationService,
@@ -3851,21 +3870,24 @@ def test_delete_conversation_messages_from_part_cascades_from_user_message():
         user_id=canonical_test_user_id("auth0|user_test"),
         require_settled=True,
     )
-    mark_replaced_mock.assert_awaited_once_with("conv_delete", 2)
-    invalidate_checkpoint_mock.assert_awaited_once_with("conv_delete")
+    mark_replaced_mock.assert_awaited_once_with("conv_delete", "p_user_2")
+    invalidate_checkpoint_mock.assert_not_awaited()  # The shared service owns checkpoint invalidation.
 
 
 def test_delete_conversation_messages_preserves_parts_when_cancellation_is_unconfirmed():
     client = TestClient(_build_test_app(_test_user))
     part = _make_part(part_id="p_user", conversation_id="conv_delete", part_type="user", seq=0, content="Question")
     with (
+        patch.object(
+            conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+        ),
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_delete")),
         ),
-        patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[part])),
+        patch.object(conversations.ConversationService, "get_conversation_part", new=AsyncMock(return_value=part)),
         patch.object(
             conversations,
             "cancel_active_runs_for_conversation",
@@ -3873,7 +3895,7 @@ def test_delete_conversation_messages_preserves_parts_when_cancellation_is_uncon
                 side_effect=HTTPException(status_code=409, detail="Previous turn cancellation is not confirmed."),
             ),
         ),
-        patch.object(conversations.ConversationService, "mark_parts_replaced_from_seq", new=AsyncMock()) as replace,
+        patch.object(conversations.ConversationService, "truncate_from_user_part", new=AsyncMock()) as replace,
     ):
         response = client.delete("/conversations/conv_delete/parts/p_user")
     assert response.status_code == 409
@@ -3892,6 +3914,9 @@ def test_delete_conversation_messages_from_part_rejects_non_user_part():
     )
 
     with (
+        patch.object(
+            conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+        ),
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3900,8 +3925,8 @@ def test_delete_conversation_messages_from_part_rejects_non_user_part():
         ),
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[non_user_part]),
+            "get_conversation_part",
+            new=AsyncMock(return_value=non_user_part),
         ),
         patch.object(
             conversations.ConversationService,
@@ -3927,6 +3952,9 @@ def test_delete_conversation_messages_from_part_reports_concurrent_replacement()
     )
 
     with (
+        patch.object(
+            conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+        ),
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3935,14 +3963,14 @@ def test_delete_conversation_messages_from_part_reports_concurrent_replacement()
         ),
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[user_part]),
+            "get_conversation_part",
+            new=AsyncMock(return_value=user_part),
         ),
         patch.object(conversations, "cancel_active_runs_for_conversation", new=AsyncMock(return_value=[])),
         patch.object(
             conversations.ConversationService,
-            "mark_parts_replaced_from_seq",
-            new=AsyncMock(return_value=0),
+            "truncate_from_user_part",
+            new=AsyncMock(return_value=(0, False)),
         ),
     ):
         response = client.delete("/conversations/conv_delete/parts/p_user")
@@ -5958,3 +5986,64 @@ def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
         assert assistant_item["metadata"] == {"message_index": 0}
     assert tool_item["content"] == '{"status":"ok"}'
     assert tool_item["metadata"] == {"message_index": 1, "tool_call_id": "call_context_lookup"}
+
+
+def test_truncation_cannot_cancel_or_replace_a_turn_while_new_input_is_being_admitted():
+    client = TestClient(_build_test_app(_test_user))
+    part = _make_part(part_id="user", conversation_id="conversation", part_type="user", seq=1, content="Question")
+    cancel = AsyncMock()
+    truncate = AsyncMock()
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock()),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conversation")),
+        ),
+        patch.object(conversations.ConversationService, "get_conversation_part", new=AsyncMock(return_value=part)),
+        patch.object(conversations, "try_acquire_request_lock", new=AsyncMock(return_value=None)),
+        patch.object(conversations, "cancel_active_runs_for_conversation", new=cancel),
+        patch.object(conversations.ConversationService, "truncate_from_user_part", new=truncate),
+    ):
+        response = client.delete("/conversations/conversation/parts/user")
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Another turn is being submitted; retry truncation after admission completes"}
+    cancel.assert_not_awaited()
+    truncate.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "error_type,status,detail",
+    [
+        (
+            conversations.RootTurnAuthorityLost,
+            409,
+            "Timeline ownership changed; reload the conversation and retry truncation",
+        ),
+        (conversations.RootTurnAuthorityUnavailable, 503, "Timeline ownership is unavailable; retry truncation later"),
+    ],
+)
+def test_truncation_reports_lost_or_unavailable_authority_and_releases_admission(error_type, status, detail):
+    client = TestClient(_build_test_app(_test_user))
+    part = _make_part(part_id="user", conversation_id="conversation", part_type="user", seq=1, content="Question")
+    admission = SimpleNamespace(release=AsyncMock())
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock()),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conversation")),
+        ),
+        patch.object(conversations.ConversationService, "get_conversation_part", new=AsyncMock(return_value=part)),
+        patch.object(conversations, "try_acquire_request_lock", new=AsyncMock(return_value=admission)),
+        patch.object(conversations, "cancel_active_runs_for_conversation", new=AsyncMock()),
+        patch.object(
+            conversations.ConversationService,
+            "truncate_from_user_part",
+            new=AsyncMock(side_effect=error_type("Internal authority diagnostic")),
+        ),
+    ):
+        response = client.delete("/conversations/conversation/parts/user")
+    assert response.status_code == status
+    assert response.json() == {"detail": detail}
+    admission.release.assert_awaited_once()

@@ -1,36 +1,19 @@
-"""Tenant-scoped configuration accessors.
-
-The ``tenant_config`` table holds a single row per tenant DB with settings
-that apply to the whole tenant — ``monthly_budget_usd`` (per-tenant LLM spend
-cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`), LLM
-``service_tier``, the ``web_search_provider`` selection, plus four brand-asset URLs (``website_url``, ``favicon_url``,
-``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer.
-
-Reads go through a short-TTL in-process cache because the service tier is
-resolved on every authenticated request (see
-``app/middleware/auth0_middleware.py``) — a DB round trip per request is too
-expensive. Writes bust the cache entry for the
-tenant they touched so admin edits are visible on the next call, not
-after the TTL expires.
-
-The module is the sole writer and primary reader of ``tenant_config``;
-other code should go through :func:`get_tenant_monthly_budget` /
-:func:`set_tenant_monthly_budget` / :func:`get_brand_assets` /
-:func:`update_brand_assets` rather than SELECTing the table directly so
-the cache stays coherent.
-"""
+"""Tenant-scoped model settings, web search configuration and brand assets."""
 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_current_tenant, get_database, require_matching_tenant_identity
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
+from framework.first_party import BRAND_MODULE, first_party_enabled
+from framework.first_party.brand import require_brand_capability
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.web_search import validate_web_search_provider
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
@@ -39,6 +22,7 @@ from framework.services.brand_value_utils import has_brand_value
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
+from framework.utils.settings_merge import merge_settings_objects
 
 logger = get_logger()
 
@@ -76,7 +60,7 @@ async def update_tenant_chat_settings(
         merged = (
             settings
             if replace
-            else SettingsService._deep_merge(SettingsService._validate_stored_settings(existing), settings)
+            else merge_settings_objects(SettingsService._validate_stored_settings(existing), settings)
         )
         validated = SettingsService._validate_stored_settings(merged)
         await session.execute(
@@ -89,9 +73,6 @@ async def update_tenant_chat_settings(
     return validated
 
 
-# Cache TTL for the tenant cap. The budget check runs on every LLM call,
-# so a DB round trip per call is unacceptable; 60s of staleness after an
-# admin PUT is acceptable and we bust the entry on write anyway.
 _CACHE_TTL_SECONDS = 60.0
 
 # Both caches are keyed by tenant name, and a single process can be routed
@@ -103,7 +84,6 @@ _CACHE_TTL_SECONDS = 60.0
 # reads test the ``MISSING`` sentinel rather than truthiness.
 _CACHE_MAX_ENTRIES = 1024
 
-_cache: TtlLruCache[str, float | None] = TtlLruCache(max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS)
 _service_tier_cache: TtlLruCache[str, ServiceTier | None] = TtlLruCache(
     max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
 )
@@ -135,7 +115,7 @@ def _cache_key() -> str:
     tenant = get_current_tenant()
     if not tenant:
         raise RuntimeError("Tenant ContextVar is not set — cannot resolve tenant_config cache key")
-    return tenant
+    return require_matching_tenant_identity(tenant)
 
 
 def invalidate_tenant_cache(tenant: str | None = None) -> None:
@@ -147,46 +127,8 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
     if tenant is None:
         tenant = get_current_tenant()
     if tenant:
-        _cache.delete(tenant)
         _service_tier_cache.delete(tenant)
         _web_search_provider_cache.delete(tenant)
-
-
-async def get_tenant_monthly_cap() -> float:
-    """Read the same saved policy cap used by admission and budget settings."""
-    from framework.budget.policy_store import get_active_budget_policy_in_session
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        policy = await get_active_budget_policy_in_session(session, policy_id="default")
-    return float(policy.document.monthly_cap_usd)
-
-
-async def get_tenant_monthly_budget() -> float | None:
-    """Return the per-tenant monthly cap override, or ``None`` when unset.
-
-    ``None`` means "inherit the env default" (see
-    :data:`config.settings.LLM_BUDGET_PER_TENANT`). Most callers should
-    use :func:`get_tenant_monthly_cap` instead so the default stays
-    centralised.
-
-    Reads the short-TTL cache first; falls through to the DB on miss.
-    """
-    tenant = _cache_key()
-    cached = _cache.get(tenant)
-    if cached is not MISSING:
-        return cached
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        row = await session.execute(
-            sa_text("SELECT monthly_budget_usd FROM tenant_config WHERE id = CAST(:id AS UUID)"),
-            {"id": _SINGLETON_ID},
-        )
-        result = row.first()
-    value = float(result[0]) if result is not None and result[0] is not None else None
-    _cache.set(tenant, value)
-    return value
 
 
 async def get_tenant_service_tier() -> ServiceTier | None:
@@ -297,7 +239,7 @@ async def update_brand_assets(
 
     Only keys present in ``fields`` are written; omitted fields stay as-is.
     Each non-``None`` URL is validated with
-    :func:`framework.knowledge.sources.url_safety.assert_url_fetch_allowed`
+    :func:`framework.security.url_safety.assert_url_fetch_allowed`
     before persistence so SSRF guards apply at the storage boundary, not
     only at fetch time.
 
@@ -311,6 +253,9 @@ async def update_brand_assets(
     After every write, re-renders the brand skill (the visual-identity
     reference embeds the asset URLs) and returns the new asset row.
     """
+    from framework.services.brand_profile_service import validate_brand_rendering
+
+    validate_brand_rendering()
     unknown = set(fields) - set(_BRAND_ASSET_FIELDS)
     if unknown:
         raise ValueError(f"Unknown tenant_config asset fields: {sorted(unknown)}")
@@ -321,7 +266,7 @@ async def update_brand_assets(
     # Lazy import to avoid a module-load cycle: url_safety pulls in aiohttp,
     # which cascades into a heavyweight subgraph that doesn't belong on the
     # config-service hot path.
-    from framework.knowledge.sources.url_safety import assert_url_fetch_allowed
+    from framework.security.url_safety import assert_url_fetch_allowed
 
     validated: dict[str, str | None] = {}
     for column, value in fields.items():
@@ -391,9 +336,12 @@ async def _maybe_kick_off_brand_autofill(
     content. A manually entered company name should not block the website
     scan from filling colors, typography, links, or imagery.
     """
-    from framework.services.brand_profile_service import BRAND_PROFILE_FIELDS, get_brand_profile
+    if not first_party_enabled(BRAND_MODULE):
+        return
+    require_brand_capability()
+    from framework.services.brand_profile_service import BRAND_PROFILE_FIELDS, get_persisted_brand_profile
 
-    profile = await get_brand_profile()
+    profile = await get_persisted_brand_profile()
     if all(has_brand_value(profile.get(field)) for field in BRAND_PROFILE_FIELDS):
         return  # User has already populated their profile.
 
@@ -422,9 +370,12 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     runs (the first render would be immediately overwritten by the
     second anyway).
     """
+    if not first_party_enabled(BRAND_MODULE):
+        return
+    require_brand_capability()
     from framework.database.connection import set_current_tenant
     from framework.services.brand_profile_service import (
-        get_brand_profile,
+        get_persisted_brand_profile,
         render_and_persist_brand_skill,
         update_brand_profile,
     )
@@ -447,7 +398,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
         )
         return
 
-    current_profile = await get_brand_profile()
+    current_profile = await get_persisted_brand_profile()
     profile_fields = {
         k: v
         for k, v in suggestion.profile.model_dump().items()
@@ -550,6 +501,9 @@ async def set_agent_display_name_override(
     value: str | None,
     *,
     updated_by: str,
+    session: AsyncSession | None = None,
+    audit_principal: AuthenticatedPrincipal | None = None,
+    agent_id: str | None = None,
 ) -> dict[str, str]:
     """Set or clear the override for ``agent_name`` in the JSONB map.
 
@@ -558,19 +512,34 @@ async def set_agent_display_name_override(
     updated override map is returned so callers can echo it without a
     second read.
     """
+    if audit_principal is not None and (
+        audit_principal.user_id != updated_by or audit_principal.tenant_name != get_current_tenant() or agent_id is None
+    ):
+        raise ValueError("Agent identity audit actor does not match the authenticated tenant and writer")
     cleaned = (value or "").strip()
     key = _validate_agent_display_name_key(agent_name)
 
     # Upsert the singleton row so a missing ``tenant_config`` row doesn't
     # silently swallow the override (UPDATE alone reports success with zero
-    # rows affected). Mirrors the ``set_tenant_monthly_budget`` pattern.
+    # rows affected).
     # ``COALESCE`` on the existing column guards against the
     # (impossible-by-migration-default) NULL case; INSERT supplies an empty
     # map for new rows that we then mutate via the same JSONB concat/delete.
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
+        # Serialize alias writers even when the tenant singleton has not been created yet.
+        await scoped.execute(
+            sa_text("SELECT pg_advisory_xact_lock(hashtextextended('tenant_config.agent_display_names', 0))")
+        )
+        if audit_principal is not None:
+            before = await scoped.scalar(
+                sa_text(
+                    "SELECT agent_display_names -> CAST(:key AS text) FROM tenant_config WHERE id=CAST(:id AS uuid)"
+                ),
+                {"key": key, "id": _SINGLETON_ID},
+            )
         if cleaned:
-            await session.execute(
+            await scoped.execute(
                 sa_text(
                     """
                     INSERT INTO tenant_config (id, agent_display_names, updated_by_user_id, updated_at)
@@ -594,7 +563,7 @@ async def set_agent_display_name_override(
             # Clearing on a missing singleton is a no-op by construction —
             # there's nothing to remove. Insert an empty row so subsequent
             # reads return the canonical empty map rather than NULL.
-            await session.execute(
+            await scoped.execute(
                 sa_text(
                     """
                     INSERT INTO tenant_config (id, agent_display_names, updated_by_user_id, updated_at)
@@ -613,75 +582,30 @@ async def set_agent_display_name_override(
                 ),
                 {"id": _SINGLETON_ID, "key": key, "updated_by": updated_by},
             )
-        await session.commit()
+        if audit_principal is not None:
+            from framework.services.catalog_audit_service import record_catalog_mutation
 
-    invalidate_tenant_cache()
-    logger.info(
-        f"Tenant agent display-name override updated: agent={key} value={cleaned or None} by={updated_by}",
-        event="tenant_config.agent_display_names.updated",
-        data={"agent_name": key, "value": cleaned or None, "updated_by": updated_by},
-    )
-    return await get_agent_display_name_overrides()
+            await record_catalog_mutation(
+                scoped,
+                audit_principal,
+                action="agent.identity.update",
+                kind="agent",
+                resource_id=cast(str, agent_id),
+                before={"display_name_override": before},
+                after={"display_name_override": cleaned or None},
+            )
+        result = await get_agent_display_name_overrides(session=scoped)
+        if session is None:
+            await scoped.commit()
 
-
-async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> float | None:
-    """Upsert the per-tenant monthly LLM budget.
-
-    ``value=None`` clears the override so the env default is used again.
-    Validation — ``value > 0`` when provided — is the caller's
-    responsibility; this function only persists.
-
-    Returns the value that was stored. Busts the cache entry for the
-    current tenant so the next read reflects the change.
-    """
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_store import (
-        BudgetCapOverride,
-        ensure_budget_policy_in_session,
-        merge_budget_policy_in_session,
-        registered_budget_policy_default,
-    )
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa_text(
-                """
-                INSERT INTO tenant_config (id, monthly_budget_usd, updated_by_user_id, updated_at)
-                VALUES (CAST(:id AS UUID), :value, :updated_by, NOW())
-                ON CONFLICT (id) DO UPDATE SET
-                    monthly_budget_usd = EXCLUDED.monthly_budget_usd,
-                    updated_by_user_id = EXCLUDED.updated_by_user_id,
-                    updated_at = NOW()
-                RETURNING monthly_budget_usd
-                """
-            ),
-            {"id": _SINGLETON_ID, "value": value, "updated_by": updated_by},
+    if session is None:
+        invalidate_tenant_cache()
+        logger.info(
+            f"Tenant agent display-name override updated: agent={key} by={updated_by}",
+            event="tenant_config.agent_display_names.updated",
+            data={"agent_name": key, "updated_by": updated_by},
         )
-        stored_value = result.scalar_one()
-        default = registered_budget_policy_default("default")
-        await ensure_budget_policy_in_session(session, policy_id="default", default_document=default)
-        await merge_budget_policy_in_session(
-            session,
-            policy_id="default",
-            update=lambda document: BudgetPolicyDocument.model_validate(
-                {
-                    **document.model_dump(),
-                    "monthly_cap_usd": stored_value if stored_value is not None else default.monthly_cap_usd,
-                }
-            ),
-            updated_by_user_id=updated_by,
-            cap_override=BudgetCapOverride(monthly_budget_usd=stored_value),
-        )
-        await session.commit()
-    stored_budget = float(stored_value) if stored_value is not None else None
-    invalidate_tenant_cache()
-    logger.info(
-        f"Tenant monthly budget updated: value={stored_budget} by={updated_by}",
-        event="tenant_config.budget.updated",
-        data={"monthly_budget_usd": stored_budget, "updated_by": updated_by},
-    )
-    return stored_budget
+    return result
 
 
 async def set_tenant_service_tier(value: str | None, *, updated_by: str) -> ServiceTier | None:

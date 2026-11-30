@@ -6,8 +6,6 @@ These run without external services (no DB, no Redis, no API keys).
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-pytestmark = [pytest.mark.smoke, pytest.mark.critical]
-
 
 @pytest.fixture
 async def client():

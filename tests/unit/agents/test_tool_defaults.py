@@ -31,7 +31,6 @@ def test_domain_agent_defaults_exclude_web_and_wiki_maintenance_without_changing
     all_web_wiki_tools = _WEB_WIKI_MAINTENANCE_TOOL_NAMES | _WIKI_WRITE_TOOL_NAMES
     assert SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] >= all_web_wiki_tools
     assert SYSTEM_AGENT_TOOL_DEFAULTS["DefaultSubAgent"] >= all_web_wiki_tools
-    assert "search_web" in SYSTEM_AGENT_TOOL_DEFAULTS["ModelCouncilAgent"]
 
 
 def test_special_purpose_utility_tools_are_catalog_opt_ins_not_bundled_defaults() -> None:

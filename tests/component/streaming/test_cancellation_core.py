@@ -32,8 +32,6 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 
-pytestmark = [pytest.mark.core]
-
 
 async def _flush_distributed_cancel_keys():
     """Delete the Redis cancel/active keys this suite registers.
@@ -530,6 +528,35 @@ class TestCancellationCore:
             assert OperationCancelled("pre-registered-call").terminal_outcome == TERMINAL_OUTCOME_USER_STOPPED
         finally:
             await deregister_call("pre-registered-call")
+
+    @pytest.mark.asyncio
+    async def test_authorized_run_successor_reads_only_attributed_stop_across_generations(self, monkeypatch):
+        redis = _FakeRedis()
+        monkeypatch.setattr(cancellation_module, "_get_redis", AsyncMock(return_value=redis))
+        call_id = "retained-run-call"
+        marker = cancellation_module._cancel_key(call_id)
+        payload = {
+            "generation": "dead-producer",
+            "tenant": "tenant-a",
+            "user_id": "user-a",
+            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+        }
+        redis.values[marker] = json.dumps(payload)
+        token = await register_call(call_id, tenant="tenant-a", user_id="user-a")
+        try:
+            # Ordinary call registration continues to refuse another generation's Stop.
+            assert not token.is_set()
+            read = cancellation_module.owned_call_cancellation_outcome
+            assert await read(call_id, tenant="tenant-a", user_id="user-a") == TERMINAL_OUTCOME_USER_STOPPED
+            assert await read(call_id, tenant="tenant-b", user_id="user-a") is None
+            assert await read(call_id, tenant="tenant-a", user_id="user-b") is None
+            redis.values[marker] = "dead-producer"
+            assert await read(call_id, tenant="tenant-a", user_id="user-a") is None
+            payload.pop("user_id")
+            redis.values[marker] = json.dumps(payload)
+            assert await read(call_id, tenant="tenant-a", user_id="user-a") is None
+        finally:
+            await deregister_call(call_id)
 
     @pytest.mark.asyncio
     async def test_pre_registration_cancel_marker_does_not_cross_owner_boundary(self, monkeypatch):

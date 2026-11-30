@@ -13,13 +13,13 @@ import pytest_asyncio
 
 from config import settings as config_settings
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
-from framework.services.subagent_service import SubAgentService
 from framework.utils import redis_pool
 from framework.workers.outbox_worker import poll_tenant
 from tests.integration.tools.background_children import BackgroundChildren, ProviderCall, ToolUse, background_children
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 
 @pytest_asyncio.fixture
@@ -134,8 +134,12 @@ async def test_inherited_worker_controls_its_own_nested_background_task(children
         )
 
     harness: BackgroundChildren = await children(script)
-    await SubAgentService.unassign_sub_agent(harness.agent_ids["ResearchAgent"], harness.agent_ids["DefaultSubAgent"])
-    await SubAgentService.assign_sub_agent(harness.agent_ids["DefaultSubAgent"], harness.agent_ids["ResearchAgent"])
+    await AgentConfigurationService.unassign_sub_agent(
+        harness.agent_ids["ResearchAgent"], harness.agent_ids["DefaultSubAgent"]
+    )
+    await AgentConfigurationService.assign_sub_agent(
+        harness.agent_ids["DefaultSubAgent"], harness.agent_ids["ResearchAgent"]
+    )
 
     async def deliver_notices() -> None:
         while True:

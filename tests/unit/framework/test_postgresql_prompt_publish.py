@@ -7,14 +7,13 @@ from typing import Any
 
 import pytest
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.sql.dml import Insert
 
 from framework.database.base import PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.postgresql import PostgreSQLDatabase
 import framework.services.prompt_config_service as prompt_config_service_module
 from framework.services.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture
@@ -64,6 +63,8 @@ class _Session:
 
     async def execute(self, statement: object) -> _ScalarResult:
         self.statements.append(statement)
+        if isinstance(statement, Insert):
+            return _ScalarResult(None)
         return _ScalarResult(self.results.pop(0))
 
     async def commit(self) -> None:
@@ -154,7 +155,6 @@ def _db(session: _Session) -> PostgreSQLDatabase:
     return db
 
 
-@pytest.mark.asyncio
 async def test_prompt_snapshot_seed_creates_system_config_and_owned_blocks_in_session() -> None:
     session = _Session(["agent-a", None, []], [])
 
@@ -177,7 +177,6 @@ async def test_prompt_snapshot_seed_creates_system_config_and_owned_blocks_in_se
     assert session.commit_count == 0
 
 
-@pytest.mark.asyncio
 async def test_prompt_snapshot_seed_converges_existing_system_default_composition() -> None:
     config = _config(block_ids=["role"])
     config.configuration_source = "system_default"
@@ -202,7 +201,6 @@ async def test_prompt_snapshot_seed_converges_existing_system_default_compositio
     assert session.added == []
 
 
-@pytest.mark.asyncio
 async def test_prompt_snapshot_seed_leaves_authored_rows_unchanged_when_snapshot_matches() -> None:
     config = _config(block_ids=["role"])
     owned = _block("role", revision=2, body="Authored role")
@@ -225,7 +223,6 @@ async def test_prompt_snapshot_seed_leaves_authored_rows_unchanged_when_snapshot
     assert unselected.revision == 7
 
 
-@pytest.mark.asyncio
 async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fails() -> None:
     config = _config()
     first = _block("role", revision=2, body="Old role")
@@ -237,7 +234,6 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             block_ids=["role", "context"],
-            custom_instructions=None,
             actor_user_id="admin-new",
             expected_revision=4,
             block_mutations=[
@@ -265,7 +261,6 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
         assert "agent-a" in compiled.params.values()
 
 
-@pytest.mark.asyncio
 async def test_atomic_publish_commits_config_and_shadow_once_and_bumps_both_revisions() -> None:
     config = _config()
     role = _block("role", revision=2, body="Old role")
@@ -275,7 +270,6 @@ async def test_atomic_publish_commits_config_and_shadow_once_and_bumps_both_revi
         agent_id="agent-a",
         agent_name="UserCreatedAgent",
         block_ids=["role"],
-        custom_instructions=None,
         actor_user_id="admin-new",
         expected_revision=4,
         block_mutations=[_upsert("role", expected_revision=2, body="New role")],
@@ -291,7 +285,6 @@ async def test_atomic_publish_commits_config_and_shadow_once_and_bumps_both_revi
     assert persisted.revision == 5
 
 
-@pytest.mark.asyncio
 async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_identical() -> None:
     config = _config(block_ids=["role"])
     role = _block("role", revision=2, body="Old role")
@@ -301,7 +294,6 @@ async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_id
         agent_id="agent-a",
         agent_name="UserCreatedAgent",
         block_ids=["role"],
-        custom_instructions=None,
         actor_user_id="admin-new",
         expected_revision=4,
         block_mutations=[_upsert("role", expected_revision=2, body="Old role")],
@@ -314,7 +306,6 @@ async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_id
     assert persisted.revision == 4
 
 
-@pytest.mark.asyncio
 async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_transaction() -> None:
     config = _config()
     # Composition references a registry-less block whose row no longer
@@ -326,7 +317,6 @@ async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_tran
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             block_ids=["role", "tenant_playbook"],
-            custom_instructions=None,
             actor_user_id="admin-new",
             expected_revision=4,
             block_mutations=[],
@@ -341,7 +331,6 @@ async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_tran
     assert "FOR UPDATE" in resolution_select
 
 
-@pytest.mark.asyncio
 async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> None:
     config = _config()
     # Owned-row select misses, shared-row revision lookup returns 7 — the
@@ -352,7 +341,6 @@ async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> 
         agent_id="agent-a",
         agent_name="UserCreatedAgent",
         block_ids=["role"],
-        custom_instructions=None,
         actor_user_id="admin-new",
         expected_revision=4,
         block_mutations=[_upsert("role", expected_revision=7, body="Shadow body")],
@@ -367,7 +355,6 @@ async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> 
     assert created.revision == 1
 
 
-@pytest.mark.asyncio
 async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision() -> None:
     config = _config()
     session = _Session([config, [], [("role", 9)]], [config])
@@ -377,7 +364,6 @@ async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision()
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             block_ids=["role"],
-            custom_instructions=None,
             actor_user_id="admin-new",
             expected_revision=4,
             block_mutations=[_upsert("role", expected_revision=7, body="Shadow body")],
@@ -388,7 +374,6 @@ async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision()
     assert session.commit_count == 0
 
 
-@pytest.mark.asyncio
 async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkeypatch, tenant_context) -> None:
     """Two publishes with the same expected revision: production code, not a mock, produces the conflict."""
     config = _config(revision=4)
@@ -416,7 +401,6 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
         agent_name="UserCreatedAgent",
         role="sub_agent",
         block_ids=[],
-        custom_instructions=None,
         actor_user_id="admin-new",
         expected_revision=4,
         block_mutations=[],
@@ -430,7 +414,6 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
             agent_name="UserCreatedAgent",
             role="sub_agent",
             block_ids=["role"],
-            custom_instructions=None,
             actor_user_id="admin-new",
             expected_revision=4,
             block_mutations=[],
@@ -442,7 +425,6 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
     assert exc_info.value.updated_by == "admin-new"
 
 
-@pytest.mark.asyncio
 async def test_update_prompt_block_raises_conflict_with_current_revision() -> None:
     row = _block("role", revision=6, body="Body")
     session = _Session([row], [row])
@@ -461,7 +443,6 @@ async def test_update_prompt_block_raises_conflict_with_current_revision() -> No
     assert session.commit_count == 0
 
 
-@pytest.mark.asyncio
 async def test_delete_prompt_block_rechecks_config_references_inside_the_transaction() -> None:
     row = _block("role", revision=6, body="Body")
     session = _Session([row, ["agent-a", "agent-b"]], [row])
@@ -474,7 +455,6 @@ async def test_delete_prompt_block_rechecks_config_references_inside_the_transac
     assert session.commit_count == 0
 
 
-@pytest.mark.asyncio
 async def test_delete_prompt_block_raises_conflict_instead_of_returning_false() -> None:
     row = _block("role", revision=6, body="Body")
     session = _Session([row], [row])

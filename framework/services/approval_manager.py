@@ -6,13 +6,15 @@ import asyncio
 import contextlib
 from datetime import datetime, timedelta, timezone
 from functools import cache
-import os
-import time
 from typing import Any
 
-from framework.database.connection import get_current_tenant
+from config import settings as config_settings
+from config.settings import settings
+from framework.artifacts.json_contract import json_values_equal
+from framework.database.connection import require_resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
+    ApprovalArgumentsLockedError,
     ApprovalDecisionOutcome,
     ApprovalDeniedError,
     ApprovalInvalidStatusError,
@@ -27,7 +29,8 @@ from framework.models.approval_models import (
     ApprovalTimeoutError,
 )
 from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
-from framework.services.artifact_service import APPROVAL_ARTIFACT_TYPE, ArtifactService
+from framework.services.approval_statistics import ApprovalDashboardStatistics, load_approval_statistics
+from framework.services.artifact_service import ArtifactService
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
@@ -40,19 +43,6 @@ _BACKEND_TERMINAL_STATUSES = frozenset(
         ApprovalStatus.ORPHANED,
     }
 )
-
-
-def _increment_status_count(stats: ApprovalStats, status: ApprovalStatus) -> None:
-    if status == ApprovalStatus.APPROVED:
-        stats.approved_count += 1
-    elif status == ApprovalStatus.DENIED:
-        stats.denied_count += 1
-    elif status == ApprovalStatus.TIMEOUT:
-        stats.timeout_count += 1
-    elif status == ApprovalStatus.CANCELLED:
-        stats.cancelled_count += 1
-    elif status == ApprovalStatus.ORPHANED:
-        stats.orphaned_count += 1
 
 
 class ApprovalManager:
@@ -69,10 +59,8 @@ class ApprovalManager:
             get_redis=lambda: get_shared_redis(),
         )
         self.escalation_events: dict[str, asyncio.Event] = {}
-        self.request_tenants: dict[str, str | None] = {}
+        self.request_tenants: dict[str, str] = {}
         self.resolving_requests: set[str] = set()
-        self.approval_stats: dict[str, ApprovalStats] = {}
-        self._stats_lock = asyncio.Lock()
         logger.debug("ApprovalManager initialized")
 
     async def register_pending_request(
@@ -88,9 +76,12 @@ class ApprovalManager:
             raise TypeError("escalate_on_timeout must be a boolean")
         if escalate_on_timeout and request.timeout_seconds is None:
             raise ValueError("escalate_on_timeout requires request.timeout_seconds")
+        tenant = require_resolved_tenant_name()
+        if request.id in self.request_tenants and self.request_tenants[request.id] != tenant:
+            raise ValueError("Approval request id is already bound to another tenant")
         await self._ensure_persisted_request(request)
         self.pending_requests[request.id] = request
-        self.request_tenants[request.id] = get_current_tenant()
+        self.request_tenants[request.id] = tenant
 
         loop = asyncio.get_running_loop()
         future: asyncio.Future[ApprovalResponse] = loop.create_future()
@@ -130,7 +121,6 @@ class ApprovalManager:
         """
         if not request.user_id:
             raise ValueError("Approval requests require user_id")
-        start_time = time.monotonic()
 
         if request.is_expired():
             response = ApprovalResponse(
@@ -138,10 +128,8 @@ class ApprovalManager:
                 status=ApprovalStatus.TIMEOUT,
                 approver="system",
                 reason=f"Request timed out after {request.timeout_seconds} seconds",
-                response_time_seconds=time.monotonic() - start_time,
             )
             await self._persist_response_state(request, response)
-            await self._update_statistics(request, response, time.monotonic() - start_time)
             raise ApprovalTimeoutError(request.id, request.timeout_seconds)
 
         future = await self.register_pending_request(
@@ -167,15 +155,25 @@ class ApprovalManager:
                 status=ApprovalStatus.CANCELLED,
                 approver="system",
                 reason="Request was cancelled",
-                response_time_seconds=time.monotonic() - start_time,
             )
             await self._persist_response_state(request, response)
-            await self._update_statistics(request, response, response.response_time_seconds or 0.0)
             raise
 
         finally:
             # Always cleanup resources
             await self._cleanup_request(request.id)
+
+    @staticmethod
+    def _require_editable_arguments(
+        request: ApprovalRequest, status: ApprovalStatus, modified_arguments: dict[str, Any] | None
+    ) -> None:
+        if (
+            status == ApprovalStatus.APPROVED
+            and modified_arguments is not None
+            and (not request.arguments_editable or request.server_evidence is not None)
+            and not json_values_equal(modified_arguments, request.arguments)
+        ):
+            raise ApprovalArgumentsLockedError()
 
     async def respond_to_approval(
         self,
@@ -232,6 +230,7 @@ class ApprovalManager:
             )
             return ApprovalDecisionOutcome.REJECTED
 
+        self._require_editable_arguments(request, status, modified_arguments)
         response = ApprovalResponse(
             request_id=request_id,
             status=status,
@@ -390,11 +389,6 @@ class ApprovalManager:
                         response,
                         request_already_persisted=True,
                     ):
-                        await self._update_statistics(
-                            request,
-                            response,
-                            response.response_time_seconds,
-                        )
                         resolved = response
                     else:
                         resolved = await ArtifactService.get_approval_response(request.id)
@@ -422,56 +416,13 @@ class ApprovalManager:
         return cancelled
 
     async def get_approval_statistics(self, tool_id: str) -> ApprovalStats | None:
-        """Get approval statistics for a specific tool."""
-        return (await self.get_all_statistics()).get(tool_id)
+        return (await load_approval_statistics(tool_id=tool_id)).tools.get(tool_id)
 
     async def get_all_statistics(self) -> dict[str, ApprovalStats]:
-        """Get approval statistics for all tools."""
-        try:
-            approval_artifacts = await ArtifactService.get_artifacts_by_type(APPROVAL_ARTIFACT_TYPE)
-        except (ConnectionError, TimeoutError, ValueError, RuntimeError, OSError):
-            logger.warning("Failed to derive approval statistics from durable artifacts", exc_info=True)
-            return self.approval_stats.copy()
-        if not approval_artifacts:
-            return self.approval_stats.copy()
-        stats_by_tool: dict[str, ApprovalStats] = {}
-        response_time_sums: dict[str, float] = {}
-        response_time_counts: dict[str, int] = {}
-        try:
-            persisted_requests = [
-                (
-                    ArtifactService.approval_request_from_artifact(artifact),
-                    ArtifactService.approval_timeline_state_from_artifact(artifact).response_time_seconds,
-                )
-                for artifact in approval_artifacts
-            ]
-        except (KeyError, TypeError, ValueError):
-            logger.warning("Failed to derive approval statistics from malformed approval artifacts", exc_info=True)
-            return self.approval_stats.copy()
-        for request, response_time in persisted_requests:
-            stats = stats_by_tool.get(request.tool_id)
-            if stats is None:
-                stats = ApprovalStats(
-                    tool_id=request.tool_id,
-                    tool_name=request.tool_name,
-                    first_request=request.timestamp,
-                )
-                stats_by_tool[request.tool_id] = stats
-            stats.total_requests += 1
-            if stats.first_request is None or request.timestamp < stats.first_request:
-                stats.first_request = request.timestamp
-            if stats.last_request is None or request.timestamp > stats.last_request:
-                stats.last_request = request.timestamp
-            _increment_status_count(stats, request.status)
-            if response_time is not None:
-                response_time_sums[request.tool_id] = response_time_sums.get(request.tool_id, 0.0) + response_time
-                response_time_counts[request.tool_id] = response_time_counts.get(request.tool_id, 0) + 1
-            stats.success_rate = stats.calculate_success_rate()
-        for tool_id, stats in stats_by_tool.items():
-            response_time_count = response_time_counts.get(tool_id, 0)
-            if response_time_count:
-                stats.avg_response_time = response_time_sums[tool_id] / response_time_count
-        return stats_by_tool
+        return (await load_approval_statistics()).tools
+
+    async def get_dashboard_statistics(self, approver_id: str) -> ApprovalDashboardStatistics:
+        return (await load_approval_statistics(approver_id=approver_id, include_tools=False)).dashboard
 
     async def cleanup_expired_requests(self) -> int:
         """Clean up expired approval requests; returns the number cleaned up."""
@@ -503,11 +454,21 @@ class ApprovalManager:
         signal we have. Orphan cleanup must atomically claim a missing lease
         after the liveness grace window; unavailable Redis remains fail-closed.
         """
-        requests = [
+        pending = [
             request
             for request in await self.get_pending_approvals(include_expired=False)
             if request.id not in self.response_futures
         ]
+        durable = [request for request in pending if request.dispatch_wait_job_id is not None][:100]
+        durable_orphaned = 0
+        if durable:
+            from framework.services.approval_dispatch_waits import active_dispatch_wait_ids
+
+            active_ids = await active_dispatch_wait_ids(durable)
+            for request in durable:
+                if request.id not in active_ids and await self._mark_request_orphaned(request):
+                    durable_orphaned += 1
+        requests = [request for request in pending if request.dispatch_wait_job_id is None]
         request_existence = await self.redis_coordination.request_existence_batch(requests)
         orphan_candidates: list[ApprovalRequest] = []
         for request in requests:
@@ -524,7 +485,7 @@ class ApprovalManager:
             orphan_candidates.append(request)
 
         orphan_claims = await self.redis_coordination.claim_missing_for_orphan_batch(orphan_candidates)
-        orphaned = 0
+        orphaned = durable_orphaned
         for request in orphan_candidates:
             claimed = orphan_claims[request.id]
             if claimed is None:
@@ -659,13 +620,11 @@ class ApprovalManager:
                 await escalation_task
 
     def _request_matches_current_tenant(self, request_id: str) -> bool:
-        current_tenant = get_current_tenant()
-        if current_tenant is None:
-            return True
-        return self.request_tenants.get(request_id) == current_tenant
+        return self.request_tenants.get(request_id) == require_resolved_tenant_name()
 
-    def _request_tenant(self, request_id: str) -> str | None:
-        return self.request_tenants.get(request_id) or get_current_tenant()
+    def _request_tenant(self, request_id: str) -> str:
+        tenant = self.request_tenants.get(request_id)
+        return tenant if tenant is not None else require_resolved_tenant_name()
 
     async def _settle_waiter_from_durable_terminal(self, request_id: str) -> bool | None:
         """Return terminal, pending, or unavailable after reconciling durable state."""
@@ -708,6 +667,28 @@ class ApprovalManager:
                 ),
             )
             return ApprovalDecisionOutcome.REJECTED
+
+        self._require_editable_arguments(request, status, modified_arguments)
+        if request.dispatch_wait_job_id is not None:
+            from framework.services.approval_dispatch_waits import dispatch_wait_is_active
+
+            if not await dispatch_wait_is_active(request):
+                return ApprovalDecisionOutcome.REJECTED
+            resolved = await self._resolve_request(
+                request,
+                ApprovalResponse(
+                    request_id=request.id,
+                    status=status,
+                    approver=actor_id,
+                    reason=reason,
+                    modified_arguments=modified_arguments if status == ApprovalStatus.APPROVED else None,
+                ),
+            )
+            return (
+                ApprovalDecisionOutcome.APPLIED
+                if resolved is not None and resolved.status == status
+                else ApprovalDecisionOutcome.REJECTED
+            )
 
         remote_response = await self.redis_coordination.respond(
             request=request,
@@ -774,29 +755,6 @@ class ApprovalManager:
             with contextlib.suppress(asyncio.InvalidStateError):
                 future.set_result(response)
 
-    async def _update_statistics(self, request: ApprovalRequest, response: ApprovalResponse, response_time: float):
-        """Update fallback in-process approval statistics for non-durable requests."""
-        async with self._stats_lock:
-            if request.tool_id not in self.approval_stats:
-                self.approval_stats[request.tool_id] = ApprovalStats(
-                    tool_id=request.tool_id,
-                    tool_name=request.tool_name,
-                    first_request=request.timestamp,
-                )
-
-            stats = self.approval_stats[request.tool_id]
-            stats.total_requests += 1
-            stats.last_request = request.timestamp
-
-            _increment_status_count(stats, response.status)
-
-            if response_time > 0:
-                stats.avg_response_time = (
-                    stats.avg_response_time * (stats.total_requests - 1) + response_time
-                ) / stats.total_requests
-
-            stats.success_rate = stats.calculate_success_rate()
-
     async def _ensure_persisted_request(self, request: ApprovalRequest):
         """Ensure a conversation-scoped approval has a durable artifact row."""
         if not request.conversation_id:
@@ -840,7 +798,18 @@ class ApprovalManager:
             state["cancelled_at"] = response_timestamp_iso
         elif response.status == ApprovalStatus.ORPHANED:
             state["orphaned_at"] = response_timestamp_iso
-        _artifact, matched = await ArtifactService.update_approval_artifact_state_if_pending(request.id, state)
+        dispatch_kwargs = (
+            {"required_dispatch_job_id": request.dispatch_wait_job_id}
+            if request.dispatch_wait_job_id is not None and response.status in _HUMAN_DECISION_STATUSES
+            else {}
+        )
+        _artifact, matched = await ArtifactService.update_approval_artifact_state_if_pending(
+            request.id, state, **dispatch_kwargs
+        )
+        if request.dispatch_wait_job_id is not None:
+            from framework.services.approval_dispatch_waits import queue_resolved_dispatch_waits
+
+            await queue_resolved_dispatch_waits(approval_id=request.id)
         return matched
 
     async def _resolve_request(
@@ -864,7 +833,11 @@ class ApprovalManager:
             return None
         self.resolving_requests.add(request.id)
         try:
-            if future is None and response.status not in _BACKEND_TERMINAL_STATUSES:
+            if (
+                future is None
+                and request.dispatch_wait_job_id is None
+                and response.status not in _BACKEND_TERMINAL_STATUSES
+            ):
                 response = ApprovalResponse(
                     request_id=request.id,
                     status=ApprovalStatus.ORPHANED,
@@ -872,16 +845,17 @@ class ApprovalManager:
                     reason="Original tool execution is no longer running; approval decision cannot be applied.",
                 )
             persisted = await self._persist_response_state(request, response)
-            if persisted:
-                await self._update_statistics(request, response, response.response_time_seconds or 0.0)
-            else:
+            if not persisted:
                 winning_response = await ArtifactService.get_approval_response(request.id)
                 if winning_response is None:
+                    if request.dispatch_wait_job_id is not None:
+                        return None
                     raise RuntimeError(f"Approval {request.id} terminal transition lost without a durable winner")
                 response = winning_response
             future = self.response_futures.get(request.id)
             if future is None:
-                await self._cleanup_request(request.id)
+                if request.dispatch_wait_job_id is None:
+                    await self._cleanup_request(request.id)
                 return response
             if future.done():
                 logger.info(f"Approval {request.id} future resolved concurrently")
@@ -897,6 +871,8 @@ class ApprovalManager:
 
     async def cleanup_request(self, request_id: str) -> None:
         """Public cleanup hook for a completed in-process approval waiter."""
+        if request_id in self.pending_requests and not self._request_matches_current_tenant(request_id):
+            raise ApprovalNotFoundError(request_id)
         await self._cleanup_request(request_id)
 
     async def _cleanup_request(self, request_id: str):
@@ -913,24 +889,9 @@ class ApprovalManager:
         await self.redis_coordination.delete_state(request_id, tenant_name=request_tenant)
 
 
-def _configured_worker_count() -> int:
-    """Best-effort worker count from common deployment env vars."""
-    for key in ("UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS"):
-        raw = os.getenv(key)
-        if not raw:
-            continue
-        try:
-            parsed = int(raw.strip())
-        except ValueError:
-            continue
-        if parsed > 0:
-            return parsed
-    return 1
-
-
 def _distributed_approval_coordination_required() -> bool:
     """Return whether this process is expected to coordinate approvals through Redis."""
-    return bool(os.getenv("REDIS_URL")) or _configured_worker_count() > 1
+    return bool(config_settings.REDIS_URL) or settings.http_worker_count > 1
 
 
 @cache

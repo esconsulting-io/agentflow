@@ -15,11 +15,11 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.services.conversation_info_service import get_conversation_info
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
-    CANONICAL_USAGE_COLUMNS,
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
     canonical_usage_payload_fields,
+    seed_settled_reporting_attempt,
     truncate_exact_usage_events,
 )
 
@@ -115,6 +115,17 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
             tenant_name=tenant_name,
             created_at=created_at,
             total_cost_usd=Decimal("3.421234567890123456"),
+        )
+        await seed_settled_reporting_attempt(
+            session,
+            key="usage_conversation_info_landed",
+            digest=landed_params["usage_event_digest"],
+            tenant=tenant_name,
+            subject=landed_params["budget_subject_key"],
+            period=landed_params["budget_period_start"],
+            provider="openai",
+            model="openai/gpt-exact",
+            total=Decimal("3.421234567890123456"),
         )
         await session.execute(
             sa.text(
@@ -261,39 +272,19 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
             ),
             {"owner": owner_user_id},
         )
-        history_columns = (
-            "tenant_name",
-            "user_id",
-            "principal_type",
-            "provider",
-            "model_name",
-            "input_tokens",
-            "output_tokens",
-            "input_cost_usd",
-            "output_cost_usd",
-            "cached_cost_usd",
-            "cache_write_cost_usd",
-            "total_cost_usd",
-            "pricing_version",
-            "pricing_basis",
-            "success",
-            "created_at",
-            *CANONICAL_USAGE_COLUMNS,
-        )
+        # These unrelated rows exercise index selectivity without creating another paid attempt.
         await session.execute(
-            sa.text(
-                f"""
+            sa.text(f"""
                 INSERT INTO llm_usage_events (
-                    {", ".join(history_columns)}, usage_event_key, conversation_id, call_id
+                    tenant_name, principal_type, provider, model_name, pricing_version, usage_event_key,
+                    conversation_id, call_id, {CANONICAL_USAGE_COLUMNS_SQL}
                 )
-                SELECT {", ".join("landed." + name for name in history_columns)},
-                    'usage_info_unrelated_' || number,
-                    'conv_info_unrelated_history_' || ((number - 1) % 1000 + 1),
-                    'call_info_unrelated_' || number
-                FROM llm_usage_events landed CROSS JOIN generate_series(1, 10000) number
-                WHERE landed.usage_event_key = 'usage_conversation_info_landed'
-                """
-            )
+                SELECT :tenant_name, 'human', 'openai', 'openai/gpt-exact', 'test-v1',
+                       'usage_info_unrelated_' || number, 'conv_info_unrelated_history_' || ((number - 1) % 1000 + 1),
+                       'call_info_unrelated_' || number, {CANONICAL_USAGE_VALUES_SQL}
+                FROM generate_series(1, 10000) number
+            """),
+            {"tenant_name": tenant_name, **outbox_budget},
         )
         await session.execute(
             sa.text(

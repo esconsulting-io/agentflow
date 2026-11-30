@@ -10,11 +10,11 @@ import contextlib
 from dataclasses import dataclass
 from functools import partial
 import json
-import os
 from threading import Lock
 from time import monotonic
 from weakref import WeakKeyDictionary
 
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionItem, QuestionPermissionError, QuestionRequest, QuestionResponse
 from framework.security.redaction import redact_text
@@ -22,12 +22,10 @@ from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
-DEFAULT_QUESTION_TIMEOUT_SECONDS = (
-    int(os.environ["QUESTION_TIMEOUT_SECONDS"]) if "QUESTION_TIMEOUT_SECONDS" in os.environ else None
-)
+DEFAULT_QUESTION_TIMEOUT_SECONDS = settings.QUESTION_TIMEOUT_SECONDS
 _REDIS_REQUEST_PREFIX = "agentflow:question:request:"
 _REDIS_RESPONSE_PREFIX = "agentflow:question:response:"
-_REDIS_POLL_INTERVAL_SECONDS = float(os.getenv("QUESTION_REDIS_POLL_INTERVAL_SECONDS", "0.5"))
+_REDIS_POLL_INTERVAL_SECONDS = settings.QUESTION_REDIS_POLL_INTERVAL_SECONDS
 _REDIS_UNTIMED_REQUEST_TTL_SECONDS = 600
 _REDIS_REQUEST_REFRESH_SECONDS = 60
 
@@ -425,7 +423,7 @@ class QuestionManager:
         """Persist an answer for a question owned by another worker, if Redis has the pending request."""
         redis = await get_shared_redis()
         if redis is None:
-            if _configured_worker_count() > 1:
+            if settings.http_worker_count > 1:
                 logger.warning(
                     f"Question response miss for {request_id}: no local pending request and Redis is unavailable "
                     "for cross-worker question responses."
@@ -440,7 +438,7 @@ class QuestionManager:
             logger.warning(f"Failed to load Redis question request {request_id}: {redact_text(str(e))}")
             return False
         if not raw_request:
-            if _configured_worker_count() > 1:
+            if settings.http_worker_count > 1:
                 logger.warning(
                     f"Question response miss for {request_id}: no local pending request and no Redis mirror."
                 )
@@ -558,21 +556,6 @@ _question_manager_lock = Lock()
 _question_manager_multi_worker_warning_emitted = False
 
 
-def _configured_worker_count() -> int:
-    """Best-effort worker count from common deployment env vars."""
-    for key in ("UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS"):
-        raw = os.getenv(key)
-        if not raw:
-            continue
-        try:
-            parsed = int(raw.strip())
-        except ValueError:
-            continue
-        if parsed > 0:
-            return parsed
-    return 1
-
-
 def get_question_manager() -> QuestionManager:
     global _question_manager
     global _question_manager_multi_worker_warning_emitted
@@ -586,7 +569,7 @@ def get_question_manager() -> QuestionManager:
         if loop is None:
             if _question_manager is None:
                 _question_manager = QuestionManager()
-                worker_count = _configured_worker_count()
+                worker_count = settings.http_worker_count
                 if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
                     logger.warning(
                         f"QuestionManager waiters are process-local; Redis mirroring is used when configured "
@@ -599,7 +582,7 @@ def get_question_manager() -> QuestionManager:
         if manager is None:
             manager = QuestionManager()
             _question_managers_by_loop[loop] = manager
-            worker_count = _configured_worker_count()
+            worker_count = settings.http_worker_count
             if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
                 logger.warning(
                     f"QuestionManager waiters are process-local; Redis mirroring is used when configured "

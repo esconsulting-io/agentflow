@@ -1,61 +1,21 @@
 ---
 description: FastAPI endpoint routing, SSE streaming, and API conventions
-alwaysApply: true
+globs: ["app/**", "framework/streaming/**", "tests/integration/api/**"]
+paths: ["app/**", "framework/streaming/**", "tests/integration/api/**"]
+alwaysApply: false
 ---
 # API Endpoints & Streaming
 
-## Routing Structure
-`main.py` is a thin shim — actual FastAPI app is created in `app/asgi.py`, which sets up CORS, middleware, the
-`ApiError` handler (`app/api_errors.py`), and mounts routers. Most routers come from `app/endpoints/__init__.py`, but some are imported directly in `app/asgi.py`: **approval, questions, meetings, conversations, artifacts, knowledge_bases**.
+## Routing structure
 
-### Endpoint Files
-```
-app/endpoints/
-  management.py          # Agent lifecycle and configuration
-  execution.py           # Agent execution and chat
-  capabilities.py        # Capability overrides
-  conversations.py       # Conversation management
-  knowledge_bases_catalog.py  # Agent knowledge-base assignment
-  budget.py              # Admin tenant/user LLM budget endpoints
-  cancellation.py        # Request cancellation
-  llm.py                 # Direct LLM service access
-  prompts.py             # Legacy prompt configuration/preview
-  prompt_blocks.py       # Tenant-admin prompt block CRUD/preview/cache invalidation
-  document_viewer.py     # Canonical document viewer for KB documents and attachments
-  attachments.py         # File attachment handling
-  approval.py            # Tool approval workflows
-  s3_management.py       # S3 storage operations
-  tasks.py               # Task endpoints
-  questions.py           # Question endpoints
-  settings.py            # Settings endpoints
-  subagents.py           # Sub-agent management
-  meta.py                # /api/v1/features, /api/v1/models
-  activity.py            # Activity tracking
-  artifacts.py           # Artifact streaming
-  batches.py             # Batch job endpoints
-  batch_helpers.py       # Shared batch submission helpers
-  files.py               # File management
-  manifests.py           # Agent content catalog endpoint
-  memory.py              # User memory block endpoints
-  usage.py               # Admin LLM usage summary endpoints
-  brand_profile.py       # Tenant brand profile CRUD/regeneration
-  tenant_settings.py     # Tenant-level brand asset settings
-  skills.py              # Skill catalog + agent skill assignment
-  resource_models.py     # CatalogResourceBase / ResourceAgentRef shared response fields
-  agent_assignment_routes.py # agent_assignment_router: GET/PUT/DELETE /agents/{agent_id}/<type>
-  artifact_types.py      # Artifact type catalog + agent artifact-type assignment
-  guardrails.py          # Guardrail catalog + tenant settings + agent guardrail assignment
-  mention_types.py       # Mention type catalog + agent mention-type assignment + badge resolve/hover
-  artifact_action_routes.py # Specialized artifact action routes (automation, podcast_episode)
-  _artifact_automation.py   # Private helper for /artifacts/{id}/automation endpoints
-  _artifact_podcast_episode.py # Private helper for /artifacts/{id}/podcast-episode endpoints
-  internal_scheduled_tasks.py # Machine-only scheduled agent task execution
-  vapi_webhook.py        # VAPI voice AI webhook
-  knowledge_base_scope.py # Agent-scoped KB request validation
-  knowledge_bases/       # KB sub-package (21 files: browse, create, delete, filter, preview, search, etc.)
-  shared.py              # Shared helpers (get_agent_by_id, etc.)
-  request_context.py     # Request context middleware
-```
+`app/asgi.py` mounts the built-in and extension routers and their middleware.
+`app/router_catalog.py` imports the route groups. Use the composed application's
+OpenAPI document to find registered paths, methods, security and response schemas.
+For a Core checkout, export the versioned routes with
+`uv run python -m scripts.export_openapi /tmp/agentflow-openapi.json --path-prefix /api/v1`.
+Use `app/asgi.py` to inspect intentionally hidden, internal or unversioned routes.
+The chat HTTP adapter lives in `app/endpoints/execution.py` and calls the shared
+entry point in `app/agent_start_service.py`.
 
 ## Endpoint Standard (binding)
 
@@ -126,7 +86,8 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
 - Writes return the updated resource model, never `MessageResponse`. `DELETE` returns 204 with no body.
 
 ### Errors
-- One error body: `{"code": "<stable_snake_case>", "message": "<sentence>", "details": {...} | null}`. Raise
+- One HTTP error core: `{"code": "<stable_snake_case>", "message": "<sentence>", "details": {...} | null,
+  "request_id": "<correlation-id>"}` with optional `retryable` / `retry_after_seconds` when known. Raise
   `ApiError(status_code, code, message, details=None)` from `app/api_errors.py`; the one handler is registered in
   `app/asgi.py`. A bare `FastAPI()` built in a test registers it with
   `app.add_exception_handler(ApiError, api_error_handler)`. Declare the statuses a route raises with
@@ -139,46 +100,15 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
 - Request-model validation failures (Pydantic 422) render as `ApiErrorBody` with code `request_invalid` and
   `details.errors: [{loc, msg, type}]` (submitted input is never echoed), via `request_validation_error_handler`.
   The OpenAPI schema documents every 422 as `ApiErrorBody`. Endpoints that raise `HTTPException` render through
-  the `AGENTFLOW_STRUCTURED_ERRORS` envelope below.
+  the same correlated core. `api_error_content` is the shared serializer for adapters; preserve existing
+  gate-specific fields, retry headers and legacy client aliases. OAuth/MCP external-protocol responses and
+  infrastructure probes retain their owning wire contracts.
 
-## URL Patterns
+## Mounted paths
 
-Every customer-facing route lives under **`/api/v1`**.
+Use the composed OpenAPI export above for the current versioned routes. Router-specific behavior is documented below. The deployment's service, machine-only and callback routes also depend on which extensions are installed. Inspect their owning routers and mount prefixes in the deployed composition.
 
-**Customer-facing (`/api/v1/*`):**
-- **Agents**: `/api/v1/agents` (every agent, root and sub-agent), `/api/v1/agents/{agent_id}`,
-  `/api/v1/agents/new-agent-template`, `/api/v1/agents/{agent_id}/sub-agents[/{sub_agent_id}]`
-- **Models**: `/api/v1/models`
-- **Execution**: `/api/v1/agents/{agent_id}/chat`
-- **Direct runs**: `/api/v1/agents/{agent_id}/tools/{tool_id}/run`, `/api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run`
-- **Document viewer**: `/api/v1/documents/viewer`
-- **Prompts**: `/api/v1/agents/{agent_id}/prompt-blocks` (+ `/preview`), `/api/v1/agents/preview`,
-  `/api/v1/agents/new-agent-template/prompt-blocks`, `/api/v1/prompt-blocks/{prompt_block_id}`
-- **Manifest**: `/api/v1/agents/{agent_id}/manifest`
-- **Skills**: `/api/v1/skills`, `/api/v1/skills/{skill_id}`,
-  `/api/v1/skills/{skill_id}/files/{file_path}`, `/api/v1/skills/preview`, `/api/v1/agents/{agent_id}/skills[/{skill_id}]`
-- **Artifact types**: `/api/v1/artifact-types`, `/api/v1/artifact-types/{artifact_type_id}`,
-  `/api/v1/artifact-types/from-draft`, `/api/v1/agents/{agent_id}/artifact-types[/{artifact_type_id}]`
-- **Knowledge bases** (catalog): `/api/v1/knowledge-bases` (`management_view`, `name`,
-  `search`, `limit`, `offset`), `/api/v1/knowledge-bases/{knowledge_base_id}` (PATCH includes `available`),
-  `/api/v1/knowledge-bases/from-url`, `/api/v1/knowledge-bases/preview`, `/api/v1/knowledge-bases/website-preview`,
-  `/api/v1/agents/{agent_id}/knowledge-bases[/{knowledge_base_id}]`
-- **Guardrails**: `/api/v1/guardrails`, `/api/v1/guardrails/{guardrail_id}` (slug id; PATCH is
-  the tenant settings), `/api/v1/agents/{agent_id}/guardrails[/{guardrail_id}]` (PUT takes optional instance settings)
-- **Mention types**: `/api/v1/mention-types` (`include_unavailable`, `name`), `/api/v1/mention-types/{mention_type_id}`
-  (`system:<name>` or row UUID; PATCH includes `available`), `/api/v1/mention-types/{providers,editor-options,data-objects}`,
-  `/api/v1/mention-types/data-objects/preview`, `/api/v1/mention-types/{mention_type_id}/search`,
-  `/api/v1/agents/{agent_id}/mention-types[/{mention_type_id}[/search]]`, `/api/v1/mentions/{resolve,hover}`
-- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types,guardrails}/*`
-
-**Machine/third-party (fixed paths, NOT under `/api/v1`):**
-- `/internal/evals/*` (`/agents`, `/models`, `/{id}/chat`, `/{id}/goal-turn`, `/runs/{run_id}`), `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
-- `/api/vapi/webhook`, `/api/calls/*` — Vapi calls URLs we registered upstream; versioning would desync
-
-**Infra (root, unversioned — ALB/k8s hit these):**
-- `/`, `/health`, `/ready` — root metadata, liveness, and DB-backed readiness probes; `/health` checks process/memory
-  health, while `/ready` returns `503` with `{ready: false, reason: "database unavailable"}` when the database is
-  unreachable.
+Infrastructure probes use the unversioned root paths. `/health` checks process health and `/ready` checks database readiness. A database outage returns HTTP 503 from `/ready`.
 
 ## SSE Streaming
 - **Helper**: `framework/streaming/response.py` — `create_sse_response(async_gen)`; event JSON projection in
@@ -229,10 +159,9 @@ Every customer-facing route lives under **`/api/v1`**.
 - Path parameters are named `agent_id` and `<type>_id`, plus `tool_name` and `call_id` where those apply
 - OpenAPI docs at `/docs` (Swagger) and `/redoc` are public by default only in dev/test/local-style environments;
   `AGENTFLOW_ENABLE_PUBLIC_DOCS` overrides that default.
-- `AGENTFLOW_STRUCTURED_ERRORS` enables stable error fields (`code`, `message`, `request_id`, optional
-  `details` / `retry_after_seconds`) on `HTTPException` responses alongside FastAPI's `detail`;
-  outside dev/test/local-style environments this is enabled by default. `ApiError` responses always use the
-  `{code, message, details}` body regardless of this setting.
+- HTTP errors expose stable `code` and `message` fields in every environment. Router and `HTTPException`
+  responses also carry `request_id` and the historical `detail` field. Retryable failures may include
+  `retry_after_seconds` and a `Retry-After` header.
 - `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 104 MiB, `0` disables);
   invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
 - `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
@@ -276,7 +205,7 @@ Every customer-facing route lives under **`/api/v1`**.
   `POST /batches/{id}/cancel` cancels submitted provider batches via `cancel_provider_batch`
   (HTTP `502` on provider failure) before releasing the local call.
 - Optional `webhook_url` / `webhook_secret` on the request fire an HMAC-signed completion webhook
-  when the batch finishes. Webhook hosts must be public (`framework/knowledge/sources/url_safety`
+  when the batch finishes. Webhook hosts must be public (`framework/security/url_safety.py`
   + DNS recheck on delivery); `webhook_secret` is redacted from any client-visible metadata.
 
 ## Conversations API
@@ -290,15 +219,14 @@ Every customer-facing route lives under **`/api/v1`**.
   `framework.services.conversation_service.DAY_AT_A_GLANCE_SOURCE`) are treated as synthetic
   conversations: the chat handler in `app/endpoints/execution.py` skips title generation,
   long-term memory creation, and conversation-run memory scheduling for these sessions, and
-  `tools/conversations/search_past_conversations.py` excludes them from past-conversation search
+  `framework/tools/builtins/search_past_conversations.py` excludes them from past-conversation search
   results.
 - Chat regenerate: `BaseAgentRequest.regenerate_after_user_part_id` (optional string) targets the
-  user message a regeneration replaces. The chat endpoint takes `SELECT FOR UPDATE` on the
-  conversation row, cancels in-flight runs, then stamps `replaced_at` on every `conversation_parts`
-  row at or above the target user message's `seq`. Active-view readers filter `replaced_at IS NULL`
-  via `migration_models.active_parts_filter()`; cost/usage telemetry rows are unaffected. The
-  endpoint returns `404` / `400` / `409` on missing or already-superseded targets; concurrent
-  regenerate races on the same conversation serialize at the row lock and the loser receives `409`.
+  user message a regeneration replaces. The request lock is scoped to conversation and
+  message ID. Distinct regeneration IDs can race. The replacement operation marks active
+  parts from the target sequence onward and checks how many it replaced. A request that
+  loses that race receives `409`. Replaced parts leave the active transcript and their
+  original cost remains in usage reporting.
   Assistant rows following a visible user row expose its exact part id as `request_user_part_id`.
 
 ## Memory Recall & Per-Turn Enrichment
@@ -329,7 +257,7 @@ Every customer-facing route lives under **`/api/v1`**.
   snippets.
 - `recall_memory` / `search_past_conversations` / `read_conversation` rely on per-`(agent, user)` filtering at the
   service layer. Their bundled assignments are declared by the consuming agents in `agents/tool_defaults.py`.
-  The three conversation readers return plain strings rendered by `tools/conversations/_render.py`: every
+  The three conversation readers return plain strings rendered by `framework/memory/conversation_records.py`: every
   non-empty body starts with `RECALL_RECORDS_PREFACE` and records render as `[seq:N | Role] text` (JSON args and
   results; untrusted results tagged with their `content_trust`; user lines carry the send time). Search ranks
   all-terms anchors first but any term matches; the matched record is tagged `| match` and shown whole or as a
@@ -370,8 +298,8 @@ Every customer-facing route lives under **`/api/v1`**.
   companion; this is the only framework-added tool in an explicit selection.
 
 ## LLM Budget & Usage Admin APIs
-- `/api/v1/admin/budget` returns and updates the tenant monthly LLM budget override; `null` means inherit `LLM_BUDGET_PER_TENANT`.
-- `/api/v1/admin/budget/users` lists or upserts per-user monthly LLM budget overrides; `null` means inherit `LLM_BUDGET_PER_USER`.
+- `/api/v1/admin/budget` reads and updates the active budget policy. A trusted scoped allowance can override its monthly cap.
+- `/api/v1/admin/budget/users` lists or upserts individual monthly overrides. Clearing an override inherits the active policy, and disabling human caps removes their admission limit.
 - Tenant and user budget exhaustion, plus configured tenant/user LLM RPM limits, raise HTTP `429` from `app/asgi.py`
   with structured JSON and `Retry-After`.
 - BYOK/model-policy violations raise HTTP `403` with `code="tenant_model_policy_violation"`.
@@ -391,23 +319,21 @@ Every customer-facing route lives under **`/api/v1`**.
 - `/api/v1/llm/config/model-options` and `/api/v1/llm/config/test-key` cover BYO LLM model discovery and key
   validation; external API key entries do not appear in BYO model option responses.
 - Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`, and
-  `/api/v1/agents/{id}/artifact-types` use the consistent detail string
+  `/api/v1/agents/{agent_id}/artifact-types` use the consistent detail string
   `"Tenant admin permission required"`; skill routes return `ApiError` `permission_denied`. User and machine
   principals must carry the signed `agentflow:admin` permission; the gate performs
   no request-time integrator control-plane lookup.
 
 ## Cancellation
 - Cooperative cancellation with `call_id` propagation
-- All long-running operations support `/cancel/*` endpoints
+- Use the run cancellation route `POST /api/v1/runs/{run_id}/cancel` for admitted conversation runs.
 - Proper `asyncio.CancelledError` cleanup
 - Active-call ownership is tenant/user scoped: cancellation/list endpoints pass the caller's tenant + user and only act on matching calls
 - Internal self-cancel paths (for example SSE disconnect cleanup) can use admin wildcard ownership (`tenant=None`, `user_id=None`) when cancelling their own root call
 
 ## Auth
 - Auth0 middleware in `app/middleware/`
-- Public routes excluded from auth: `/`, `/health`, `/api/v1/settings/defaults`,
-  `/api/v1/knowledge-bases/search-defaults`, and docs routes only when `AGENTFLOW_ENABLE_PUBLIC_DOCS` / environment
-  allow public docs.
+- Endpoint dependencies enforce authentication and authorization. `app/middleware/public_routes.py` controls whether the app mounts Swagger, ReDoc and OpenAPI at startup through `AGENTFLOW_ENABLE_PUBLIC_DOCS` and the environment.
 - Machine-token verification can use `AUTH0_M2M_ISSUER`, `AUTH0_M2M_AUDIENCE`, and optional
   `AUTH0_M2M_REQUIRED_SCOPE`, falling back to the user issuer/audience where configured.
 - `DEV_AUTH_BYPASS` is guarded in `config/settings.py` and cannot be enabled in production-like environments.

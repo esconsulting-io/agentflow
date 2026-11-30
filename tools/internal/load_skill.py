@@ -15,6 +15,7 @@ from framework.artifacts.runtime import list_runtime_artifacts
 from framework.context.tool_context import (
     get_agent_id,
     get_artifacts,
+    get_runtime_resources,
     get_skills,
     get_tools,
     is_goal_mode_active,
@@ -23,7 +24,7 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
-from framework.services.brand_profile_service import BRAND_SKILL_NAME, render_runtime_brand_skill
+from framework.services.brand_profile_service import render_runtime_brand_skill, scoped_brand_template
 from framework.skills import (
     Skill,
     filter_skills_for_runtime,
@@ -153,10 +154,10 @@ def _validated_search_query(action: SkillLoadAction, query: str | None, inputs: 
         "action='search' (requires query) returns up to limit (default 50) case-insensitive 'path:line: text' "
         "matches from support files (not the body), then '(N more matches; ...)' when more exist. "
         "SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools or "
-        "artifact types this run lacks: continue without it. Use load_artifact_spec for an artifact type's tag "
-        "contract and load_wiki (when you have it) for the user's wiki notes. Read-only."
+        "artifact types this run lacks: continue without it. Support files are read-only."
     ),
     timeline_source="skill",
+    side_effects="none",
     show_in_timeline=False,
     evictable=True,
 )
@@ -215,13 +216,19 @@ async def load_skill(
     if skill is None:
         _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
 
-    # The stored row, not the run's bound entry, holds the requirements of the content read below.
-    is_brand = skill.name == BRAND_SKILL_NAME
-    stored = await get_skill_by_id(
-        db,
-        uuid.UUID(skill.id),
-        include_unavailable=False,
-        include_body=action == "read" and file_path is None and not is_brand,
+    bound_catalog = get_runtime_resources()
+    preview = bound_catalog.skill_preview if bound_catalog is not None else None
+    ephemeral = preview is not None and skill.id == preview.skill_id and preview.agent_id == agent_id
+    brand_template = None if ephemeral else scoped_brand_template(skill.name, is_system_skill=skill.is_system_skill)
+    stored = (
+        skill
+        if ephemeral
+        else await get_skill_by_id(
+            db,
+            uuid.UUID(skill.id),
+            include_unavailable=False,
+            include_body=action == "read" and file_path is None and brand_template is None,
+        )
     )
     if stored is None:
         _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
@@ -247,8 +254,10 @@ async def load_skill(
                 inputs,
             )
 
-    if is_brand:
-        brand_body, brand_files = await render_runtime_brand_skill()
+    if ephemeral and preview is not None:
+        files = _rendered_skill_files(preview.definition.files)
+    elif brand_template is not None:
+        brand_body, brand_files = await render_runtime_brand_skill(brand_template)
         stored = replace(stored, body=brand_body)
         files = _rendered_skill_files(brand_files)
     else:

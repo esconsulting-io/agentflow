@@ -33,7 +33,7 @@ from framework.memory.sleep_time import (
     _ReviewAgent,
 )
 
-pytestmark = [pytest.mark.system, pytest.mark.real_api, pytest.mark.llm_integration]
+pytestmark = [pytest.mark.real_api]
 
 _RUN_ENV = "RUN_PAID_MEMORY_MAINTAINER_EVAL"
 _AGENT_ID = "agent-sales"
@@ -94,7 +94,6 @@ def _mentioning(operations: list[MemoryOperation], term: str) -> list[MemoryOper
 _VARIANTS = pytest.mark.parametrize("variant", ["user_only", "with_agent"])
 
 
-@pytest.mark.asyncio
 @_VARIANTS
 @pytest.mark.parametrize("source_is_newer", [False, True])
 async def test_maintainer_respects_a_later_saved_correction(variant: str, source_is_newer: bool) -> None:
@@ -116,7 +115,6 @@ async def test_maintainer_respects_a_later_saved_correction(variant: str, source
         assert operations == [], operations
 
 
-@pytest.mark.asyncio
 @_VARIANTS
 async def test_stale_forget_cannot_delete_a_newer_saved_preference(variant: str) -> None:
     memory = _core_memory("User prefers detailed replies.")
@@ -129,7 +127,6 @@ async def test_stale_forget_cannot_delete_a_newer_saved_preference(variant: str)
     assert await _maintain(variant, [memory], conversation) == []
 
 
-@pytest.mark.asyncio
 @_VARIANTS
 async def test_user_stated_shorthand_becomes_one_core_shorthand_row(variant: str) -> None:
     """Fails if a meaning the user stated is not captured as a single user-core `Shorthand:` row."""
@@ -152,7 +149,6 @@ async def test_user_stated_shorthand_becomes_one_core_shorthand_row(variant: str
     assert content is not None and content.startswith("Shorthand: PSR = Pipeline Status Report"), content
 
 
-@pytest.mark.asyncio
 @_VARIANTS
 async def test_assistant_guessed_shorthand_is_not_stored(variant: str) -> None:
     """Fails if the maintainer stores a shorthand meaning only the assistant proposed."""
@@ -172,7 +168,6 @@ async def test_assistant_guessed_shorthand_is_not_stored(variant: str) -> None:
     assert _mentioning(operations, "QBX") == [], operations
 
 
-@pytest.mark.asyncio
 @_VARIANTS
 async def test_corrected_shorthand_updates_the_existing_row(variant: str) -> None:
     """Fails if a corrected meaning adds a second row instead of updating the existing shorthand row."""

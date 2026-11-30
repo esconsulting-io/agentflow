@@ -17,8 +17,7 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 import pytest
 
-from framework.knowledge.sources.url_safety import UnsafeUrlError
-from framework.services.website_to_brand import (
+from framework.first_party.brand.website import (
     _BRAND_LINK_SCHEMA,
     _BRAND_SUGGESTION_SCHEMA,
     _COLOR_BLEND_SCHEMA,
@@ -47,9 +46,8 @@ from framework.services.website_to_brand import (
     _format_search_context,
     suggest_brand_profile_from_url,
 )
+from framework.security.url_safety import UnsafeUrlError
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
@@ -162,7 +160,6 @@ def _fake_llm_response(payload: dict[str, Any]):
     return _Resp()
 
 
-@pytest.mark.asyncio
 async def test_extract_profile_round_trips_richer_payload() -> None:
     """Well-formed LLM payload survives the sanitizer + Pydantic round-trip."""
     payload = {
@@ -212,17 +209,17 @@ async def test_extract_profile_round_trips_richer_payload() -> None:
     }
 
     with (
-        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm("Acme is a company.", ["#81FBA5", "#0A0A0A", "#FF00AA"])
 
     assert isinstance(suggestion, BrandSuggestion)
-    request_kwargs = mock_service_cls.return_value.create_chat_completion.await_args.kwargs
+    request_kwargs = get_service.return_value.create_chat_completion.await_args.kwargs
     assert request_kwargs["model"] == "openai/gpt-5.4-mini"
     assert "temperature" not in request_kwargs
     assert request_kwargs["max_tokens"] == 4096
@@ -240,7 +237,6 @@ async def test_extract_profile_round_trips_richer_payload() -> None:
     assert suggestion.hierarchy[0].size_px == 48
 
 
-@pytest.mark.asyncio
 async def test_extract_profile_drops_malformed_entries_keeps_valid() -> None:
     """One bad row shouldn't nuke the whole suggestion."""
     payload = {
@@ -281,13 +277,13 @@ async def test_extract_profile_drops_malformed_entries_keeps_valid() -> None:
     }
 
     with (
-        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm("Acme is a company.", ["#81FBA5"])
 
     assert isinstance(suggestion, BrandSuggestion)
@@ -301,7 +297,6 @@ async def test_extract_profile_drops_malformed_entries_keeps_valid() -> None:
     assert [h.level for h in suggestion.hierarchy] == ["h1"]
 
 
-@pytest.mark.asyncio
 async def test_company_information_invokes_model_without_becoming_fallback() -> None:
     """Company information is sufficient LLM evidence even without page text."""
     payload = {
@@ -315,13 +310,13 @@ async def test_company_information_invokes_model_without_becoming_fallback() -> 
     }
 
     with (
-        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm(
             "",
             [],
@@ -334,14 +329,13 @@ async def test_company_information_invokes_model_without_becoming_fallback() -> 
 
     assert suggestion.company_name is None
     assert suggestion.overview == "Acme builds delightful things."
-    messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
+    messages = get_service.return_value.create_chat_completion.await_args.kwargs["messages"]
     assert "(page text unavailable)" in messages[1]["content"]
     assert '"source_url":"https://www.acme.com/"' in messages[1]["content"]
     assert '"domain":"acme.com"' in messages[1]["content"]
     assert '"company_name_candidate":"Acme"' in messages[1]["content"]
 
 
-@pytest.mark.asyncio
 async def test_extract_profile_uses_typography_hints_when_llm_omits_typography() -> None:
     """Font evidence from HTML/CSS should survive when the LLM returns an empty typography list."""
     payload = {
@@ -363,13 +357,13 @@ async def test_extract_profile_uses_typography_hints_when_llm_omits_typography()
     ]
 
     with (
-        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm(
             "Acme is a company.",
             [],
@@ -379,7 +373,6 @@ async def test_extract_profile_uses_typography_hints_when_llm_omits_typography()
     assert suggestion.typography == hints
 
 
-@pytest.mark.asyncio
 async def test_extract_profile_preserves_deterministic_web_enrichment_when_llm_omits_it() -> None:
     """Links, hero image, and CSS tokens should survive sparse LLM output."""
     payload = {
@@ -398,13 +391,13 @@ async def test_extract_profile_preserves_deterministic_web_enrichment_when_llm_o
     tokens = DesignTokensSuggestion(radius_px=[8], spacing_px=[16], shadow_tokens=["0 1px 2px #000"])
 
     with (
-        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm(
             "Acme is a company.",
             [],
@@ -424,7 +417,6 @@ async def test_extract_profile_preserves_deterministic_web_enrichment_when_llm_o
     assert suggestion.design_tokens == tokens
 
 
-@pytest.mark.asyncio
 async def test_extract_profile_uses_web_context_as_llm_input_when_page_text_is_empty() -> None:
     """Search context should let the structured call build identity fields when homepage text is thin."""
     payload = {
@@ -438,13 +430,13 @@ async def test_extract_profile_uses_web_context_as_llm_input_when_page_text_is_e
     }
 
     with (
-        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm(
             "",
             [],
@@ -453,12 +445,11 @@ async def test_extract_profile_uses_web_context_as_llm_input_when_page_text_is_e
 
     assert suggestion.company_name == "Contoso"
     assert "customer success teams" in suggestion.overview
-    messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
+    messages = get_service.return_value.create_chat_completion.await_args.kwargs["messages"]
     assert "External web-search context for identity/overview/official links only" in messages[1]["content"]
     assert "customer success revenue intelligence" in messages[1]["content"]
 
 
-@pytest.mark.asyncio
 async def test_extract_profile_returns_empty_on_non_json_body() -> None:
     """Garbled LLM output should degrade gracefully, not crash."""
 
@@ -472,13 +463,13 @@ async def test_extract_profile_returns_empty_on_non_json_body() -> None:
         choices = [_Choice()]
 
     with (
-        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_Resp())
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_Resp())
         suggestion = await _extract_profile_with_llm(
             "Acme is a company.",
             [],
@@ -766,7 +757,6 @@ def test_extract_design_tokens_caps_shadow_tokens() -> None:
     assert tokens.shadow_tokens == [f"0 {index}px {index + 1}px #000" for index in range(8)]
 
 
-@pytest.mark.asyncio
 async def test_suggest_brand_profile_passes_website_identity_without_forcing_company_name() -> None:
     """The full sweep gives identity evidence to the model without overriding its output."""
     html = """
@@ -784,23 +774,23 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
 
     with (
         patch(
-            "framework.services.website_to_brand.assert_url_fetch_allowed",
+            "framework.first_party.brand.website.assert_url_fetch_allowed",
             new=AsyncMock(return_value="https://contoso.com/"),
         ),
-        patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.services.website_to_brand._fetch_brand_search_context",
+            "framework.first_party.brand.website._fetch_brand_search_context",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.services.website_to_brand.LiteLLMService",
-        ) as mock_service_cls,
+            "framework.first_party.brand.website.get_llm_service",
+        ) as get_service,
         patch(
-            "framework.services.website_to_brand.get_tenant_id",
+            "framework.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
-        mock_service_cls.return_value.create_chat_completion = AsyncMock(
+        get_service.return_value.create_chat_completion = AsyncMock(
             return_value=_fake_llm_response(
                 {
                     "company_name": None,
@@ -816,13 +806,12 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
         suggestion = await suggest_brand_profile_from_url("https://contoso.com/")
 
     assert suggestion.profile.company_name is None
-    messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
+    messages = get_service.return_value.create_chat_completion.await_args.kwargs["messages"]
     assert '"source_url":"https://contoso.com/"' in messages[1]["content"]
     assert '"domain":"contoso.com"' in messages[1]["content"]
     assert '"company_name_candidate":"Contoso"' in messages[1]["content"]
 
 
-@pytest.mark.asyncio
 async def test_suggest_brand_profile_passes_typography_hints_from_page_and_stylesheet() -> None:
     """The full scrape path should pass font evidence to the LLM call."""
     html = """
@@ -851,16 +840,16 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
 
     with (
         patch(
-            "framework.services.website_to_brand.assert_url_fetch_allowed",
+            "framework.first_party.brand.website.assert_url_fetch_allowed",
             new=AsyncMock(return_value="https://contoso.com/"),
         ),
-        patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.services.website_to_brand._fetch_brand_search_context",
+            "framework.first_party.brand.website._fetch_brand_search_context",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.services.website_to_brand._extract_profile_with_llm",
+            "framework.first_party.brand.website._extract_profile_with_llm",
             new=AsyncMock(return_value=BrandSuggestion()),
         ) as mock_llm,
     ):
@@ -878,7 +867,6 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
     assert mock_llm.await_args.kwargs["design_tokens"].spacing_px == [16]
 
 
-@pytest.mark.asyncio
 async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
     """The full scrape path should enrich the LLM call with optional search_web context."""
     html = """
@@ -893,16 +881,16 @@ async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
 
     with (
         patch(
-            "framework.services.website_to_brand.assert_url_fetch_allowed",
+            "framework.first_party.brand.website.assert_url_fetch_allowed",
             new=AsyncMock(return_value="https://contoso.com/"),
         ),
-        patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.services.website_to_brand._fetch_brand_search_context",
+            "framework.first_party.brand.website._fetch_brand_search_context",
             new=AsyncMock(return_value="Search says Contoso helps post-sales teams."),
         ) as mock_search,
         patch(
-            "framework.services.website_to_brand._extract_profile_with_llm",
+            "framework.first_party.brand.website._extract_profile_with_llm",
             new=AsyncMock(return_value=BrandSuggestion(company_name="Contoso")),
         ) as mock_llm,
     ):
@@ -993,7 +981,6 @@ class _FakeResponse:
         self.url = url
 
 
-@pytest.mark.asyncio
 async def test_fetch_linked_stylesheet_texts_resolves_relative_urls_and_extracts_colors() -> None:
     """Linked ``<link rel=stylesheet>`` URLs are resolved against ``base_url``.
 
@@ -1015,7 +1002,7 @@ async def test_fetch_linked_stylesheet_texts_resolves_relative_urls_and_extracts
             return _FakeResponse(".a{color:rgb(81,251,165)}")
         return _FakeResponse(".b{color:#ff00aa}")
 
-    with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
+    with patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch):
         stylesheet_texts = await _fetch_linked_stylesheet_texts(
             html=html,
             base_url="https://example.com/",
@@ -1030,7 +1017,6 @@ async def test_fetch_linked_stylesheet_texts_resolves_relative_urls_and_extracts
     assert "#ff00aa" in result
 
 
-@pytest.mark.asyncio
 async def test_extract_stylesheet_hexes_from_texts_dedupes_against_existing_and_caps_remaining() -> None:
     """Hexes already collected from inline CSS aren't surfaced twice; the
     ``remaining`` budget caps the returned list."""
@@ -1045,7 +1031,6 @@ async def test_extract_stylesheet_hexes_from_texts_dedupes_against_existing_and_
     assert result == ["#222222", "#333333"]
 
 
-@pytest.mark.asyncio
 async def test_fetch_linked_stylesheet_texts_skips_failures_without_aborting() -> None:
     """``UnsafeUrlError`` / ``aiohttp.ClientError`` / ``asyncio.TimeoutError``
     on one stylesheet must not strand colors from the others.
@@ -1068,7 +1053,7 @@ async def test_fetch_linked_stylesheet_texts_skips_failures_without_aborting() -
             return _FakeResponse(".a{color:#abcdef}")
         raise aiohttp.ClientError("unexpected url")
 
-    with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
+    with patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch):
         stylesheet_texts = await _fetch_linked_stylesheet_texts(
             html=html,
             base_url="https://example.com/",
@@ -1078,13 +1063,12 @@ async def test_fetch_linked_stylesheet_texts_skips_failures_without_aborting() -
     assert result == ["#abcdef"]
 
 
-@pytest.mark.asyncio
 async def test_fetch_linked_stylesheet_texts_returns_empty_when_no_links() -> None:
     """Pages without ``<link rel=stylesheet>`` short-circuit without fetching."""
     html = "<html><head><style>.x{color:#f0f0f0}</style></head></html>"
 
     with patch(
-        "framework.services.website_to_brand.fetch_text_with_safe_redirects",
+        "framework.first_party.brand.website.fetch_text_with_safe_redirects",
         new_callable=AsyncMock,
     ) as mock_fetch:
         result = await _fetch_linked_stylesheet_texts(

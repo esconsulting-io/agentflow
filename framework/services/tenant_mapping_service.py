@@ -14,9 +14,9 @@ from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
-    normalize_key,
-    normalize_optional_string,
-    normalize_required_string,
+    validate_key,
+    validate_optional_string,
+    validate_required_string,
 )
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
@@ -61,11 +61,11 @@ class TenantMappingService:
         agentflow_tenant: str,
         display_name: str | None = None,
     ) -> TenantMapping:
-        provider = normalize_key(provider, "provider")
-        external_scope_type = normalize_key(external_scope_type, "external_scope_type")
-        external_scope_id = normalize_required_string(external_scope_id, "external_scope_id")
-        agentflow_tenant = validate_tenant_name(agentflow_tenant)
-        display_name = normalize_optional_string(display_name, "display_name")
+        provider = validate_key(provider, "provider")
+        external_scope_type = validate_key(external_scope_type, "external_scope_type")
+        external_scope_id = validate_required_string(external_scope_id, "external_scope_id")
+        agentflow_tenant = validate_tenant_name(validate_key(agentflow_tenant, "agentflow_tenant", max_length=63))
+        display_name = validate_optional_string(display_name, "display_name")
 
         insert_stmt = pg_insert(TenantMappingModel).values(
             provider=provider,
@@ -105,9 +105,9 @@ class TenantMappingService:
         external_scope_type: str,
         external_scope_id: str,
     ) -> TenantMapping | None:
-        provider = normalize_key(provider, "provider")
-        external_scope_type = normalize_key(external_scope_type, "external_scope_type")
-        external_scope_id = normalize_required_string(external_scope_id, "external_scope_id")
+        provider = validate_key(provider, "provider")
+        external_scope_type = validate_key(external_scope_type, "external_scope_type")
+        external_scope_id = validate_required_string(external_scope_id, "external_scope_id")
 
         db = await self._database_provider()
         async with db.async_session_factory() as session:
@@ -130,13 +130,16 @@ class TenantMappingService:
     ) -> list[TenantMapping]:
         conditions = []
         if provider is not None:
-            conditions.append(TenantMappingModel.provider == normalize_key(provider, "provider"))
+            conditions.append(TenantMappingModel.provider == validate_key(provider, "provider"))
         if external_scope_type is not None:
             conditions.append(
-                TenantMappingModel.external_scope_type == normalize_key(external_scope_type, "external_scope_type")
+                TenantMappingModel.external_scope_type == validate_key(external_scope_type, "external_scope_type")
             )
         if agentflow_tenant is not None:
-            conditions.append(TenantMappingModel.agentflow_tenant == validate_tenant_name(agentflow_tenant))
+            conditions.append(
+                TenantMappingModel.agentflow_tenant
+                == validate_tenant_name(validate_key(agentflow_tenant, "agentflow_tenant", max_length=63))
+            )
 
         stmt = sa.select(TenantMappingModel)
         if conditions:
@@ -159,9 +162,9 @@ class TenantMappingService:
         external_scope_type: str,
         external_scope_id: str,
     ) -> bool:
-        provider = normalize_key(provider, "provider")
-        external_scope_type = normalize_key(external_scope_type, "external_scope_type")
-        external_scope_id = normalize_required_string(external_scope_id, "external_scope_id")
+        provider = validate_key(provider, "provider")
+        external_scope_type = validate_key(external_scope_type, "external_scope_type")
+        external_scope_id = validate_required_string(external_scope_id, "external_scope_id")
 
         stmt = (
             sa.delete(TenantMappingModel)

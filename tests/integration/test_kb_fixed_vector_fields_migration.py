@@ -34,7 +34,7 @@ from tests.fixtures.legacy_kb_rows import DEFAULT_EMBEDDING_MODEL, insert_legacy
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.vector_store import ranked_chunks
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _REVISION = "0366_kb_fixed_vector_fields"
 _BEFORE = "0365_kb_documents_fixed_schema"
@@ -343,6 +343,7 @@ async def test_create_rejects_retired_vector_fields(create_client, form_field, v
         )
     assert response.status_code == 422, response.text
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "knowledge_base_vector_field_invalid",
         "message": f"{form_field} may only name the vector fields title, description, context.",
         "details": {"field": form_field, "unknown": unknown, "allowed": list(_FIXED)},

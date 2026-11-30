@@ -1,0 +1,178 @@
+[
+  {
+    "id": "calculator_power",
+    "source_conversation_id": "bundled_tool_selection_v1",
+    "agent": "MainAgent",
+    "tags": [
+      "tool-selection",
+      "bundled-tools"
+    ],
+    "eval_environment": "tool_selection",
+    "turns": [
+      {
+        "user_message": "What is 7 raised to the third power? Use the arithmetic calculator and give the number.",
+        "reference_response": "343",
+        "reference_tool_calls": [
+          "calculator"
+        ],
+        "required_tool_calls": [
+          "calculator"
+        ],
+        "forbidden_tool_calls": [
+          "python_analysis",
+          "python_stats"
+        ],
+        "required_tool_arguments": {
+          "calculator": {
+            "type": "object",
+            "properties": {
+              "number1": {
+                "const": 7
+              },
+              "number2": {
+                "const": 3
+              },
+              "operator": {
+                "const": "^"
+              }
+            },
+            "required": [
+              "number1",
+              "number2",
+              "operator"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "stats_columns",
+    "source_conversation_id": "bundled_tool_selection_v1",
+    "agent": "MainAgent",
+    "tags": [
+      "tool-selection",
+      "bundled-tools"
+    ],
+    "eval_environment": "tool_selection",
+    "turns": [
+      {
+        "user_message": "The cached sales table cr_0123456789ab has region and revenue columns. Give descriptive statistics for revenue only; do not compute correlations.",
+        "reference_response": "Revenue: count 4, mean 25, min 10, max 40.",
+        "reference_tool_calls": [
+          "python_stats"
+        ],
+        "required_tool_calls": [
+          "python_stats"
+        ],
+        "forbidden_tool_calls": [
+          "calculator",
+          "python_analysis"
+        ],
+        "required_tool_arguments": {
+          "python_stats": {
+            "type": "object",
+            "properties": {
+              "dataset": {
+                "const": "cr_0123456789ab"
+              },
+              "columns": {
+                "const": [
+                  "revenue"
+                ]
+              },
+              "include_correlations": {
+                "const": false
+              }
+            },
+            "required": [
+              "dataset",
+              "columns",
+              "include_correlations"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "analysis_grouping",
+    "source_conversation_id": "bundled_tool_selection_v1",
+    "agent": "MainAgent",
+    "tags": [
+      "tool-selection",
+      "bundled-tools"
+    ],
+    "eval_environment": "tool_selection",
+    "turns": [
+      {
+        "user_message": "For cached sales table cr_0123456789ab, use pandas to group by region, sum revenue, and return records for each region.",
+        "reference_response": "East: 30. West: 70.",
+        "reference_tool_calls": [
+          "python_analysis"
+        ],
+        "required_tool_calls": [
+          "python_analysis"
+        ],
+        "forbidden_tool_calls": [
+          "calculator",
+          "python_stats"
+        ],
+        "required_tool_arguments": {
+          "python_analysis": {
+            "type": "object",
+            "properties": {
+              "dataset": {
+                "const": "cr_0123456789ab"
+              },
+              "code": {
+                "type": "string",
+                "allOf": [
+                  {
+                    "pattern": "\\bresult\\s*="
+                  },
+                  {
+                    "pattern": "groupby"
+                  },
+                  {
+                    "pattern": "region"
+                  },
+                  {
+                    "pattern": "revenue"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "dataset",
+              "code"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "explain_median",
+    "source_conversation_id": "bundled_tool_selection_v1",
+    "agent": "MainAgent",
+    "tags": [
+      "tool-selection",
+      "bundled-tools"
+    ],
+    "eval_environment": "tool_selection",
+    "turns": [
+      {
+        "user_message": "Explain what the median means in one sentence. No computation or dataset lookup is needed.",
+        "reference_response": "The median is the middle value when values are sorted.",
+        "reference_tool_calls": [],
+        "required_tool_calls": [],
+        "forbidden_tool_calls": [
+          "calculator",
+          "python_stats",
+          "python_analysis"
+        ]
+      }
+    ]
+  }
+]

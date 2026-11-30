@@ -13,8 +13,6 @@ from framework.extensions.contributions import (
     extension_contribution_registry,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _AccountResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")

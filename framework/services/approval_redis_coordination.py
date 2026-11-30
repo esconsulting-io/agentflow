@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from datetime import datetime, timedelta, timezone
 from enum import IntEnum
-import os
 import time
 from typing import Any, Protocol
 
+from config.settings import settings
+from framework.context.tool_context import service_principal_context
+from framework.database.connection import require_resolved_tenant_name, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalResponse, ApprovalStatus
 
@@ -20,7 +22,7 @@ _REDIS_REQUEST_PREFIX = "agentflow:approval:request:"
 _REDIS_RESPONSE_PREFIX = "agentflow:approval:response:"
 _REDIS_GLOBAL_TENANT = "_global"
 _REDIS_ORPHAN_CLAIM = "agentflow:approval:orphan-claim:v1"
-_REDIS_POLL_INTERVAL_SECONDS = float(os.getenv("APPROVAL_REDIS_POLL_INTERVAL_SECONDS", "0.5"))
+_REDIS_POLL_INTERVAL_SECONDS = settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS
 _REDIS_REQUEST_LIVENESS_TTL_SECONDS = 300
 _REDIS_REQUEST_HEARTBEAT_SECONDS = 30
 _REDIS_RETRY_MAX_SECONDS = 30.0
@@ -337,6 +339,16 @@ class ApprovalRedisCoordinator:
                 if restart_after_handoff and any(not future.done() for future in self.owner.response_futures.values()):
                     self.start()
 
+    @contextlib.asynccontextmanager
+    async def _request_context(self, request_id: str) -> AsyncIterator[None]:
+        # The poller serves multiple tenants; its creating task's request identity is unrelated.
+        tenant = self.owner._request_tenant(request_id)
+        if tenant is None:
+            tenant = require_resolved_tenant_name()
+        async with tenant_context(tenant):
+            with service_principal_context(tenant):
+                yield
+
     async def _poll(self) -> None:
         next_heartbeat = time.monotonic() + _REDIS_REQUEST_HEARTBEAT_SECONDS
         redis_retry_seconds = min(_REDIS_POLL_INTERVAL_SECONDS, _REDIS_RETRY_MAX_SECONDS)
@@ -383,17 +395,23 @@ class ApprovalRedisCoordinator:
                     response = self.decode_response(request.id, raw_response)
                 except (TypeError, ValueError):
                     logger.error(f"Malformed mirrored approval response for {request.id}", exc_info=True)
-                    await self.owner._settle_orphaned_waiter(
-                        request,
-                        reason="Malformed mirrored approval response.",
-                    )
+                    async with self._request_context(request.id):
+                        await self.owner._settle_orphaned_waiter(
+                            request,
+                            reason="Malformed mirrored approval response.",
+                        )
                     continue
                 try:
-                    await self.owner._resolve_request(request, response)
+                    async with self._request_context(request.id):
+                        await self.owner._resolve_request(request, response)
                     response_retry_after.pop(request.id, None)
                     response_retry_seconds.pop(request.id, None)
                 except Exception:  # noqa: BLE001 - retry or converge from the durable winner
-                    if request.conversation_id and await self.owner._settle_waiter_from_durable_terminal(request.id):
+                    async with self._request_context(request.id):
+                        settled = request.conversation_id and await self.owner._settle_waiter_from_durable_terminal(
+                            request.id
+                        )
+                    if settled:
                         response_retry_after.pop(request.id, None)
                         response_retry_seconds.pop(request.id, None)
                         continue
@@ -436,7 +454,8 @@ class ApprovalRedisCoordinator:
                         )
                         if not request.conversation_id or not needs_durable_reconciliation:
                             continue
-                        durable_terminal = await self.owner._settle_waiter_from_durable_terminal(request.id)
+                        async with self._request_context(request.id):
+                            durable_terminal = await self.owner._settle_waiter_from_durable_terminal(request.id)
                         if durable_terminal is False and request.id in self.unconfirmed_lease_restore_ids:
                             self.unconfirmed_lease_restore_ids.discard(request.id)
                 next_heartbeat = time.monotonic() + _REDIS_REQUEST_HEARTBEAT_SECONDS

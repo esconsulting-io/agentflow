@@ -7,10 +7,11 @@ Adapted from Graphiti (Zep) — prevents unbounded fan-out to APIs/databases.
 
 import asyncio
 from collections.abc import Coroutine
-import os
 from typing import Any
 
-DEFAULT_CONCURRENCY = int(os.getenv("SEMAPHORE_LIMIT", "10"))
+from config.settings import settings
+
+DEFAULT_CONCURRENCY = settings.SEMAPHORE_LIMIT
 
 
 async def semaphore_gather(

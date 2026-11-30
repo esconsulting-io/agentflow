@@ -14,8 +14,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.models import CompletionRequest, OperationJobResponse
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.core, pytest.mark.unit]
-
 
 def _user(user_id: str = canonical_test_user_id("auth0|owner")) -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
@@ -47,7 +45,6 @@ def _job_with_tenant(tenant_id: str, owner_id: str | None = canonical_test_user_
     return job
 
 
-@pytest.mark.asyncio
 async def test_get_batch_status_hides_non_owner_job():
     with (
         patch.object(
@@ -61,7 +58,6 @@ async def test_get_batch_status_hides_non_owner_job():
     assert exc_info.value.detail == "Job not found"
 
 
-@pytest.mark.asyncio
 async def test_get_batch_status_hides_missing_owner_job():
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job(None))),
@@ -73,7 +69,6 @@ async def test_get_batch_status_hides_missing_owner_job():
     assert exc_info.value.detail == "Job not found"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("metadata", [None, {"operation": "metadata-without-tenant"}])
 async def test_get_batch_status_allows_owner_job_without_tenant_metadata(metadata):
     job = _job(canonical_test_user_id("auth0|owner"))
@@ -85,7 +80,6 @@ async def test_get_batch_status_allows_owner_job_without_tenant_metadata(metadat
     assert response.created_by_user_id == canonical_test_user_id("auth0|owner")
 
 
-@pytest.mark.asyncio
 async def test_get_batch_status_hides_same_user_job_from_other_tenant():
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job_with_tenant("tenant-b"))),
@@ -97,7 +91,6 @@ async def test_get_batch_status_hides_same_user_job_from_other_tenant():
     assert exc_info.value.detail == "Job not found"
 
 
-@pytest.mark.asyncio
 async def test_get_batch_output_hides_non_owner_and_does_not_read_results():
     get_results = AsyncMock(return_value=[{"ok": True}])
     with (
@@ -113,7 +106,6 @@ async def test_get_batch_output_hides_non_owner_and_does_not_read_results():
     get_results.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_get_batch_status_allows_owner():
     with patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))):
         response = await batches.get_batch_status("batch-1", current_user=_user())
@@ -122,7 +114,6 @@ async def test_get_batch_status_allows_owner():
     assert response.created_by_user_id == canonical_test_user_id("auth0|owner")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("owner", ["owner", "other-user", "other-tenant"])
 async def test_kb_upload_status_exposes_extraction_outcomes_only_to_owner(owner):
     job = _job(canonical_test_user_id(f"auth0|{'owner' if owner == 'other-tenant' else owner}"))
@@ -149,7 +140,6 @@ async def test_kb_upload_status_exposes_extraction_outcomes_only_to_owner(owner)
             count_items.assert_awaited_once_with("batch-1")
 
 
-@pytest.mark.asyncio
 async def test_stream_batch_status_emits_initial_and_terminal_statuses():
     processing = _job(canonical_test_user_id("auth0|owner"))
     processing["status"] = "processing"
@@ -180,7 +170,6 @@ async def test_stream_batch_status_emits_initial_and_terminal_statuses():
     assert events[0]["job"]["progress"] == {"processed": 1, "total": 1, "percent": 100.0}
 
 
-@pytest.mark.asyncio
 async def test_stream_batch_status_stops_for_submission_unknown_recovery_state():
     submission_unknown = _job(canonical_test_user_id("auth0|owner"))
     submission_unknown["status"] = "submission_unknown"
@@ -202,7 +191,6 @@ async def test_stream_batch_status_stops_for_submission_unknown_recovery_state()
     get_status.assert_awaited_once_with("batch-1")
 
 
-@pytest.mark.asyncio
 async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
     acquire_slot = AsyncMock(return_value=True)
     with (
@@ -218,7 +206,6 @@ async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
     acquire_slot.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_stream_batch_status_hides_other_tenant_before_acquiring_sse_slot():
     acquire_slot = AsyncMock(return_value=True)
     with (
@@ -232,7 +219,6 @@ async def test_stream_batch_status_hides_other_tenant_before_acquiring_sse_slot(
     acquire_slot.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails():
     lease = Mock()
 
@@ -250,7 +236,6 @@ async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails(
     lease.release.assert_called_once_with()
 
 
-@pytest.mark.asyncio
 async def test_get_batch_status_redacts_internal_and_secret_metadata():
     job = _job(canonical_test_user_id("auth0|owner"))
     job["metadata"] = {
@@ -274,7 +259,6 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
     }
 
 
-@pytest.mark.asyncio
 async def test_get_batch_status_redacts_internal_knowledge_base_scope_projection():
     scope = {
         "authority": {"selected_path": [{"provider": "fabrikam", "scope_type": "account", "scope_id": "a"}]},
@@ -308,7 +292,6 @@ async def test_get_batch_status_redacts_internal_knowledge_base_scope_projection
     assert "hidden-kb" not in str(response.metadata)
 
 
-@pytest.mark.asyncio
 async def test_create_batch_forwards_idempotency_key():
     request = CompletionRequest(items=[{"content": "hello"}])
     submit_async_operation = AsyncMock(return_value=OperationJobResponse(id="batch-1", total_items=1))
@@ -328,7 +311,6 @@ async def test_create_batch_forwards_idempotency_key():
     )
 
 
-@pytest.mark.asyncio
 async def test_upload_batch_file_reuses_canonical_file_upload_handler():
     file = UploadFile(filename="items.jsonl", file=BytesIO(b'{"content":"hello"}\n'))
     submit_batch_upload = AsyncMock(return_value=OperationJobResponse(id="batch-1", total_items=1))
@@ -354,7 +336,6 @@ async def test_upload_batch_file_reuses_canonical_file_upload_handler():
     assert kwargs["current_user"] == _user()
 
 
-@pytest.mark.asyncio
 async def test_get_batch_output_includes_pagination_metadata():
     results = [
         {"index": 2, "status": "completed", "result": {"label": "Support"}},
@@ -380,7 +361,6 @@ async def test_get_batch_output_includes_pagination_metadata():
     assert response.next_offset == 4
 
 
-@pytest.mark.asyncio
 async def test_get_batch_output_advances_cursor_by_actual_page_size():
     """Concurrent deletions can produce a short page even when more rows exist.
 
@@ -405,7 +385,6 @@ async def test_get_batch_output_advances_cursor_by_actual_page_size():
     assert response.next_offset == 1
 
 
-@pytest.mark.asyncio
 async def test_list_batches_filters_to_current_user_and_paginates():
     list_jobs = AsyncMock(return_value=([_job(canonical_test_user_id("auth0|owner"))], 3))
 
@@ -436,7 +415,6 @@ async def test_list_batches_filters_to_current_user_and_paginates():
     assert response.next_offset == 2
 
 
-@pytest.mark.asyncio
 async def test_list_batches_advances_cursor_by_actual_page_size():
     """Short page from concurrent deletes must not create a cursor gap."""
     list_jobs = AsyncMock(return_value=([_job(canonical_test_user_id("auth0|owner"))], 7))
@@ -452,7 +430,6 @@ async def test_list_batches_advances_cursor_by_actual_page_size():
     assert response.next_offset == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("result", ["deleted", "missing", "pending_writes", "requeued"])
 async def test_delete_batch_maps_current_locked_deletion_result(result):
     conflict = (
@@ -482,7 +459,6 @@ async def test_delete_batch_maps_current_locked_deletion_result(result):
     delete_job.assert_awaited_once_with("batch-1")
 
 
-@pytest.mark.asyncio
 async def test_delete_batch_rejects_active_job_without_deleting():
     job = _job(canonical_test_user_id("auth0|owner"))
     job["status"] = "processing"
@@ -500,7 +476,6 @@ async def test_delete_batch_rejects_active_job_without_deleting():
     delete_job.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_submission_unknown_batch_cannot_be_cancelled() -> None:
     job = _job()
     job["status"] = "submission_unknown"
@@ -516,7 +491,6 @@ async def test_submission_unknown_batch_cannot_be_cancelled() -> None:
     mark_cancelled.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_submission_unknown_batch_cannot_be_retried() -> None:
     job = _job()
     job["status"] = "submission_unknown"
@@ -532,7 +506,6 @@ async def test_submission_unknown_batch_cannot_be_retried() -> None:
     get_failed_items.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_submission_unknown_batch_cannot_be_deleted() -> None:
     job = _job()
     job["status"] = "submission_unknown"

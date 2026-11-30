@@ -63,7 +63,7 @@ The core suite in `tests/integration/test_processing_ownership.py` proves:
 3. every mutation from A is rejected without changing B;
 4. A cannot write an item or counter after B reclaims the job;
 5. cancellation revokes a claim before a delayed worker can publish items;
-6. stale recovery does not consume failure retry budget;
+6. non-async lease recovery preserves failure retry budget, while async replay consumes its finite recovery budget;
 7. recovery drains a bounded, locked candidate batch;
 8. an expired provider handoff is terminally ambiguous, never resubmitted; and
 9. claimed creation translates an idempotency race at the storage boundary instead of leaking a driver error.
@@ -171,3 +171,148 @@ constraints, and transactional partial-index creation lock `batch_jobs` during t
   increment is unsafe on retries; the current count query is correct but can become quadratic for very large jobs.
 - Give submitted provider polling its own due time, short poll claim, and transient-error backoff. Provider polling has a
   different authority boundary from local execution and should not be folded into the local processing state machine.
+
+## Goal contention and stale replay budgets
+
+A goal continuation, goal start, progress reassessment, or artifact-triggered goal follow-up that meets another active
+conversation run returns its claimed job to `queued` with `defer_processing_job`. This transition is claim-fenced and does
+not increment `failed_attempts`: ordinary foreground activity must not permanently block a goal after a few polls.
+
+A processor that cannot acquire its claim propagates the failure to `BatchJobWorker`. The worker records failure only for
+the exact queued generation it dispatched. A runner closes and deregisters before propagating a claim failure. These rules
+prevent invalid queued work from being silently redispatched on every poll while preserving a newer claimant's ownership.
+
+Expired async processing leases consume the existing `failed_attempts` budget. `ASYNC_STALE_RECOVERY_MAX_ATTEMPTS` is a
+positive integer (default `3`). Unfinished work is requeued only while that budget remains; exhaustion terminalizes it as
+`failed` with `abandonment_reason=stale_recovery_exhausted`. The terminal state and claim retirement are recorded in the
+same recovery transaction. Persisted completed/failed/cancelled item results take precedence over replay exhaustion.
+
+This bounds repeated work across crashes. Tools with external side effects still need idempotency keys for safe replay.
+The processing-ownership integration suite verifies repeated lease expiry, old-claim rejection, and preservation of a
+committed result at the replay limit against disposable migrated PostgreSQL databases.
+
+On graceful worker shutdown, cancellation first unwinds the producer and its heartbeat. The dispatch supervisor then expires only the exact next claim generation owned by its process, leaving durable results intact for normal recovery. Completed items win over replay, and unfinished async work uses the finite stale-recovery budget. Shutdown waits for a bounded interval; a producer still cleaning up retains its lease until it stops, avoiding concurrent takeover while side effects may still be running. Database failure retains ordinary lease-expiry recovery.
+
+Queued batch completions and external-provider submissions share the existing bounded background capacity with async jobs. A tenant poll only prepares and dispatches them; it does not await a long completion. Capacity exhaustion leaves the job queued for a later fair poll. Completion metrics are recorded when the actual processor returns, and supervisor failures remain fenced to the observed queued generation. Submitted-provider polling keeps its existing polling lane.
+
+
+A yielded background goal or artifact follow-up keeps its stable hidden seed and settles its interrupted run as
+cancelled. Recovery creates a new root call and run, linked through `message_id` to that seed; terminal runs are never
+resurrected. Completion detection includes every attempt for the seed, so replay after success skips the model and returns
+the successful root identity. Goal wake budgets count distinct logical seeds rather than recovery attempts. A pending
+attempt retains the open-message slot and defers its peers.
+
+Transient database capacity failure before a worker claim leaves the job queued. An exact queued-generation update sets
+`run_after` without spending failed attempts or changing items; a newer claim cannot be deferred by a stale supervisor.
+If admission also refuses that update, the supervised task retains a cancellable bounded cooldown before releasing its
+slot. Invalid persisted requests still fail at their observed queued generation.
+
+Root fallback cancellation and raised-error transcript markers now commit through
+protected text outbox intents with deterministic conversation/call/status part
+IDs. Failed writes retain their original payload for replay; enqueue failure is
+not silently acknowledged as a terminal event. Existing durable streamed-message
+states keep their own terminal checkpoint path.
+
+Cancellation does not grant a general producer seal. Only an already-admitted
+root cancellation-marker target can replay against its durable cancelled run,
+without overriding response revocation. Tenant, actor, run, generation and target bindings
+still match; the mutation must be an empty cancelled agent-text part with the
+exact root lineage and cancellation metadata. Ordinary text stays forbidden after
+revocation. Changed marker payloads are parked without creating a part. No live
+root authority is installed during replay, and a lost owner cannot register a
+new marker.
+
+All executable and outbox readers must support the marker contract before
+claiming fleet durability. Older text handlers discard empty markers and older
+writer guards reject cancelled-run replay; do not treat mixed-worker deployment
+as locally qualified. The focused PostgreSQL scenarios cover run terminalization and root release
+before replay, plus explicit response revocation and tampered-payload refusal.
+Ordinary and forced final answers require successful text and reasoning persistence before the run reports completion.
+A final checkpoint failure preserves the original streamed row and reports failure rather than silently converting it
+into a successful run. Finalization waits for sibling transcript writes to settle before propagating an error, keeping
+the writer owned while a surviving write finishes. A reasoning summary that arrives only with the terminal payload
+receives its own owned sequence; it does not borrow the preceding text sequence or invent zero. An accepted provider
+charge remains recorded even when transcript finalization fails, and storage failure never retries that provider call.
+
+Pre-tool text and reasoning use the same required, drained write policy before a tool body can start. A failed
+pre-tool checkpoint fails the run, preserves its partial row and accepted provider charge, and starts no tool effect.
+This moves the existing write latency before dispatch without adding writes. Structured pre-tool prose keeps its
+existing internal-only policy. Terminal-only pre-tool summaries receive an owned sequence, and root/delegated history
+attach a summary after text to that same tool round rather than a later answer.
+
+Frequent streaming checkpoints remain best-effort until their required flush. Historical queued reasoning fallback
+readers remain compatible; this does not claim a uniform transaction over every transcript part.
+
+## Root sequence ranges
+
+Prepared chat input carries both its initial response sequence and the exclusive
+end of its reserved block through stream/nonstream, direct-tool, direct-subagent and compare
+entrypoints. A fresh user part occupies the first slot; a failed-turn retry keeps
+its original user part and owns a new full response block. Compare alternatives
+carry independent ends rather than inheriting an unbounded counter. Child
+dispatch still adopts a fresh owned range through the existing reservation API.
+
+`ExecutionContext.next_seq()` refuses the exclusive end with `SeqBlockExhausted`;
+it cannot silently write into another reservation. Canonical asynchronous producer
+boundaries replenish the owned range before it falls below half a default block:
+model chunks, executable events, tool results/progress, sub-agent progress and
+executor phases. Concurrent refills share one context lock; a delayed reservation
+cannot move the parent counter behind a newer child adoption. A paused downstream
+consumer does not prevent the tool worker from replenishing its own range.
+
+Reservations still use the normal fenced PostgreSQL allocator, in blocks rather
+than per delta. Allocation failure closes the partial operation with an error;
+it does not replay its side effects. The synchronous event/trace builders retain
+the strict bound: an extension emitting more than the remaining reserve in one
+synchronous burst, without crossing an asynchronous producer boundary, fails
+closed. Ephemeral event order still shares the durable sequence namespace.
+
+## Prepared model-turn inputs
+
+`Agent.run()` is the execution entrypoint. A programmatic run without a supplied
+runtime context constructs an explicit direct context with memory disabled before
+preparation. `_prepare_run`, `_process_chat_turn` and `chat` require that context;
+the latter two also require the prepared system-message and tool lists. Neither
+model-turn layer rebuilds prompts or reselects tools. An explicit empty list stays
+empty. Per-call generation overrides and response-chain state remain optional.
+Low-level callers and overrides must honor this prepared-input contract; tests
+that isolate one model turn prepare their own inputs outside the production path.
+
+## Run state authority
+
+The caller's `RuntimeContext` is reusable input. Preparation resolves memory and
+retrieval policy into a run-owned copy before prompt/tool preparation; model
+turns consume that resolved context instead of rewriting it each turn. Prepared
+prompt inputs are stable during the run, while run-owned timings and other
+diagnostics may accumulate. This is not a claim that the entire context is frozen.
+
+`ExecutionContext` owns live execution coordinates, cancellation, event sequences
+and transcript state. `_RunState` owns the prepared collaborators and mutable turn
+state; `ToolRuntimeContext` is the explicit projection passed into a tool.
+ContextVar bindings remain for identity and existing scoped integrations; child
+task writes are not an authoritative channel back to a parent. The current runner
+and these distinct carriers remain in place.
+
+The response-guardrail retry limit lives only in `TurnBudget`. The constructor's
+`max_response_guardrail_retries` input initializes that budget and is not a second
+mutable runtime field. Resume restores the same budget/checkpoint format, and
+both ordinary assessment and forced-final admission read its limit. Consecutive
+empty/stream retries, total stream retries, generation repairs and the persisted
+forced-final cap retain their separate meanings. No new global model-call cap,
+per-agent retry configuration or productive-turn accounting protocol is implied.
+
+The resumable SSE journal has its own `event_seq`/`sse_id` cursor, but it still
+requires every executable `Event` to carry its producer `seq`. The SPA uses that
+producer sequence to order timeline events and anchor text containers by their
+first chunk. Removing delta sequences, or substituting the journal counter for
+the conversation order, is therefore not a compatible local optimization.
+Separating these namespaces needs an explicit reader/SDK contract migration;
+the current bounded block rollover is retained.
+
+
+Foreground approval continuations keep the root writer as the persistence owner;
+the batch claim is a scheduling fence, not a second writer identity. A linked
+later approval can park only under the predecessor's exact claim generation
+and positive model-dispatch checkpoint. Its parked successor prevents the old
+job from terminalizing the shared run. See the activation and recovery contract
+in [async execution](async-execution.md#sequential-foreground-approval-handoff).

@@ -10,10 +10,7 @@ from framework.registry import TenantToolState
 from framework.services import question_manager as question_manager_module
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id
-
-pytestmark = [
-    pytest.mark.unit,
-]
+from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
 class _UserContextProbeExecutable(Executable):
@@ -38,8 +35,7 @@ def reset_question_manager_singleton(monkeypatch: pytest.MonkeyPatch):
         "_question_manager_multi_worker_warning_emitted",
         False,
     )
-    for env_var in ("UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS"):
-        monkeypatch.delenv(env_var, raising=False)
+    reset_process_settings(monkeypatch, "UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS")
 
 
 def test_question_manager_singleton_is_thread_safe(reset_question_manager_singleton):  # noqa: ARG001
@@ -56,7 +52,7 @@ def test_question_manager_warns_for_multi_worker_config(
     reset_question_manager_singleton,  # noqa: ARG001
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setenv("UVICORN_WORKERS", "2")
+    configure_process_settings(monkeypatch, UVICORN_WORKERS="2")
     question_manager_module.get_question_manager()
     assert question_manager_module._question_manager_multi_worker_warning_emitted is True
 

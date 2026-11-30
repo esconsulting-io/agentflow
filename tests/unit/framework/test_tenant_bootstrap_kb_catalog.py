@@ -82,7 +82,6 @@ def _stub_bootstrap_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tenant_bootstrap, "_register_code_definitions", AsyncMock())
     monkeypatch.setattr(tenant_bootstrap, "_upsert_system_agents", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
-    monkeypatch.setattr(tenant_bootstrap, "_delete_orphaned_system_agents", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap.tool_registry, "sync_system_tools_to_db", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
@@ -94,7 +93,6 @@ def _stub_bootstrap_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tenant_bootstrap, "_report_reserved_attribution_name_collisions", AsyncMock(return_value=0))
 
 
-@pytest.mark.asyncio
 async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypatch: pytest.MonkeyPatch) -> None:
     db = object()
     source_spec = SystemKBSpec(
@@ -136,7 +134,6 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     assert observed == {"db": db, "specs": [source_spec], "tenant": "contoso"}
 
 
-@pytest.mark.asyncio
 async def test_bootstrap_tenant_raises_deferred_when_catalog_convergence_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -164,8 +161,9 @@ async def test_bootstrap_tenant_raises_deferred_when_catalog_convergence_skipped
     assert raised.value.tenant == "contoso"
 
 
-@pytest.mark.asyncio
-async def test_bootstrap_tenant_survives_a_failing_reserved_name_report(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_bootstrap_tenant_survives_a_failing_reserved_name_report(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     _stub_bootstrap_steps(monkeypatch)
     monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
     monkeypatch.setattr(
@@ -181,10 +179,11 @@ async def test_bootstrap_tenant_survives_a_failing_reserved_name_report(monkeypa
 
     result = await bootstrap_tenant(object())
 
-    assert result.reserved_name_collisions == 0
+    assert result.reserved_name_collisions is None
+    assert "reserved-name collision report unavailable" in caplog.text
+    assert "agents probe unavailable" not in caplog.text
 
 
-@pytest.mark.asyncio
 async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -198,7 +197,6 @@ async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared
     assert db.upserts == [(definitions[0], "openai/gpt-5.4-mini")]
 
 
-@pytest.mark.asyncio
 async def test_guardrail_bootstrap_skips_llm_guardrail_no_tenant_model_can_evaluate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -215,7 +213,6 @@ async def test_guardrail_bootstrap_skips_llm_guardrail_no_tenant_model_can_evalu
     assert warning.call_args.kwargs["event"] == "tenant_bootstrap.guardrail_model_unavailable"
 
 
-@pytest.mark.asyncio
 async def test_seed_scheduled_jobs_bulk_inserts_composed_specs(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _SeedSession()
     specs = (
@@ -223,7 +220,7 @@ async def test_seed_scheduled_jobs_bulk_inserts_composed_specs(monkeypatch: pyte
         {"job_type": "extension_job", "schedule": "0 2 * * *", "timezone": "Asia/Dubai"},
     )
 
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.get_scheduled_job_specs", lambda: specs)
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.get_scheduled_job_specs", lambda _tenant: specs)
     monkeypatch.setattr(
         "framework.bootstrap.tenant_bootstrap.calculate_next_run",
         lambda schedule, _timezone_name: datetime(2026, 8, 10, int(schedule.split()[1]), tzinfo=timezone.utc),

@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from uuid import uuid4
 
-from framework.llm import litellm_service
+from framework.billing import provider_usage_pricing
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import Event, EventMetadata, ExecutionMetrics
 from framework.services.timeline_service import build_assistant_metadata
@@ -21,7 +21,7 @@ class _MetricsContext:
 
 def test_backend_primary_metrics_project_exact_receipt_basis_to_live_and_hydrated_lanes():
     context = _MetricsContext()
-    breakdown, failed = litellm_service._cost_breakdown_for_exact_model(
+    breakdown, failed = provider_usage_pricing.cost_breakdown_for_exact_model(
         model_name="xai/grok-4.3",
         requested_model_name="xai/grok-4-latest",
         input_tokens=1,
@@ -36,7 +36,6 @@ def test_backend_primary_metrics_project_exact_receipt_basis_to_live_and_hydrate
     pricing_basis = breakdown["pricing_basis"]
     total_cost = breakdown["total_cost_usd"]
     service = LiteLLMService.__new__(LiteLLMService)
-    service.enable_token_counting = False
     service._record_context_metrics(
         context,
         model="xai/grok-4.3",

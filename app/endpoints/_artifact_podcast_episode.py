@@ -10,16 +10,16 @@ from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_action_helpers import RequireArtifact
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from artifacts.podcast_episode import audio as podcast_audio
+from framework.artifacts import podcast_audio
 from framework.artifacts.progress import ArtifactProgressContractError, require_artifact_progress_state
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
-from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 
 logger = get_logger()

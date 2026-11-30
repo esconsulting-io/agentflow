@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
@@ -68,7 +69,15 @@ async def receive_tenant_slack_command(
     return {"response_type": "ephemeral", "text": "Your request has been queued."}
 
 
-@router.post("/events")
+class SlackChallengeResponse(BaseModel):
+    challenge: str
+
+
+class SlackEventAcknowledgement(BaseModel):
+    ok: Literal[True]
+
+
+@router.post("/events", response_model=SlackChallengeResponse | SlackEventAcknowledgement)
 async def receive_slack_event(request: Request) -> dict[str, Any]:
     body = await _verified_slack_body(request, signing_secret=settings.SLACK_SIGNING_SECRET)
     payload = parse_slack_json_body(body)
@@ -94,7 +103,11 @@ async def receive_slack_interactivity(request: Request) -> dict[str, bool]:
     return {"ok": True}
 
 
-@router.post("/tenants/{tenant_id}/events", name="receive_tenant_slack_event")
+@router.post(
+    "/tenants/{tenant_id}/events",
+    name="receive_tenant_slack_event",
+    response_model=SlackChallengeResponse | SlackEventAcknowledgement,
+)
 async def receive_tenant_slack_event(
     tenant_id: str,
     request: Request,

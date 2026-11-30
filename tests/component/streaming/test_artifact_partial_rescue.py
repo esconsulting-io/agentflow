@@ -25,11 +25,6 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.streaming.artifact_parsers import get_artifact_types
 
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.unit,
-]
-
 
 def _known_artifact_types() -> frozenset[str]:
     """Allow every artifact type registered at construction time, as an agent assigned all of them."""
@@ -174,7 +169,6 @@ class TestRescueOnException:
             allowed_artifact_types=_known_artifact_types(),
         )
 
-    @pytest.mark.asyncio
     async def test_rescue_on_exception_persists_partial_and_emits_error_marker(
         self,
         middleware,
@@ -249,7 +243,6 @@ class TestRescueOnException:
         assert middleware.tag_type is None
         assert middleware.active_artifact_id is None
 
-    @pytest.mark.asyncio
     async def test_rescue_on_exception_noop_when_not_in_tag(self, middleware, monkeypatch):
         captured = _install_artifact_fakes(monkeypatch, artifact_id="art_rescue_exc_002")
 
@@ -262,7 +255,6 @@ class TestRescueOnException:
         assert captured["state_updates"] == []
         assert captured["content_updates"] == []
 
-    @pytest.mark.asyncio
     async def test_rescue_on_exception_drops_held_back_partial_tag_prefix(self, middleware, monkeypatch):
         captured = _install_artifact_fakes(monkeypatch, artifact_id="art_rescue_exc_003")
 
@@ -291,7 +283,6 @@ class TestRescueOnStreamEnd:
             allowed_artifact_types=_known_artifact_types(),
         )
 
-    @pytest.mark.asyncio
     async def test_flush_mid_tag_persists_partial_and_emits_error_marker(
         self,
         middleware,
@@ -334,7 +325,6 @@ class TestRescueOnStreamEnd:
         assert middleware.in_tag is False
         assert middleware.buffer == ""
 
-    @pytest.mark.asyncio
     async def test_flush_completes_deliverable_draft_missing_only_close_tag(
         self,
         monkeypatch,
@@ -374,7 +364,6 @@ class TestRescueOnStreamEnd:
         assert middleware.in_tag is False
         assert middleware.buffer == ""
 
-    @pytest.mark.asyncio
     async def test_draft_email_partial_without_required_fields_stays_non_renderable(
         self,
         monkeypatch,
@@ -417,7 +406,6 @@ class TestRescueOnStreamEnd:
         assert captured["content_updates"][-1]["content"] == {"to": "rebecca@example.com"}
         assert captured["state_updates"][-1]["state"]["stream_status"] == "error"
 
-    @pytest.mark.asyncio
     async def test_flush_drops_held_back_partial_tag_prefix(self, middleware, monkeypatch):
         """A buffered, never-completed opener must not leak on clean stream end.
 
@@ -451,7 +439,6 @@ class TestRescueOnBufferOverflow:
             allowed_artifact_types=_known_artifact_types(),
         )
 
-    @pytest.mark.asyncio
     async def test_buffer_overflow_rescue_emits_error_marker_and_records_reason(
         self,
         middleware,
@@ -488,7 +475,6 @@ class TestRescueOnBufferOverflow:
         assert error_states
         assert error_states[-1]["state"].get("failure_reason") == "buffer_overflow"
 
-    @pytest.mark.asyncio
     async def test_large_buffer_warning_logs_once_per_threshold_crossing(
         self,
         middleware,

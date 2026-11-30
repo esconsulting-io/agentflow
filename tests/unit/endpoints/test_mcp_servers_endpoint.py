@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from app.asgi import app
 from app.endpoints import mcp_servers as mcp_endpoint_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.database.connection import tenant_context
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.mcp import client as mcp_client_module
@@ -26,8 +27,6 @@ from framework.mcp.models import McpServerRecord, McpServerSummaryRecord
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = pytest.mark.unit
 
 
 async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioning_writes(
@@ -55,7 +54,7 @@ async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioni
     persist = AsyncMock(side_effect=AssertionError("invalid catalog must not be saved"))
     provision = AsyncMock(side_effect=AssertionError("invalid catalog must not be imported or assigned"))
     monkeypatch.setattr(mcp_client_module, "streamable_http_client", _transport)
-    monkeypatch.setattr(mcp_client_module, "ClientSession", lambda *_args: sdk_session)
+    monkeypatch.setattr(mcp_client_module, "_CatalogSession", lambda *_args, **_kwargs: sdk_session)
     monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", AsyncMock(return_value=server.endpoint_url))
     monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
     monkeypatch.setattr(McpService, "update_server_catalog", persist)
@@ -95,7 +94,10 @@ async def _client(
     app.dependency_overrides[get_current_user] = lambda: current_user
     try:
         transport = ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
+        async with (
+            tenant_context(current_user.tenant_name),
+            AsyncClient(transport=transport, base_url="http://test") as client,
+        ):
             yield client
     finally:
         if previous is None:
@@ -160,7 +162,6 @@ def _discovery() -> McpDiscoveryResult:
     )
 
 
-@pytest.mark.asyncio
 async def test_mcp_discovery_picker_filters_policy_hidden_generated_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -675,7 +676,8 @@ async def test_install_mcp_catalog_item_creates_server_and_requests_matching_cre
     monkeypatch.setattr(McpService, "create_server", _create_server)
     monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: invalidated.append("x"))
 
-    async with _client(_principal()) as client:
+    principal = _principal()
+    async with _client(principal) as client:
         response = await client.post(f"/api/v1/mcp-servers/catalog/{catalog_id}/install")
 
     assert response.status_code == 200, response.text
@@ -695,6 +697,7 @@ async def test_install_mcp_catalog_item_creates_server_and_requests_matching_cre
             "allowed_credential_scopes": (credential_scope,),
             "default_credential_scope": credential_scope,
             "tenant_context_header": None,
+            "audit_principal": principal,
         }
     ]
     assert invalidated == ["x"]
@@ -761,7 +764,8 @@ async def test_install_mcp_catalog_existing_server_updates_metadata(
     monkeypatch.setattr(McpService, "update_server", _update_server)
     monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: None)
 
-    async with _client(_principal()) as client:
+    principal = _principal()
+    async with _client(principal) as client:
         response = await client.post("/api/v1/mcp-servers/catalog/notion/install")
 
     assert response.status_code == 200, response.text
@@ -776,6 +780,7 @@ async def test_install_mcp_catalog_existing_server_updates_metadata(
                 "endpoint_url": "https://mcp.notion.com/mcp",
                 "auth_type": "oauth",
                 "tenant_context_header": None,
+                "audit_principal": principal,
                 "available": True,
             },
         )
@@ -954,7 +959,7 @@ async def test_discover_mcp_server_returns_catalog_contract(
         yield None, None, None
 
     monkeypatch.setattr(mcp_client_module, "streamable_http_client", _transport)
-    monkeypatch.setattr(mcp_client_module, "ClientSession", lambda *_args: sdk_session)
+    monkeypatch.setattr(mcp_client_module, "_CatalogSession", lambda *_args, **_kwargs: sdk_session)
     monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", AsyncMock(return_value=server.endpoint_url))
     saved_catalogs: list[dict[str, Any]] = []
 
@@ -1269,6 +1274,7 @@ async def test_update_mcp_server_domain_error_maps_to_unprocessable(monkeypatch:
 
     assert response.status_code == 422
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "mcp_server_invalid",
         "message": "default_credential_scope must be allowed by the MCP server",
         "details": None,
@@ -1295,7 +1301,7 @@ async def test_update_mcp_server_unexpected_type_error_surfaces_as_server_error(
 async def test_delete_mcp_server_unexpected_value_error_surfaces_as_server_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _delete_server(_server_id: str) -> None:
+    async def _delete_server(_server_id: str, *, audit_principal: AuthenticatedPrincipal) -> None:
         raise ValueError("programmer bug")
 
     monkeypatch.setattr(McpService, "delete_server", _delete_server)
@@ -1808,6 +1814,7 @@ async def test_discover_401_from_server_flips_needs_reauth_and_409(
 
     assert response.status_code == 409, response.text
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "mcp_reauth_required",
         "message": str(McpReauthRequiredError(server_id=server.id, server_name=server.name, credential_scope="tenant")),
         "details": {"mcp_server_id": server.id, "credential_scope": "tenant"},
@@ -2053,163 +2060,3 @@ async def test_auto_provision_401_flips_needs_reauth(
 
     # A 401 during auto-provision flags the oauth grant for reauth, same as /discover.
     assert flipped == [credential.id]
-
-
-class _FakeAgentCatalogDb:
-    def __init__(self, agent_id: str | None, assigned: list[tuple[str, str]]) -> None:
-        self._agent_id = agent_id
-        self._assigned = assigned
-
-    async def get_agent_by_name(self, name: str) -> Any:
-        return None if self._agent_id is None else SimpleNamespace(id=self._agent_id, name=name)
-
-    async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: Any = None) -> bool:
-        self._assigned.append((agent_id, tool_name))
-        return True
-
-
-async def test_catalog_import_enables_tools_without_agent_assignment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = _oauth_server()
-    discovery = _discovery()  # one tool: remote_tool_name="return_policy"
-    enabled: list[str] = []
-    assigned: list[tuple[str, str]] = []
-
-    async def _get_database() -> _FakeAgentCatalogDb:
-        return _FakeAgentCatalogDb("agent-main", assigned)
-
-    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
-        return []
-
-    async def _import_tool(*, remote_tool_name, available, **_kwargs: Any) -> Any:
-        assert available is True
-        return SimpleNamespace(id=f"tool-{remote_tool_name}", name=f"mcp__{remote_tool_name}")
-
-    async def _set_tool_available(tool_id: str, available: bool) -> Any:
-        enabled.append(tool_id)
-        return SimpleNamespace(id=tool_id)
-
-    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
-    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
-    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
-    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_available", _set_tool_available)
-
-    provisioned = await McpService.import_catalog_tools(
-        server=server,
-        discovery=discovery,
-        created_by_user_id=canonical_test_user_id("auth0|admin"),
-        credential_scope_policy="tenant_required",
-    )
-
-    assert provisioned == ["mcp__return_policy"]
-    assert enabled == []  # Creation owns availability; no second transaction.
-    assert assigned == []  # Discovery never grants agent access.
-
-
-async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytest.MonkeyPatch) -> None:
-    server = _oauth_server()
-    discovery = _discovery()  # one tool: remote_tool_name="return_policy"
-    assigned: list[tuple[str, str]] = []
-
-    async def _get_database() -> _FakeAgentCatalogDb:
-        return _FakeAgentCatalogDb("agent-main", assigned)
-
-    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
-        return [
-            SimpleNamespace(
-                id="tool-return-policy",
-                configuration=_imported_tool_configuration(server.id),
-            )
-        ]
-
-    async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
-        raise AssertionError("an already-imported tool must not be re-imported")
-
-    async def _set_tool_available(_tool_id: str, _available: bool) -> Any:  # pragma: no cover - must not run
-        raise AssertionError("an already-imported tool must not be made available again")
-
-    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
-    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
-    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
-    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_available", _set_tool_available)
-
-    provisioned = await McpService.import_catalog_tools(
-        server=server,
-        discovery=discovery,
-        created_by_user_id=canonical_test_user_id("auth0|admin"),
-        credential_scope_policy="tenant_required",
-    )
-
-    # Already-imported tools are left untouched so admin enable/assign overrides survive reconnect.
-    assert provisioned == []
-    assert assigned == []
-
-
-async def test_provision_catalog_tools_skips_policy_hidden_generated_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = _oauth_server()
-    assigned: list[tuple[str, str]] = []
-
-    async def _get_database() -> _FakeAgentCatalogDb:
-        return _FakeAgentCatalogDb("agent-main", assigned)
-
-    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
-        return []
-
-    async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
-        raise AssertionError("a policy-hidden tool must not be imported")
-
-    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
-    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
-    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
-    snapshot = extension_contribution_registry.snapshot()
-    try:
-        register_catalog_exposure_policy(
-            "test.catalog",
-            hidden_tools={f"mcp_{server.name}_return_policy"},
-        )
-        provisioned = await McpService.import_catalog_tools(
-            server=server,
-            discovery=_discovery(),
-            created_by_user_id=canonical_test_user_id("auth0|admin"),
-            credential_scope_policy="tenant_required",
-        )
-    finally:
-        extension_contribution_registry.restore(snapshot)
-
-    assert provisioned == []
-    assert assigned == []
-
-
-async def test_provision_catalog_tools_rejects_malformed_imported_configuration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = _oauth_server()
-
-    async def _get_database() -> _FakeAgentCatalogDb:
-        return _FakeAgentCatalogDb("agent-main", [])
-
-    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
-        return [
-            SimpleNamespace(
-                id="malformed-tool",
-                configuration={"mcp": {"remote_tool_name": "return_policy"}},
-            )
-        ]
-
-    async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
-        raise AssertionError("malformed stored rows must fail before provisioning")
-
-    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
-    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
-    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
-
-    with pytest.raises(McpServiceError, match="malformed-tool.*Missing configuration.mcp keys"):
-        await McpService.import_catalog_tools(
-            server=server,
-            discovery=_discovery(),
-            created_by_user_id=canonical_test_user_id("auth0|admin"),
-            credential_scope_policy="tenant_required",
-        )

@@ -2,7 +2,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from artifacts.podcast_episode.audio import (
+from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
+from framework.artifacts import StateAction, artifact
+from framework.artifacts.generation_errors import AuthoredArtifactValidationError
+from framework.artifacts.podcast_audio import (
     DEFAULT_LANGUAGE,
     DEFAULT_VOICE_A,
     DEFAULT_VOICE_B,
@@ -10,14 +13,12 @@ from artifacts.podcast_episode.audio import (
     MAX_SCRIPT_SEGMENTS,
     MAX_SCRIPT_TOTAL_CHARS,
     MAX_TTS_SEGMENT_CHARS,
+    REGENERATE_AUDIO_ROUTE,
     UNSUPPORTED_VOICE_MESSAGE,
     XAI_TTS_VOICES,
     is_supported_voice_id,
     record_authored_episode_audio,
 )
-from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
-from framework.artifacts import ArtifactBackendActionRoute, StateAction, artifact
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
 
 
 class PodcastSegment(BaseModel):
@@ -165,11 +166,7 @@ and pass the returned `{{file_id, name}}` into the message's attachments array.
     stream_result=False,
     progress_updates=PODCAST_EPISODE_PROGRESS_UPDATES,
     backend_actions=("regenerate",),
-    backend_action_routes={
-        "regenerate": ArtifactBackendActionRoute(
-            method="POST", path="/artifacts/{artifact_id}/podcast-episode/regenerate"
-        )
-    },
+    backend_action_routes={"regenerate": REGENERATE_AUDIO_ROUTE},
     server_managed_content_keys=(
         "audio_content_type",
         "audio_file_id",

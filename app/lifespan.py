@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 import contextlib
 from contextlib import asynccontextmanager
 import os
+import sys
 
 from fastapi import FastAPI
 
@@ -34,20 +35,14 @@ def resolve_worker_mode() -> str:
     duplicate every worker loop across API replicas, while defaulting to
     ``web`` would silently strand background work in single-replica installs.
     """
-    configured_worker_mode = os.getenv("WORKER_MODE")
-    if configured_worker_mode is None or not configured_worker_mode.strip():
-        environment = settings.ENVIRONMENT.strip().lower()
-        if environment in LOCAL_DEVELOPMENT_ENVIRONMENTS:
-            return "both"
-        raise RuntimeError(
-            f"WORKER_MODE must be explicitly set to one of: web, worker, both "
-            f"when ENVIRONMENT={settings.ENVIRONMENT!r}; omission defaults to both only in local development"
-        )
-
-    worker_mode = configured_worker_mode.strip().lower()
-    if worker_mode not in {"web", "worker", "both"}:
-        raise RuntimeError("WORKER_MODE must be one of: web, worker, both")
-    return worker_mode
+    if settings.WORKER_MODE is not None:
+        return settings.WORKER_MODE
+    if settings.ENVIRONMENT.strip().lower() in LOCAL_DEVELOPMENT_ENVIRONMENTS:
+        return "both"
+    raise RuntimeError(
+        "WORKER_MODE must be explicitly set to one of: web, worker, both "
+        f"when ENVIRONMENT={settings.ENVIRONMENT!r}; omission defaults to both only in local development"
+    )
 
 
 def _report_budget_enforcement_unconfigured() -> None:
@@ -173,6 +168,10 @@ async def lifespan(app: FastAPI):
     app.state.worker_tasks = []
 
     if worker_mode in ("both", "worker"):
+        if settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
+            from framework.database.tenant_provisioning_jobs import run_tenant_provisioning_worker
+
+            app.state.worker_tasks.append(asyncio.create_task(run_tenant_provisioning_worker()))
         app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
         logger.info("Worker tenant discovery refresh started")
 
@@ -295,10 +294,9 @@ async def lifespan(app: FastAPI):
 
         try:
             from framework.budget.funder_runtime import close_funder_runtime
-            from framework.llm.litellm_service import close_litellm_request_cache, close_llm_counter_redis
+            from framework.llm.litellm_service import close_llm_counter_redis
 
             await close_funder_runtime()
-            await close_litellm_request_cache()
             await close_llm_counter_redis()
         except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
@@ -376,15 +374,19 @@ async def _prewarm_llm_providers() -> None:
     timeout budget; this outer try/except is purely defensive.
     """
     try:
-        from framework.llm.http_client import prewarm_provider_connections
+        from framework.llm.http_client import get_shared_http_client, prewarm_provider_connections
 
+        get_shared_http_client()
         await prewarm_provider_connections()
     except Exception:  # noqa: BLE001 — prewarm is best-effort, never fatal
         logger.debug("Provider connection prewarm failed", exc_info=True)
 
 
 async def _close_shared_http_client() -> None:
-    """Close shared httpx clients at shutdown."""
+    """Close shared HTTP clients at shutdown."""
+    from framework.mcp.session_pool import close_mcp_sessions
+
+    await close_mcp_sessions()
     try:
         from framework.llm.provider_metadata_http import close_provider_metadata_client
 
@@ -398,15 +400,13 @@ async def _close_shared_http_client() -> None:
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared LiteLLM HTTP client: {e}")
     try:
-        from tools.research.search_web import close_web_search_http_clients
-
-        await close_web_search_http_clients()
+        if search_web_module := sys.modules.get("tools.research.search_web"):
+            await search_web_module.close_web_search_http_clients()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared web search HTTP client: {e}")
     try:
-        from tools.research.url_context import close_url_context_sessions
-
-        await close_url_context_sessions()
+        if url_context_module := sys.modules.get("tools.research.url_context"):
+            await url_context_module.close_url_context_sessions()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared URL context sessions: {e}")
 
@@ -521,7 +521,7 @@ async def _run_worker_tenant_discovery() -> None:
             _discovered_worker_tenant_names = tenant_names
 
 
-_WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "5"))
+_WORKER_CONCURRENCY = settings.WORKER_CONCURRENCY
 
 
 async def _run_batch_worker() -> None:

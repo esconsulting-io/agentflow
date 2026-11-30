@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 from typing import Any
 
-from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.job_store import JobMetadata, create_job, create_job_in_session
 from framework.database.connection import get_current_tenant
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.goals.models import GoalContinuationData
+from framework.utils.datetime_utils import as_utc_aware
 
 GOAL_TIMER_OPERATION = "goal_timer"
 
@@ -35,9 +36,8 @@ async def enqueue_goal_timer(
     payload: dict[str, Any],
     user_id: str,
     run_after: datetime,
+    session: Any | None = None,
 ) -> str:
-    if run_after.tzinfo is not None:
-        raise ValueError("run_after must be UTC-naive")
     if reason not in {"timer_fired", "system_recheck"}:
         raise ValueError("Goal timers support only timer_fired and system_recheck wakes")
     job_id = goal_timer_job_id(continuation_id, branch_id)
@@ -51,21 +51,28 @@ async def enqueue_goal_timer(
         "wake_reason": reason,
         "wake_payload": payload,
     }
-    await create_job(
-        job_id,
-        user_id,
-        [],
-        JobMetadata(
-            operation=GOAL_TIMER_OPERATION,
-            config=request_payload,
-            tenant_id=get_current_tenant(),
-            budget_context=capture_current_runtime_budget_context_payload(),
-            idempotency_key=idempotency_key,
-            model_policy_overlay=capture_current_runtime_model_policy_overlay(),
-            runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
-        ),
-        run_after=run_after.replace(tzinfo=timezone.utc),
+    metadata = JobMetadata(
+        operation=GOAL_TIMER_OPERATION,
+        config=request_payload,
+        tenant_id=get_current_tenant(),
+        budget_context=capture_current_runtime_budget_context_payload(),
+        idempotency_key=idempotency_key,
+        model_policy_overlay=capture_current_runtime_model_policy_overlay(),
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
+    run_after_utc = as_utc_aware(run_after)
+    if session is None:
+        await create_job(job_id, user_id, [], metadata, run_after=run_after_utc, retry_failed=True)
+    else:
+        await create_job_in_session(
+            session,
+            job_id=job_id,
+            user_id=user_id,
+            items=[],
+            metadata=metadata,
+            run_after=run_after_utc,
+            retry_failed=True,
+        )
     return job_id
 
 

@@ -8,14 +8,12 @@ from pathlib import Path
 import pytest
 
 from framework.billing.attempt_price_snapshot import AttemptPriceRate
-from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
-
-pytestmark = pytest.mark.unit
+from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
 
 def _tts_snapshot():
     return replace(
-        _price_snapshot(),
+        captured_chat_price_snapshot(),
         provider="xai",
         model_name="xai/tts",
         operation="tts",
@@ -106,7 +104,7 @@ def test_rerank_admission_rejects_unbounded_document_shapes(documents):
     from framework.billing.request_price_ceiling import price_request_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
 
-    snapshot = replace(_price_snapshot(), provider="cohere", operation="rerank")
+    snapshot = replace(captured_chat_price_snapshot(), provider="cohere", operation="rerank")
     with pytest.raises(AuthorityUnavailable, match="Rerank admission"):
         price_request_reservation(snapshot, context_window=None, request_params={"query": "q", "documents": documents})
 
@@ -115,7 +113,7 @@ def test_rerank_admission_rejects_unbounded_document_shapes(documents):
 def test_chat_estimate_uses_request_input_tier_and_explicit_wire_output_limit(input_tokens, expected):
     from framework.billing.request_price_ceiling import estimate_chat_reservation
 
-    snapshot = _price_snapshot()
+    snapshot = captured_chat_price_snapshot()
     long_input = AttemptPriceRate(
         meter="input_tokens",
         unit="token",
@@ -209,14 +207,14 @@ def test_chat_ceiling_refuses_unbounded_or_separately_billed_requests(params):
     from framework.budget.funder_authority import AuthorityUnavailable
 
     with pytest.raises(AuthorityUnavailable):
-        estimate_chat_reservation(_price_snapshot(), input_tokens=1000, request_params=params)
+        estimate_chat_reservation(captured_chat_price_snapshot(), input_tokens=1000, request_params=params)
 
 
 def test_chat_ceiling_rounds_up_not_down_and_refuses_unknown_meters():
     from framework.billing.request_price_ceiling import estimate_chat_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
 
-    snapshot = _price_snapshot()
+    snapshot = captured_chat_price_snapshot()
     snapshot = replace(
         snapshot,
         rates=tuple(
@@ -241,7 +239,9 @@ def test_chat_estimate_rejects_missing_or_invalid_token_counts(input_tokens):
     from framework.budget.funder_authority import AuthorityUnavailable
 
     with pytest.raises(AuthorityUnavailable, match="positive input token estimate"):
-        estimate_chat_reservation(_price_snapshot(), input_tokens=input_tokens, request_params={"max_tokens": 100})
+        estimate_chat_reservation(
+            captured_chat_price_snapshot(), input_tokens=input_tokens, request_params={"max_tokens": 100}
+        )
 
 
 @pytest.mark.parametrize("inputs,count", [("hello", 1), (["hello", "world"], 2), ([1, 2, 3], 1), ([[1, 2], [3]], 2)])
@@ -249,10 +249,10 @@ def test_embedding_bound_covers_each_input_at_model_context_capacity(inputs, cou
     from framework.billing.request_price_ceiling import price_request_reservation
 
     snapshot = replace(
-        _price_snapshot(),
+        captured_chat_price_snapshot(),
         operation="embedding",
         conservative=False,
-        rates=tuple(rate for rate in _price_snapshot().rates if rate.meter == "input_tokens"),
+        rates=tuple(rate for rate in captured_chat_price_snapshot().rates if rate.meter == "input_tokens"),
     )
     result = price_request_reservation(snapshot, context_window=8192, request_params={"input": inputs})
     assert result.ceiling_usd == Decimal("0.002048") * count
@@ -270,7 +270,9 @@ def test_provider_batch_estimate_sums_each_item_at_its_own_input_tier():
         rate_entry_id="long-input",
         dimensions={"long_context_tier": "above_200000_tokens"},
     )
-    snapshot = replace(_price_snapshot(), rates=(*_price_snapshot().rates, long_input), conservative=False)
+    snapshot = replace(
+        captured_chat_price_snapshot(), rates=(*captured_chat_price_snapshot().rates, long_input), conservative=False
+    )
 
     batch = estimate_provider_batch_reservation(snapshot, item_input_tokens=[1000, 200001], output_tokens=1000)
 
@@ -290,7 +292,9 @@ def test_provider_batch_estimate_refuses_uncounted_items(item_input_tokens):
     from framework.budget.funder_authority import AuthorityUnavailable
 
     with pytest.raises(AuthorityUnavailable):
-        estimate_provider_batch_reservation(_price_snapshot(), item_input_tokens=item_input_tokens, output_tokens=10)
+        estimate_provider_batch_reservation(
+            captured_chat_price_snapshot(), item_input_tokens=item_input_tokens, output_tokens=10
+        )
 
 
 def test_decision_admission_reserves_each_question_and_rejects_missing_prices():

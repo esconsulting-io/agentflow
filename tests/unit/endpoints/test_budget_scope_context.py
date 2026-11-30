@@ -9,7 +9,7 @@ import httpx
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import admin_scopes, budget, scope_selection, usage
+from app.endpoints import admin_scopes, budget, execution as execution_routes, scope_selection, usage
 from framework.budget import BudgetContext, BudgetSubject
 from framework.database.connection import get_current_tenant
 from framework.execution.scoped_runtime import runtime_resource_decisions
@@ -138,9 +138,9 @@ async def test_selected_admin_scope_resolves_trusted_budget_context(monkeypatch)
             policyTemplateId="fabrikam-independent-account",
         )
 
-    monkeypatch.setattr(budget, "resolve_budget_context", resolve_context)
+    monkeypatch.setattr(scope_selection, "resolve_budget_context", resolve_context)
 
-    resolved = await budget._resolve_scoped_budget_principal(
+    resolved = await budget.resolve_scoped_budget_principal(
         _request(scope_type="account", scope_id="account-a"),
         _principal(),
     )
@@ -154,7 +154,7 @@ async def test_selected_admin_scope_resolves_trusted_budget_context(monkeypatch)
 async def test_unselected_admin_scope_keeps_tenant_budget_context() -> None:
     principal = _principal()
 
-    resolved = await budget._resolve_scoped_budget_principal(_request(), principal)
+    resolved = await budget.resolve_scoped_budget_principal(_request(), principal)
 
     assert resolved is principal
 
@@ -173,7 +173,7 @@ async def test_admin_execution_uses_verified_selected_funder_and_policy(
         primarySubject=BudgetSubject(provider="fabrikam", subjectType="account", subjectId="account-a"),
         policyTemplateId="fabrikam-independent-account",
     )
-    monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(scope_selection, "resolve_budget_context", AsyncMock(return_value=context))
 
     def load_policy(*, provider, path):
         assert get_current_tenant() == "tenant-a"
@@ -212,7 +212,7 @@ async def test_selected_execution_fails_closed_when_policy_cannot_be_loaded(
         provider="fabrikam",
         primarySubject=BudgetSubject(provider="fabrikam", subjectType="account", subjectId="account-a"),
     )
-    monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(scope_selection, "resolve_budget_context", AsyncMock(return_value=context))
     selected_policy_store.side_effect = None if missing_policy else RuntimeError("storage unavailable")
     selected_policy_store.return_value = None
     with pytest.raises(HTTPException) as exc:
@@ -231,7 +231,7 @@ async def test_admin_personal_scope_verification_does_not_resolve_budget(monkeyp
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
     resolve_context = AsyncMock(side_effect=AssertionError("personal resources must not resolve budget context"))
-    monkeypatch.setattr(budget, "resolve_budget_context", resolve_context)
+    monkeypatch.setattr(scope_selection, "resolve_budget_context", resolve_context)
 
     resolved = await execution_principal.get_scoped_personal_principal(
         _request(scope_type="account", scope_id="account-a"), _principal()
@@ -448,7 +448,7 @@ async def test_runtime_personal_scope_cannot_replace_sealed_scope(monkeypatch) -
 
 @pytest.mark.parametrize("scope_type,subject_type", [("account", "account"), ("hq", "hq_pool")])
 async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, scope_type, subject_type):
-    from app.endpoints import execution
+    from app import agent_start_service as execution
 
     scope_id = "1124771e-bf16-4bad-b00e-a08c21c3ec65"
     resolver = _Resolver()
@@ -458,12 +458,12 @@ async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, 
         provider="fabrikam",
         primarySubject=BudgetSubject(provider="fabrikam", subjectType=subject_type, subjectId=scope_id),
     )
-    monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(scope_selection, "resolve_budget_context", AsyncMock(return_value=context))
     execute = AsyncMock(return_value={"accepted": True})
-    monkeypatch.setattr(execution, "_chat_with_agent_impl", execute)
+    monkeypatch.setattr(execution, "execute_agent_chat", execute)
     app = FastAPI()
-    app.include_router(execution.router, prefix="/api/v1")
-    app.dependency_overrides[execution.get_current_principal] = _principal
+    app.include_router(execution_routes.router, prefix="/api/v1")
+    app.dependency_overrides[execution_routes.get_current_principal] = _principal
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/api/v1/agents/agent-1/chat",
@@ -489,7 +489,7 @@ async def test_nonadmin_cannot_resolve_selected_budget_scope(monkeypatch) -> Non
 
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", forbidden_lookup)
     with pytest.raises(HTTPException) as exc:
-        await budget._resolve_scoped_budget_principal(
+        await budget.resolve_scoped_budget_principal(
             _request(scope_type="account", scope_id="account-a"),
             authenticated_principal_fixture(user_id="viewer", tenant_name="tenant-a", token_scopes=[]),
         )
@@ -502,7 +502,7 @@ async def test_nonadmin_cannot_resolve_selected_budget_scope(monkeypatch) -> Non
 )
 @pytest.mark.parametrize("mapped_tenant", ["tenant-a", "tenant-b", None])
 async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entry, mapped_tenant):
-    from app.endpoints.principal_guards import settings
+    from config.settings import settings
     from framework.plugins.principal_adapter import to_plugin_auth_principal
 
     monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
@@ -517,7 +517,7 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
         lambda _provider: SimpleNamespace(resolve_tenant_mapping=mapping),
     )
     context = AsyncMock(return_value=None)
-    monkeypatch.setattr(budget, "resolve_budget_context", context)
+    monkeypatch.setattr(scope_selection, "resolve_budget_context", context)
     principal = authenticated_principal_fixture(
         user_id="admin", tenant_name="tenant-a", token_scopes=["agentflow:admin"]
     )
@@ -533,7 +533,7 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
             monkeypatch.setattr(usage, "_admission_diagnostics_response", read_diagnostics)
             app = FastAPI()
             app.include_router(usage.router)
-            app.dependency_overrides[budget.get_current_user] = lambda: principal
+            app.dependency_overrides[scope_selection.get_current_user] = lambda: principal
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 response = (
                     await client.post(
@@ -556,7 +556,7 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
 
             return await get_execution_principal(_request(scope_type="account", scope_id="account-a"), principal)
         if entry == "budget":
-            return await budget._resolve_scoped_budget_principal(
+            return await budget.resolve_scoped_budget_principal(
                 _request(scope_type="account", scope_id="account-a"), principal
             )
         return await admin_scopes._require_resolved_scope_leaf(

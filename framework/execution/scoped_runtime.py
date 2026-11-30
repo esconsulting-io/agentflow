@@ -19,6 +19,7 @@ from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.registry import is_builtin_provider
 from framework.services.tenant_llm_service import TenantModelPolicy
+from framework.utils.json_merge import merge_json_objects
 
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
 _EFFECTIVE_RESOURCE_BINDINGS_KEY = "effectiveResourceBindings"
@@ -95,7 +96,7 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     if not scoped_settings:
         return user_settings
 
-    return _merge_json_objects(user_settings, scoped_settings)
+    return merge_json_objects(user_settings, scoped_settings)
 
 
 def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: Any) -> MemoryPolicy:
@@ -114,9 +115,9 @@ def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: Any) -> Mem
         return policy
     if decision_document is not None and not decision_document:
         return policy
-    scoped_document = _merge_json_objects(policy.model_dump(), raw if isinstance(raw, dict) else {})
+    scoped_document = merge_json_objects(policy.model_dump(), raw if isinstance(raw, dict) else {})
     if decision_document is not None:
-        scoped_document = _merge_json_objects(scoped_document, decision_document)
+        scoped_document = merge_json_objects(scoped_document, decision_document)
     scoped = MemoryPolicy.model_validate(scoped_document)
     return MemoryPolicy(
         archival_auto_recall=policy.archival_auto_recall and scoped.archival_auto_recall,
@@ -464,7 +465,7 @@ def runtime_configuration_document(principal: Any, *, resource_type: str) -> dic
         matched = True
         if decision.binding_action == "remove" or decision.enabled is False:
             continue
-        document = _merge_json_objects(document or {}, decision.binding_document)
+        document = merge_json_objects(document or {}, decision.binding_document)
     return document if document is not None else ({} if matched else None)
 
 
@@ -710,18 +711,22 @@ def _legacy_effective_resource_binding_projection(
     bindings = detail.get(_RESOURCE_BINDINGS_KEY)
     if bindings is None:
         bindings = detail.get(_RESOURCE_BINDINGS_SNAKE_KEY)
-    if not isinstance(bindings, list) or not bindings:
+    if bindings is None:
+        return None, None
+    if not isinstance(bindings, list):
+        raise ValueError("Runtime resource bindings must be a list")
+    if not bindings:
         return None, None
 
     governed_resource_types: set[str] = set()
     effective: dict[tuple[str, str], dict[str, Any]] = {}
     for binding in bindings:
         if not isinstance(binding, dict):
-            continue
+            raise ValueError("Runtime resource binding must be an object")
         resource_type = _normalize_resource_type(binding.get("resource_type") or binding.get("resourceType"))
         resource_id = binding.get("resource_id") or binding.get("resourceId")
         if not resource_type or not isinstance(resource_id, str) or not resource_id:
-            continue
+            raise ValueError("Runtime resource binding requires resource type and id")
         governed_resource_types.add(resource_type)
         key = (resource_type, resource_id)
         action = binding.get("binding_action") or binding.get("bindingAction")
@@ -729,6 +734,8 @@ def _legacy_effective_resource_binding_projection(
             effective.pop(key, None)
         elif action in {"add", "override"}:
             effective[key] = binding
+        else:
+            raise ValueError("Runtime resource binding requires add, override, or remove action")
 
     return list(effective.values()), governed_resource_types
 
@@ -830,14 +837,3 @@ def _normalize_resource_type(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     return value.strip().lower().replace("-", "_")
-
-
-def _merge_json_objects(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    merged = copy.deepcopy(base)
-    for key, value in override.items():
-        current = merged.get(key)
-        if isinstance(current, dict) and isinstance(value, dict):
-            merged[key] = _merge_json_objects(current, value)
-        else:
-            merged[key] = copy.deepcopy(value)
-    return merged

@@ -3,8 +3,6 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-import pytest
-
 from framework.database.base import ConversationMarkerData
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import (
@@ -25,8 +23,6 @@ from framework.prompts.runtime_blocks import (
     PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     extract_persisted_runtime_user_context_blocks,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _now() -> datetime:

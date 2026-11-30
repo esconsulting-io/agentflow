@@ -31,7 +31,7 @@ class AdmittedRuntimeIdentity(BaseModel):
 
     @model_validator(mode="after")
     def exact_scope(self) -> AdmittedRuntimeIdentity:
-        from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+        from framework.execution.runtime_scope_keys import canonical_scope_partition
 
         if self.version != 1:
             raise ValueError("Unsupported admitted runtime identity version")

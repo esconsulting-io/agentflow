@@ -26,6 +26,8 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
+from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 
 _process_async_job = process_async_job
 
@@ -136,7 +138,7 @@ def _sub_agent_entry() -> object:
 
 @pytest.fixture(autouse=True)
 def _background_internal_auth(monkeypatch):
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+    configure_test_internal_proxy(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -187,7 +189,7 @@ async def _heartbeat_until_stopped(**kwargs):
     await kwargs["stop_event"].wait()
 
 
-@pytest.mark.asyncio
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_up():
     from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 
@@ -209,12 +211,13 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
 
     with (
         patch(
-            "framework.batch.processor.mark_processing",
+            "framework.batch.internal_wake_jobs.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ) as mark_processing_mock,
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
-        patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
+        patch(
+            "framework.batch.internal_wake_jobs.mark_completed", new=AsyncMock(return_value=True)
+        ) as mark_completed_mock,
+        patch("framework.batch.internal_wake_jobs.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch("framework.artifacts.follow_up.trigger_artifact_action_follow_up", new=AsyncMock()) as trigger_mock,
     ):
         await process_artifact_goal_follow_up_job(
@@ -241,18 +244,19 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
     mark_failed_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up():
     from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
 
     with (
         patch(
-            "framework.batch.processor.mark_processing",
+            "framework.batch.internal_wake_jobs.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ) as mark_processing_mock,
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
-        patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
+        patch(
+            "framework.batch.internal_wake_jobs.mark_completed", new=AsyncMock(return_value=True)
+        ) as mark_completed_mock,
+        patch("framework.batch.internal_wake_jobs.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch(
             "framework.artifacts.follow_up.trigger_goal_progress_after_artifact_action",
             new=AsyncMock(),
@@ -282,18 +286,20 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
     mark_failed_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_context_is_invalid():
+@pytest.mark.usefixtures("internal_wake_backend")
+async def test_process_artifact_goal_follow_up_job_rejects_invalid_identity_before_claim():
     from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
 
     with (
         patch(
-            "framework.batch.processor.mark_processing",
+            "framework.batch.internal_wake_jobs.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ) as mark_processing_mock,
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
-        patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
+        patch(
+            "framework.batch.internal_wake_jobs.mark_completed", new=AsyncMock(return_value=True)
+        ) as mark_completed_mock,
+        patch("framework.batch.internal_wake_jobs.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
+        pytest.raises(ValueError, match="user_id"),
     ):
         await process_artifact_goal_follow_up_job(
             job_id="artifact_goal_job_bad",
@@ -308,14 +314,11 @@ async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_con
             tenant_id="tenant_a",
             user_id=None,
         )
-
-    mark_processing_mock.assert_awaited_once_with("artifact_goal_job_bad")
+    mark_processing_mock.assert_not_awaited()
     mark_completed_mock.assert_not_awaited()
-    mark_failed_mock.assert_awaited_once()
-    assert "user_id" in mark_failed_mock.await_args.args[1]
+    mark_failed_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_uses_database_registry_for_parent_agent():
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
@@ -354,8 +357,8 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
     process_tool_job_mock.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_process_async_job_dispatches_goal_progress_payload():
+@pytest.mark.parametrize("wake", [None, {"wake_reason": "orphaned_wait", "wake_payload": {"source": "sweep"}}])
+async def test_process_async_job_dispatches_goal_progress_payload(wake):
     payload = {
         "operation": "goal_progress_follow_up",
         "background_auth_mode": "internal_proxy",
@@ -364,6 +367,7 @@ async def test_process_async_job_dispatches_goal_progress_payload():
         "goal_version": 4,
         "reason_key": "resumed",
         "eval_environment": "generic",
+        **(wake or {}),
     }
 
     with (
@@ -389,18 +393,18 @@ async def test_process_async_job_dispatches_goal_progress_payload():
         )
 
     process_goal_progress_mock.assert_awaited_once_with(
+        tenant_id="tenant_a",
         job_id="job_goal_progress_1",
         goal_id="goal_1",
         goal_version=4,
         reason_key="resumed",
         user_id=_USER_123,
         eval_environment="generic",
-        wake_reason=None,
-        wake_payload=None,
+        wake_reason=wake["wake_reason"] if wake else None,
+        wake_payload=wake["wake_payload"] if wake else None,
     )
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_dispatches_goal_timer_wake():
     wake_payload = {"purpose": "System re-check", "root_call_id": "root_1"}
     payload = {
@@ -446,7 +450,6 @@ async def test_process_async_job_dispatches_goal_timer_wake():
     )
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
@@ -488,7 +491,6 @@ async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
     assert kwargs["executing_agent_id"] == "executing_child_1"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("registry_factory", "fallback_reason"),
     [
@@ -545,7 +547,6 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
     process_tool_job_mock.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_load_async_job_parent_agent_propagates_unexpected_registry_errors():
     registry = _BrokenRegistry()
 
@@ -562,7 +563,6 @@ async def test_load_async_job_parent_agent_propagates_unexpected_registry_errors
     safe_increment_mock.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_load_async_job_parent_agent_records_fallback_metric_only_after_success():
     registry = _MissingRegistry()
 
@@ -578,7 +578,6 @@ async def test_load_async_job_parent_agent_records_fallback_metric_only_after_su
     safe_increment_mock.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_load_async_job_parent_agent_wraps_fallback_database_errors():
     registry = _MissingRegistry()
 
@@ -599,7 +598,6 @@ async def test_load_async_job_parent_agent_wraps_fallback_database_errors():
     safe_increment_mock.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_load_async_job_parent_agent_preserves_registry_failure_when_fallback_misses():
     registry = _UnavailableRegistry()
 
@@ -618,7 +616,6 @@ async def test_load_async_job_parent_agent_preserves_registry_failure_when_fallb
     safe_increment_mock.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
@@ -704,7 +701,6 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
     clear_context_mock.assert_called_once()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object():
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"empty_args_tool": tool_obj}, sub_agents={})
@@ -742,7 +738,6 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
     assert process_tool_job_mock.await_args.kwargs["raw_args"] == "{}"
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_preserves_tool_approval_override_from_parent_agent():
     tool_obj = _tool_entry()
     approval_override = SimpleNamespace(enabled=False)
@@ -794,7 +789,6 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
     assert kwargs["timeout_seconds"] == BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_rejects_tool_async_support_drift():
     tool_obj = SimpleNamespace(role=ExecutionType.TOOL, auth="service", supports_async=False)
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
@@ -831,8 +825,13 @@ async def test_process_async_job_rejects_tool_async_support_drift():
     process_tool_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_process_async_job_rejects_tool_auth_policy_drift():
+@pytest.mark.parametrize("workspace_member", [False, True])
+async def test_process_async_job_rejects_tool_auth_drift_or_unlinked_workspace_account(workspace_member):
+    from uuid import uuid4
+
+    from framework.teams.identity import teams_member_identity
+
+    actor = teams_member_identity(uuid4(), uuid4()).user_id if workspace_member else _USER_123
     tool_obj = SimpleNamespace(role=ExecutionType.TOOL, auth="internal", supports_async=True)
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
     payload = {
@@ -845,7 +844,7 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
         "parent_call_id": "parent_1",
         "root_call_id": "root_1",
         "raw_args": '{"query":"test","blocking":false}',
-        "tool_auth": "service",
+        "tool_auth": "internal" if workspace_member else "service",
         "tool_supports_async": True,
         "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True, memory_policy=None).to_payload(),
     }
@@ -853,22 +852,19 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
         patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
-        pytest.raises(ValueError, match="auth policy drifted"),
+        pytest.raises(ValueError, match="connected personal account" if workspace_member else "auth policy drifted"),
     ):
         await _process_unrestricted_async_job(
             job_id="job_tool_auth_drift",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id=_USER_123,
+            user_id=actor,
         )
 
     process_tool_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("role", "should_persist"),
     [
@@ -907,7 +903,6 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
     assert record_interaction.await_count == int(should_persist)
 
 
-@pytest.mark.asyncio
 async def test_background_runner_treats_error_message_end_payload_as_success():
     payload = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
 
@@ -924,7 +919,6 @@ async def test_background_runner_treats_error_message_end_payload_as_success():
     assert status == "completed"
 
 
-@pytest.mark.asyncio
 async def test_background_runner_treats_error_event_as_failure():
     result, status, _run_metadata = await _consume_background_runner_events(
         runner=_event_stream(Event.error(call_id="root_call", error_message="boom", error_type="RuntimeError")),
@@ -939,7 +933,6 @@ async def test_background_runner_treats_error_event_as_failure():
     assert status == "failed"
 
 
-@pytest.mark.asyncio
 async def test_background_runner_treats_success_false_end_payload_as_failure():
     payload = {"success": False, "error_message": "boom", "error_type": "ToolError"}
 
@@ -956,7 +949,6 @@ async def test_background_runner_treats_success_false_end_payload_as_failure():
     assert status == "failed"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("continuation", "policy", "current_approval", "expected_approval"),
     [
@@ -1095,6 +1087,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
         ),
         approval_config=expected_approval,
+        approval_wait_id=None,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
         locked_arguments={},
         requested_arguments=None,
@@ -1102,7 +1095,6 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
     clear_context_mock.assert_called_once()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_rejects_empty_sub_agent_raw_args():
     sub_agent = _sub_agent_entry()
     agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
@@ -1137,7 +1129,6 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
     process_sub_agent_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("invalid_controls", "error"),
     [
@@ -1184,7 +1175,6 @@ async def test_process_async_job_rejects_invalid_sub_agent_controls(invalid_cont
     process_sub_agent_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
     sub_agent = _sub_agent_entry()
     agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
@@ -1221,7 +1211,6 @@ async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
     process_sub_agent_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_rejects_sub_agent_without_delegated_depth():
     """A background sub-agent is always delegated; a payload missing depth (or at
     the root depth 0) fails loudly rather than running at the conversation root."""
@@ -1259,18 +1248,22 @@ async def test_process_async_job_rejects_sub_agent_without_delegated_depth():
     process_sub_agent_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field_name", "field_value", "error"),
     [
         ("agent_id", " agent_db_1", "agent_id cannot include leading or trailing whitespace"),
         ("conversation_id", " conv_2", "conversation_id cannot include leading or trailing whitespace"),
+        ("agent_id", 42, "agent_id"),
+        ("conversation_id", 42, "conversation_id"),
+        ("agent_id", "", "agent_id"),
     ],
 )
-async def test_process_async_job_rejects_whitespace_wrapped_ids(field_name, field_value, error):
+async def test_async_dispatch_rejects_invalid_explicit_ids_before_lookup(field_name, field_value, error):
     payload = {
         "operation": "sub_agent_async",
         "background_auth_mode": "internal_proxy",
+        "agent_id": "agent_db_1",
+        "conversation_id": "conv_2",
         "tool_call_id": "sub_call_1",
         "tool_name": "MeetingsAgent",
         "parent_call_id": "parent_2",
@@ -1278,11 +1271,10 @@ async def test_process_async_job_rejects_whitespace_wrapped_ids(field_name, fiel
         "raw_args": '{"message":"find meetings","blocking":false}',
         field_name: field_value,
     }
-    if field_name != "agent_id":
-        payload["agent_id"] = None
-
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.batch.processor._get_async_job_agent_registry") as registry,
+        patch("framework.batch.processor.ConversationService.get_conversation", new=AsyncMock()) as conversation,
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent,
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match=error),
@@ -1295,10 +1287,11 @@ async def test_process_async_job_rejects_whitespace_wrapped_ids(field_name, fiel
         )
 
     create_agent.assert_not_awaited()
+    registry.assert_not_called()
+    conversation.assert_not_awaited()
     process_sub_agent_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
     payload = {
         "operation": "tool_async",
@@ -1327,7 +1320,6 @@ async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
     process_tool_job_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_rejects_missing_background_auth_mode():
     payload = {
         "operation": "tool_async",
@@ -1350,8 +1342,15 @@ async def test_process_async_job_rejects_missing_background_auth_mode():
         )
 
 
-@pytest.mark.asyncio
-async def test_process_async_job_rejects_missing_background_auth_mode_before_conversation_lookup():
+@pytest.mark.parametrize(
+    ("marker", "message"),
+    [
+        (None, "background_auth_mode='internal_proxy'"),
+        ("internal_proxy", "Internal proxy authentication is unavailable"),
+    ],
+)
+async def test_queued_job_requires_current_proxy_before_conversation_lookup(monkeypatch, marker, message):
+    configure_test_internal_proxy(monkeypatch, available=False)
     payload = {
         "operation": "tool_async",
         "conversation_id": "conv_requires_lookup",
@@ -1361,10 +1360,13 @@ async def test_process_async_job_rejects_missing_background_auth_mode_before_con
         "raw_args": "{}",
     }
 
+    if marker is not None:
+        payload["background_auth_mode"] = marker
+
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.batch.processor.ConversationService.get_conversation", new=AsyncMock()) as get_conversation,
-        pytest.raises(ValueError, match="background_auth_mode='internal_proxy'"),
+        pytest.raises(ValueError, match=message),
     ):
         await _process_unrestricted_async_job(
             job_id="job_missing_auth_mode",
@@ -1376,7 +1378,6 @@ async def test_process_async_job_rejects_missing_background_auth_mode_before_con
     get_conversation.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_partition():
     from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
     from framework.execution.runtime_partition import (
@@ -1384,7 +1385,7 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
         current_runtime_creation_scope,
         current_runtime_scope_partition,
     )
-    from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+    from framework.execution.runtime_scope_keys import canonical_scope_partition
 
     scope = ConversationCreationScope(
         path=[
@@ -1464,7 +1465,6 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
     assert current_runtime_scope_partition() is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("shape", ["object", "text", "array"])
 async def test_background_completion_retains_full_client_bounded_result(shape):
     from framework.batch.background_follow_up import background_result_output_data

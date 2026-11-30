@@ -39,8 +39,6 @@ from framework.services.outbox_handlers import _complete_execution_part
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.utils.postgresql_helpers import make_postgresql_db
 
-pytestmark = pytest.mark.unit
-
 CONVERSATION_ID = "conv_duration"
 TOOL_CALL_ID = "call_duration"
 PART_ID = build_execution_part_id(CONVERSATION_ID, TOOL_CALL_ID)
@@ -211,7 +209,6 @@ async def _drive_direct_tool_stream(monkeypatch: pytest.MonkeyPatch) -> list[dic
     return payloads
 
 
-@pytest.mark.asyncio
 async def test_direct_tool_completion_carries_the_producer_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """The endpoint stamps the instant it saw the tool finish, on the real clock."""
     before = datetime.utcnow() - timedelta(seconds=1)
@@ -226,7 +223,6 @@ async def test_direct_tool_completion_carries_the_producer_clock(monkeypatch: py
     assert before <= datetime.fromisoformat(stamped) <= after
 
 
-@pytest.mark.asyncio
 async def test_direct_tool_duration_ignores_however_long_the_outbox_took(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hold the work fixed, grow the outbox lag: the recorded duration must not move.
 
@@ -296,7 +292,6 @@ async def _drive_background_job(monkeypatch: pytest.MonkeyPatch, rows: dict[str,
     return finalized[0]
 
 
-@pytest.mark.asyncio
 async def test_background_job_start_is_when_it_started_not_when_it_was_queued(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -311,7 +306,6 @@ async def test_background_job_start_is_when_it_started_not_when_it_was_queued(
     assert row.extra_metadata["queued_ms"] == QUEUE_WAIT_MS
 
 
-@pytest.mark.asyncio
 async def test_background_job_restamp_preserves_the_rows_dispatch_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -323,7 +317,6 @@ async def test_background_job_restamp_preserves_the_rows_dispatch_metadata(
     assert rows[PART_ID].extra_metadata["thought_signature"] == "sig_abc"
 
 
-@pytest.mark.asyncio
 async def test_background_job_leaves_a_settled_row_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """A row cancelled while its job was still claimable keeps its finished duration.
 
@@ -341,7 +334,6 @@ async def test_background_job_leaves_a_settled_row_alone(monkeypatch: pytest.Mon
     assert "queued_ms" not in row.extra_metadata
 
 
-@pytest.mark.asyncio
 async def test_background_job_duration_ignores_however_long_it_waited(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hold the work fixed, grow the queue wait: the recorded duration must not move.
 

@@ -10,14 +10,10 @@ the Claude Code / Codex plan tools).
 from collections.abc import AsyncGenerator
 from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import Field, StringConstraints
 
 from framework import ToolRuntimeContext, tool
-from framework.artifacts.progress import artifact_result_delta_payload
-from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
-from framework.services.artifact_service import ArtifactService
-from tools.internal.plan_contract import (
+from framework.artifacts.plans import (
     MAX_PLAN_STEP_CONTENT_CHARS,
     MAX_PLAN_STEPS,
     MAX_PLAN_TITLE_CHARS,
@@ -27,40 +23,18 @@ from tools.internal.plan_contract import (
     build_plan_content,
     build_plan_steps,
 )
+from framework.artifacts.progress import artifact_result_delta_payload
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
+from framework.services.artifact_service import ArtifactService
 
 logger = get_logger()
 
-PlanTitle = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_TITLE_CHARS)]
-PlanStep = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_STEP_CONTENT_CHARS)]
+PlanTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_PLAN_TITLE_CHARS)]
+PlanStep = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_PLAN_STEP_CONTENT_CHARS)
+]
 PlanSteps = Annotated[list[PlanStep], Field(min_length=MIN_PLAN_STEPS, max_length=MAX_PLAN_STEPS)]
-
-
-def _validate_title(title: Any) -> str:
-    if not isinstance(title, str) or not title.strip():
-        raise ToolError("title is required and must be a non-empty string", tool_name="planning")
-    cleaned = title.strip()
-    if len(cleaned) > MAX_PLAN_TITLE_CHARS:
-        raise ToolError(f"title cannot exceed {MAX_PLAN_TITLE_CHARS} characters", tool_name="planning")
-    return cleaned
-
-
-def _validate_steps(steps: Any) -> list[str]:
-    if not isinstance(steps, list) or not steps:
-        raise ToolError("steps must be a non-empty list of step descriptions", tool_name="planning")
-    if len(steps) > MAX_PLAN_STEPS:
-        raise ToolError(f"steps cannot include more than {MAX_PLAN_STEPS} items", tool_name="planning")
-    cleaned: list[str] = []
-    for index, step in enumerate(steps):
-        if not isinstance(step, str) or not step.strip():
-            raise ToolError(f"step {index + 1} must be a non-empty string", tool_name="planning")
-        body = step.strip()
-        if len(body) > MAX_PLAN_STEP_CONTENT_CHARS:
-            raise ToolError(
-                f"step {index + 1} cannot exceed {MAX_PLAN_STEP_CONTENT_CHARS} characters",
-                tool_name="planning",
-            )
-        cleaned.append(body)
-    return cleaned
 
 
 @tool(
@@ -99,9 +73,6 @@ async def planning(
     Returns:
         The plan summary plus ``artifact_ids`` containing the plan reference.
     """
-    title = _validate_title(title)
-    step_bodies = _validate_steps(steps)
-
     conversation_id = runtime.conversation.conversation_id
     if not isinstance(conversation_id, str) or not conversation_id:
         raise ToolError("planning requires conversation_id to persist plan artifacts", tool_name="planning")
@@ -109,7 +80,7 @@ async def planning(
     if not isinstance(message_id, str) or not message_id:
         raise ToolError("planning requires message_id to persist plan artifacts", tool_name="planning")
 
-    content = build_plan_content(title, build_plan_steps(step_bodies))
+    content = build_plan_content(title, build_plan_steps(steps))
     artifact = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
         artifact_type=PLAN_ARTIFACT_TYPE,
@@ -126,7 +97,7 @@ async def planning(
         content=content,
     )
 
-    logger.debug(f"Created plan artifact {artifact.id} with {len(step_bodies)} steps")
+    logger.debug(f"Created plan artifact {artifact.id} with {len(steps)} steps")
 
     yield {
         "artifact_ids": [artifact.id],

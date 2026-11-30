@@ -19,10 +19,7 @@ from framework.services.agent_lab_conversations import (
 )
 from framework.services.conversation_service import ConversationService
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_get_conversation_part_forwards_conversation_scope() -> None:
     part = SimpleNamespace(id="part-1")
     database = SimpleNamespace(get_conversation_part=AsyncMock(return_value=part))
@@ -40,7 +37,6 @@ async def test_get_conversation_part_forwards_conversation_scope() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_get_latest_root_user_part_before_seq_forwards_scope() -> None:
     part = SimpleNamespace(id="part-1")
     database = SimpleNamespace(get_latest_root_user_part_before_seq=AsyncMock(return_value=part))
@@ -52,7 +48,6 @@ async def test_get_latest_root_user_part_before_seq_forwards_scope() -> None:
     database.get_latest_root_user_part_before_seq.assert_awaited_once_with("conversation-1", 42)
 
 
-@pytest.mark.asyncio
 async def test_list_markers_for_conversations_uses_one_tenant_database_call() -> None:
     markers = [SimpleNamespace(id="marker-one"), SimpleNamespace(id="marker-two")]
     database = SimpleNamespace(list_conversation_markers_for_conversations=AsyncMock(return_value=markers))
@@ -228,7 +223,6 @@ def test_build_rows_reject_unsupported_mapping_keys():
         )
 
 
-@pytest.mark.asyncio
 async def test_read_filter_services_default_viewer_to_user_id_for_access_level() -> None:
     db = AsyncMock()
     db.list_conversations.return_value = []
@@ -256,7 +250,6 @@ async def test_read_filter_services_default_viewer_to_user_id_for_access_level()
     assert db.count_conversation_inbox.await_args.kwargs["unread"] is True
 
 
-@pytest.mark.asyncio
 async def test_update_conversation_can_change_agent() -> None:
     db = AsyncMock()
     updated = SimpleNamespace(id="conv_1", agent_id="agent_new")
@@ -269,7 +262,6 @@ async def test_update_conversation_can_change_agent() -> None:
     db.update_conversation.assert_awaited_once_with("conv_1", {"agent_id": "agent_new"})
 
 
-@pytest.mark.asyncio
 async def test_read_filter_services_reject_distinct_attention_and_viewer_users() -> None:
     db = AsyncMock()
     db.list_conversations.return_value = []
@@ -290,7 +282,6 @@ async def test_read_filter_services_reject_distinct_attention_and_viewer_users()
     db.count_conversations.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_users() -> None:
     with pytest.raises(ValueError, match="attention_user_id and viewer_user_id to match"):
         await ConversationService.count_conversation_inbox(
@@ -300,7 +291,6 @@ async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_us
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("user_id", "expected_allow_tenant_scope"), [(None, True), ("auth0|alice", False)])
 async def test_count_conversation_inbox_passes_explicit_tenant_scope_flag(
     user_id: str | None,
@@ -327,7 +317,6 @@ async def test_count_conversation_inbox_passes_explicit_tenant_scope_flag(
     assert db.count_conversation_inbox.await_args.kwargs["allow_tenant_scope"] is expected_allow_tenant_scope
 
 
-@pytest.mark.asyncio
 async def test_sync_context_refs_replaces_with_deduped_refs():
     db = AsyncMock()
 
@@ -364,7 +353,6 @@ async def test_sync_context_refs_replaces_with_deduped_refs():
     assert ref.metadata == {"source": "first", "owner_id": "auth0|owner"}
 
 
-@pytest.mark.asyncio
 async def test_sync_context_refs_keeps_empty_deduped_metadata_as_object():
     db = AsyncMock()
 
@@ -392,7 +380,6 @@ async def test_sync_context_refs_keeps_empty_deduped_metadata_as_object():
     assert refs[0].metadata == {}
 
 
-@pytest.mark.asyncio
 async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitted():
     db = AsyncMock()
     db.reserve_conversation_part_seq_block.return_value = 7
@@ -408,7 +395,7 @@ async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitt
     assert db.reserve_conversation_part_seq_block.await_args_list[1].args == ("conv_1", 0)
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0300")
 @pytest.mark.parametrize("expected_record", [None, {"status": "block_pending", "started_at": "2026-11-23T12:00:00Z"}])
 async def test_guardrail_evaluation_transition_uses_database_compare_and_set(expected_record):
     db = AsyncMock()
@@ -434,7 +421,6 @@ async def test_guardrail_evaluation_transition_uses_database_compare_and_set(exp
     assert transition.await_args.kwargs["expected_record"] == expected_record
 
 
-@pytest.mark.asyncio
 async def test_record_run_guardrail_evaluation_delegates_atomic_write():
     db = AsyncMock()
     payload = {"status": "allowed"}
@@ -453,7 +439,6 @@ async def test_record_run_guardrail_evaluation_delegates_atomic_write():
     )
 
 
-@pytest.mark.asyncio
 async def test_create_marker_uses_empty_value_object_when_omitted():
     db = AsyncMock()
     db.create_conversation_marker.side_effect = lambda marker: marker
@@ -467,7 +452,6 @@ async def test_create_marker_uses_empty_value_object_when_omitted():
     assert marker.value == {}
 
 
-@pytest.mark.asyncio
 async def test_create_marker_rejects_non_object_value():
     with pytest.raises(ValueError, match="value must be a JSON object"):
         await ConversationService.create_marker(
@@ -477,7 +461,6 @@ async def test_create_marker_rejects_non_object_value():
         )
 
 
-@pytest.mark.asyncio
 async def test_update_marker_rejects_non_object_value():
     with pytest.raises(ValueError, match="value must be a JSON object"):
         await ConversationService.update_marker(
@@ -486,7 +469,6 @@ async def test_update_marker_rejects_non_object_value():
         )
 
 
-@pytest.mark.asyncio
 async def test_add_system_event_part_bumps_conversation_activity_when_updating_existing_part():
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
@@ -512,7 +494,6 @@ async def test_add_system_event_part_bumps_conversation_activity_when_updating_e
     db.create_conversation_part.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_add_system_event_part_rejects_empty_part_id():
     db = AsyncMock()
 
@@ -530,7 +511,6 @@ async def test_add_system_event_part_rejects_empty_part_id():
     db.create_conversation_part.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_add_user_message_part_uses_empty_metadata_object_when_omitted():
     db = AsyncMock()
     db.create_conversation_part.side_effect = lambda part: part
@@ -545,7 +525,6 @@ async def test_add_user_message_part_uses_empty_metadata_object_when_omitted():
     assert part.extra_metadata == {}
 
 
-@pytest.mark.asyncio
 async def test_add_user_message_part_with_attachments_uses_atomic_create():
     db = AsyncMock()
     db.create_conversation_part_with_attachments.side_effect = lambda part, _attachment_ids: part
@@ -565,7 +544,6 @@ async def test_add_user_message_part_with_attachments_uses_atomic_create():
     assert db.create_conversation_part_with_attachments.await_args.args[1] == ["file_1", "file_2"]
 
 
-@pytest.mark.asyncio
 async def test_add_system_event_part_uses_empty_metadata_object_when_omitted():
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
@@ -580,7 +558,6 @@ async def test_add_system_event_part_uses_empty_metadata_object_when_omitted():
     assert db.update_conversation_part.await_args.args[1]["extra_metadata"] == {}
 
 
-@pytest.mark.asyncio
 async def test_add_system_event_part_creates_system_event_part_type():
     db = AsyncMock()
     db.update_conversation_part.return_value = None
@@ -602,7 +579,6 @@ async def test_add_system_event_part_creates_system_event_part_type():
     db.create_conversation_part.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_add_system_event_part_repairs_stale_sequence_counter_on_seq_collision():
     class _UniqueViolation:
         pgcode = "23505"
@@ -643,7 +619,6 @@ async def test_add_system_event_part_repairs_stale_sequence_counter_on_seq_colli
     db.repair_conversation_part_seq_counter.assert_awaited_once_with("conv_1")
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_generates_opaque_server_id():
     """create_conversation never accepts a client-supplied id; the server picks ``conv_<uuid12>``."""
     db = AsyncMock()
@@ -659,7 +634,6 @@ async def test_create_conversation_generates_opaque_server_id():
     assert first.id != second.id
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_persists_authenticated_runtime_partition():
     db = AsyncMock()
     db.create_conversation.side_effect = lambda conversation: conversation
@@ -676,7 +650,6 @@ async def test_create_conversation_persists_authenticated_runtime_partition():
     assert conversation.scope_partition_key == ("fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account")
 
 
-@pytest.mark.asyncio
 async def test_get_or_create_conversation_by_origin_returns_existing_match():
     """A second call with the same (owner_user_id, origin_type, origin_id) returns the same id."""
     existing = SimpleNamespace(
@@ -707,7 +680,6 @@ async def test_get_or_create_conversation_by_origin_returns_existing_match():
     db.create_conversation.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_get_or_create_conversation_by_origin_creates_when_no_match():
     """Missing dedup row triggers a normal create with a server-generated id."""
     db = AsyncMock()
@@ -728,7 +700,6 @@ async def test_get_or_create_conversation_by_origin_creates_when_no_match():
     db.create_conversation.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_get_or_create_conversation_by_origin_recovers_from_integrity_race():
     """Two concurrent inserts: the loser catches IntegrityError and falls back to the winner."""
     existing = SimpleNamespace(id="conv_winner12", owner_user_id="auth0|alice", origin_type="system_chat")
@@ -750,7 +721,6 @@ async def test_get_or_create_conversation_by_origin_recovers_from_integrity_race
     assert db.find_conversation_by_origin.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_get_or_create_conversation_by_origin_always_creates_when_origin_id_none():
     """No origin_id ⇒ no dedup lookup, always fresh insert."""
     db = AsyncMock()
@@ -778,7 +748,6 @@ def test_agent_lab_candidate_cleanup_ignores_candidate_metadata():
     assert ConversationService._agent_lab_candidate_conversation_ids(conversation) == []
 
 
-@pytest.mark.asyncio
 async def test_sync_managed_access_grants_reconciles_policy_without_touching_direct_shares():
     db = AsyncMock()
 

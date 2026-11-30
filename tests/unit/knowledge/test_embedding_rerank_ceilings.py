@@ -21,17 +21,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.billing import usage_recording
+from framework.billing.errors import ProviderChargeUnknownError
+from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.billing.provider_usage_recording import record_raw_embedding_usage
 from framework.knowledge.rerankers import litellm_reranker as reranker_module
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
-from framework.llm import litellm_service
-from framework.llm.litellm_service import (
-    ProviderChargePlan,
-    ProviderChargeUnknownError,
-    record_raw_embedding_usage,
-)
-
-pytestmark = pytest.mark.unit
 
 _EFFECTIVE_AT = datetime(2026, 8, 23, tzinfo=timezone.utc)
 
@@ -72,10 +68,9 @@ def _embedding_card(model: str) -> ProviderRateCard:
     )
 
 
-@pytest.mark.asyncio
 async def test_embedding_ceiling_prices_the_requested_model_against_the_captured_card(monkeypatch) -> None:
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
     requested = "openai/text-embedding-4-large"
 
     await record_raw_embedding_usage(
@@ -103,10 +98,9 @@ async def test_embedding_ceiling_prices_the_requested_model_against_the_captured
     assert payload["pricing_basis"]["ceiling_basis"] == "captured_rate_card"
 
 
-@pytest.mark.asyncio
 async def test_embedding_with_no_ceiling_basis_still_raises(monkeypatch) -> None:
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
 
     with pytest.raises(ProviderChargeUnknownError):
         await record_raw_embedding_usage(
@@ -126,7 +120,6 @@ async def test_embedding_with_no_ceiling_basis_still_raises(monkeypatch) -> None
     record_usage.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_rerank_with_no_ceiling_basis_still_raises(monkeypatch) -> None:
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)

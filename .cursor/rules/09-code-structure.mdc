@@ -1,7 +1,8 @@
 ---
 description: Structural code standards — single sources of truth, validation layering, data access, endpoint shape
 globs: "**/*.py"
-alwaysApply: true
+paths: ["**/*.py"]
+alwaysApply: false
 ---
 # Code Structure Standards
 

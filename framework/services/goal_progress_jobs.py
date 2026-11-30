@@ -6,6 +6,7 @@ import hashlib
 from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.payloads import GoalProgressPayload
 from framework.database.connection import get_current_tenant
 from framework.evals.context import active_eval_environment
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
@@ -33,8 +34,14 @@ async def enqueue_goal_progress_follow_up(
 ) -> str:
     if not run_user_id:
         raise ValueError("Goal progress follow-up requires a run user.")
-    if (wake_reason is None) != (wake_payload is None):
-        raise ValueError("wake_reason and wake_payload must be provided together")
+    payload = GoalProgressPayload(
+        goal_id=snapshot.goal.id,
+        goal_version=snapshot.goal.version,
+        reason_key=reason_key,
+        eval_environment=active_eval_environment(),
+        wake_reason=wake_reason,
+        wake_payload=wake_payload,
+    )
 
     job_id = goal_progress_follow_up_job_id(
         goal_id=snapshot.goal.id,
@@ -44,16 +51,8 @@ async def enqueue_goal_progress_follow_up(
     request_payload: dict[str, Any] = {
         "background_auth_mode": "internal_proxy",
         "conversation_id": snapshot.goal.conversation_id,
-        "goal_id": snapshot.goal.id,
-        "goal_version": snapshot.goal.version,
-        "reason_key": reason_key,
+        **payload.model_dump(mode="json", exclude_none=True),
     }
-    eval_environment = active_eval_environment()
-    if eval_environment is not None:
-        request_payload["eval_environment"] = eval_environment
-    if wake_reason is not None:
-        request_payload["wake_reason"] = str(wake_reason)
-        request_payload["wake_payload"] = wake_payload
     metadata = JobMetadata(
         operation=GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         config=request_payload,
@@ -65,7 +64,9 @@ async def enqueue_goal_progress_follow_up(
         model_policy_overlay=capture_current_runtime_model_policy_overlay(),
         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
-    await create_job(job_id, run_user_id, [], metadata)
+    existing = await create_job(job_id, run_user_id, [], metadata, retry_failed=True)
+    if existing is not None:
+        return job_id
     logger.info(
         "Goal progress follow-up job enqueued",
         event="goal_progress_follow_up_job_enqueued",

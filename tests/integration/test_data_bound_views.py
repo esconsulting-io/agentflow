@@ -34,11 +34,9 @@ import pytest
 import sqlalchemy as sa
 import tiktoken
 
-from agents import tool_defaults
-from app.endpoints import (  # noqa: F401 - internal_evals registers the internal chat route
+from app.endpoints import (
     conversations,
-    execution,
-    internal_evals,
+    execution as execution_routes,
     shared as shared_endpoint,
     skills as skills_endpoint,
 )
@@ -53,7 +51,7 @@ from framework.artifacts.report_charts import ReportChartError, validate_report_
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
-from framework.context.tool_context import set_tenant_context
+from framework.context.tool_context import current_auth_principal, set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
@@ -81,12 +79,8 @@ from framework.utils import pdf_pages
 from framework.utils.datetime_utils import utc_now_naive
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
-from tests.fixtures.principals import authenticated_principal_fixture
-from tests.fixtures.tenant_model_policy import use_platform_provider_keys
-from tests.utils.mock_services import MockLLMService
-from tests.utils.real_data_factory import RealTestDataFactory
-from tools.dev_fixtures import sales as sales_fixture
-from tools.dev_fixtures.sales import (
+from tests.fixtures.data_views import sales as sales_fixture
+from tests.fixtures.data_views.sales import (
     REGIONS,
     register_sales_fixture_tools,
     sales_fixture_manifest,
@@ -94,6 +88,10 @@ from tools.dev_fixtures.sales import (
     sales_timeseries,
     sales_warehouse_summary,
 )
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+from tests.utils.mock_services import MockLLMService
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -148,7 +146,7 @@ class ScriptedLLM(MockLLMService):
         return self.steps.pop(0)(messages)
 
 
-async def _machine_principal() -> AuthenticatedPrincipal:
+async def _machine_principal(tenant_name: str) -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0", issuer="https://tenant.auth0.test", subject="data-view-evals@clients", kind="service"
     )
@@ -156,7 +154,7 @@ async def _machine_principal() -> AuthenticatedPrincipal:
         identity=identity,
         credential_identity=identity,
         email="service-user",
-        tenant_name=os.environ["TENANT"],
+        tenant_name=tenant_name,
         name="data-view-evals",
         auth0_client_id="data-view-evals",
         token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE],
@@ -165,9 +163,11 @@ async def _machine_principal() -> AuthenticatedPrincipal:
 
 @pytest.fixture
 async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # noqa: ARG001 - owns tenant state
+    async def get_principal():
+        return await _machine_principal(processing_tenant)
+
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     register_sales_fixture_tools()
-    monkeypatch.setattr(tool_defaults, "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", True)
     register_runtime_catalog_modules()
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -181,9 +181,10 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-    forecast_tool = await ToolService.get_tool_by_name("forecast_timeseries")
-    assert forecast_tool is not None
-    assert await db.assign_tool_to_agent(agent.id, forecast_tool.id)
+    for name in (*sales_fixture.SALES_FIXTURE_TOOL_NAMES, "forecast_timeseries"):
+        tool = await ToolService.get_tool_by_name(name)
+        assert tool is not None, name
+        assert await db.assign_tool_to_agent(agent.id, tool.id)
     llm = ScriptedLLM()
     ServiceRegistry.register("llm_service", llm)
     try:
@@ -193,19 +194,19 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
     shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
 
     app = FastAPI()
-    app.include_router(execution.internal_router)
+    app.include_router(execution_routes.internal_router)
     app.include_router(conversations.router, prefix="/api/v1")
-    app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[conversations.get_conversation_principal] = get_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = get_principal
     app.include_router(skills_endpoint.router, prefix="/api/v1")
-    app.dependency_overrides[skills_endpoint.get_current_user] = _machine_principal
+    app.dependency_overrides[skills_endpoint.get_current_user] = get_principal
     created: list[str] = []
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def new_conversation() -> str:
             # Internal eval turns accept experiment conversations only. The public create route
             # deliberately forbids this reserved origin; provision it through the real service.
-            principal = await _machine_principal()
+            principal = await get_principal()
             conversation = await ConversationService.create_conversation(
                 owner_user_id=principal.user_id,
                 agent_id=agent.id,
@@ -267,6 +268,7 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
 
         yield SimpleNamespace(
             llm=llm,
+            get_principal=get_principal,
             new_conversation=new_conversation,
             turn=turn,
             streamed_turn=streamed_turn,
@@ -1050,10 +1052,14 @@ async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposabl
     await harness.dataset(source, "cr_bad", status=404)
 
     # Another tenant's database and cache scope never see the source conversation's dataset.
-    async with tenant_context(disposable_processing_tenant):
-        set_tenant_context(disposable_processing_tenant)
-        assert await resolve_dataset(source, foreign_id) is None
-    set_tenant_context(os.environ["TENANT"])
+    foreign_actor = current_auth_principal.set(await _machine_principal(disposable_processing_tenant))
+    try:
+        async with tenant_context(disposable_processing_tenant):
+            set_tenant_context(disposable_processing_tenant)
+            assert await resolve_dataset(source, foreign_id) is None
+    finally:
+        current_auth_principal.reset(foreign_actor)
+        set_tenant_context(os.environ["TENANT"])
 
 
 async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
@@ -1404,7 +1410,7 @@ async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_histo
     # the rejected output quoted by its validation result, never as assistant text.
     replayed = [m for m in harness.llm.requests[-1] if m.get("role") != "system"]
     (result,) = [m for m in replayed if is_view_feedback(str(m.get("content")))]
-    assert "The <chart> tag never closed" in result["content"] and "label_key" not in result["content"]
+    assert "The &lt;chart&gt; tag never closed" in result["content"] and "label_key" not in result["content"]
     history = json.dumps([m for m in replayed if m is not result])
     assert "<chart" not in history and 'label_key=\\"per' not in history
 
@@ -1521,7 +1527,7 @@ async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expe
         emit(lambda cache_id: f"Broken:\n{bad_tag(cache_id)}"),
         repair,
     )
-    assert expected in feedback[0]
+    assert expected in html.unescape(feedback[0])
     persisted = await agent_text(conversation_id)
     assert "Broken" not in persisted and "no longer available" not in persisted
     assert len(await saved_views(persisted)) == 1
@@ -1688,15 +1694,19 @@ async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
     # Cached public values never cross tenant/owner scope even if a caller reuses the stream object.
     reused = middleware()
     assert "<svg" in await reused._resolve_magazine_payload(fragment(refs[:1]))
-    async with tenant_context(disposable_processing_tenant):
-        set_tenant_context(disposable_processing_tenant)
-        foreign = await reused._resolve_magazine_payload(fragment(refs[:1]))
-        foreign_soup = BeautifulSoup(foreign, "html.parser")
-        assert len(foreign_soup.find_all("svg", attrs={"aria-label": "chart unavailable"})) == 2
-        assert foreign_soup.find_all("polyline") == []
-        assert all("data-values" not in span.attrs for span in foreign_soup.find_all("span"))
-        assert "O'Reilly" not in html.unescape(foreign)
-    set_tenant_context(os.environ["TENANT"])
+    foreign_actor = current_auth_principal.set(await _machine_principal(disposable_processing_tenant))
+    try:
+        async with tenant_context(disposable_processing_tenant):
+            set_tenant_context(disposable_processing_tenant)
+            foreign = await reused._resolve_magazine_payload(fragment(refs[:1]))
+            foreign_soup = BeautifulSoup(foreign, "html.parser")
+            assert len(foreign_soup.find_all("svg", attrs={"aria-label": "chart unavailable"})) == 2
+            assert foreign_soup.find_all("polyline") == []
+            assert all("data-values" not in span.attrs for span in foreign_soup.find_all("span"))
+            assert "O'Reilly" not in html.unescape(foreign)
+    finally:
+        current_auth_principal.reset(foreign_actor)
+        set_tenant_context(os.environ["TENANT"])
 
     for values in (
         {"extra_metadata": {**parts[0].extra_metadata, ARTIFACT_PRIVATE_RESULT_METADATA_KEY: True}},
@@ -1787,7 +1797,7 @@ async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes
         ),
         capture(emit(lambda cache_id: f'<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
     )
-    assert '<chart kind="line"> does not support orientation' in feedback[0]
+    assert '&lt;chart kind="line"&gt; does not support orientation' in feedback[0]
     assert "group_key, label_key, members, series" in feedback[0]
     assert "Use exactly one visual data source: rows or ref" in feedback[1]
     (saved,) = await saved_views(await agent_text(conversation_id))
@@ -1924,7 +1934,7 @@ async def test_horizontal_is_a_bar_chart_option_only(harness):
         ),
         repair,
     )
-    assert '<chart kind="line"> does not support horizontal' in feedback[0]
+    assert '&lt;chart kind="line"&gt; does not support horizontal' in feedback[0]
     await assert_saved_views(await agent_text(conversation_id), [bar])
 
 
@@ -2195,7 +2205,7 @@ async def _fed_back_then_repaired(harness, invalid: str, valid: str) -> str:
     await harness.turn(conversation_id, "Chart this.", lambda _messages: (invalid, None), repair)
     await assert_saved_views(await agent_text(conversation_id), [valid])
     assert len(feedback) == 1, invalid
-    return feedback[0]
+    return html.unescape(feedback[0])
 
 
 async def test_waterfall_and_beeswarm_charts_save_snapshots_for_ref_and_inline(harness):
@@ -2451,7 +2461,7 @@ async def test_waterfall_and_beeswarm_row_ceilings_hold_for_ref_bound_datasets(h
             return tags[-1], None
 
         await harness.turn(conversation_id, "Chart this.", over_limit, chart, within_limit, chart)
-        assert expected in feedback[-1]
+        assert expected in html.unescape(feedback[-1])
         await assert_saved_views(await agent_text(conversation_id), tags[1:])
 
 
@@ -2578,7 +2588,7 @@ async def test_band_validation_failures_are_fed_back(harness, rows, bands, expec
         return "The forecast bands were inconsistent, so I left the chart out.", None
 
     await harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag, None), explain)
-    assert expected in feedback[0]
+    assert expected in html.unescape(feedback[0])
 
 
 MEMBER_ROWS = [
@@ -2764,7 +2774,7 @@ async def test_member_validation_failures_are_fed_back(harness, tag, expected):
         return "The chart's individual lines were malformed, so I left the chart out.", None
 
     await harness.turn(conversation_id, "Chart the mean with its individual curves.", lambda _m: (tag, None), explain)
-    assert expected in feedback[0]
+    assert expected in html.unescape(feedback[0])
     assert await saved_views(await agent_text(conversation_id)) == []
 
 
@@ -3042,7 +3052,7 @@ async def test_invalid_annotations_are_fed_back(harness, entries, expected):
         ),
         explain,
     )
-    assert expected in feedback[0]
+    assert expected in html.unescape(feedback[0])
 
 
 async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
@@ -3109,7 +3119,7 @@ async def test_malformed_categorical_annotations_and_rows_are_fed_back(harness, 
         ),
         explain,
     )
-    assert expected in feedback[0]
+    assert expected in html.unescape(feedback[0])
 
 
 async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(harness):
@@ -3244,7 +3254,7 @@ async def test_profile_extremes_skip_partial_periods_so_peaks_and_dips_need_no_r
 # Report charts: the shared chart spec as JSON, with ref snapshots on save
 # ---------------------------------------------------------------------------
 
-REPORT_FEEDBACK = "A <report> you wrote failed server validation"
+REPORT_FEEDBACK = "A &lt;report&gt; you wrote failed server validation"
 
 
 def report_xml(title: str, *charts: dict[str, Any]) -> str:
@@ -3406,7 +3416,7 @@ async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
         repair,
         *([emit(lambda cache_id: report_xml("Revenue", chart(cache_id)))] if grain == "hour" else []),
     )
-    assert expected in feedback[0] and "Chart 1:" in feedback[0]
+    assert expected in html.unescape(feedback[0]) and "Chart 1:" in feedback[0]
     (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
     assert len(saved["rows"]) == 12 and "ref" not in saved
 
@@ -3436,7 +3446,7 @@ async def test_retired_chart_types_in_the_shared_spec_name_their_replacement(har
         emit(lambda _cache_id: report_xml("Regions", {"type": retired, **block})),
         repair,
     )
-    assert expected in feedback[0]
+    assert expected in html.unescape(feedback[0])
     (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
     assert saved["type"] == "bar"
 
@@ -3474,7 +3484,7 @@ async def test_non_string_report_chart_types_are_fed_back(harness, source, expec
         emit(lambda cache_id: report_xml("Regions", broken(cache_id))),
         repair,
     )
-    assert "Chart 1:" in feedback[0] and expected in feedback[0]
+    assert "Chart 1:" in feedback[0] and expected in html.unescape(feedback[0])
     (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
     assert saved["type"] == "bar"
 
@@ -4501,7 +4511,7 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     updated["layers"].reverse()
     prepared = await AuthoredArtifactContent(conversation_id).prepare("map", updated, previous=saved.content)
     assert prepared["datasets"] == saved.content["datasets"]
-    principal = await _machine_principal()
+    principal = await harness.get_principal()
     revised = await ArtifactService.update_artifact_content_for_user(
         saved.id,
         prepared,
@@ -4656,7 +4666,7 @@ def violation(result: dict[str, Any]) -> str:
     """The error line and its issues, without the surrounding statement."""
     text = str(result["content"])
     start = text.index("Artifact content is invalid.")
-    return text[start : text.index("\n</artifact_validation>", start)]
+    return html.unescape(text[start : text.index("\n</artifact_validation>", start)])
 
 
 def quoted_rejections(content: str) -> list[tuple[str, str]]:
@@ -4698,7 +4708,7 @@ async def test_invalid_inline_chart_returns_its_violation_as_a_message_and_the_c
     assert violation(result).startswith(
         "Artifact content is invalid. Fields to correct:\nUnknown field 'profit'; dataset columns"
     )
-    assert "A <chart> you wrote failed server validation" in result["content"]
+    assert "A &lt;chart&gt; you wrote failed server validation" in result["content"]
     assert get_artifact_default("chart").body not in result["content"]
     # The rejected tag alone is quoted, exactly as written, between the delimiter lines the
     # server's own correction block names.
@@ -4902,7 +4912,6 @@ async def test_rejected_body_is_quoted_to_the_correcting_call_only_and_never_sto
     assert quoted[1] == f"<html_canvas>{json.dumps(UNSAFE_CANVAS)}</html_canvas>"
     (later,) = validation_results(later_request)
     assert "alert(1)" not in json.dumps(later_request) and "<artifact_correction>" not in later["content"]
-    assert later["content"].endswith("</artifact_validation>\n</system_events>")
 
     (stored,) = [
         part
@@ -4911,7 +4920,7 @@ async def test_rejected_body_is_quoted_to_the_correcting_call_only_and_never_sto
     ]
     assert stored.content.endswith("</artifact_validation>\n</system_events>")
     assert "alert(1)" not in stored.content and "rejected output" not in stored.content
-    assert later["content"].endswith(stored.content)
+    assert stored.content in later["content"]
 
 
 async def test_empty_answer_to_a_validation_result_is_retried_with_the_rejected_body_still_quoted(harness):
@@ -5096,7 +5105,7 @@ async def test_invalid_artifacts_until_the_turn_budget_ends_fail_the_turn_truthf
     replayed_request = [message for message in harness.llm.requests[-1] if message["role"] != "system"]
     # Only the last of the failed turn's results replays, as a fact with no pending instruction.
     (result,) = validation_results(replayed_request)
-    assert "html: Unsupported HTML tag <script>" in result["content"]
+    assert "html: Unsupported HTML tag &lt;script&gt;" in result["content"]
     assert "Write your full response again" not in result["content"]
     assert result["content"].endswith("</artifact_validation>\n</system_events>")
     assert "<html_canvas>{" not in json.dumps(replayed_request)

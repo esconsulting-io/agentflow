@@ -4,54 +4,92 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.llm import embedding_dimensions
-from framework.llm.embedding_dimensions import embedding_model_dimension
+from framework.llm.embedding_dimensions import (
+    EmbeddingCapabilities,
+    EmbeddingDimensionError,
+    embedding_model_accepts_dimensions,
+    embedding_model_dimension,
+    storage_dimension_for_model,
+)
 
-pytestmark = [
-    pytest.mark.unit,
-]
 
+@pytest.mark.parametrize(
+    "model",
+    [
+        "custom-provider/model-x",
+        "other/text-embedding-3-small",
+        "openai/future-text-embedding-3",
+        "other/cohere.embed-v4:0",
+        "other/voyage-3",
+        "other/text-embedding-004",
+    ],
+)
+def test_unknown_routes_cannot_borrow_runtime_metadata_or_name_capabilities(monkeypatch, model):
+    import litellm
 
-def test_dimension_uses_litellm_model_metadata(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        embedding_dimensions.litellm,
+        litellm,
         "model_cost",
-        {"custom-provider/model-x": {"output_vector_size": 2048}},
-        raising=False,
+        {model: {"output_vector_size": 512}, model.rsplit("/", 1)[-1]: {"output_vector_size": 1024}},
     )
-
-    assert embedding_model_dimension("custom-provider/model-x") == 2048
-
-
-def test_dimension_resolves_provider_prefixed_model_via_suffix(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(
-        embedding_dimensions.litellm,
-        "model_cost",
-        {"amazon.titan-embed-text-v2:0": {"output_vector_size": 1024}},
-        raising=False,
-    )
-
-    assert embedding_model_dimension("bedrock/amazon.titan-embed-text-v2:0") == 1024
+    assert LiteLLMEmbedder(model=model, dimensions=512).get_embedding_dimension() is None
+    assert embedding_model_accepts_dimensions(model) is False
+    embedder = LiteLLMEmbedder(model=model, dimensions=512)
+    assert "dimensions" not in embedder._query_embedding_kwargs(model, ["query"])
+    assert "input_type" not in embedder._query_embedding_kwargs(model, ["query"])
+    assert "input_type" not in embedder._document_embedding_kwargs(model, ["document"])
+    with pytest.raises(EmbeddingDimensionError, match="no known vector dimension"):
+        storage_dimension_for_model(model)
 
 
-def test_dimension_normalizes_bedrock_geo_profile_for_metadata(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(
-        embedding_dimensions.litellm,
-        "model_cost",
-        {"cohere.embed-v4:0": {"output_vector_size": 1536}},
-        raising=False,
-    )
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        EmbeddingCapabilities(768, document_input_type="passage", query_input_type="question"),
+        EmbeddingCapabilities(3072, True),
+    ],
+)
+def test_extension_dimensions_belong_only_to_exact_registered_route(capabilities):
+    from framework.extensions import register_platform_model_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.llm.model_registry import ModelSpec, get_model_category, get_supported_embedding_model_ids
 
-    assert embedding_model_dimension("bedrock/eu.cohere.embed-v4:0") == 1536
+    model = "custom-provider/semantic-vectors"
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_platform_model_policy(
+            "declared-embedding-dimensions",
+            model_specs={
+                model: ModelSpec(
+                    name="Extension vectors",
+                    context_window=8192,
+                    provider="custom-provider",
+                    released_at="2026-01-01",
+                    embedding=capabilities,
+                )
+            },
+            platform_model_replacements={},
+        )
+        assert get_model_category(model) == "embedding"
+        assert model in get_supported_embedding_model_ids()
+        embedder = LiteLLMEmbedder(model=model, dimensions=512)
+        assert embedding_model_dimension(model) == capabilities.native_dimension
+        assert embedder.get_embedding_dimension() == (512 if capabilities.accepts_dimensions else 768)
+        assert ("dimensions" in embedder._query_embedding_kwargs(model, ["query"])) == capabilities.accepts_dimensions
+        assert (
+            embedder._document_embedding_kwargs(model, ["document"]).get("input_type")
+            == capabilities.document_input_type
+        )
+        assert embedder._query_embedding_kwargs(model, ["query"]).get("input_type") == capabilities.query_input_type
+        assert storage_dimension_for_model(model) == (1536 if capabilities.accepts_dimensions else 768)
+        for other_route in ("other/semantic-vectors", "semantic-vectors", "custom-provider/semantic-vectors-future"):
+            assert embedding_model_dimension(other_route) is None
+            assert embedding_model_accepts_dimensions(other_route) is False
+    finally:
+        extension_contribution_registry.restore(snapshot)
+    assert embedding_model_dimension(model) is None
 
 
-def test_embedder_reports_no_dimension_for_model_without_metadata(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(embedding_dimensions.litellm, "model_cost", {}, raising=False)
-
-    assert LiteLLMEmbedder(model="openai/vendor-embedding-unknown-dim").get_embedding_dimension() is None
-
-
-@pytest.mark.asyncio
 async def test_prepare_model_updates_dimension_after_policy_remap() -> None:
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=1536)
     embedder._resolve_model = AsyncMock(  # type: ignore[method-assign]
@@ -64,18 +102,36 @@ async def test_prepare_model_updates_dimension_after_policy_remap() -> None:
     assert embedder.get_embedding_dimension() == 1024
 
 
-@pytest.mark.parametrize("resolved_model", ["bedrock/eu.cohere.embed-v4:0", "cohere/embed-v4.0"])
-def test_embedding_request_shape_uses_resolved_cohere_model_capabilities(resolved_model) -> None:
+@pytest.mark.parametrize(
+    "resolved_model,expected_width,dimensions,document_type,query_type",
+    [
+        ("bedrock/eu.cohere.embed-v4:0", 512, 512, "search_document", "search_query"),
+        ("cohere/embed-v4.0", 512, 512, "search_document", "search_query"),
+        ("cohere/embed-english-light-v3.0", 384, None, "search_document", "search_query"),
+        ("voyage/voyage-large-2", 1536, None, "document", "query"),
+        ("voyage/voyage-3-lite", 512, None, "document", "query"),
+    ],
+)
+async def test_embedding_requests_use_only_resolved_route_capabilities(
+    monkeypatch, resolved_model, expected_width, dimensions, document_type, query_type
+) -> None:
+    from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
+
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=512)
-
-    document_kwargs = embedder._document_embedding_kwargs(resolved_model, ["document"])
-    query_kwargs = embedder._query_embedding_kwargs(resolved_model, ["query"])
-
-    assert embedder._dimension_for_model(resolved_model) == 512
-    assert document_kwargs["dimensions"] == 512
-    assert document_kwargs["input_type"] == "search_document"
-    assert query_kwargs["dimensions"] == 512
-    assert query_kwargs["input_type"] == "search_query"
+    provider = AsyncMock(return_value=SimpleNamespace(data=[], usage={"prompt_tokens": 1}))
+    monkeypatch.setattr("litellm.aembedding", provider)
+    await aembedding_with_exact_provider_receipt(
+        single_attempt=False, **embedder._document_embedding_kwargs(resolved_model, ["document"])
+    )
+    await aembedding_with_exact_provider_receipt(
+        single_attempt=False, **embedder._query_embedding_kwargs(resolved_model, ["query"])
+    )
+    document_kwargs, query_kwargs = [call.kwargs for call in provider.await_args_list]
+    assert embedder._dimension_for_model(resolved_model) == expected_width
+    assert document_kwargs["model"] == query_kwargs["model"] == resolved_model
+    assert document_kwargs.get("dimensions") == query_kwargs.get("dimensions") == dimensions
+    assert document_kwargs["input_type"] == document_type
+    assert query_kwargs["input_type"] == query_type
 
 
 def test_embedding_request_shape_drops_configured_input_type_after_symmetric_remap() -> None:

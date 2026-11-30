@@ -11,8 +11,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.sources import file as file_source
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
-pytestmark = pytest.mark.unit
-
 MARKDOWN_TEXT = "# Guide\n\nIntro paragraph about the rollout.\n\n## Setup\n\nInstall the tool and run it once.\n"
 
 
@@ -48,7 +46,6 @@ async def _resolved_sizes_by_document_type(kb: KnowledgeBase, monkeypatch: pytes
     return resolved
 
 
-@pytest.mark.asyncio
 async def test_auto_chunk_size_resolves_per_file_type_yaml_sizes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -63,7 +60,6 @@ async def test_auto_chunk_size_resolves_per_file_type_yaml_sizes(
     assert resolved == {"markdown": 1000, "pdf": 1400}
 
 
-@pytest.mark.asyncio
 async def test_explicit_chunk_size_overrides_uniformly_across_file_types(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

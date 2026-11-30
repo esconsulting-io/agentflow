@@ -16,8 +16,6 @@ import pytest
 
 from framework.tools.clean_validation import compact_tool_schema
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_nullable_union_collapses_to_a_nullable_type():
     schema = {

@@ -1,5 +1,7 @@
 ---
 description: Declarative inline status copy for artifacts, tools, and sub-agents (progress_updates / ProgressPhrase)
+globs: ["artifacts/**", "tools/**", "agents/**", "framework/tools/progress.py"]
+paths: ["artifacts/**", "tools/**", "agents/**", "framework/tools/progress.py"]
 alwaysApply: false
 ---
 # Inline Progress Status — `progress_updates`
@@ -72,9 +74,9 @@ so the phase index roughly mirrors progress through the work.
 - **3–6 words per phrase** — short enough to read at a glance, long enough to feel
   intentional.
 - **Domain nouns from the surface's own world** — cover, lede, pull-quotes for the
-  magazine artifact; tables, columns, SELECT for `SnowflakeAgent`.
+  magazine artifact; tables, columns, SELECT for a SQL tool.
 - **8–14 entries per pool** — enough for ~30–60 seconds of variety at a 4s cadence.
-- **Match the surface's voice** — `SnowflakeAgent` leans dry ("Validating the SQL...");
+- **Match the surface's voice** — a SQL tool can use plain language ("Validating the SQL...");
   the `magazine` artifact leans editorial ("Setting the pull quotes just so...").
 
 ## Examples

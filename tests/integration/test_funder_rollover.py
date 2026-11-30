@@ -8,19 +8,24 @@ import sqlalchemy as sa
 
 from config import settings as config
 from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import fence_from_row
+from framework.budget.funder_enrollment import enroll_funder
 from framework.budget.funder_rollover import roll_over_due_funders
-from tests.integration.test_funder_cutover import cutover_stack, historical_event
+from tests.integration.test_funder_enrollment import enrollment_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_worker_reports_runtime_identity_mismatch_without_rewriting_authority(monkeypatch):
-    async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        await historical_event(sessions, fence, "10.25")
-        original = await cutover_funder(
-            sessions, authority, fence, actor="qa", reason="retained populated enrollment", writers_quiesced=True
+    async with enrollment_stack(monkeypatch, opening_amounts=("10.25",), tenant_funder=True) as (
+        sessions,
+        _,
+        context,
+        fence,
+        authority,
+    ):
+        original = await enroll_funder(
+            sessions, authority, fence, actor="qa", reason="retained populated enrollment", context=context
         )
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "development")
         instant = datetime.combine(fence.period_start, datetime.min.time(), tzinfo=timezone.utc)
@@ -29,24 +34,29 @@ async def test_worker_reports_runtime_identity_mismatch_without_rewriting_author
         async with sessions() as session:
             rows = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().all()
             assert len(rows) == 1
-            assert rows[0]["environment"] == "test"
+            assert rows[0]["environment"] == fence.shard.environment
             assert rows[0]["generation"] == original.generation
         assert (await authority.read(original)).settled_usd == Decimal("10.25")
-        monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+        monkeypatch.setattr(config.settings, "ENVIRONMENT", fence.shard.environment)
         assert await roll_over_due_funders(sessions, authority, instant=instant) == {}
 
 
 @pytest.mark.parametrize("runtime_environment", ["test", "TEST"])
 async def test_rollover_advances_enrolled_funders_without_opt_in(monkeypatch, runtime_environment):
-    async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        await historical_event(sessions, fence, "10.25")
-        original = await cutover_funder(
+    async with enrollment_stack(monkeypatch, opening_amounts=("10.25",), tenant_funder=True) as (
+        sessions,
+        _,
+        context,
+        fence,
+        authority,
+    ):
+        original = await enroll_funder(
             sessions,
             authority,
             fence,
             actor="qa",
             reason="reviewed original enrollment",
-            writers_quiesced=True,
+            context=context,
         )
         next_month = (fence.period_start + timedelta(days=32)).replace(day=1)
         instant = datetime.combine(next_month, datetime.min.time(), tzinfo=timezone.utc)

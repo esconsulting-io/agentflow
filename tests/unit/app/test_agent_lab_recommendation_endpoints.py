@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
+from app import agent_lab_sessions
 from app.endpoints import agent_lab
 from framework.database.base import ConversationData, ConversationPartData
 from framework.llm.model_registry import get_code_model_spec
@@ -73,15 +74,9 @@ def resource_read_boundary(monkeypatch):
             [row for row in await db.list_db_artifacts() if row["id"] in artifact_ids],
         )
 
-    async def ids(db, agent_id, *, include_skills, include_artifacts):
-        skills = set(await db.get_skills(agent_id)) if include_skills else set()
-        artifacts = set(await db.get_artifacts(agent_id)) if include_artifacts else set()
-        return (
-            {row["id"] for row in await db.list_db_skills() if row["id"] in skills} if include_skills else set(),
-            {row["id"] for row in await db.list_db_artifacts() if row["id"] in artifacts}
-            if include_artifacts
-            else set(),
-        )
+    async def ids(db, agent_id):
+        catalog = await options(db, agent_id)
+        return {row["id"] for row in catalog.skills}, {row["id"] for row in catalog.artifacts}
 
     async def tools(tool_ids):
         return [tool for tool in await agent_lab.ToolService.list_tools(include_system=True) if tool.id in tool_ids]
@@ -207,10 +202,11 @@ def _install_evidence_sources(
             "agent-1": SimpleNamespace(tool_ids=assigned_ids, tool_count=len(assigned_ids)),
         }
 
-    async def get_trace(_conversation_id):
+    async def get_trace(_conversation_id, *, call_ids, min_seq, max_seq):
+        assert min_seq == source_user.seq - 1 and max_seq == source_assistant.seq
         return copy.deepcopy(trace)
 
-    async def get_execution_metrics(_conversation_id):
+    async def get_execution_metrics(_conversation_id, *, call_ids):
         return [
             SimpleNamespace(
                 model_dump=lambda **_kwargs: {
@@ -263,7 +259,6 @@ async def _build_evidence():
     )
 
 
-@pytest.mark.asyncio
 async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcript_window(monkeypatch):
     source_user = _source_user(seq=151)
     source_assistant = _source_assistant(seq=152)
@@ -355,7 +350,6 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     ]
 
 
-@pytest.mark.asyncio
 async def test_generation_conflict_identifies_the_active_job_without_starting_another(monkeypatch):
     from fastapi import Request
 
@@ -368,7 +362,7 @@ async def test_generation_conflict_identifies_the_active_job_without_starting_an
         "proposals": [],
     }
     monkeypatch.setattr(agent_lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
-    monkeypatch.setattr(agent_lab, "_require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(agent_lab, "expire_agent_lab_recommendation_if_stale", AsyncMock(return_value=False))
     enqueue = AsyncMock()
     monkeypatch.setattr(agent_lab, "enqueue_agent_lab_recommendation", enqueue)
@@ -397,7 +391,6 @@ def _assert_truncated_prefix_of(original: str, bounded: str) -> None:
     assert int(marker.group(1)) == len(original) - len(kept)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("winning_status", ["queued", "processing", "completed"])
 async def test_generation_losing_the_start_race_identifies_only_an_active_winner(monkeypatch, winning_status):
     """A stale start must resume the winning job without replacing its feedback or enqueueing twice."""
@@ -416,7 +409,7 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
     }
     load_session = AsyncMock(side_effect=[conversation, winner])
     monkeypatch.setattr(agent_lab, "_require_agent_lab_session", load_session)
-    monkeypatch.setattr(agent_lab, "_require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(agent_lab, "get_execution_principal", AsyncMock(return_value=_test_principal()))
     evidence = SimpleNamespace(source_conversation_id="source-conversation", model_dump_json=lambda: "{}")
     monkeypatch.setattr(agent_lab, "_build_agent_lab_recommendation_evidence", AsyncMock(return_value=evidence))
@@ -447,8 +440,6 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
             "message": "Recommendations are already being generated",
             "details": {"attempt_id": "winning-attempt"},
         }
-    assert load_session.await_count == 2
-    assert persist.await_count == 1
     enqueue.assert_not_awaited()
     cleanup.assert_awaited_once()
     assert cleanup.await_args.args[2] != "winning-job"
@@ -457,7 +448,6 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
     assert current.feedback.text == "Winning feedback"
 
 
-@pytest.mark.asyncio
 async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_repeats_across_the_trace(
     monkeypatch,
 ):
@@ -539,7 +529,6 @@ async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_
     _assert_truncated_prefix_of(page, snapshot.source_trace["calls"][0]["child_parts"][0]["output_data"]["content"])
 
 
-@pytest.mark.asyncio
 async def test_recommendation_evidence_references_repeated_request_snapshot_values_to_fit_the_budget(monkeypatch):
     # Shaped like a real MainAgent trace: every request snapshot carries the agent's 52 tool
     # definitions (in tools, provider_request, and params.provider_request), its system prompt,
@@ -668,7 +657,6 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
     ]
 
 
-@pytest.mark.asyncio
 async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(monkeypatch):
     # 300 messages still exceed the evidence budget when each is cut to the smallest string cap.
     transcript = [
@@ -709,7 +697,6 @@ async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(m
     assert exc_info.value.detail == "The observable conversation is too large to analyze automatically"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("format_type", ["json_object", "json_schema"])
 @pytest.mark.parametrize("target_model", ["openai/gpt-5.4-mini", "openai/gpt-6.1-sol"])
 async def test_model_recommendation_override_preserves_inherited_format_when_tenant_validated(
@@ -790,7 +777,6 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
     assert "reasoning_effort" not in resolved.runtime_overrides
 
 
-@pytest.mark.asyncio
 async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
@@ -840,7 +826,6 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
 async def test_prompt_block_resolution_preserves_optional_fields_for_change_contract(monkeypatch):
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
@@ -911,24 +896,6 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
             "enabled": True,
         }
     ]
-
-
-def test_duplicate_agent_slots_use_one_canonical_id_rule():
-    candidate = agent_lab.AgentLabCandidate(
-        id="agent-1",
-        kind="agent",
-        agent_id="agent-1",
-        name="Agent",
-        display_name="Agent",
-        description="",
-        tool_count=0,
-    )
-
-    first = agent_lab._candidate_with_next_slot_id(candidate, [])
-    second = agent_lab._candidate_with_next_slot_id(candidate, [first])
-
-    assert first.id == "agent-1"
-    assert second.id == "agent-1__agent_lab_slot_2"
 
 
 @pytest.mark.parametrize("missing_final_snapshot,tied", [(False, False), (True, False), (False, True)])

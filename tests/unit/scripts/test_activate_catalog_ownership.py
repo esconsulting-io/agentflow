@@ -12,8 +12,6 @@ import pytest
 
 from tests.fixtures.catalog_ownership import drain_receipt
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 @pytest.mark.parametrize("failure", ["digest-mismatch", "secret-field"])
 def test_operator_cli_rejects_receipts_without_database_or_secret_echo(tmp_path, monkeypatch, failure):

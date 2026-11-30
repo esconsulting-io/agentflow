@@ -29,12 +29,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def disable_customer_toolkit_sandbox_gate_by_default(monkeypatch):
-    monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "false")
+    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", False)
 
 
 class _FakeSession:
@@ -165,7 +163,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
@@ -215,7 +213,7 @@ class TestExplicitAgentCacheInvalidation:
             return db
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.agents.database_registry.AgentFactory.create_from_db",
             AsyncMock(side_effect=AssertionError("a cache hit must not rebuild the agent")),
@@ -257,7 +255,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
@@ -283,7 +281,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
@@ -314,7 +312,7 @@ class TestExplicitAgentCacheInvalidation:
             return db
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.agents.database_registry.AgentFactory.create_from_db",
             AsyncMock(side_effect=AssertionError("a cache hit must not rebuild the agent")),
@@ -336,7 +334,7 @@ class TestExplicitAgentCacheInvalidation:
             return db
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         _AuthorityProbe().install(monkeypatch)
 
         assert await registry.get_agent_by_name("DiamondAgent") is None
@@ -355,7 +353,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
 
         assert await registry.get_agent_by_name("DiamondAgent") is None
         assert "DiamondAgent" not in registry._name_to_id_cache["tenant_a"]
@@ -376,7 +374,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
@@ -407,7 +405,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
@@ -430,7 +428,7 @@ class TestExplicitAgentCacheInvalidation:
             raise RuntimeError("tenant db unavailable")
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", broken_get_database)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         registry._name_to_id_cache["tenant_a"] = {}
 
         with pytest.raises(AgentRegistryUnavailable) as exc_info:
@@ -456,7 +454,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", missing_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
@@ -478,7 +476,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", broken_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr(
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
@@ -495,7 +493,7 @@ class TestExplicitAgentCacheInvalidation:
             raise RuntimeError("database not configured")
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         registry._name_to_id_cache["tenant_a"] = {}
 
         with pytest.raises(AgentRegistryUnavailable) as exc_info:
@@ -532,7 +530,7 @@ class TestExplicitAgentCacheInvalidation:
             return db
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         registry._name_to_id_cache["tenant_a"] = {}
 
         with pytest.raises(AgentRegistryUnavailable) as exc_info:
@@ -558,7 +556,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", missing_create_from_db)
-        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         registry._name_to_id_cache["tenant_a"] = {"DiamondAgent": "agent-x"}
 
         assert await registry.get_agent_by_name("DiamondAgent") is None
@@ -800,7 +798,7 @@ class TestReadinessGatedOnAppInit:
         async def migrations_current():
             return True
 
-        monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "true")
+        monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", True)
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
@@ -943,3 +941,22 @@ async def test_ready_uses_tenant_and_code_catalog_health_without_control_databas
     response = await readiness_check()
     assert response.status_code == 200
     assert json.loads(response.body) == {"ready": True}
+
+
+async def test_production_readiness_recovers_when_redis_returns(monkeypatch):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.asgi import app, readiness_check
+
+    monkeypatch.setattr("app.asgi.production_like_environment", lambda: True)
+    monkeypatch.setattr("framework.bootstrap.startup.database_configured", lambda: True)
+    monkeypatch.setattr("framework.database.connection.health_check_database", AsyncMock(return_value=True))
+    monkeypatch.setattr("framework.database.connection.check_migrations_current", AsyncMock(return_value=True))
+    monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
+    redis = SimpleNamespace(ping=AsyncMock(side_effect=[RedisConnectionError(), True]))
+    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", AsyncMock(return_value=redis))
+
+    unavailable = await readiness_check()
+    assert unavailable.status_code == 503
+    assert json.loads(unavailable.body)["reason"] == "redis unavailable"
+    assert (await readiness_check()).status_code == 200

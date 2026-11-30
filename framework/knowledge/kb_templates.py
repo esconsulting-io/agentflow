@@ -16,7 +16,8 @@ from typing import Any
 import yaml
 
 from framework.content_layout import validate_agent_names
-from framework.content_paths import base_content_roots, extension_content_roots
+from framework.content_paths import content_sources
+from framework.content_sources import ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -130,50 +131,27 @@ def load_kb_templates() -> list[KnowledgeBaseTemplate]:
     used by prompts, skills, and artifacts.
     """
     by_key: dict[str, KnowledgeBaseTemplate] = {}
-    base_keys: set[str] = set()
-    framework_keys: set[str] = set()
-
-    for root in base_content_roots("knowledge_bases"):
-        for template in scan_kb_template_root(root):
-            if template.key in by_key:
-                logger.warning(
-                    f"Base KB template {template.key!r} at {root} shadows an earlier base template; "
-                    "keeping the earlier version. Rename the template to include both.",
-                    data={"name": template.key, "root": str(root), "layer": "base", "shadowed": "base"},
-                )
-                continue
-            by_key[template.key] = template
-            base_keys.add(template.key)
-
-    for template in scan_kb_template_root(default_kb_template_root()):
-        if template.key in by_key:
-            logger.warning(
-                f"Framework KB template {template.key!r} is replaced by base content; keeping the base version.",
-                data={"name": template.key, "layer": "framework", "shadowed": "base"},
-            )
+    source_by_key: dict[str, ContentSource] = {}
+    for source in content_sources("knowledge_bases", framework_root=default_kb_template_root()):
+        if source.root is None:
             continue
-        by_key[template.key] = template
-        framework_keys.add(template.key)
-
-    for root in extension_content_roots("knowledge_bases"):
-        for template in scan_kb_template_root(root):
+        for template in scan_kb_template_root(source.root):
             if template.key in by_key:
-                if template.key in base_keys:
-                    source = "base KB template"
-                    shadowed = "base"
-                elif template.key in framework_keys:
-                    source = "framework KB template"
-                    shadowed = "framework"
-                else:
-                    source = "earlier extension KB template"
-                    shadowed = "extension"
+                validate_extension_collision("KB template", template.key, source_by_key[template.key], source)
                 logger.warning(
-                    f"Extension KB template {template.key!r} at {root} shadows a {source}; "
-                    "keeping the earlier version. Rename the extension template to include it.",
-                    data={"name": template.key, "root": str(root), "layer": "extension", "shadowed": shadowed},
+                    f"{source.layer.capitalize()} KB template {template.key!r} at {source.root} shadows an earlier "
+                    f"{source_by_key[template.key].layer} template; keeping the earlier version.",
+                    event="knowledge.template.shadowed",
+                    data={
+                        "name": template.key,
+                        "root": str(source.root),
+                        "layer": source.layer,
+                        "shadowed": source_by_key[template.key].layer,
+                    },
                 )
                 continue
             by_key[template.key] = template
+            source_by_key[template.key] = source
 
     return list(by_key.values())
 

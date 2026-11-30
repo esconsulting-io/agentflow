@@ -1,0 +1,63 @@
+# Extension authoring API v1: candidate additions
+
+The supported authoring imports live under `framework.extensions.api`, grouped by capability. Installation descriptors
+and contribution registration use `framework.extensions`; trusted HTTP adapters use `app.extension_api` and
+`app.extension_artifacts`. The plugin-provider implementation packages are not a second registration API for extension
+authors. A descriptor declares a literal `api_version=1`; unsupported versions fail before registration.
+
+These are additive v1 contracts in the current unpublished candidate:
+
+- Agent, tool, prompt, artifact and mention declarations, runtime context and explicit implementation registration.
+- Current-tenant artifact catalog reads that acquire their own database and preserve invocation/catalog authority.
+- Verified principal/request context, client dependencies, approval metadata, result summarizers and `AppliesWhen`.
+- Model capability/configuration/schema helpers, local token estimation, tenant/task model resolution and dispatch.
+- Diagnostic redaction, read-only correlation, metrics and spans.
+- Requester-scoped integration availability/shared grants, exact manifest and probe registration reads, and trusted
+  installation external-key resolution. Probe lookup does not expose the mutable registry or credential values.
+  Installation composition declares host capabilities with `register_shared_integration_requirement`; runtime adapters
+  call `resolve_shared_integration_grant(provider_id)`. The first lookup resolves all declared providers in one
+  requester-scoped host call; later lookups share that request cache. Undeclared providers fail explicitly.
+- Explicit tenant context and tenant-scoped SQLAlchemy sessions.
+- Exact field validators, the existing research bare-domain contract, `xml_attr`, communication draft attachment
+  content, and `MAIN_AGENT_NAME` for declaring the configured main agent's parent relationship.
+
+The domain validators now have a generic validation owner rather than importing a tool implementation package. Their
+existing semantics, including the declared lowercase bare-domain schema and accepted domain handling, are preserved.
+The unpublished grant facade now follows the adopted singular resolver and composition-time declaration contract;
+its removed plural candidate name has no compatibility alias. Core's internal file layout and arbitrary
+methods on returned host objects do not become public merely because a supported facade uses them.
+
+## Version and adoption contract
+
+Version 1 is the only supported major extension API contract today. Additive symbols do not require a major bump;
+consumers still need a Core release that actually supplies them. Breaking public names or semantics require a new API
+version, a documented consumer migration and explicit compatibility qualification. There is no prior major version to
+claim N-1 support for yet, and no speculative compatibility branch is installed.
+
+The source changes and unpublished wheel qualification do not update a consumer's committed package pin or prove
+adoption. Prepare the compatible consumer changes against the exact candidate; publish/select an immutable shared Core
+release and update a consumer pin only through its authorized release process. Do not infer compatibility from the
+descriptor's v1 number alone, numeric package version ordering, or an optional-import fallback.
+
+## Curated authoring versus advanced host integration
+
+Ordinary authored agents, tools, prompt builders, resolvers and artifact schemas should use the capability modules. A
+trusted installation may also compose advanced host services: multi-resource artifact transactions, attachment
+storage/materialization, fixture-engine isolation, provisioning locks, shared caches, query/rendering engines or
+complete model/prompt workflows. Those dependencies are private and need explicit paired qualification when Core
+changes; exposing every internal class would freeze the implementation instead of establishing a useful API.
+
+The Syncly candidate records each retained private dependency by production file, module, symbol and reviewed reason.
+Its default-deny import ratchet checks actual public `__all__` exports, forbids new private sites, and requires removing
+stale exceptions. Historical migration imports are preserved separately. This is an explicit remaining advanced-host
+boundary, not a claim that every consumer import has migrated to the public API.
+
+## Qualification
+
+The runnable example exercises the normal descriptor and tenant convergence path against PostgreSQL. The Syncly consumer
+exercises actual registration, prompt builders, schema/field behavior, integration ownership, provisioning and content
+discovery against an unpublished installed wheel. Negative import mutations must fail the consumer ratchet. Public
+symbols and version rejection are checked separately from source-only import inspection.
+
+These are local package/composition checks. They do not publish a release, move a pin, migrate a hosted tenant, or
+establish a deployed image or live consumer adoption.

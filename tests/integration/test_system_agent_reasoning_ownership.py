@@ -1,7 +1,7 @@
 """Reasoning-only overrides and administrator model overrides survive system-agent bootstrap.
 
 Real disposable tenant Postgres, real tenant bootstrap, and the production edit paths
-(``SubAgentService.update_agent``, behind ``PATCH /agents/{agent_id}``). A
+(``AgentConfigurationService.update_agent``, behind ``PATCH /agents/{agent_id}``). A
 second ``bootstrap_tenant`` is exactly what a server restart runs for the tenant.
 """
 
@@ -12,11 +12,11 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
-from framework.services.subagent_service import SubAgentService
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -49,8 +49,8 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
     main = await _agent("MainAgent")
     research = await _agent("ResearchAgent")
 
-    await SubAgentService.update_agent(main.id, {"llm_config": {"reasoning": MEDIUM}})
-    await SubAgentService.update_agent(research.id, {"llm_config": {"reasoning": {"mode": "disabled"}}})
+    await AgentConfigurationService.update_agent(main.id, {"llm_config": {"reasoning": MEDIUM}})
+    await AgentConfigurationService.update_agent(research.id, {"llm_config": {"reasoning": {"mode": "disabled"}}})
     db = await get_database()
     async with db.async_session_factory() as session:
         # Drift a code-owned key the way a stale deploy would leave it.
@@ -70,8 +70,8 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
     assert "temperature" not in main_config
     assert (await _agent("ResearchAgent")).llm_config["reasoning"] == {"mode": "disabled"}
 
-    await SubAgentService.update_agent(main.id, {"llm_config": {"reasoning": None}})
-    await SubAgentService.update_agent(research.id, {"llm_config": {"reasoning": None}})
+    await AgentConfigurationService.update_agent(main.id, {"llm_config": {"reasoning": None}})
+    await AgentConfigurationService.update_agent(research.id, {"llm_config": {"reasoning": None}})
     await _bootstrapped()
     assert "reasoning" not in (await _agent("MainAgent")).llm_config
     assert "reasoning" not in (await _agent("ResearchAgent")).llm_config
@@ -86,8 +86,10 @@ async def test_system_agents_keep_admin_model_config_after_bootstrap(owned_tenan
     main = await _agent("MainAgent")
     research = await _agent("ResearchAgent")
 
-    await SubAgentService.update_agent(main.id, {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": MEDIUM}})
-    await SubAgentService.update_agent(research.id, {"llm_config": {"temperature": 0.9}})
+    await AgentConfigurationService.update_agent(
+        main.id, {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": MEDIUM}}
+    )
+    await AgentConfigurationService.update_agent(research.id, {"llm_config": {"temperature": 0.9}})
     await _bootstrapped()
 
     assert (await _agent("MainAgent")).llm_config["model"] == "openai/gpt-5.4-mini"

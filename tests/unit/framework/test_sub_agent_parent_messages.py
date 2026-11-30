@@ -111,7 +111,6 @@ async def _collect_events_and_outcomes(
     return events, outcomes
 
 
-@pytest.mark.asyncio
 async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_knows_empty(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
@@ -149,7 +148,6 @@ async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_kn
     assert context.get_custom_metrics()["pending_injections_initial_skip"] is True
 
 
-@pytest.mark.asyncio
 async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
     """A blocking sub-agent skips the per-turn injection SELECT on every turn.
 
@@ -196,7 +194,6 @@ async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
     assert context.get_custom_metrics()["pending_injections_blocking_skip"] is True
 
 
-@pytest.mark.asyncio
 async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
     """A non-blocking (background) sub-agent still polls injections each turn."""
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
@@ -239,7 +236,6 @@ async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
     assert "pending_injections_blocking_skip" not in context.get_custom_metrics()
 
 
-@pytest.mark.asyncio
 async def test_final_response_is_trace_phased(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
@@ -282,7 +278,6 @@ async def test_final_response_is_trace_phased(monkeypatch):
     assert "persist_final_response" in phase_starts
 
 
-@pytest.mark.asyncio
 async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
@@ -433,40 +428,25 @@ async def test_parent_message_reply_uses_the_normal_response_format(monkeypatch)
     assert any(event.type == EventType.DELTA for event in events)
 
 
-@pytest.mark.asyncio
-async def test_pending_injection_failure_is_traced_without_crashing_the_turn(monkeypatch):
+async def test_pending_injection_failure_prevents_a_model_call_and_completion(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
     run_state = _run_state()
-
-    async def _get_pending_conversation_inputs(**_kwargs):
-        raise RuntimeError("database unavailable")
-
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Continuing the delegated task.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, **_kwargs):  # noqa: ANN001
-        return None
-
+    model_call = AsyncMock()
+    monkeypatch.setattr(Agent, "_process_chat_turn", model_call)
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
-        _get_pending_conversation_inputs,
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
-
-    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
-
-    assert outcomes == [TurnOutcome.COMPLETED]
+    events = []
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        async for event, _ in sub_agent._run_turn(
+            context=context, run_state=run_state, conversation_part_ids_appended_as_continuations=set()
+        ):
+            if event is not None:
+                events.append(event)
+    model_call.assert_not_called()
+    assert run_state.turn_state.completed is False
     phase_ends = [
         event
         for event in events
@@ -479,7 +459,6 @@ async def test_pending_injection_failure_is_traced_without_crashing_the_turn(mon
     assert phase_ends[0].content["error_type"] == "RuntimeError"
 
 
-@pytest.mark.asyncio
 async def test_legacy_injection_without_continue_flag_completes_normally(monkeypatch):
     """Injections that omit ``continue_after_reply`` must not flip on continue behavior.
 
@@ -617,8 +596,8 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
     assert len(late_messages) == 1
 
 
-@pytest.mark.asyncio
-async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypatch):
+@pytest.mark.parametrize("fail_completion_read", [False, True])
+async def test_completion_seam_requires_a_successful_empty_inbox_read(monkeypatch, fail_completion_read):
     """The completion recheck must be a no-op when nothing is pending: a normal
     completion exits immediately without burning an extra turn."""
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
@@ -629,6 +608,8 @@ async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypat
     async def _get_pending_conversation_inputs(**_kwargs):
         nonlocal poll_calls
         poll_calls += 1
+        if fail_completion_read and poll_calls == 2:
+            raise RuntimeError("completion inbox unavailable")
         return []
 
     async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
@@ -659,10 +640,15 @@ async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypat
     # A background child with no background children of its own does not wait as a manager.
     monkeypatch.setattr("framework.agents.manager_wait.has_unfinished_children", _no_children)
 
-    async for _event in sub_agent._run_turn_loop(context=context, run_state=run_state):
-        pass
-
-    assert run_state.turn_state.completed is True
+    if fail_completion_read:
+        with pytest.raises(RuntimeError, match="completion inbox unavailable"):
+            async for _event in sub_agent._run_turn_loop(context=context, run_state=run_state):
+                pass
+        assert run_state.turn_state.completed is False
+    else:
+        async for _event in sub_agent._run_turn_loop(context=context, run_state=run_state):
+            pass
+        assert run_state.turn_state.completed is True
     assert run_state.turn_budget.completion_continuation_rechecks == 0
     # One turn-top check + one completion recheck, then exit (no extra turn).
     assert poll_calls == 2

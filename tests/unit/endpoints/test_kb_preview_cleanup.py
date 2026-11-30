@@ -9,10 +9,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import preview
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_preview_surfaces_extraction_failure_instead_of_silent_empty_chunks() -> None:
     payload = await preview.preview_knowledge_base(
         files=[UploadFile(file=io.BytesIO(b"this is not a spreadsheet"), filename="bad.xlsx")],
@@ -34,7 +31,6 @@ async def test_preview_surfaces_extraction_failure_instead_of_silent_empty_chunk
     assert any("bad.xlsx" in warning for warning in payload["preview"]["warnings"])
 
 
-@pytest.mark.asyncio
 async def test_materialized_preview_uploads_return_cleanup_handles(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -9,8 +9,6 @@ keyed in the result, agents sorted by name within each".
 
 from __future__ import annotations
 
-import pytest
-
 from framework.services.catalog_agent_associations import AgentRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -49,7 +47,6 @@ class _FakeSessionFactory:
         return _FakeSession(self._captured, self._rows)
 
 
-@pytest.mark.asyncio
 async def test_short_circuits_on_empty_input() -> None:
     """No DB session is opened when there are no ids to look up — guards against
     binding an empty array to ``ANY(:ids)`` (which would silently match nothing
@@ -66,7 +63,6 @@ async def test_short_circuits_on_empty_input() -> None:
     assert result == {}
 
 
-@pytest.mark.asyncio
 async def test_keys_every_input_id_even_when_unbound() -> None:
     """The mapping pre-builds an empty list for every input id so callers can
     index with ``mapping[id]`` instead of ``.get(id, [])``. Verifies the
@@ -93,7 +89,6 @@ async def test_keys_every_input_id_even_when_unbound() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_emits_join_against_active_agents_with_uuid_array_binding() -> None:
     """Pin the SQL shape — joins junction → agents on agent_id = id, filters both
     sides on is_active, ANY-matches the resource id column, and orders for stable
@@ -125,7 +120,6 @@ async def test_emits_join_against_active_agents_with_uuid_array_binding() -> Non
     assert all(isinstance(value, _uuid.UUID) for value in params["ids"])
 
 
-@pytest.mark.asyncio
 async def test_public_wrappers_target_the_right_junctions() -> None:
     """The 3 public helpers must point at the correct ``(table, fk_column)``
     pair so an artifact-type lookup never accidentally selects from

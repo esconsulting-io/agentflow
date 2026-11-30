@@ -85,7 +85,7 @@ async def test_stop_returns_before_silent_receipt_without_losing_billing_or_disp
     await semaphore.acquire()
     from framework.llm.litellm_service import _LLMSlotStream, _ManagedStream
 
-    slot = _LLMSlotStream(provider(), semaphore)
+    slot = _LLMSlotStream(provider(), semaphore.release)
     wrapped = service._wrap_stream_with_metrics(
         slot,
         [],
@@ -209,3 +209,56 @@ async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatc
     finally:
         release_usage.set()
         await drain_background_tasks(timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_paid_early_close_bounds_receipt_drain_and_preserves_partial_usage_without_dispatch(monkeypatch):
+    entered_drain = asyncio.Event()
+    closed = asyncio.Event()
+    partial_usage = SimpleNamespace(prompt_tokens=8, completion_tokens=2)
+
+    async def provider():
+        try:
+            yield SimpleNamespace(choices=[], usage=partial_usage, model="openai/gpt-5.4")
+            entered_drain.set()
+            while True:
+                # Continuous provider activity must not renew the total deadline.
+                await asyncio.sleep(0)
+                yield SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(content=None, reasoning_content=None, tool_calls=["late-tool"]),
+                            finish_reason=None,
+                        )
+                    ],
+                    usage=None,
+                )
+        finally:
+            closed.set()
+
+    service = LiteLLMService()
+    accounting = AsyncMock(return_value=SimpleNamespace(input_tokens=8, output_tokens=2, total_cost=0.01))
+    metadata = {}
+    monkeypatch.setattr("framework.llm.litellm_service.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.01)
+    monkeypatch.setattr(service, "_record_stream_usage_accounting", accounting)
+    monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)
+    stream = service._wrap_stream_with_metrics(
+        provider(),
+        [],
+        "openai/gpt-5.4",
+        ExecutionContext(call_id="bounded-drain"),
+        True,
+        response_metadata=metadata,
+        provider_dispatch_attempt=ProviderDispatchAttempt("dispatch-bounded", "tenant-123", "usage-bounded"),
+    )
+    first = await anext(stream)
+    assert first.usage is partial_usage
+    await asyncio.wait_for(stream.aclose(), 2)
+    assert entered_drain.is_set()
+    assert closed.is_set()
+    accounting.assert_awaited_once()
+    assert accounting.await_args.kwargs["last_chunk_usage"] is partial_usage
+    assert accounting.await_args.kwargs["provider_charge_final"] is False
+    assert accounting.await_args.kwargs["completed"] is False
+    assert accounting.await_args.kwargs["stream_error_type"] == "TerminalReceiptDrainTimeout"
+    assert metadata["_terminal_receipt_drain_timed_out"] is True

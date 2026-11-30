@@ -1,38 +1,65 @@
+import asyncio
 from datetime import datetime, timezone
-from functools import cache
 import logging
 import math
-import os
 import re
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
 
 from app.api_errors import (
     ApiError,
+    api_error_content,
     api_error_handler,
     document_request_validation_errors,
+    error_request_id,
     request_validation_error_handler,
 )
-from app.endpoints import (
+from app.domain_errors import domain_http_exception
+from app.endpoints.approval import router as approval_router
+from app.endpoints.artifact_views import router as artifact_views_router
+from app.endpoints.artifacts import router as artifacts_router
+from app.endpoints.knowledge_bases import router as knowledge_bases_router
+from app.endpoints.questions import router as questions_router
+from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER
+from app.lifespan import lifespan
+from app.middleware.compression_middleware import SelectiveGZipMiddleware
+from app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
+from app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
+from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
+from app.middleware.tracing_middleware import TracingMiddleware
+from app.openapi_schema import document_json_values, document_sse_models
+from app.router_catalog import (
     admin_router,
     admin_scopes_router,
+    agent_lab_comparisons_router,
+    agent_lab_datasets_router,
     agent_lab_evaluations_router,
+    agent_lab_post_promotion_router,
     agent_lab_router,
+    agent_lab_source_changes_router,
     agent_mcp_exposure_router,
+    agent_portability_router,
+    agent_versions_router,
     agents_router,
+    artifact_type_versions_router,
     artifact_types_router,
     attachments_router,
     batches_router,
     brand_profile_router,
     budget_router,
     cancellation_router,
+    catalog_origins_router,
     connections_oauth_callback_router,
     connections_router,
+    conversation_dataset_questions_router,
     conversation_topics_router,
+    conversations_router,
     decisions_router,
     delegation_events_router,
     document_viewer_router,
@@ -53,71 +80,68 @@ from app.endpoints import (
     memory_router,
     mention_types_router,
     meta_router,
+    outbox_operations_router,
+    prompt_block_versions_router,
     prompt_blocks_router,
     prompts_router,
+    runs_router,
     runtime_auth_router,
     scheduled_jobs_internal_router,
     scopes_runtime_router,
     settings_router,
+    skill_draft_preview_router,
     skills_router,
     slack_admin_router,
     slack_events_router,
     slack_user_links_router,
     teams_router,
+    tenant_provisioning_internal_router,
     tenant_provisioning_router,
     tenant_settings_router,
+    tool_draft_preview_router,
+    tool_versions_router,
     toolkits_router,
     tools_router,
     universal_attachments_router,
     usage_router,
     wiki_router,
 )
-from app.endpoints.approval import router as approval_router
-from app.endpoints.artifact_views import router as artifact_views_router
-from app.endpoints.artifacts import router as artifacts_router
-from app.endpoints.conversations import router as conversations_router
-from app.endpoints.knowledge_bases import router as knowledge_bases_router
-from app.endpoints.questions import router as questions_router
-from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER
-from app.lifespan import lifespan
-from app.middleware.compression_middleware import SelectiveGZipMiddleware
-from app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
-from app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
-from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
-from app.middleware.tracing_middleware import TracingMiddleware
-from app.schemas.errors import ApiErrorEnvelope
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
-from config.settings import local_development_features_enabled, settings
+from config.settings import local_development_features_enabled, production_like_environment, settings
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-from framework.database.errors import DatabaseBusyError
+from framework.budget.errors import (
+    BudgetEnforcementUnavailable,
+    BudgetLimitReached,
+    RunBudgetReached,
+    UserBudgetLimitReached,
+)
+from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
+from framework.domain_errors import DomainOperationError
 from framework.execution.request_lock import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
     RequestLockUnavailable,
 )
 from framework.knowledge.upload_staging import UploadValidationError
-from framework.llm.litellm_service import (
-    BudgetEnforcementUnavailable,
-    BudgetLimitReached,
-    LLMRateLimitExceeded,
-    RunBudgetReached,
-    UserBudgetLimitReached,
-)
+from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningNotSupportedError,
 )
-from framework.logging.enhanced_logger import get_logger, request_id_var
+from framework.logging.enhanced_logger import get_logger
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import (
+    PLATFORM_SECRET_RETRY_AFTER_SECONDS,
+    PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
     PROMPT_CONFIG_RETRY_AFTER_SECONDS,
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
     REASONING_BUDGET_TOO_LARGE_MESSAGE,
 )
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
+from framework.services.secrets_manager import PlatformSecretUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
 
 logger = get_logger()
@@ -136,14 +160,8 @@ class _UvicornAccessFilter(logging.Filter):
 logging.getLogger("uvicorn.access").addFilter(_UvicornAccessFilter())
 
 
-log_level = os.getenv("LOG_LEVEL", "INFO")
-try:
-    logger.set_verbosity(log_level)
-    logger.info(f"Log level set to {log_level.upper()}")
-except ValueError as e:
-    logger.set_verbosity(logging.INFO)
-    logger.warning(f"Invalid LOG_LEVEL '{log_level}': {e}. Defaulting to INFO.")
-
+logger.set_verbosity(settings.LOG_LEVEL)
+logger.info(f"Log level set to {settings.LOG_LEVEL}")
 
 app = FastAPI(
     title="AgentFlow API",
@@ -152,20 +170,19 @@ app = FastAPI(
     docs_url="/docs" if public_api_docs_enabled() else None,
     redoc_url="/redoc" if public_api_docs_enabled() else None,
     openapi_url="/openapi.json" if public_api_docs_enabled() else None,
-    servers=[
-        {"url": "http://localhost:8000", "description": "Development server"},
-    ],
     lifespan=lifespan,
 )
 
 
-_cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "")
+_cors_raw = settings.CORS_ALLOWED_ORIGINS
 _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 
 _DEFAULT_CORS_ORIGIN_REGEX = r"^http://(localhost|127\.0\.0\.1):\d+$"
-_CORS_ORIGIN_REGEX = os.getenv("CORS_ALLOWED_ORIGIN_REGEX", _DEFAULT_CORS_ORIGIN_REGEX)
+_CORS_ORIGIN_REGEX = settings.CORS_ALLOWED_ORIGIN_REGEX
+if _CORS_ORIGIN_REGEX is None:
+    _CORS_ORIGIN_REGEX = _DEFAULT_CORS_ORIGIN_REGEX if local_development_features_enabled() else ""
 # Response headers the API contract tells cross-origin browser clients to read.
-_CORS_EXPOSE_HEADERS = ("Retry-After", AGENTFLOW_ERROR_CODE_HEADER, "X-Next-Cursor")
+_CORS_EXPOSE_HEADERS = ("Retry-After", AGENTFLOW_ERROR_CODE_HEADER, "X-Next-Cursor", "X-Request-ID")
 
 # Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
 # events to compress adds latency for ~zero savings on tiny payloads.
@@ -175,7 +192,7 @@ app.add_middleware(TracingMiddleware)
 
 app.add_middleware(RequestSizeLimitMiddleware, max_body_bytes=get_max_request_body_bytes())
 
-app.add_middleware(HeavyRouteRateLimitMiddleware)
+app.add_middleware(HeavyRouteRateLimitMiddleware, routes=app.routes)
 
 # Add CORS last so Starlette wraps it around all other user middleware.
 # Browser clients then receive CORS headers even for middleware-generated
@@ -189,10 +206,6 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=list(_CORS_EXPOSE_HEADERS),
 )
-
-
-def _current_request_id(request: Request) -> str:
-    return request_id_var.get(None) or request.headers.get("X-Request-ID") or "unknown"
 
 
 def _message_from_detail(detail) -> str:
@@ -212,9 +225,10 @@ _STATUS_CODE_TO_ERROR_CODE: dict[int, str] = {
     401: "authentication_required",
     403: "permission_denied",
     404: "not_found",
+    405: "method_not_allowed",
     409: "conflict",
     413: "request_too_large",
-    422: "validation_error",
+    422: "request_invalid",
     429: "rate_limited",
     503: "service_unavailable",
 }
@@ -229,18 +243,6 @@ def _default_error_code(status_code: int) -> str:
     return f"http_{status_code}"
 
 
-@cache
-def _structured_errors_enabled() -> bool:
-    """Resolve the structured-error toggle once. The env is fixed post-boot,
-    so this runs per error response otherwise. Tests that flip the env can
-    call ``_structured_errors_enabled.cache_clear()``.
-    """
-    raw = os.getenv("AGENTFLOW_STRUCTURED_ERRORS")
-    if raw is not None:
-        return raw.strip().lower() in {"1", "true", "yes", "on"}
-    return os.getenv("ENVIRONMENT", "dev").strip().lower() not in {"dev", "development", "test", "testing", "local"}
-
-
 def _api_error_content(
     request: Request,
     *,
@@ -252,22 +254,19 @@ def _api_error_content(
     retry_after_seconds: int | None = None,
     extra: dict | None = None,
 ) -> dict:
-    if not _structured_errors_enabled():
-        if extra:
-            return jsonable_encoder(extra)
-        return jsonable_encoder({"detail": detail})
-
     resolved_message = message or _message_from_detail(detail)
     resolved_code = code or _default_error_code(status_code)
-    api_error = ApiErrorEnvelope(
-        code=resolved_code,
-        message=resolved_message,
-        request_id=_current_request_id(request),
-        details=details,
-        retry_after_seconds=retry_after_seconds,
-    )
     content = dict(extra or {})
-    content.update(api_error.model_dump(exclude_none=True))
+    content.update(
+        api_error_content(
+            code=resolved_code,
+            message=resolved_message,
+            request_id=error_request_id(request),
+            details=jsonable_encoder(detail) if details is None and isinstance(detail, dict) else details,
+            retry_after_seconds=retry_after_seconds,
+            retryable=content.get("retryable"),
+        )
+    )
     # Keep the historical FastAPI `detail` key while SDKs and clients migrate
     # to the stable AgentFlow error fields above.
     content.setdefault("detail", detail)
@@ -283,18 +282,35 @@ _fastapi_openapi = app.openapi
 def _openapi() -> dict:
     """FastAPI's generated schema with 422 responses documented as ``ApiErrorBody``."""
     if app.openapi_schema is None:
-        app.openapi_schema = document_request_validation_errors(_fastapi_openapi())
+        app.openapi_schema = document_json_values(
+            document_sse_models(document_request_validation_errors(_fastapi_openapi()))
+        )
     return app.openapi_schema
 
 
 app.openapi = _openapi  # type: ignore[method-assign]
 
 
+@app.exception_handler(DomainOperationError)
+async def domain_operation_error_handler(request: Request, exc: DomainOperationError) -> JSONResponse:
+    return await http_exception_handler(request, domain_http_exception(exc))
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
+    headers = Headers(exc.headers)
+    retry_after = headers.get("Retry-After")
     response = JSONResponse(
         status_code=exc.status_code,
-        content=_api_error_content(request, status_code=exc.status_code, detail=exc.detail),
+        content=_api_error_content(
+            request,
+            status_code=exc.status_code,
+            detail=exc.detail,
+            code=headers.get(AGENTFLOW_ERROR_CODE_HEADER),
+            retry_after_seconds=int(retry_after)
+            if retry_after and retry_after.isascii() and retry_after.isdigit()
+            else None,
+        ),
         headers=exc.headers,
     )
     return _attach_cors_headers(request, response)
@@ -419,6 +435,19 @@ async def scope_directory_loading_handler(request: Request, exc: ScopeDirectoryL
     )
 
 
+@app.exception_handler(TenantSchemaNotReady)
+async def tenant_schema_not_ready_handler(request: Request, _exc: TenantSchemaNotReady):
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_schema_not_ready",
+        category="service_unavailable",
+        message="The tenant database is being upgraded. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=5,
+    )
+
+
 @app.exception_handler(DatabaseBusyError)
 async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
     """Map opt-in database admission saturation to a bounded retryable response."""
@@ -497,6 +526,25 @@ async def request_lock_unavailable_handler(request: Request, exc: RequestLockUna
         message=REQUEST_LOCK_UNAVAILABLE_MESSAGE,
         retryable=True,
         retry_after_seconds=exc.retry_after_seconds,
+    )
+
+
+@app.exception_handler(PlatformSecretUnavailable)
+async def platform_secret_unavailable_handler(request: Request, exc: PlatformSecretUnavailable):
+    logger.error(
+        "Platform credential authority unavailable",
+        event="platform_credentials.unavailable",
+        exc_info=False,
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="platform_credential_unavailable",
+        category="required_context",
+        message=PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
+        retryable=True,
+        retry_after_seconds=PLATFORM_SECRET_RETRY_AFTER_SECONDS,
     )
 
 
@@ -740,10 +788,10 @@ async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredEr
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
-    detail = str(exc) if local_development_features_enabled() else "Internal server error"
     response = JSONResponse(
         status_code=500,
-        content=_api_error_content(request, status_code=500, detail=detail),
+        content=_api_error_content(request, status_code=500, detail="Internal server error"),
+        headers={"X-Request-ID": error_request_id(request)},
     )
     return _attach_cors_headers(request, response)
 
@@ -757,7 +805,14 @@ _V1_ROUTERS = (
     guardrails_router,
     agent_lab_router,
     agents_router,
+    agent_versions_router,
+    agent_portability_router,
     agent_lab_evaluations_router,
+    agent_lab_post_promotion_router,
+    agent_lab_comparisons_router,
+    agent_lab_datasets_router,
+    agent_lab_source_changes_router,
+    conversation_dataset_questions_router,
     agent_mcp_exposure_router,
     approval_router,
     artifact_types_router,
@@ -768,7 +823,9 @@ _V1_ROUTERS = (
     brand_profile_router,
     budget_router,
     cancellation_router,
+    catalog_origins_router,
     delegation_events_router,
+    runs_router,
     conversations_router,
     document_viewer_router,
     evals_router,
@@ -789,6 +846,7 @@ _V1_ROUTERS = (
     mention_types_router,
     meta_router,
     prompt_blocks_router,
+    prompt_block_versions_router,
     prompts_router,
     questions_router,
     runtime_auth_router,
@@ -803,12 +861,18 @@ _V1_ROUTERS = (
     conversation_topics_router,
     toolkits_router,
     tools_router,
+    tool_draft_preview_router,
+    skill_draft_preview_router,
+    tool_versions_router,
+    artifact_type_versions_router,
     universal_attachments_router,
     usage_router,
     wiki_router,
 )
 
 _INTERNAL_ROUTERS = (
+    outbox_operations_router,
+    tenant_provisioning_internal_router,
     goal_continuations_internal_router,
     internal_execution_router,
     llm_internal_router,
@@ -889,6 +953,7 @@ async def readiness_check():
     3. When a global model-catalog database is configured, the accounting
        authority is reachable and the catalog service has a validated active
        snapshot. A local LKG cannot make paid execution ready by itself.
+    4. Production-like replicas can reach the Redis authority used for admission.
 
     ``/health`` stays the cheap liveness probe and is intentionally
     unchanged.
@@ -928,6 +993,20 @@ async def readiness_check():
     migrations_ok = await check_migrations_current()
     if not migrations_ok:
         return _unready({"ready": False, "reason": "pending migrations"})
+
+    if production_like_environment():
+        from redis.exceptions import RedisError
+
+        from framework.utils.redis_pool import get_shared_redis
+
+        try:
+            async with asyncio.timeout(1):
+                redis = await get_shared_redis()
+                redis_ready = redis is not None and await redis.ping()
+        except (RedisError, OSError, TimeoutError):
+            redis_ready = False
+        if not redis_ready:
+            return _unready({"ready": False, "reason": "redis unavailable"})
 
     from framework.tools.sandbox.probe import customer_sandbox_required
 

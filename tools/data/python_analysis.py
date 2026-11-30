@@ -13,12 +13,12 @@ import asyncio
 from dataclasses import dataclass
 import json
 import time
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import pandas as pd
 from pydantic import Field
 
-from artifacts.python_execution_result.content import PythonExecutionResult
+from artifacts.python_execution_result.content import PythonDatasetInput, PythonExecutionResult
 from framework import ToolRuntimeContext
 from framework.decorators import tool
 from framework.exceptions import ToolError
@@ -98,7 +98,7 @@ def _export_table(resolved: ResolvedDataset) -> _TableInput:
 
 @dataclass(frozen=True, slots=True)
 class _SandboxRun:
-    status: str
+    status: Literal["success", "error"]
     result: Any
     error: str | None
     stdout: str
@@ -199,7 +199,9 @@ async def _record_run(owner: _ResultOwner, *, code: str, run: _SandboxRun, table
         stdout_char_limit=MAX_STDOUT_CHARS,
         execution_time=run.execution_time,
         dataset=(
-            None if table is None else {"cache_id": table.cache_id, "rows": table.rows, "truncated": table.truncated}
+            None
+            if table is None
+            else PythonDatasetInput(cache_id=table.cache_id, rows=table.rows, truncated=table.truncated)
         ),
     ).model_dump()
     artifact = await ArtifactService.create_artifact(

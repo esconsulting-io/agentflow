@@ -9,14 +9,12 @@ from framework.context.tool_context import clear_context, set_agent_id, set_runt
 from framework.extensions import register_resource_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.prompts import catalog_block
-from framework.prompts.block_registry import SkipPromptBlockCache
+from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
+from framework.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.skills import Skill
-from prompts.dynamic.available_skills import PROMPT as available_skills_prompt
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.skills import build_skill
-
-pytestmark = [pytest.mark.unit]
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +31,7 @@ def _clean_context():
 
 
 def test_load_skill_gate_reads_bound_tool_contextvar() -> None:
-    assert available_skills_prompt._load_skill_scope_key() == "load_skill:available"  # unbound catalog
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:unavailable"  # unbound catalog
     set_tools(["load_skill"])
     assert available_skills_prompt._load_skill_scope_key() == "load_skill:available"
     set_tools(["retrieval"])
@@ -42,7 +40,6 @@ def test_load_skill_gate_reads_bound_tool_contextvar() -> None:
     assert available_skills_prompt._load_skill_scope_key() == "load_skill:unavailable"
 
 
-@pytest.mark.asyncio
 async def test_renders_catalog_when_load_skill_bound() -> None:
     set_tools(["load_skill"])
 
@@ -63,9 +60,7 @@ async def test_renders_catalog_when_load_skill_bound() -> None:
     assert "s1" not in rendered
 
 
-@pytest.mark.asyncio
 async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_key() -> None:
-    set_tools(["load_skill"])
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("u1"),
         tenant_name="t1",
@@ -98,6 +93,7 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
         auth_principal=principal,
     )
 
+    set_tools(["load_skill"])
     # The run's bound composition; list_runtime_skills applies the principal's policy to it.
     set_runtime_resources(
         RuntimeResourceCatalog(
@@ -131,6 +127,7 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
 async def test_extension_authoring_policy_separates_admin_and_runtime_catalogs(admin_only: bool) -> None:
     from framework.context.tool_context import set_auth_principal
 
+    set_tools(["load_skill"])
     admin = authenticated_principal_fixture(
         user_id="auth0|admin", tenant_name="t1", token_scopes=("agentflow:admin",), token_use="user_exchange"
     )
@@ -163,18 +160,16 @@ async def test_extension_authoring_policy_separates_admin_and_runtime_catalogs(a
         extension_contribution_registry.restore(baseline)
 
 
-@pytest.mark.asyncio
-async def test_skips_cache_when_load_skill_not_bound() -> None:
+async def test_omits_block_when_load_skill_not_bound() -> None:
     set_tools([])
     list_skills = AsyncMock(side_effect=AssertionError("disabled skills must not query the catalog"))
 
-    with patch.object(available_skills_prompt, "list_runtime_skills", list_skills), pytest.raises(SkipPromptBlockCache):
+    with patch.object(available_skills_prompt, "list_runtime_skills", list_skills), pytest.raises(PromptBlockEmpty):
         await available_skills_prompt.render()
 
     list_skills.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_listing_failure_raises_skip_instead_of_caching_empty() -> None:
     set_tools(["load_skill"])
     listing_error = RuntimeError("skills catalog unavailable")
@@ -189,7 +184,6 @@ async def test_listing_failure_raises_skip_instead_of_caching_empty() -> None:
     assert excinfo.value.__cause__ is listing_error
 
 
-@pytest.mark.asyncio
 async def test_available_skills_hides_skill_when_required_tool_is_deselected(monkeypatch: pytest.MonkeyPatch):
     podcast = build_skill(
         id="podcast",
@@ -218,7 +212,6 @@ async def test_available_skills_hides_skill_when_required_tool_is_deselected(mon
     )
 
 
-@pytest.mark.asyncio
 async def test_available_skills_keeps_skill_when_required_tool_is_selected(monkeypatch: pytest.MonkeyPatch):
     podcast = build_skill(
         id="podcast",

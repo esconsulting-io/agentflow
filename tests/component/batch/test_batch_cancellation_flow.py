@@ -96,7 +96,6 @@ async def _run_mock_background_job(
     return save_results, finalized[0]
 
 
-@pytest.mark.asyncio
 async def test_process_tool_job_skips_when_job_not_queued():
     tool = _NeverRunTool()
     with (
@@ -126,7 +125,6 @@ async def test_process_tool_job_skips_when_job_not_queued():
     complete_part.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_execute_background_job_publishes_failed_runner_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -178,7 +176,6 @@ async def test_execute_background_job_publishes_failed_runner_payload(
     assert finalized[0]["success"] is False
 
 
-@pytest.mark.asyncio
 async def test_execute_background_sub_agent_passes_selected_artifact_ids_to_parent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -204,7 +201,6 @@ async def test_execute_background_sub_agent_passes_selected_artifact_ids_to_pare
     assert finalized["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_execute_background_job_rejects_malformed_artifact_ids_before_persistence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -226,7 +222,6 @@ async def test_execute_background_job_rejects_malformed_artifact_ids_before_pers
     assert finalized["success"] is False
 
 
-@pytest.mark.asyncio
 async def test_process_sub_agent_job_skips_when_job_not_queued():
     sub_agent = _NeverRunTool()
     with (
@@ -260,7 +255,6 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
     complete_part.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invalid():
     sub_agent = _NeverRunTool()
     cancellation_token = asyncio.Event()
@@ -341,7 +335,6 @@ def test_recovered_background_result_synthesizes_cancelled_payload_without_item_
     assert recovered == {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
 
 
-@pytest.mark.asyncio
 async def test_consume_background_runner_events_uses_terminal_metadata_status():
     async def _runner():
         yield Event.end(
@@ -368,7 +361,6 @@ async def test_consume_background_runner_events_uses_terminal_metadata_status():
     assert status == "failed"
 
 
-@pytest.mark.asyncio
 async def test_process_tool_job_cancels_running_job_when_token_is_set():
     tool = _LongRunningExecutable()
     cancellation_token = asyncio.Event()
@@ -418,7 +410,6 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
     }
 
 
-@pytest.mark.asyncio
 async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
     sub_agent = _LongRunningExecutable()
     cancellation_token = asyncio.Event()
@@ -472,7 +463,6 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
     }
 
 
-@pytest.mark.asyncio
 async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
     with (
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),

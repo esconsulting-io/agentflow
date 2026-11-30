@@ -12,8 +12,6 @@ from framework.services.goal_service import GoalService
 from framework.services.goal_timer_jobs import goal_timer_job_id
 from tests.fixtures.principals import set_full_context_fixture
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _continuation() -> GoalContinuationData:
     now = datetime(2026, 7, 30, 12, 0, 0)
@@ -90,7 +88,7 @@ async def test_enqueue_goal_timer_persists_branch_identity_and_wake_payload(
     monkeypatch.setattr(goal_timer_jobs, "create_job", create_job)
     monkeypatch.setattr(goal_timer_jobs, "get_current_tenant", lambda: "tenant_1")
     set_full_context_fixture(None, "tenant_1", "auth0|owner")
-    run_after = datetime(2026, 7, 30, 14, 0, 0)
+    run_after = datetime.fromisoformat("2026-07-30T09:00:00-05:00")
     payload = {"branch_id": "check_in", "purpose": "Reassess"}
 
     job_id = await goal_timer_jobs.enqueue_goal_timer(

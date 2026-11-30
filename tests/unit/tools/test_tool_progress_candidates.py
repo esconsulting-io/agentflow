@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 async def test_search_web_closes_pooled_web_search_clients() -> None:

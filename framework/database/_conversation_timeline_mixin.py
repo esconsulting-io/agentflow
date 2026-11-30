@@ -136,7 +136,7 @@ class _ConversationTimelineMixin:
             runs = (
                 (await session.execute(self._conversation_runs_query(conversation_id, limit=run_limit))).scalars().all()
             )
-            # Optional diagnostic lookup can fail without preventing the already-loaded timeline reads.
+            # Required trace hydration shares this snapshot; database failures must propagate to the caller.
             phase_payloads = await self._get_trace_phase_payload_rows(session, parts)
 
         return ConversationTimelineData(

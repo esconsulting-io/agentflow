@@ -24,9 +24,6 @@ from framework.models.executable import ExecutionMetrics
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 
-pytestmark = pytest.mark.unit
-
-
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
 # ---------------------------------------------------------------------------
@@ -208,7 +205,7 @@ async def test_get_execution_metrics_delegates(mock_db):
 async def test_get_conversation_metrics_delegates(mock_db):
     mock_db.get_conversation_metrics.return_value = ["m1", "m2"]
     assert await ExecutionService.get_conversation_metrics("conv_1") == ["m1", "m2"]
-    mock_db.get_conversation_metrics.assert_awaited_once_with("conv_1")
+    mock_db.get_conversation_metrics.assert_awaited_once_with("conv_1", call_ids=None)
 
 
 # ---------------------------------------------------------------------------

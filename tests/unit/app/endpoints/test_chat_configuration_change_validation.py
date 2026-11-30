@@ -14,10 +14,9 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import chat_configuration_events, execution as execution_module
+from app import agent_start_service as execution_module
+from app.endpoints import chat_configuration_events
 from framework.llm.reasoning import ReasoningConfig
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 NO_REASONING_FROM = "openrouter/meta-llama/llama-3.3-70b-instruct"
 NO_REASONING_TO = "openrouter/mistralai/mistral-large-2512"
@@ -121,7 +120,6 @@ def test_model_change_without_a_model_target_is_rejected() -> None:
     assert "requires the model this turn applies" in excinfo.value.detail["message"]
 
 
-@pytest.mark.asyncio
 async def test_model_only_transition_persists_structured_omitted_intent(monkeypatch) -> None:
     write_event = AsyncMock()
     monkeypatch.setattr(

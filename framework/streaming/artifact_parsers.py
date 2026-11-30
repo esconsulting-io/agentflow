@@ -25,8 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 import xmltodict
 
 from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.context.tool_context import get_tenant_context
-from framework.database.connection import get_database
+from framework.database.connection import get_database, resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 
@@ -43,7 +42,7 @@ _default_artifact_types_cache: dict[str, bool] | None = None
 # entry — one source of truth, one eviction path, one invalidation path.
 #
 # Sync callers (streaming middleware) read whichever entry matches
-# ``get_tenant_context()``; if the tenant isn't primed yet, they fall back to
+# ``resolved_tenant_name()``; if the tenant isn't primed yet, they fall back to
 # the defaults. Tenant artifact XML just won't buffer until the first request
 # warms the cache.
 #
@@ -66,10 +65,16 @@ def _load_defaults() -> dict[str, bool]:
     return _default_artifact_types_cache
 
 
+def primed_artifact_tenant() -> str | None:
+    """Unprimed streams use the global vocabulary until their tenant overlay arrives."""
+    tenant = resolved_tenant_name()
+    return tenant if tenant in _tenant_artifact_types_cache else None
+
+
 def _merged_types(streaming_only: bool) -> set[str]:
     """Return default + current-tenant artifact names, filtered by streaming flag."""
     defaults = _load_defaults()
-    tenant_id, _ = get_tenant_context()
+    tenant_id = resolved_tenant_name()
     cache_entry = _tenant_artifact_types_cache.get(tenant_id) if tenant_id else None
     tenant_types = cache_entry[0] if cache_entry else None
     merged = {**defaults, **tenant_types} if tenant_types else defaults
@@ -95,6 +100,8 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
     Bounded LRU caps memory growth at ``MAX_TENANT_CACHE_ENTRIES``. Defaults
     stay available even if this fails — sync callers fall back to them.
     """
+    if resolved_tenant_name() != tenant_id:
+        raise ValueError("Artifact cache refresh requires the matching database tenant")
     lock = _tenant_refresh_locks.setdefault(tenant_id, asyncio.Lock())
     async with lock:
         db = cast(Any, await get_database())

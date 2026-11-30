@@ -58,3 +58,5 @@ static_block(
 )
 class SlackAgent(SubAgent):
     """Reads and acts in Slack as the requesting user."""
+
+    configuration_cloneable = True

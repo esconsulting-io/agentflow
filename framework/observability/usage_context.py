@@ -52,9 +52,9 @@ from framework.identity.principal import PrincipalKind, parse_canonical_principa
 
 # Reserved attribution name for platform/background LLM work that is not any
 # agent's job (KB ingestion enrichment, vision captioning, brand autofill,
-# tool-code generation, utility ``/llm/*`` calls without an ``agent_id``). No
-# ``agents`` row is named "System", so the by-agent usage rollup groups these
-# rows into their own "System" bar instead of "Unattributed".
+# tool-code generation, utility ``/llm/*`` calls without an ``agent_id``).
+# Recorded name-only rows form a separate bucket; reporting never looks up a
+# present-day agent by this name.
 SYSTEM_USAGE_AGENT_NAME = "System"
 # Historical rows emitted by the reverted maintenance workload still use this
 # name. Keep it reserved until those rows can no longer appear in reporting.
@@ -153,8 +153,8 @@ def _agent_attribution(*, agent_name: str) -> Iterator[None]:
 
     Clears ``agent_id`` and stamps ``agent_name`` so every LLM call inside the
     block — including ``asyncio.gather`` fan-outs, which copy the context at
-    task-creation time — resolves to ``agent_name`` via the by-agent usage
-    rollup's case-insensitive name join. Restores both contextvars on exit so
+    task-creation time — retains that recorded name in a separate usage bucket.
+    It does not resolve a present-day agent by name. Restores both contextvars on exit so
     the binding never leaks past the off-turn entry point.
     """
     prev_agent_id = get_agent_id()
@@ -172,8 +172,9 @@ def _agent_attribution(*, agent_name: str) -> Iterator[None]:
 def main_agent_usage_attribution() -> Iterator[None]:
     """Attribute LLM usage in the block to ``MainAgent``.
 
-    Used by Wiki curation and user-scope sleep-time memory so their rows merge
-    into the MainAgent bar. An explicit ``context.agent_id`` takes precedence;
+    Used by Wiki curation and user-scope sleep-time memory. Without a captured
+    ID, this remains a historical name bucket, not a claim about today's agent.
+    An explicit ``context.agent_id`` takes precedence;
     otherwise usage recording falls back to this contextvar-bound name.
     """
     with _agent_attribution(agent_name=MAIN_AGENT_NAME):

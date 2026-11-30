@@ -8,12 +8,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from config import settings as config_settings
+from framework.billing import dispatch_admission, provider_usage_pricing
+from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.extensions import ExtensionModelPricingSource, register_platform_model_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.llm.model_registry import ModelSpec
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from framework.llm.providers import litellm_transport
 
 _MODEL = "bedrock/us.anthropic.claude-sonnet-4-6"
 
@@ -75,8 +76,7 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     discovery = AsyncMock(return_value=frozenset({_MODEL}))
     monkeypatch.setattr(
-        litellm_service,
-        "get_tenant_llm_service",
+        "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=discovery),
     )
 
@@ -112,8 +112,7 @@ async def test_extension_pricing_fails_closed_when_exact_access_is_unknown(monke
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
-        litellm_service,
-        "get_tenant_llm_service",
+        "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset())),
     )
 
@@ -133,8 +132,7 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
 
     _register_priced_model()
     monkeypatch.setattr(
-        litellm_service,
-        "get_tenant_llm_service",
+        "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     credentials = _credentials()
@@ -157,8 +155,7 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
-        litellm_service,
-        "get_tenant_llm_service",
+        "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     spec = model_registry.get_code_model_spec(_MODEL)
@@ -226,8 +223,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
-        litellm_service,
-        "get_tenant_llm_service",
+        "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await litellm_service.capture_provider_charge_plan(
@@ -247,15 +243,15 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
             attempt_id="attempt-1",
             tenant_id="tenant-fabrikam",
             usage_event_key="event-1",
-            price_snapshot=litellm_service.AttemptPriceSnapshot.from_payload(snapshot),
+            price_snapshot=AttemptPriceSnapshot.from_payload(snapshot),
         )
 
     mark = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
+    monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_attempt", arm)
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", mark)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: object())
     monkeypatch.setattr("framework.budget.funder_first_use.ensure_runtime_fence", AsyncMock(return_value=object()))
-    monkeypatch.setattr(litellm_service.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="tenant-fabrikam")
 
     attempt = await litellm_service.arm_provider_dispatch_accounting(
@@ -287,8 +283,7 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
-        litellm_service,
-        "get_tenant_llm_service",
+        "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await litellm_service.capture_provider_charge_plan(
@@ -305,7 +300,7 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
         lambda _model: (_ for _ in ()).throw(AssertionError("settlement reread the extension registry")),
     )
 
-    breakdown, estimated = litellm_service._cost_breakdown_for_exact_model(
+    breakdown, estimated = provider_usage_pricing.cost_breakdown_for_exact_model(
         model_name=_MODEL,
         requested_model_name=_MODEL,
         input_tokens=1000,

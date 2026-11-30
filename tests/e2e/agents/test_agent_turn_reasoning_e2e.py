@@ -126,8 +126,7 @@ async def _sub_agent(
 ) -> str:
     """Create a tool-less custom sub-agent; its 10-char name keeps the prompt-cache key unique."""
     name = f"R{role[:3].title()}{uuid.uuid4().hex[:6]}"
-    # Temperature 0.0, as bundled sub-agents configure it: outside gpt-5.4-mini's fixed 1.0.
-    llm_config: dict[str, Any] = {"model": _CHILD_MODEL, "temperature": 0.0, "max_tokens": 2000}
+    llm_config: dict[str, Any] = {"model": _CHILD_MODEL, "max_tokens": 2000}
     if reasoning is not None:
         llm_config["reasoning"] = reasoning
     response = await client.post(
@@ -251,23 +250,6 @@ async def test_default_turn_sends_the_catalog_effort_to_primary_and_child(client
     llmobs = [span for span in capture.records("llmobs") if span["name"] == "llm"]
     assert any(span["meta"]["metadata"].get("reasoning_mode") == "enabled" for span in llmobs)
     assert all("reasoning_tokens" in span["metrics"] for span in llmobs)
-
-
-def test_dropped_temperature_is_logged() -> None:
-    """Fails when a configured temperature the model cannot take is dropped without a structured warning.
-
-    Reads the server's JSON log (``AGENTFLOW_E2E_SERVER_LOG``); run after a turn that delegated to a child.
-    The warning is logged once per model and value per process.
-    """
-    warnings = [
-        json.loads(line)
-        for line in Path(os.environ["AGENTFLOW_E2E_SERVER_LOG"]).read_text().splitlines()
-        if '"llm.temperature_dropped"' in line
-    ]
-    assert {
-        (entry["data"]["model"], entry["data"]["configured_temperature"], entry["data"]["dispatched_temperature"])
-        for entry in warnings
-    } >= {(_CHILD_MODEL, 0.0, 1.0)}
 
 
 @pytest.mark.parametrize(

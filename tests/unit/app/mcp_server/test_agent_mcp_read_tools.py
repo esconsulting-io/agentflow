@@ -32,7 +32,6 @@ def _context(*, is_tenant_admin: bool) -> AgentMcpRequestContext:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("is_tenant_admin", [False, True])
 async def test_get_prompt_renders_with_the_callers_authority(monkeypatch, is_tenant_admin: bool) -> None:
     calls: list[dict[str, Any]] = []
@@ -72,7 +71,6 @@ async def test_get_prompt_renders_with_the_callers_authority(monkeypatch, is_ten
     assert call["request"].message == ""
 
 
-@pytest.mark.asyncio
 async def test_list_skills_lists_each_skills_support_file_paths(monkeypatch) -> None:
     skills = [
         SimpleNamespace(id="s1", name="pricing", description="Price quotes.", tags=("sales",)),

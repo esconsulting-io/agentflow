@@ -11,7 +11,7 @@ from framework.slack.assistant_surface import (
 )
 from framework.slack.events import normalize_slack_event
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class FakeSlackClient:

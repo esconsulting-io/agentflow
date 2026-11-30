@@ -31,7 +31,7 @@ from tests.fixtures.legacy_kb_rows import (
     legacy_fingerprint,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _REVISION = "0367_kb_exact_settings"
 _BEFORE = "0366_kb_fixed_vector_fields"

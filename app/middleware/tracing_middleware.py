@@ -56,7 +56,9 @@ class TracingMiddleware:
 
             async def send_wrapper(message: Message) -> None:
                 if message["type"] == "http.response.start":
-                    headers = list(message.get("headers", []))
+                    headers = [
+                        (name, value) for name, value in message.get("headers", []) if name.lower() != b"x-request-id"
+                    ]
                     headers.append((b"x-request-id", request_id.encode("latin-1", errors="ignore")))
                     message = {**message, "headers": headers}
                 await send(message)

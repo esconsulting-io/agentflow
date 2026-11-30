@@ -47,7 +47,6 @@ def test_filter_skills_hides_unsatisfied_skills() -> None:
     assert filter_skills_for_runtime([podcast], frozenset({"load_skill"})) == []
 
 
-@pytest.mark.asyncio
 async def test_fresh_skill_requirement_cannot_expand_bound_artifact_permissions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

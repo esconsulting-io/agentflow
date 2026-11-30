@@ -7,9 +7,8 @@ from typing import Any
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.services import runtime_scope_policy_snapshot_service as snapshots
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _SessionContext:
@@ -82,36 +81,22 @@ def test_canonical_partition_is_collision_resistant_for_delimiter_bearing_paths(
         {"provider": "fake", "scopeType": "account", "scopeId": "a/b:c/fake:location:d"},
     ]
 
-    split_key = snapshots.canonical_scope_partition("tenant:a/b", split_segments)
-    embedded_key = snapshots.canonical_scope_partition("tenant:a/b", embedded_segment)
+    split_key = canonical_scope_partition("tenant:a/b", split_segments)
+    embedded_key = canonical_scope_partition("tenant:a/b", embedded_segment)
 
-    assert split_key.startswith("scope:v1:sha256:")
+    assert split_key == "scope:v1:sha256:28637c4e63403ee606d8f49af754045866347d56468b672a19829d6d9365b313"
     assert embedded_key.startswith("scope:v1:sha256:")
     assert split_key != embedded_key
-    assert split_key == snapshots.canonical_scope_partition("tenant:a/b", split_segments)
-    assert split_key != snapshots.canonical_scope_partition("tenant:a", split_segments)
+    assert split_key != canonical_scope_partition("tenant:a", split_segments)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("partition_count", [1, 50])
-async def test_revoke_affected_is_one_set_based_update_at_constant_query_count(
-    monkeypatch: pytest.MonkeyPatch,
-    partition_count: int,
-):
-    session = _FakeSession(rowcount=partition_count)
-    monkeypatch.setattr(snapshots, "get_database", lambda: _async_value(_FakeDatabase(session)))
-
-    changed = await snapshots.RuntimeScopePolicySnapshotService().revoke_affected(
-        tenant_name="runtime_tenant",
-        resource_key="tool:slack-reaction",
-        partition_keys=tuple(f"fake:account:{index}" for index in range(partition_count)),
-    )
-
-    assert changed == partition_count
-    assert session.execute_calls == 1
+@pytest.mark.parametrize("field,value", [("provider", 1), ("scopeType", " account"), ("scopeId", None)])
+def test_canonical_partition_rejects_noncanonical_scope_segments(field, value):
+    segment = {"provider": "fake", "scopeType": "account", "scopeId": "account-1", field: value}
+    with pytest.raises(ValueError, match="canonical provider, scopeType, and scopeId strings"):
+        canonical_scope_partition("tenant-a", [segment])
 
 
-@pytest.mark.asyncio
 async def test_cleanup_expired_deletes_one_ordered_bounded_id_batch(monkeypatch: pytest.MonkeyPatch):
     session = _FakeSession(rowcount=250)
     monkeypatch.setattr(snapshots, "get_database", lambda: _async_value(_FakeDatabase(session)))
@@ -134,7 +119,6 @@ async def test_cleanup_expired_deletes_one_ordered_bounded_id_batch(monkeypatch:
     assert session.execute_calls == 2
 
 
-@pytest.mark.asyncio
 async def test_cleanup_expired_rejects_batch_above_configured_transaction_cap(
     monkeypatch: pytest.MonkeyPatch,
 ):

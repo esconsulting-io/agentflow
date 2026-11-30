@@ -7,7 +7,6 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.services import background_follow_up_jobs
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("existing_job", [False, True])
 async def test_background_follow_up_dispatch_payload_restores_job_model_policy(existing_job, monkeypatch) -> None:
     model_policy_overlay = {

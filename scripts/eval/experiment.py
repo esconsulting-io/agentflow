@@ -1,340 +1,211 @@
-"""Full meta-improvement loop: run -> judge -> report in a single command.
+"""Run a durable product eval and compare its retained verdicts without another judge.
 
-Orchestrates the eval pipeline end-to-end. Exits 0 for KEEP, 1 for DISCARD
-so CI or a meta-agent can act on the result.
-
-Usage:
-    uv run python -m scripts.eval.experiment \
-        --dataset core_workflows \
-        --baseline-tag baseline \
-        --experiment-tag prompt_v2 \
-        --description "Simplified MainAgent system prompt"
-
-    # With --simpler flag to keep when complexity is reduced at same quality:
-    uv run python -m scripts.eval.experiment \
-        --dataset core_workflows \
-        --baseline-tag baseline \
-        --experiment-tag prompt_v2 \
-        --simpler \
-        --description "Removed redundant chain-of-thought preamble"
+New executions use the authenticated product API and an explicit positive run cap.
+Historical dashboard TSVs remain readable with ``scripts.eval.report``; dashboard
+queue jobs use the same product execution and judge lifecycle.
 """
 
 import argparse
-from datetime import datetime, timezone
+import hashlib
+import json
 import os
-import subprocess
-import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import time
+from typing import Any
+from urllib.parse import quote
 
-from scripts.eval.utils import default_eval_artifact_dir, default_eval_history_path, normalize_dataset_id
+import httpx
+
+from framework.evals.regression import IncomparableRuns, ProductRunReceipt, compare_product_runs
+from scripts.eval.product import ProductEvalClient, parse_object, read_product_receipt
 
 
-def _run_step(label: str, cmd: list[str], cwd: str) -> subprocess.CompletedProcess:
-    """Run a subprocess step, printing its output in real time."""
-    separator = "-" * 60
-    print(f"\n{separator}")
-    print(f"  STEP: {label}")
-    print(f"  CMD:  {' '.join(cmd)}")
-    print(separator)
-
-    start = time.perf_counter()
-    result = subprocess.run(
-        cmd,
-        cwd=cwd,
-        capture_output=False,
-        text=True,
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "Historical TSV reports: python -m scripts.eval.report --results scored.tsv "
+            "--compare BASELINE_TAG CANDIDATE_TAG"
+        ),
     )
-    elapsed = time.perf_counter() - start
-    status = "OK" if result.returncode == 0 else f"FAIL (exit {result.returncode})"
-    print(f"  [{status}] {label} completed in {elapsed:.1f}s")
-    return result
-
-
-def _resolve_git_commit(cwd: str) -> str:
-    """Get the short git commit hash, or 'unknown' if not in a repo."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=5,
+    parser.add_argument("--base-url", default=os.environ.get("AGENTFLOW_URL"), required=False)
+    parser.add_argument("--baseline", type=Path, required=True, help="Retained product snapshot, not a dashboard TSV")
+    parser.add_argument("--baseline-position", type=int, default=0)
+    parser.add_argument("--candidate-position", type=int, default=0)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--request-file", type=Path, help="Normal product run request with an explicit max_cost_usd")
+    selection.add_argument("--candidate-run-id", help="Read an existing product run; never starts paid work")
+    parser.add_argument("--idempotency-key")
+    parser.add_argument("--confirm-model-calls", action="store_true")
+    parser.add_argument(
+        "--output", type=Path, required=True, help="JSON comparison report and sibling recovery receipts"
+    )
+    parser.add_argument("--poll-seconds", type=float, default=2)
+    parser.add_argument("--timeout-seconds", type=float, default=1800)
+    args = parser.parse_args(argv)
+    outputs = {
+        path.resolve()
+        for path in (
+            args.output,
+            args.output.with_suffix(".operation.json"),
+            args.output.with_suffix(".candidate.json"),
         )
-        return result.stdout.strip() if result.returncode == 0 else "unknown"
-    except OSError:
-        return "unknown"
+    }
+    if args.baseline.resolve() in outputs or (args.request_file is not None and args.request_file.resolve() in outputs):
+        parser.error("Output and recovery receipts must not replace the baseline or request file")
+    if not args.base_url:
+        parser.error("--base-url or AGENTFLOW_URL is required")
+    if args.baseline_position < 0 or args.candidate_position < 0:
+        parser.error("Candidate positions must be nonnegative")
+    if not 0 < args.poll_seconds <= 60 or not 0 < args.timeout_seconds <= 86400:
+        parser.error("Use a positive poll interval up to60 seconds and timeout up to86400 seconds")
+    if args.request_file and (
+        not args.confirm_model_calls
+        or not args.idempotency_key
+        or args.idempotency_key != args.idempotency_key.strip()
+        or len(args.idempotency_key) > 128
+    ):
+        parser.error(
+            "Starting requires --confirm-model-calls and an exact nonempty idempotency key up to128 characters"
+        )
+    if args.candidate_run_id and (args.candidate_run_id != args.candidate_run_id.strip() or not args.candidate_run_id):
+        parser.error("Use the exact candidate run ID")
+    return args
+
+
+def _write(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(json.dumps(value, sort_keys=True, indent=2) + "\n")
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def run(
+    args: argparse.Namespace,
+    *,
+    client: ProductEvalClient,
+    comparison=compare_product_runs,
+    expected_baseline_sha256: str | None = None,
+    expected_request_sha256: str | None = None,
+) -> tuple[dict[str, Any], int]:
+    baseline, baseline_hash = read_product_receipt(args.baseline)
+    if expected_baseline_sha256 is not None and baseline_hash != expected_baseline_sha256:
+        raise IncomparableRuns("Reviewed baseline changed before product admission")
+    # Validate the reviewed baseline before starting anything. A completed but unversioned historical run cannot gate.
+    from framework.evals.regression import product_scoring_receipt
+
+    product_scoring_receipt(baseline, candidate_position=args.baseline_position, require_request_settings=True)
+    operation_path = args.output.with_suffix(".operation.json")
+    candidate_path = args.output.with_suffix(".candidate.json")
+    run_id = args.candidate_run_id
+    if args.request_file:
+        request_raw = args.request_file.read_bytes()
+        request_hash = hashlib.sha256(request_raw).hexdigest()
+        if expected_request_sha256 is not None and request_hash != expected_request_sha256:
+            raise IncomparableRuns("Reviewed request changed before product admission")
+        body = parse_object(request_raw)
+        # The server owns exact validation and budget admission; preflight refuses an invalid or unavailable cap.
+        if body.get("max_cost_usd") is None:
+            raise ValueError("An explicit positive max_cost_usd is required")
+        binding = {
+            "schema_version": 1,
+            "api_origin": args.base_url,
+            "request_sha256": request_hash,
+            "idempotency_key": args.idempotency_key,
+            "baseline_receipt_sha256": baseline_hash,
+            "baseline_position": args.baseline_position,
+            "candidate_position": args.candidate_position,
+        }
+        retained = operation_path.exists()
+        if retained:
+            accepted = parse_object(operation_path.read_bytes())
+            if accepted.get("binding") != binding:
+                raise ValueError("This output belongs to another reviewed request or baseline")
+            run_id = accepted.get("run_id")
+            if run_id is not None and (not isinstance(run_id, str) or not run_id or run_id != run_id.strip()):
+                raise ValueError("The retained operation has an invalid run ID")
+        if run_id is None:
+            if not retained:
+                preflight = client.request("POST", "runs/preflight", body=body)
+                if preflight.get("budget_status") != "available" or preflight.get("max_cost_usd") is None:
+                    raise ValueError("The product API did not confirm available capped execution")
+                _write(operation_path, {"binding": binding, "run_id": None})
+            # A lost acceptance retries the exact authorized request; a fresh preflight must not hide its saved run.
+            accepted = client.request("POST", "runs", body=body, key=args.idempotency_key)
+            run_id = accepted.get("id")
+            if not isinstance(run_id, str) or not run_id or run_id != run_id.strip():
+                raise ValueError("The product API did not return an exact accepted run ID")
+            _write(operation_path, {"binding": binding, "run_id": run_id})
+    started = time.monotonic()
+    while True:
+        if candidate_path.exists():
+            envelope = parse_object(candidate_path.read_bytes())
+            if envelope.get("api_origin") != args.base_url:
+                raise ValueError("The retained candidate belongs to another API origin")
+            candidate, _ = read_product_receipt(candidate_path)
+            if candidate.id != run_id or candidate.status != "completed":
+                raise ValueError("The retained candidate belongs to another completed run")
+        else:
+            response = client.request("GET", "runs/" + quote(run_id, safe=""))
+            if response.get("id") != run_id:
+                raise ValueError("The product API returned another run")
+            candidate = ProductRunReceipt.model_validate(response)
+            if candidate.status == "completed":
+                _write(candidate_path, {"schema_version": 1, "api_origin": args.base_url, "run": response})
+        if candidate.status == "completed":
+            result = comparison(
+                baseline,
+                candidate,
+                baseline_position=args.baseline_position,
+                candidate_position=args.candidate_position,
+            )
+            result.update(
+                {
+                    "baseline_receipt_sha256": baseline_hash,
+                    "candidate_receipt_sha256": hashlib.sha256(candidate_path.read_bytes()).hexdigest(),
+                }
+            )
+            _write(args.output, result)
+            return result, int(result["status"] == "regression")
+        if candidate.status in {"failed", "cancelled"}:
+            result = {"status": "execution_failed", "candidate_run_id": run_id, "run_status": candidate.status}
+            _write(args.output, result)
+            return result, 2
+        if candidate.status not in {"queued", "running"}:
+            raise ValueError("The product API returned an unknown run status")
+        if time.monotonic() - started >= args.timeout_seconds:
+            result = {"status": "pending", "candidate_run_id": run_id}
+            if args.request_file:
+                result["operation"] = str(operation_path)
+            _write(args.output, result)
+            return result, 2
+        time.sleep(args.poll_seconds)
 
 
 def main() -> int:
-    """Run the full experiment loop and return the exit code (0=KEEP, 1=DISCARD)."""
-    parser = argparse.ArgumentParser(
-        description="Run full eval experiment: run -> judge -> report",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            "Exit codes:\n"
-            "  0  KEEP    — experiment is an improvement\n"
-            "  1  DISCARD — experiment did not improve (or regressed)\n"
-            "  2  ERROR   — pipeline failure (run/judge crashed)\n"
-        ),
-    )
-    parser.add_argument("--dataset", required=True, help="Remote eval dataset id from the CF dashboard")
-    parser.add_argument(
-        "--scenario-id",
-        action="append",
-        default=[],
-        help="Only run the given scenario id. Repeat to run multiple scenarios.",
-    )
-    parser.add_argument(
-        "--baseline-tag", required=True, help="Tag for the baseline run (must already exist in results)"
-    )
-    parser.add_argument("--experiment-tag", required=True, help="Tag for the experiment run")
-    parser.add_argument("--description", default="", help="Human-readable description of the experiment")
-    parser.add_argument("--simpler", action="store_true", help="Indicate the change reduces complexity (favors KEEP)")
-    parser.add_argument(
-        "--min-pass-rate",
-        type=float,
-        default=0.7,
-        help="Minimum fraction of turns the judge must pass (default 0.7)",
-    )
-    parser.add_argument(
-        "--judge-model",
-        default=os.environ.get("EVAL_JUDGE_MODEL"),
-        help="Override judge model (default: EVAL_JUDGE_MODEL env or openai/gpt-5.4)",
-    )
-    parser.add_argument(
-        "--model",
-        default=os.environ.get("EVAL_MODEL"),
-        help="Model override for the eval run (default: EVAL_MODEL env or agent config)",
-    )
-    parser.add_argument("--base-url", default=None, help="AgentFlow server URL override")
-    parser.add_argument("--agent-id", default=None, help="Agent ID override")
-    parser.add_argument("--agent-name", default="MainAgent", help="Agent name (resolved if --agent-id not set)")
-    parser.add_argument("--auth-mode", choices=["user", "m2m"], default="user", help="Auth mode for eval runner")
-    parser.add_argument("--auth-token", default=None, help="User bearer token for --auth-mode user")
-    parser.add_argument("--m2m-tenant", default=None, help="Tenant header value for m2m mode")
-    parser.add_argument("--m2m-user-id", default=None, help="User ID header value for m2m mode")
-    parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
-    parser.add_argument(
-        "--output-dir",
-        default=None,
-        help="Directory for results (default: tmp/evals/ under the repo root)",
-    )
-    parser.add_argument(
-        "--baseline-scored", default=None, help="Path to existing scored baseline TSV to merge for comparison"
-    )
-    parser.add_argument(
-        "--history", default=default_eval_history_path(), help="Path to history.tsv for experiment tracking"
-    )
-    parser.add_argument(
-        "--concurrency",
-        type=int,
-        default=int(os.environ.get("EVAL_CONCURRENCY", "1")),
-        help="Maximum concurrent scenario replays for the eval run step",
-    )
-    parser.add_argument(
-        "--judge-concurrency",
-        type=int,
-        default=int(os.environ.get("EVAL_JUDGE_CONCURRENCY", "1")),
-        help="Maximum concurrent judge calls for the scoring step",
-    )
-    args = parser.parse_args()
-
-    if args.concurrency < 1:
-        print(f"ERROR: --concurrency must be >= 1, got {args.concurrency}", file=sys.stderr)
-        return 2
-    if args.judge_concurrency < 1:
-        print(f"ERROR: --judge-concurrency must be >= 1, got {args.judge_concurrency}", file=sys.stderr)
-        return 2
-
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    commit = _resolve_git_commit(project_root)
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-
-    # Derive output paths
+    args = parse_args()
+    client = None
     try:
-        dataset_id = normalize_dataset_id(args.dataset)
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-
-    output_dir = args.output_dir or default_eval_artifact_dir()
-    os.makedirs(output_dir, exist_ok=True)
-
-    results_tsv = os.path.join(output_dir, f"results_{args.experiment_tag}_{timestamp}.tsv")
-    scored_tsv = os.path.join(output_dir, f"scored_{args.experiment_tag}_{timestamp}.tsv")
-
-    print("=" * 60)
-    print("  EXPERIMENT")
-    print("=" * 60)
-    print(f"  Dataset:        {args.dataset}")
-    if args.scenario_id:
-        print(f"  Scenarios:      {', '.join(args.scenario_id)}")
-    print(f"  Baseline tag:   {args.baseline_tag}")
-    print(f"  Experiment tag: {args.experiment_tag}")
-    if args.model:
-        print(f"  Model:          {args.model}")
-    print(f"  Description:    {args.description or '(none)'}")
-    print(f"  Simpler:        {args.simpler}")
-    print(f"  Min pass rate:  {args.min_pass_rate}")
-    print(f"  Commit:         {commit}")
-    print(f"  Results:        {results_tsv}")
-    print(f"  Scored:         {scored_tsv}")
-    print("=" * 60)
-
-    overall_start = time.perf_counter()
-
-    # -----------------------------------------------------------------------
-    # Step 1: Run eval with the experiment tag
-    # -----------------------------------------------------------------------
-    run_cmd = [
-        sys.executable,
-        "-m",
-        "scripts.eval.run",
-        "--dataset",
-        args.dataset,
-        "--tag",
-        args.experiment_tag,
-        "--output",
-        results_tsv,
-    ]
-    if args.model:
-        run_cmd.extend(["--model", args.model])
-    for scenario_id in args.scenario_id:
-        run_cmd.extend(["--scenario-id", scenario_id])
-    if args.base_url:
-        run_cmd.extend(["--base-url", args.base_url])
-    if args.agent_id:
-        run_cmd.extend(["--agent-id", args.agent_id])
-    if args.agent_name:
-        run_cmd.extend(["--agent-name", args.agent_name])
-    run_cmd.extend(["--auth-mode", args.auth_mode])
-    if args.auth_token:
-        run_cmd.extend(["--auth-token", args.auth_token])
-    if args.m2m_tenant:
-        run_cmd.extend(["--m2m-tenant", args.m2m_tenant])
-    if args.m2m_user_id:
-        run_cmd.extend(["--m2m-user-id", args.m2m_user_id])
-    if args.skip_preflight:
-        run_cmd.append("--skip-preflight")
-    if args.concurrency > 1:
-        run_cmd.extend(["--concurrency", str(args.concurrency)])
-
-    result = _run_step("Eval Run", run_cmd, project_root)
-    if result.returncode != 0:
-        print("\nERROR: Eval run failed. Aborting experiment.")
-        return 2
-
-    # -----------------------------------------------------------------------
-    # Step 2: Score with the LLM judge
-    # -----------------------------------------------------------------------
-    judge_cmd = [
-        sys.executable,
-        "-m",
-        "scripts.eval.judge",
-        "--dataset",
-        args.dataset,
-        "--results",
-        results_tsv,
-        "--output",
-        scored_tsv,
-    ]
-    if args.judge_model:
-        judge_cmd.extend(["--judge-model", args.judge_model])
-    for scenario_id in args.scenario_id:
-        judge_cmd.extend(["--scenario-id", scenario_id])
-    if args.judge_concurrency > 1:
-        judge_cmd.extend(["--concurrency", str(args.judge_concurrency)])
-
-    result = _run_step("LLM Judge", judge_cmd, project_root)
-    if result.returncode != 0:
-        print("\nERROR: Judge scoring failed. Aborting experiment.")
-        return 2
-
-    # -----------------------------------------------------------------------
-    # Step 2.5a: Upload scored results to evals dashboard
-    # -----------------------------------------------------------------------
-    upload_cmd = [
-        sys.executable,
-        "-m",
-        "scripts.eval.upload",
-        "--scored",
-        scored_tsv,
-        "--dataset-id",
-        dataset_id,
-        "--tag",
-        args.experiment_tag,
-        "--commit",
-        commit,
-    ]
-    _run_step("Upload to Dashboard", upload_cmd, project_root)
-    # Non-blocking: upload failure doesn't abort the experiment
-
-    # -----------------------------------------------------------------------
-    # Step 2.5b: Merge baseline scored data if provided
-    # -----------------------------------------------------------------------
-    merged_tsv = scored_tsv
-    if args.baseline_scored and os.path.exists(args.baseline_scored):
-        merged_tsv = scored_tsv.replace(".tsv", "_merged.tsv")
-        with open(args.baseline_scored, encoding="utf-8") as bf:
-            baseline_lines = bf.readlines()
-        with open(scored_tsv, encoding="utf-8") as ef:
-            experiment_lines = ef.readlines()
-        with open(merged_tsv, "w", encoding="utf-8") as mf:
-            # Write header from experiment file
-            mf.write(experiment_lines[0])
-            # Write baseline data rows
-            for line in baseline_lines[1:]:
-                mf.write(line)
-            # Write experiment data rows
-            for line in experiment_lines[1:]:
-                mf.write(line)
-        print(f"\n  Merged baseline + experiment into {merged_tsv}")
-
-    # -----------------------------------------------------------------------
-    # Step 3: Report with comparison + history append
-    # -----------------------------------------------------------------------
-    report_cmd = [
-        sys.executable,
-        "-m",
-        "scripts.eval.report",
-        "--results",
-        merged_tsv,
-        "--compare",
-        args.baseline_tag,
-        args.experiment_tag,
-        "--min-pass-rate",
-        str(args.min_pass_rate),
-        "--history",
-        args.history,
-        "--commit",
-        commit,
-        "--description",
-        args.description or args.experiment_tag,
-    ]
-    if args.simpler:
-        report_cmd.append("--simpler")
-
-    result = _run_step("Report + Verdict", report_cmd, project_root)
-
-    # Report exits 0 for KEEP, 1 for DISCARD
-    keep = result.returncode == 0
-    total_time = time.perf_counter() - overall_start
-
-    # -----------------------------------------------------------------------
-    # Summary
-    # -----------------------------------------------------------------------
-    print("\n" + "=" * 60)
-    print("  EXPERIMENT COMPLETE")
-    print("=" * 60)
-    print(f"  Verdict:    {'KEEP' if keep else 'DISCARD'}")
-    print(f"  Total time: {total_time:.1f}s")
-    print(f"  Results:    {results_tsv}")
-    print(f"  Scored:     {scored_tsv}")
-    print(f"  History:    {args.history}")
-    print("=" * 60)
-
-    return 0 if keep else 1
+        client = ProductEvalClient(args.base_url, os.environ.get("AGENTFLOW_TOKEN", ""))
+        result, code = run(args, client=client)
+    except IncomparableRuns as exc:
+        result, code = {"status": "incomparable", "reason": str(exc)}, 2
+        _write(args.output, result)
+    except httpx.HTTPStatusError as exc:
+        result, code = {"status": "request_failed", "http_status": exc.response.status_code}, 2
+    except (ValueError, KeyError, OSError, httpx.RequestError) as exc:
+        result, code = {"status": "invalid_receipt_or_request", "error_type": type(exc).__name__}, 2
+    finally:
+        if client is not None:
+            client.close()
+    print(json.dumps(result, indent=2))
+    return code
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

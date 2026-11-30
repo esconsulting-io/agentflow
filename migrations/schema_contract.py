@@ -10,15 +10,19 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-import importlib.util
+from decimal import Decimal
+from functools import cache
+import json
 import os
 from pathlib import Path
 import re
 from typing import Literal
 
 from alembic import util
+from alembic.autogenerate.api import AutogenContext
 from alembic.config import Config
 from alembic.operations import ops
+from alembic.runtime.plugins import Plugin
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 from sqlalchemy.schema import MetaData, SchemaItem
@@ -148,10 +152,11 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
         "generated expression is catalog-compared because Alembic cannot pass Computed defaults to a custom comparator",
         expected_generated_expression="to_tsvector('english'::regconfig, content)",
     ),
-    _migration_column("agents", "icon_type", "unmapped column kept for builds that still read and write it"),
-    _migration_index("agents", "idx_agents_icon_type", "index on the unmapped agents.icon_type column"),
     _migration_index("agents", "uq_agents_name_ci", "case-insensitive expression index"),
     _migration_index("conversations", "idx_conversations_active_updated_at", "partial descending hot-path index"),
+    _migration_index(
+        "conversation_parts", "idx_cp_cached_result_lookup", "expression index for cached-result provenance"
+    ),
     _migration_index("conversation_parts", "idx_cp_injection_lookup", "concurrent partial lookup index"),
     _migration_index("conversation_parts", "idx_cp_visible_messages", "partial visibility expression index"),
     _migration_index("conversation_parts", "ix_conversation_parts_active_seq", "partial active-part index"),
@@ -187,14 +192,10 @@ def project_root() -> Path:
 
 
 def load_target_metadata() -> MetaData:
-    """Load migration metadata without importing the runtime database package."""
-    module_path = project_root() / "framework" / "database" / "migration_models.py"
-    spec = importlib.util.spec_from_file_location("_agentflow_migration_models", module_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Could not load migration models from {module_path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # type: ignore[attr-defined]
-    return module.Base.metadata
+    """Use the same declarative metadata as ORM callers without constructing database services."""
+    from framework.database.migration_models import Base
+
+    return Base.metadata
 
 
 def get_database_url(config: Config, *, require_environment: bool = False) -> str:
@@ -268,22 +269,36 @@ def compare_type(
     return None
 
 
-_BENIGN_DEFAULT_CAST_RE = re.compile(
-    r"::(?:bigint|boolean|character varying(?:\(\d+\))?|double precision|integer|jsonb?|numeric|text|uuid)"
-    r"(?![a-z0-9_(])",
-    re.IGNORECASE,
-)
+_CAST_LITERAL = re.compile(r"('(?:[^']|'')*')::([a-z ]+)", re.IGNORECASE)
+_NUMERIC_TYPES = (sa.Integer, sa.Numeric, sa.Float)
 
 
-def _normalize_server_default(value: str | None) -> str | None:
+def _json_number(value: str) -> tuple[str, Decimal]:
+    # JSON true and the number one must compare differently.
+    return "number", Decimal(value)
+
+
+def _normalize_server_default(value: str | None, column_type: sa.types.TypeEngine) -> object:
     if value is None:
         return None
-    normalized = _BENIGN_DEFAULT_CAST_RE.sub("", value.strip()).strip()
-    normalized = re.sub(r"\bcurrent_timestamp\b", "now()", normalized, flags=re.IGNORECASE)
-    numeric_or_boolean_literal = re.fullmatch(r"'(-?\d+(?:\.\d+)?|true|false)'", normalized, flags=re.IGNORECASE)
-    if numeric_or_boolean_literal is not None:
-        normalized = numeric_or_boolean_literal.group(1).lower()
-    return normalized
+    value = value.strip()
+    if value.lower() == "current_timestamp":
+        return "now()"
+
+    # PostgreSQL renders implicit casts on literal defaults. Only discard a cast
+    # to the column's own type. SQL inside a quoted value is application data.
+    literal = _CAST_LITERAL.fullmatch(value)
+    if literal is not None:
+        cast = literal[2].lower().replace("character varying", "varchar")
+        if cast == column_type.__visit_name__.lower():
+            value = literal[1]
+    if column_type.__visit_name__.lower() == "jsonb" and re.fullmatch(r"'(?:[^']|'')*'", value):
+        return ("jsonb", json.loads(value[1:-1].replace("''", "'"), parse_int=_json_number, parse_float=_json_number))
+    if isinstance(column_type, _NUMERIC_TYPES) and re.fullmatch(r"'-?\d+(?:\.\d+)?'", value):
+        return value[1:-1]
+    if isinstance(column_type, sa.Boolean) and value.lower() in {"'true'", "'false'"}:
+        return value[1:-1].lower()
+    return value
 
 
 def _normalize_generated_expression(value: str) -> str:
@@ -291,25 +306,103 @@ def _normalize_generated_expression(value: str) -> str:
     return re.sub(r"\s+", "", normalized).lower()
 
 
-def compare_server_default(
-    _context: object,
-    _inspected_column: sa.Column[object],
-    _metadata_column: sa.Column[object],
-    inspected_default: str | None,
-    _metadata_default: object,
-    rendered_metadata_default: str | None,
-) -> bool:
-    """Compare rendered defaults without executing default expressions."""
-    return _normalize_server_default(inspected_default) != _normalize_server_default(rendered_metadata_default)
+def _render_default(default: sa.DefaultClause | None, context: AutogenContext) -> str | None:
+    if default is None:
+        return None
+    value = sa.literal(default.arg) if isinstance(default.arg, str) else default.arg
+    return str(value.compile(dialect=context.dialect, compile_kwargs={"literal_binds": True}))
 
 
-def comparison_options() -> dict[str, object]:
-    """Options shared by Alembic env.py and the read-only drift checker."""
-    return {
+def _compare_scalar_default(
+    context: AutogenContext,
+    operation: ops.AlterColumnOp,
+    _schema: str | None,
+    _table: str,
+    _column: str,
+    reflected: sa.Column,
+    modeled: sa.Column,
+) -> util.PriorityDispatchResult:
+    # Alembic handles identity and computed expressions separately. Its generic
+    # callable-default hook assumes all reflected defaults have an SQL text arg.
+    actual, expected = reflected.server_default, modeled.server_default
+    if not isinstance(actual, (sa.DefaultClause, type(None))) or not isinstance(
+        expected, (sa.DefaultClause, type(None))
+    ):
+        return util.PriorityDispatchResult.CONTINUE
+    actual_sql = _render_default(actual, context)
+    expected_sql = _render_default(expected, context)
+    if actual_sql is None and expected_sql and expected_sql.startswith("nextval("):
+        # Alembic removes owned SERIAL defaults during reflection. Read their expressions
+        # from PostgreSQL so a genuinely removed or redirected sequence is still detected.
+        sequences = context.opts.get("agentflow_sequence_defaults")
+        if sequences is not None:
+            actual_sql = sequences().get((_table, _column))
+    if _normalize_server_default(actual_sql, reflected.type) != _normalize_server_default(expected_sql, reflected.type):
+        operation.modify_server_default = expected
+    return util.PriorityDispatchResult.STOP
+
+
+_scalar_defaults = Plugin("agentflow.scalar_defaults")
+_scalar_defaults.add_autogenerate_comparator(
+    _compare_scalar_default, "column", "server_default", priority=util.DispatchPriority.MEDIUM
+)
+
+
+def comparison_options(connection: Connection | None = None) -> dict[str, object]:
+    """Exclude database-managed partition children from logical table comparison."""
+    options = {
         "include_object": include_object,
         "compare_type": compare_type,
-        "compare_server_default": compare_server_default,
+        "compare_server_default": True,
+        "autogenerate_plugins": ["alembic.*", "agentflow.scalar_defaults"],
     }
+    if connection is not None:
+
+        @cache
+        def partition_names() -> set[str]:
+            return set(
+                connection.scalars(
+                    sa.text("""
+                SELECT c.relname FROM pg_class c
+                WHERE c.relispartition AND c.relnamespace = current_schema()::regnamespace
+            """)
+                )
+            )
+
+        @cache
+        def inherited_foreign_keys() -> set[tuple[str, str]]:
+            return set(
+                connection.execute(
+                    sa.text("""
+                SELECT conrelid::regclass::text, conname FROM pg_constraint
+                WHERE contype='f' AND conparentid<>0 AND connamespace=current_schema()::regnamespace
+            """)
+                ).tuples()
+            )
+
+        @cache
+        def sequence_defaults() -> dict[tuple[str, str], str]:
+            return {
+                (table, column): expression
+                for table, column, expression in connection.execute(
+                    sa.text("""
+                    SELECT t.relname, c.attname, pg_get_expr(d.adbin, d.adrelid)
+                    FROM pg_attrdef d JOIN pg_class t ON t.oid=d.adrelid
+                    JOIN pg_attribute c ON c.attrelid=t.oid AND c.attnum=d.adnum
+                    WHERE t.relnamespace=current_schema()::regnamespace
+                      AND pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%'
+                """)
+                )
+            }
+
+        def include_name(name: str | None, kind: str, parents: dict) -> bool:
+            if kind == "foreign_key_constraint":
+                return (parents["table_name"], name) not in inherited_foreign_keys()
+            return kind != "table" or name not in partition_names()
+
+        options["agentflow_sequence_defaults"] = sequence_defaults
+        options["include_name"] = include_name
+    return options
 
 
 def validate_contract(metadata: MetaData) -> list[str]:

@@ -220,7 +220,7 @@ async def artifacts(db, agent_id: str) -> list[dict]:
     for spec in await list_artifacts(db=db, agent_id=agent_id):
         if not is_artifact_exposed_in_catalog(spec.name):
             continue
-        runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
+        runtime_config = get_artifact_runtime_config(spec)
         action_surface = resolve_artifact_action_surface(spec.name, spec.actions, backend_mode="replace")
         result.append(
             {

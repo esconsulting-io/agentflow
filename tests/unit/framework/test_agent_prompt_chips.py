@@ -135,6 +135,7 @@ def test_agent_config_preserves_null_empty_and_ordered_prompt_chip_overrides() -
 def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, response_format: dict | None) -> None:
     row = SimpleNamespace(
         id="agent-1",
+        revision=1,
         name="Agent",
         description=None,
         icon=None,

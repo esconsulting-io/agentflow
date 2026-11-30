@@ -31,6 +31,7 @@ from framework.knowledge.document_source import FILE_SOURCE_TYPES
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.index_state import reindex_required_change
+from framework.knowledge.kb_config import TextSearchConfiguration
 from framework.knowledge.kb_persistence import (
     KnowledgeBaseChanged,
     build_kb_config_dict,
@@ -38,9 +39,9 @@ from framework.knowledge.kb_persistence import (
     update_knowledge_base_row,
 )
 from framework.knowledge.sources.image_text import ImageTextConfig
-from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 
@@ -93,6 +94,9 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     image_text: ImageTextConfig | None = Field(
         default=None,
         description="Pinned file-image extraction policy. Null disables image extraction; omit to leave unchanged.",
+    )
+    text_search_config: TextSearchConfiguration | None = Field(
+        default=None, description="Keyword dictionary. English is the default; a change updates its SQL index only."
     )
     reranker_model: StrictStr | None = Field(
         default=None,
@@ -294,6 +298,10 @@ async def update_knowledge_base(
         website_config["refresh_required_settings"] = sorted(changed_settings)
         source_config["website"] = website_config
         kb.source_config = source_config
+
+    if body.text_search_config is not None:
+        kb.settings.text_search_config = body.text_search_config
+        updated_fields.append("text_search_config")
 
     if "reranker_model" in sent:
         kb.reranker_model = body.reranker_model

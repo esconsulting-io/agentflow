@@ -1,9 +1,11 @@
-"""Server-owned artifact presentation marker syntax."""
+"""Server-owned artifact presentation markers and embedded JSON syntax."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+import json
 import re
+from typing import Any
 
 _FENCE_CLOSE_TRAILER = re.compile(r"[ \t\r]*\n")
 
@@ -126,3 +128,31 @@ def project_artifact_history(content: str) -> tuple[str, list[dict[str, str]]]:
         cursor = marker.end()
     parts.append(content[cursor:])
     return "".join(parts), facts
+
+
+HTML_ATTRIBUTE_PATTERN = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(['\"])(.*?)\2", re.DOTALL)
+
+RESULT_CACHE_ID_PATTERN = re.compile(r"^cr_[a-f0-9]{12}$")
+
+
+def json_for_xml(value: Any, *, attr: bool = False) -> str:
+    """Serialize JSON so cache-ref payload cannot close or inject the surrounding XML.
+
+    ``<``/``>``/``&`` are rewritten to ``\\uXXXX`` JSON escapes — still valid
+    JSON that decodes back to the original value, but the XML/HTML parser never
+    sees a literal tag delimiter. A backtick becomes ``\\u0060`` too, so cached
+    data cannot open a markdown code span that hides later tags in the stream.
+    ``ensure_ascii`` stays at the json default so non-ASCII is already
+    ``\\uXXXX``-escaped. When the JSON sits in a single-quoted attribute, ``'``
+    is escaped to ``&#39;`` as well.
+    """
+    serialized = (
+        json.dumps(value, default=str)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("`", "\\u0060")
+    )
+    if attr:
+        serialized = serialized.replace("'", "&#39;")
+    return serialized

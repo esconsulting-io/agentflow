@@ -30,9 +30,9 @@ from framework.tenant_discovery import (
     build_tenant_database_url as build_tenant_database_url,
     dedupe_tenants as dedupe_tenants,
     discover_tenants_from_postgres as discover_tenants_from_postgres,
-    ensure_tenant_database as ensure_tenant_database,
     normalize_tenant_name as normalize_tenant_name,
     parse_tenant_list as parse_tenant_list,
+    register_migrated_tenant,
     reject_control_database_tenants as reject_control_database_tenants,
     resolve_business_tenants as resolve_business_tenants,
     resolve_tenants as resolve_tenants,
@@ -50,26 +50,13 @@ MAX_PARALLEL_TENANT_MIGRATIONS = 2
 def run_tenant_migration(
     tenant: str,
     env: Mapping[str, str] | None = None,
-    database_ensurer: Callable[[str, Mapping[str, str]], bool] | None = None,
 ) -> bool:
-    """Run db_migrate.py for a single tenant, creating the database if missing."""
+    """Upgrade an existing tenant database. Provisioning owns database creation."""
     tenant = normalize_tenant_name(tenant)
     child_env = dict(env or os.environ)
     reject_control_database_tenants([tenant], child_env)
     child_env["TENANT"] = tenant
     child_env["DATABASE_URL"] = build_tenant_database_url(tenant, env=child_env)
-
-    # Ensure the tenant database exists before Alembic tries to connect.
-    # Alembic has no "create if missing" mode; without this step a brand new
-    # tenant would fail with a "database does not exist" error on first deploy.
-    # Opt out via SKIP_ENSURE_DATABASE=true if provisioning is handled elsewhere.
-    if child_env.get("SKIP_ENSURE_DATABASE", "").lower() != "true":
-        ensure = database_ensurer or (lambda t, e: ensure_tenant_database(t, env=e))
-        try:
-            ensure(tenant, child_env)
-        except Exception as exc:
-            logger.error("Failed to ensure database exists for tenant '%s': %s", tenant, exc, exc_info=True)
-            return False
 
     logger.info("Running migration for tenant: %s", tenant)
     result = subprocess.run(
@@ -79,6 +66,12 @@ def run_tenant_migration(
         check=False,
     )
     success = result.returncode == 0
+    if success:
+        try:
+            register_migrated_tenant(tenant, child_env)
+        except Exception:
+            logger.exception("Migration completed but tenant registration failed for %s", tenant)
+            return False
     if success:
         logger.info("Tenant migration succeeded: %s", tenant)
     else:
@@ -134,8 +127,8 @@ def main() -> int:
         return 1
 
     if not tenants:
-        logger.warning("No tenants resolved. Nothing to migrate.")
-        return 0
+        logger.error("No registered tenants. Set TENANT_NAMES to the verified roster for initial adoption.")
+        return 1
 
     succeeded, failed = run_all_tenant_migrations(tenants)
 

@@ -78,3 +78,5 @@ static_block(
 )
 class ResearchAgent(SubAgent):
     """Handles web and account intelligence research tasks."""
+
+    configuration_cloneable = True

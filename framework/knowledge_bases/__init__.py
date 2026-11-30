@@ -1,13 +1,9 @@
-"""
-Knowledge base registry.
+"""Compatibility imports for extensions pinned before the catalog moved into framework.knowledge."""
 
-``list_knowledge_bases(agent_id=...)`` reads the per-tenant ``knowledge_bases``
-table joined to the agent's ``agent_knowledge_bases`` junction grants, intersected with the
-per-call ``scope`` allowlist.
-"""
-
-from framework.knowledge_bases.registry import (
-    KnowledgeBase as KnowledgeBase,
+from framework.knowledge.catalog import (
+    KnowledgeBaseCatalogEntry as KnowledgeBase,
     get_knowledge_base as get_knowledge_base,
     list_knowledge_bases as list_knowledge_bases,
 )
+
+__all__ = ["KnowledgeBase", "get_knowledge_base", "list_knowledge_bases"]

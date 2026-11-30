@@ -10,8 +10,6 @@ from scripts.audit_tenant_migration_heads import (
     classify_target_state,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _core_plan() -> MigrationPlan:
     return MigrationPlan(

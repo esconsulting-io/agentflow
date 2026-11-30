@@ -6,8 +6,6 @@ import pytest
 from app.endpoints.tools import ToolCreateRequest, ToolUpdateRequest
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize(
     "host",

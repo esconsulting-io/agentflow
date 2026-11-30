@@ -17,7 +17,7 @@ from framework.services.tenant_llm_service import (
 )
 from tests.fixtures.tenant_model_policy import helper_assignments
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 async def _allow_provider_access(

@@ -171,7 +171,6 @@ def test_cached_tool_catalog_matches_summarizer_registry() -> None:
         _restore_discovery_modules(module_snapshot)
 
 
-@pytest.mark.asyncio
 async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
     calls: list[bool] = []
 
@@ -193,7 +192,6 @@ async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
     assert calls == [True]
 
 
-@pytest.mark.asyncio
 async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatch):
     class _FailingCache:
         async def store_ref(self, *_args, **_kwargs):
@@ -223,7 +221,6 @@ async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatc
     assert result is None
 
 
-@pytest.mark.asyncio
 async def test_cache_large_result_leaves_full_result_when_store_is_skipped(monkeypatch):
     class _SkippingCache:
         async def store_ref(self, *_args, **_kwargs):
@@ -253,7 +250,6 @@ async def test_cache_large_result_leaves_full_result_when_store_is_skipped(monke
     assert result is None
 
 
-@pytest.mark.asyncio
 async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypatch):
     def _summarize(_result: dict) -> dict:
         raise ValueError("bad summary")
@@ -341,7 +337,6 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
     }
 
 
-@pytest.mark.asyncio
 async def test_cache_summary_can_explicitly_declare_complete(monkeypatch):
     class _RecordingCache:
         async def store_ref(self, *_args, **_kwargs):
@@ -370,7 +365,6 @@ async def test_cache_summary_can_explicitly_declare_complete(monkeypatch):
     assert cached["summary_completeness"] == "complete"
 
 
-@pytest.mark.asyncio
 async def test_cache_large_result_recovers_full_value_behind_client_bounded_preview(monkeypatch):
     """A client-bounded event preview must not corrupt the durable cache.
 
@@ -415,7 +409,6 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
     assert '"items"' in str(captured["encoded_data"])
 
 
-@pytest.mark.asyncio
 async def test_small_threshold_result_skips_serialization(monkeypatch):
     """A tiny threshold-cached result returns None without serializing it."""
     small_result = {"rows": [{"id": 1, "name": "Acme"}]}

@@ -17,7 +17,9 @@ from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
+from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
@@ -29,7 +31,7 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(
         monkeypatch,
         platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini", "xai/grok-4"}),
-        tenant_id="tenant-a",
+        tenant_id=SESSION_TENANT,
     )
 
 
@@ -169,8 +171,7 @@ class TestReasoningEventEmission:
         context = ExecutionContext(call_id="test_thinking_progress")
         events = []
         async for event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "Say hello"}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "Say hello"}], context=context)
         ):
             if event is not None:
                 events.append(event)
@@ -237,8 +238,7 @@ class TestReasoningEventEmission:
         context = ExecutionContext(call_id="test_reasoning")
         events = []
         async for event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "What is 2+2?"}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "What is 2+2?"}], context=context)
         ):
             if event is not None:
                 events.append(event)
@@ -269,8 +269,7 @@ class TestReasoningEventEmission:
         )
         events = []
         async for event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "Run the sub-agent"}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "Run the sub-agent"}], context=context)
         ):
             if event is not None:
                 events.append(event)
@@ -295,8 +294,7 @@ class TestReasoningEventEmission:
         context = ExecutionContext(call_id="test_no_reasoning")
         events = []
         async for event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "Hi"}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "Hi"}], context=context)
         ):
             if event is not None:
                 events.append(event)
@@ -324,8 +322,7 @@ class TestReasoningEventEmission:
         context = ExecutionContext(call_id="test_streaming_reasoning")
         events = []
         async for event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "What is 2+2?"}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "What is 2+2?"}], context=context)
         ):
             if event is not None:
                 events.append(event)
@@ -357,8 +354,7 @@ class TestReasoningEventEmission:
         context = ExecutionContext(call_id="test_no_dup")
         events = []
         async for event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "Solve this."}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "Solve this."}], context=context)
         ):
             if event is not None:
                 events.append(event)
@@ -385,8 +381,7 @@ class TestReasoningEventEmission:
         context = ExecutionContext(call_id="test_final_delta")
         payloads = []
         async for event, payload in agent.chat(
-            messages=[{"role": "user", "content": "What is 2+2?"}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "What is 2+2?"}], context=context)
         ):
             # The terminal signal is never an Event on the delta channel, so no
             # dict-shaped Event can leak to a client-bound stream.

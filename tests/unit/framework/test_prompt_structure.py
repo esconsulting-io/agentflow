@@ -20,8 +20,6 @@ from framework.prompts.block_registry import prompt_block_registry, static_block
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from tests.utils.tool_defaults import code_tools_for_agent
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 _DEFAULT_PROMPT_NAME = "default"
 _GLOBAL_PROTOCOL_TAGS = (
     "communication",
@@ -131,24 +129,19 @@ def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_i
     from types import SimpleNamespace
 
     from framework.agents._prompt_mixin import PromptMixin
-    from framework.utils.local_ttl_cache import TtlLruCache
 
     class _Host(PromptMixin):
         def __init__(self) -> None:
             self.name = MAIN_AGENT_NAME
             self.role = ExecutionType.AGENT
             self.config = SimpleNamespace()
-            self._configured_prompt_cache: TtlLruCache[str, str] = TtlLruCache(
-                max_entries=self._CONFIGURED_PROMPT_CACHE_MAX_ENTRIES,
-                ttl_seconds=self._CONFIGURED_PROMPT_CACHE_TTL_SEC,
-            )
             self._db_agent_id = None
 
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)
     block_ids = default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
     block_ids.insert(block_ids.index("citations") + 1, default_disabled_block)
 
-    rendered = _Host()._build_configured_system_prompt({"block_ids": block_ids})
+    rendered = _Host()._build_static_system_prompt({"block_ids": block_ids})
 
     assert f"<{default_disabled_block}>" in rendered
 

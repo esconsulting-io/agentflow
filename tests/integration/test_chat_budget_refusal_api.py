@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from app.asgi import app as production_app
 from app.endpoints import (
     budget as budget_endpoint,
-    execution as execution_endpoint,
+    execution as execution_routes,
     llm as llm_endpoint,
     shared as shared_endpoint,
 )
@@ -40,7 +40,7 @@ async def budget_chat(funded_agent_runtime, funded_processing_tenant, monkeypatc
     state = funded_agent_runtime
     context, _, _ = funded_processing_tenant
     app = FastAPI()
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
     app.include_router(budget_endpoint.router, prefix="/api/v1")
     app.include_router(llm_endpoint.router, prefix="/api/v1")
     for exc_class, handler in production_app.exception_handlers.items():
@@ -52,9 +52,9 @@ async def budget_chat(funded_agent_runtime, funded_processing_tenant, monkeypatc
         token_scopes=["agentflow:admin"],
         runtime_budget_context=context,
     )
-    app.dependency_overrides[execution_endpoint.get_current_principal] = lambda: chatter
+    app.dependency_overrides[execution_routes.get_current_principal] = lambda: chatter
     app.dependency_overrides[llm_endpoint.get_current_principal] = lambda: chatter
-    app.dependency_overrides[budget_endpoint._resolve_scoped_budget_principal] = lambda: admin
+    app.dependency_overrides[budget_endpoint.resolve_scoped_budget_principal] = lambda: admin
     try:
         previous_registry = shared_endpoint.get_agent_registry()
     except RuntimeError:
@@ -149,7 +149,7 @@ async def _assert_llm_chat_refused(client: httpx.AsyncClient, *, refusal: str) -
 async def test_admin_budgets_refuse_chat_before_provider_dispatch_and_hold_nothing(budget_chat, monkeypatch):
     client, state, context = budget_chat
     completion = AsyncMock(side_effect=AssertionError("a refused request reached the provider SDK"))
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.acompletion", completion)
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", completion)
 
     accepted = await _chat(client, state, stream=False)
     assert accepted.status_code == 200, accepted.text

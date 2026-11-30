@@ -108,7 +108,7 @@ class Tenant:
         arguments: dict[str, Any],
         *,
         agent_id: str | None = None,
-        conversation_id: str = "conv-memory-wiki",
+        conversation_id: str | None = "conv-memory-wiki",
         user_id: str | None = None,
         ambient_user_id: str | None = None,
         memory_policy: MemoryPolicy = _AGENT_DEFAULT_MEMORY_POLICY,

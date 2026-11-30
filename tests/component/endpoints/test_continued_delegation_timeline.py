@@ -11,8 +11,6 @@ from framework.batch.job_store import sub_agent_async_job_id
 from framework.database.base import ConversationPartData
 from framework.services.timeline_service import TimelineBuilder
 
-pytestmark = [pytest.mark.core]
-
 
 @pytest.mark.parametrize("status", ["queued", "running", "completed", "cancelled"])
 def test_continuation_updates_original_card_without_crossing_same_named_siblings(status):

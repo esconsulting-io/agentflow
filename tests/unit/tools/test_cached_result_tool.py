@@ -6,9 +6,9 @@ import pytest
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
+from framework.tools.builtins import cached_result as cached_result_module
+from framework.tools.builtins.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, MAX_RESULT_PATH_CHARS, get_cached_result
 from framework.tools.runtime_context import build_tool_runtime_context
-from tools.internal import cached_result as cached_result_module
-from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, MAX_RESULT_PATH_CHARS, get_cached_result
 
 
 @dataclass
@@ -105,7 +105,7 @@ def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, 
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -133,7 +133,6 @@ def _fast_outbox_wait(monkeypatch):
     monkeypatch.setattr(cached_result_module, "_require_execution_result_access", authorized_fixture_row)
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_returns_artifact_content_for_current_conversation(monkeypatch):
     async def _get_artifact(artifact_id: str):
         return _Artifact(
@@ -153,7 +152,6 @@ async def test_get_cached_result_returns_artifact_content_for_current_conversati
 
 
 @pytest.mark.parametrize("cache_id", ["cr_123456abcdef", "art_123", "call_persisted"])
-@pytest.mark.asyncio
 async def test_get_cached_result_returns_complete_fitting_payload_for_every_source_class(monkeypatch, cache_id):
     payload = {"rows": [{"id": "one"}, {"id": "two"}], "total": 2}
     _install_resolved_payload(monkeypatch, cache_id=cache_id, payload=payload)
@@ -178,7 +176,7 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
             )
 
         monkeypatch.setattr(
-            "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+            "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
             _response,
         )
         return
@@ -188,11 +186,11 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
             return None
 
         monkeypatch.setattr(
-            "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+            "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
             _missing,
         )
         monkeypatch.setattr(
-            "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+            "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
             _missing,
         )
         return
@@ -201,7 +199,7 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
         raise RuntimeError("lookup failed")
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _error,
     )
 
@@ -214,7 +212,6 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
         ("error", RuntimeError),
     ],
 )
-@pytest.mark.asyncio
 async def test_active_eviction_refetch_failure_reports_its_outcome_and_propagates(monkeypatch, outcome, expected_error):
     """Every refetch failure keeps raising, and says which kind it was.
 
@@ -234,7 +231,6 @@ async def test_active_eviction_refetch_failure_reports_its_outcome_and_propagate
     assert [tags[1] for _metric, tags, _kwargs in calls] == [f"outcome:{outcome}"]
 
 
-@pytest.mark.asyncio
 async def test_metrics_failure_never_changes_successful_refetch(monkeypatch):
     _install_resolved_payload(monkeypatch, cache_id="call_metrics_down", payload={"rows": [1]})
 
@@ -249,7 +245,6 @@ async def test_metrics_failure_never_changes_successful_refetch(monkeypatch):
     ) == {"rows": [1]}
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_rejects_artifact_from_another_conversation(monkeypatch):
     async def _get_artifact(artifact_id: str):
         return _Artifact(
@@ -267,7 +262,6 @@ async def test_get_cached_result_rejects_artifact_from_another_conversation(monk
         await get_cached_result("art_123", runtime=_runtime())
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch):
     async def _get_artifact(artifact_id: str):
         return _Artifact(
@@ -285,7 +279,6 @@ async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch)
         await get_cached_result("art_123", runtime=_runtime())
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("arguments", "error_message"),
     [
@@ -300,7 +293,7 @@ async def test_get_cached_result_framework_rejects_invalid_input_before_body(mon
         raise AssertionError("execution response lookup should not run for invalid IDs")
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _unexpected_response_lookup,
     )
 
@@ -317,19 +310,17 @@ async def test_get_cached_result_framework_rejects_invalid_input_before_body(mon
     assert error_message in error_event.content["error_message"]
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_rejects_malformed_result_cache_id_before_lookup(monkeypatch):
     class _Cache:
         async def get(self, *_args, **_kwargs):
             raise AssertionError("cache lookup should not run for malformed cr_ IDs")
 
-    monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+    monkeypatch.setattr("framework.tools.builtins.cached_result.get_result_cache", lambda: _Cache())
 
     with pytest.raises(ToolError, match="cr_<12 lowercase hex characters>"):
         await get_cached_result("cr_not-a-cache-id", runtime=_runtime())
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_rejects_malformed_artifact_id_before_lookup(monkeypatch):
     async def _get_artifact(_artifact_id: str):
         raise AssertionError("artifact lookup should not run for malformed art_ IDs")
@@ -343,7 +334,6 @@ async def test_get_cached_result_rejects_malformed_artifact_id_before_lookup(mon
         await get_cached_result("art_bad/../id", runtime=_runtime())
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("part_type", "output_data"),
     [
@@ -372,11 +362,11 @@ async def test_get_cached_result_returns_persisted_execution_response_without_re
         raise AssertionError("request lookup should not run after the response row exists")
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -420,7 +410,7 @@ async def test_refetching_a_knowledge_base_search_returns_the_model_view(monkeyp
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -454,7 +444,7 @@ async def test_refetching_a_failed_knowledge_base_search_returns_its_error(monke
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -468,7 +458,6 @@ async def test_refetching_a_failed_knowledge_base_search_returns_its_error(monke
         ("sub_agent_response", "sub_agent_response"),
     ],
 )
-@pytest.mark.asyncio
 async def test_get_cached_result_raises_retryable_error_for_response_without_output(
     monkeypatch, part_type, expected_source
 ):
@@ -489,11 +478,11 @@ async def test_get_cached_result_raises_retryable_error_for_response_without_out
         raise AssertionError("request lookup should not run after the response row exists")
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -507,7 +496,6 @@ async def test_get_cached_result_raises_retryable_error_for_response_without_out
     )
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_exposes_not_ready_through_the_tool_error_envelope(monkeypatch):
     async def _response(_conversation_id: str, _call_id: str):
         return ConversationPartData(
@@ -522,7 +510,7 @@ async def test_get_cached_result_exposes_not_ready_through_the_tool_error_envelo
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -543,7 +531,6 @@ async def test_get_cached_result_exposes_not_ready_through_the_tool_error_envelo
     }
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_rejects_unknown_persisted_response_part_type(monkeypatch):
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
@@ -562,11 +549,11 @@ async def test_get_cached_result_rejects_unknown_persisted_response_part_type(mo
         raise AssertionError("request lookup should not run after the response row exists")
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -581,7 +568,6 @@ async def test_get_cached_result_rejects_unknown_persisted_response_part_type(mo
         ("sub_agent_request", "sub_agent_response"),
     ],
 )
-@pytest.mark.asyncio
 async def test_get_cached_result_raises_retryable_error_when_live_hint_races_response_persistence(
     monkeypatch,
     request_part_type,
@@ -609,11 +595,11 @@ async def test_get_cached_result_raises_retryable_error_when_live_hint_races_res
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -627,7 +613,6 @@ async def test_get_cached_result_raises_retryable_error_when_live_hint_races_res
     )
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_rejects_unknown_pending_request_part_type(monkeypatch):
     async def _missing_response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
@@ -647,11 +632,11 @@ async def test_get_cached_result_rejects_unknown_pending_request_part_type(monke
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -660,7 +645,6 @@ async def test_get_cached_result_rejects_unknown_pending_request_part_type(monke
 
 
 @pytest.mark.parametrize("cache_id", ["cr_123456abcdef", "call_does_not_exist"])
-@pytest.mark.asyncio
 async def test_get_cached_result_miss_recovery_does_not_blindly_replay_original_operation(monkeypatch, cache_id):
     """A missing cached result must preserve safe recovery guidance for every source class."""
     if cache_id.startswith("cr_"):
@@ -693,7 +677,6 @@ async def test_get_cached_result_miss_recovery_does_not_blindly_replay_original_
     assert "re-run the original tool" not in error.message.lower()
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_running_request_raises_not_ready_without_waiting(monkeypatch):
     response_lookups = {"count": 0}
 
@@ -715,11 +698,11 @@ async def test_get_cached_result_running_request_raises_not_ready_without_waitin
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _running_request,
     )
 
@@ -734,7 +717,6 @@ async def test_get_cached_result_running_request_raises_not_ready_without_waitin
     assert response_lookups["count"] == 1
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_unknown_request_status_raises_not_ready_without_waiting(monkeypatch):
     response_lookups = {"count": 0}
 
@@ -754,11 +736,11 @@ async def test_get_cached_result_unknown_request_status_raises_not_ready_without
         )
 
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _unknown_status_request,
     )
 
@@ -773,7 +755,6 @@ async def test_get_cached_result_unknown_request_status_raises_not_ready_without
     assert response_lookups["count"] == 1
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_response(monkeypatch):
     lookups = {"count": 0}
 
@@ -809,11 +790,11 @@ async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_res
     monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 1.0)
     monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _completed_request,
     )
 
@@ -823,7 +804,6 @@ async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_res
     assert lookups["count"] == 2
 
 
-@pytest.mark.asyncio
 async def test_get_cached_result_waits_for_conversation_change_instead_of_polling(monkeypatch):
     lookups = {"count": 0}
     waits = {"count": 0}
@@ -866,11 +846,11 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
     monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
     monkeypatch.setattr(cached_result_module, "wait_for_conversation_stream_change", _wait_for_change)
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _completed_request,
     )
 
@@ -882,7 +862,6 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
 
 
 @pytest.mark.parametrize("notes", ["你好🙂" * 4_000, "x" * 600_000], ids=["request-fit", "history-and-request-fit"])
-@pytest.mark.asyncio
 async def test_shortened_authored_summary_pages_its_own_saved_view(notes, monkeypatch):
     import json
 

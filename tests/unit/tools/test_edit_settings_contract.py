@@ -19,7 +19,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tools.settings import edit_settings as edit_settings_module, read_settings as read_settings_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _AGENT_ID = "11111111-1111-4111-8111-111111111111"
 _TOOL_ID = "22222222-2222-4222-8222-222222222222"
@@ -324,6 +324,27 @@ async def test_agent_core_changes_commit_once_and_audit_exact_values(monkeypatch
     assert audit.await_args.kwargs["after"] == {"response.voice": "professional", "model.maxTurns": 20}
 
 
+async def test_agent_write_requires_audit_tenant_before_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    database, commit = _database(_agent())
+    monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
+    monkeypatch.setattr(edit_settings_module, "get_database", AsyncMock(return_value=database))
+    runtime = build_tool_runtime_context(
+        call_id="missing-audit-tenant",
+        tenant_id=None,
+        user_id=canonical_test_user_id("settings-editor"),
+        agent_id=_AGENT_ID,
+    )
+
+    with pytest.raises(ToolError) as refusal:
+        await edit_settings_module.edit_settings(
+            scope="agent", changes=[_change("response.voice", "professional")], runtime=runtime
+        )
+
+    assert refusal.value.error_type == "SETTINGS_UPDATE_FAILED"
+    database.update_agent_configuration_in_session.assert_not_awaited()
+    commit.assert_not_awaited()
+
+
 async def test_non_main_system_agent_settings_are_not_editable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -484,62 +505,6 @@ async def test_single_resource_change_does_not_load_or_validate_unselected_resou
     validate_kbs.assert_not_awaited()
     validate_skills.assert_not_awaited()
     validate_artifacts.assert_not_awaited()
-
-
-async def test_prompt_composition_uses_revision_checked_publication(monkeypatch: pytest.MonkeyPatch) -> None:
-    agent = _agent()
-    database, commit = _database(agent)
-    runtime_agent = SimpleNamespace(role=ExecutionType.AGENT)
-    registry = SimpleNamespace(get_agent_by_id=AsyncMock(return_value=runtime_agent))
-    before_row = SimpleNamespace(custom_instructions=None)
-    persisted = SimpleNamespace(revision=4, block_ids=["role", "company_context"])
-    prompt_service = SimpleNamespace(
-        get_tenant_prompt_config=AsyncMock(return_value=before_row),
-        publish_tenant_prompt_config=AsyncMock(return_value=persisted),
-        to_runtime_config=Mock(
-            side_effect=[
-                {"block_ids": ["role"], "revision": 3},
-                {"block_ids": ["role", "company_context"], "revision": 4},
-            ]
-        ),
-    )
-    audit = AsyncMock()
-    monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
-    monkeypatch.setattr(edit_settings_module, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(edit_settings_module.shared_registry, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(edit_settings_module, "load_agent_prompt_block_catalog", AsyncMock(return_value=["catalog"]))
-    monkeypatch.setattr(edit_settings_module, "project_prompt_block_ids", Mock())
-    monkeypatch.setattr(edit_settings_module, "get_prompt_config_service", AsyncMock(return_value=prompt_service))
-    monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
-
-    result = await edit_settings_module.edit_settings(
-        scope="agent",
-        changes=[_change("prompts.blockIds", ["role", "company_context"])],
-        expected_revision=3,
-        runtime=_authenticated_runtime(agent_id=_AGENT_ID),
-    )
-
-    assert result.model_dump(mode="python") == {
-        "mode": "updated",
-        "scope": "agent",
-        "agent_id": _AGENT_ID,
-        "agent_name": "ConfiguredAgent",
-        "values": [{"path": "prompts.blockIds", "value": ["role", "company_context"]}],
-        "revision": 4,
-    }
-    prompt_service.publish_tenant_prompt_config.assert_awaited_once_with(
-        agent_id=_AGENT_ID,
-        agent_name="ConfiguredAgent",
-        role="agent",
-        block_ids=["role", "company_context"],
-        custom_instructions=None,
-        actor_user_id=canonical_test_user_id("auth0|settings-editor"),
-        expected_revision=3,
-        block_mutations=[],
-    )
-    audit.assert_awaited_once()
-    database.update_agent_configuration_in_session.assert_not_awaited()
-    commit.assert_not_awaited()
 
 
 async def test_prompt_revision_conflict_returns_current_revision(monkeypatch: pytest.MonkeyPatch) -> None:

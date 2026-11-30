@@ -27,16 +27,17 @@ from framework.batch.provider_batches import (
     ProviderBatchPollResult,
     ProviderBatchSubmission,
 )
+from framework.billing import usage_recording
+from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import tenant_context
 from framework.identity.principal import PrincipalRef
-from framework.llm.litellm_service import ProviderChargePlan
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 _BATCH_OWNER_ID = PrincipalRef(
@@ -277,7 +278,7 @@ async def test_openai_compatible_results_parse_indexed_json() -> None:
         "custom_id": "item_0",
         "response": {
             "status_code": 200,
-            "body": {"choices": [{"message": {"content": '{"score": 0.8, "label": "positive"}'}}]},
+            "body": {"choices": [{"message": {"content": '```json\n{"score": 0.8, "label": "positive"}\n```'}}]},
         },
     }
 
@@ -494,19 +495,39 @@ async def test_anthropic_submission_uses_deterministic_job_bound_custom_ids(
             return _BatchPollResponse({"id": "msgbatch_1", "processing_status": "in_progress"})
 
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _Client())
-    request = _request(model="anthropic/claude-sonnet-4-6")
-    work_items, _ = provider_batches.build_provider_batch_work_items(request)
-
-    metadata = await provider_batches._submit_anthropic_batch(
-        job_id="job-1",
-        request=request,
-        work_items=work_items,
-        api_key="anthropic-key",
+    schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": False,
+    }
+    request = _request(
+        model="anthropic/claude-sonnet-4-6",
+        response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
     )
-
-    assert captured_payloads[0]["requests"][0]["custom_id"] == _anthropic_custom_id("job-1", 0)
+    submitted = await provider_batches.submit_provider_batch(
+        job_id="job-1", request=request, credential_params={"api_key": "anthropic-key"}
+    )
+    metadata = submitted.provider_metadata
+    item = captured_payloads[0]["requests"][0]
+    assert item["custom_id"] == _anthropic_custom_id("job-1", 0)
+    assert item["params"]["output_config"]["format"] == {"type": "json_schema", "schema": schema}
+    assert "stream" not in item["params"]
     assert metadata["provider_job_name"] == "job-1"
     assert metadata["custom_id_schema"] == "agentflow_job_v1"
+
+
+async def test_malformed_anthropic_batch_schema_is_refused_before_dispatch(monkeypatch):
+    from framework.llm.providers.errors import ProviderRequestNotSent
+
+    transport = AsyncMock()
+    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", transport)
+    request = _request(model="anthropic/claude-sonnet-4-6", response_format={"type": "json_schema"})
+    with pytest.raises(ProviderRequestNotSent):
+        await provider_batches.submit_provider_batch(
+            job_id="job-1", request=request, credential_params={"api_key": "fixture-key"}
+        )
+    transport.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -548,6 +569,7 @@ async def test_native_submission_classifies_only_authoritative_rejections(
             job_id="job-1",
             request=request,
             work_items=work_items,
+            response_format=None,
             api_key="anthropic-key",
         )
 
@@ -1126,33 +1148,6 @@ async def test_gemini_results_normalize_usage_metadata() -> None:
             },
         }
     ]
-
-
-@pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        ('```json\n{"answer": "yes"}\n```', {"answer": "yes"}),
-        ('```json\n{"answer": "yes"}\n```\nextra prose', {"answer": "yes"}),
-        ('{"answer": "yes"}', {"answer": "yes"}),
-    ],
-)
-async def test_provider_batch_result_content_parses_supported_json_fence_shapes(
-    content: str,
-    expected: dict[str, str],
-) -> None:
-    assert provider_batches._parse_result_content(content, {"type": "json_object"}) == expected
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        'prefix ```json\n{"answer": "yes"}\n``` suffix',
-        "not json at all",
-    ],
-)
-async def test_provider_batch_result_content_rejects_unsupported_json_fence_shapes(content: str) -> None:
-    with pytest.raises(ProviderBatchError, match="Provider batch returned invalid JSON"):
-        provider_batches._parse_result_content(content, {"type": "json_object"})
 
 
 async def test_gemini_text_extraction_handles_missing_candidate_content() -> None:
@@ -1984,13 +1979,11 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
     monkeypatch.setattr(processor, "poll_provider_batch", _poll_provider_batch)
     monkeypatch.setattr(processor, "complete_provider_batch_poll", _complete_provider_batch_poll)
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "_deliver_batch_webhook", _deliver_batch_webhook)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -2040,9 +2033,7 @@ async def test_xai_provider_batch_usage_uses_provider_reported_cost_ticks(monkey
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     result = await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -2096,9 +2087,7 @@ async def test_provider_terminal_results_persist_explicit_zero_charge_proof(
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-zero-charge",
@@ -2134,9 +2123,7 @@ async def test_xai_provider_batch_sums_complete_item_receipts_exactly(monkeypatc
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -2170,10 +2157,9 @@ async def test_xai_provider_batch_sums_complete_item_receipts_exactly(monkeypatc
 
 
 async def test_xai_provider_batch_rejects_partial_item_receipts(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.llm import litellm_service
 
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
 
     with pytest.raises(
         ProviderBatchError,
@@ -2200,10 +2186,9 @@ async def test_xai_provider_batch_rejects_partial_item_receipts(monkeypatch: pyt
 
 
 async def test_xai_provider_batch_rejects_malformed_item_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.llm import litellm_service
 
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
 
     with pytest.raises(
         ProviderBatchError,
@@ -2229,10 +2214,9 @@ async def test_xai_provider_batch_rejects_malformed_item_receipt(monkeypatch: py
 
 
 async def test_xai_provider_batch_requires_receipt_for_zero_token_usage(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.llm import litellm_service
 
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
 
     with pytest.raises(
         ProviderBatchError,
@@ -2250,10 +2234,9 @@ async def test_xai_provider_batch_requires_receipt_for_zero_token_usage(monkeypa
 
 
 async def test_xai_provider_batch_rejects_completed_item_without_usage(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.llm import litellm_service
 
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
 
     with pytest.raises(
         ProviderBatchError,
@@ -2276,10 +2259,9 @@ async def test_xai_provider_batch_rejects_completed_item_without_usage(monkeypat
 async def test_xai_provider_batch_rejects_failed_item_without_zero_cost_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.llm import litellm_service
 
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
 
     with pytest.raises(ProviderBatchError, match="item 1 has no exact cost evidence"):
         await processor._record_provider_batch_usage_event(
@@ -2305,9 +2287,7 @@ async def test_xai_provider_batch_prefers_aggregate_receipt_over_item_receipts(
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -2343,10 +2323,9 @@ async def test_xai_provider_batch_prefers_aggregate_receipt_over_item_receipts(
 
 
 async def test_xai_provider_batch_rejects_malformed_aggregate_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.llm import litellm_service
 
     record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
 
     with pytest.raises(ProviderBatchError, match="invalid aggregate total_cost_usd_ticks"):
         await processor._record_provider_batch_usage_event(
@@ -2378,7 +2357,6 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
     from framework.billing.attempt_funding import AttemptFundingEvidence
     from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
-    from framework.llm import litellm_service
 
     captured: dict[str, Any] = {}
 
@@ -2387,7 +2365,7 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
         captured["attempt"] = kwargs["provider_dispatch_attempt"]
         return True
 
-    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", _enqueue_attempt_outcome)
+    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", _enqueue_attempt_outcome)
     dimensions = {"long_context_tier": "standard", "service_tier": "batch"}
     rate_card = ProviderRateCard(
         rate_card_id="rate-card-openai-batch-v1",
@@ -2499,9 +2477,7 @@ async def test_provider_batch_usage_fails_when_durable_usage_enqueue_fails(
     async def _record_llm_usage_event(**_kwargs: Any) -> bool:
         return False
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     with pytest.raises(ProviderBatchError, match="usage row could not be enqueued"):
         await processor._record_provider_batch_usage_event(
@@ -2734,9 +2710,7 @@ async def test_provider_batch_usage_prices_each_item_before_long_context_tier(mo
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -2795,9 +2769,7 @@ async def test_xai_provider_batch_cost_without_billable_usage_persists_total_wit
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -2834,9 +2806,7 @@ async def test_provider_batch_usage_requires_billable_usage_details(monkeypatch:
         usage_calls.append(kwargs)
         return True
 
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     with pytest.raises(ProviderBatchError, match="terminal state without billable usage details"):
         await processor._record_provider_batch_usage_event(

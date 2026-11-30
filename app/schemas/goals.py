@@ -39,7 +39,7 @@ from framework.goals.models import (
     StrictPositiveInt,
 )
 from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
-from framework.utils.datetime_utils import as_utc_aware, iso_or_none, seconds_between, utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, iso_or_none, seconds_between
 
 _MISSING = object()
 _VALIDATION_CONVERSATION_ID = "conversation_validation"
@@ -342,16 +342,19 @@ def goal_overview_response(
     conversation_id: str,
     snapshot: GoalSnapshot | None,
     timeline_total: int,
+    reference_time: datetime | None,
     events: Sequence[GoalEventData] = (),
     continuations: Sequence[GoalContinuationData] = (),
     attention_marker: ConversationMarkerData | None = None,
 ) -> GoalOverviewResponse:
     if snapshot is None:
         return GoalOverviewResponse(conversation_id=conversation_id, timeline_total=timeline_total)
+    if reference_time is None:
+        raise ValueError("Goal projection requires its database reference time")
     return GoalOverviewResponse(
         conversation_id=conversation_id,
         timeline_total=timeline_total,
-        goal=_goal_response(snapshot),
+        goal=_goal_response(snapshot, reference_time=reference_time),
         criteria=_criterion_responses(snapshot),
         attention=_attention_response(attention_marker) if attention_marker is not None else None,
         continuations=[_continuation_response(continuation) for continuation in continuations],
@@ -367,10 +370,10 @@ def _evidence_response(evidence: GoalEvidence) -> GoalOverviewEvidenceResponse:
     )
 
 
-def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
+def _goal_response(snapshot: GoalSnapshot, *, reference_time: datetime) -> GoalOverviewGoalResponse:
     goal = snapshot.goal
     closed_at = goal.archived_at or goal.completed_at or goal.cancelled_at
-    seconds_until_deadline = seconds_between(utc_now_naive(), goal.deadline_at) if goal.deadline_at else None
+    seconds_until_deadline = seconds_between(reference_time, goal.deadline_at) if goal.deadline_at else None
     return GoalOverviewGoalResponse(
         id=goal.id,
         conversation_id=goal.conversation_id,
@@ -388,17 +391,15 @@ def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
         completed_at=iso_or_none(goal.completed_at, assume_utc=True),
         cancelled_at=iso_or_none(goal.cancelled_at, assume_utc=True),
         archived_at=iso_or_none(goal.archived_at, assume_utc=True),
-        elapsed_seconds=_elapsed_seconds(start=goal.created_at, end=closed_at),
+        elapsed_seconds=max(
+            0, seconds_between(goal.created_at, closed_at if closed_at is not None else reference_time)
+        ),
         seconds_until_deadline=seconds_until_deadline,
         is_overdue=closed_at is None and seconds_until_deadline is not None and seconds_until_deadline < 0,
         is_active=goal.status in GOAL_ACTIVE_STATUSES and goal.archived_at is None,
         is_paused=goal.status == "paused" and goal.archived_at is None,
         is_archived=goal.archived_at is not None,
     )
-
-
-def _elapsed_seconds(*, start: datetime, end: datetime | None) -> int:
-    return max(0, seconds_between(start, end))
 
 
 def _criterion_responses(snapshot: GoalSnapshot) -> list[GoalOverviewCriterionResponse]:

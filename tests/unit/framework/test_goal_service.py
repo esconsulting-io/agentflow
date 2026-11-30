@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import json
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 from pydantic import ValidationError
 import pytest
 
+from framework.database import clock as database_clock
 from framework.goals.conversation_markers import (
     goal_attention_marker_id,
     goal_attention_marker_kind,
@@ -48,8 +48,6 @@ from framework.services.goal_service import (
 )
 from framework.services.goal_wake import WakeReason, continuation_wake_event_type
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
@@ -63,21 +61,9 @@ def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Record durable conversation events and stub the state capture they need.
-
-    ``_capture_transition_state`` issues real SQL, which the stub sessions in
-    this module do not implement; it is replaced with the post-mutation
-    snapshot each path already produces. The real transition renderer and the
-    real emission decision still run, and every ``write_system_event`` call is
-    recorded here so tests can assert exactly what was persisted.
-
-    The recorded list also stands in for the conversation itself: the emission
-    decision reads the state digest off the newest persisted transition part, so
-    the reader below serves it back out of what was actually recorded. An
-    in-memory list is the honest model here -- the whole point of the digest
-    living on the persisted event is that a write nobody made leaves no digest.
-    """
+    """Keep orchestration tests independent of PostgreSQL while exercising the real renderer."""
     recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
 
     async def _capture_transition_state(
         _session: Any,
@@ -90,21 +76,23 @@ def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, A
     async def _write_system_event(**kwargs: Any) -> None:
         recorded.append(kwargs)
 
-    async def _latest_transition_part(conversation_id: str, id_prefix: str) -> Any:
+    async def _write_in_session(_db: Any, _session: Any, **kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    async def _latest_transition_part(_session: Any, goal: GoalRunData) -> tuple[str | None, str | None]:
         for event in reversed(recorded):
             if event["kind"] is goal_service_module.SystemEventKind.GOAL_TRANSITION and str(
                 event["part_id"]
-            ).startswith(id_prefix):
-                return SimpleNamespace(extra_metadata=dict(event["metadata"]))
-        return None
+            ).startswith(f"goal_transition_{goal.id}_"):
+                return event["part_id"], event["metadata"]["goal_state_digest"]
+        return None, None
 
     monkeypatch.setattr(GoalService, "_capture_transition_state", staticmethod(_capture_transition_state))
+    monkeypatch.setattr(GoalService, "_last_persisted_transition_state_digest", staticmethod(_latest_transition_part))
+    monkeypatch.setattr(GoalService, "_mark_transition_projection", AsyncMock())
     monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
-    monkeypatch.setattr(
-        goal_service_module.ConversationService,
-        "get_latest_conversation_part_by_id_prefix",
-        staticmethod(_latest_transition_part),
-    )
+    monkeypatch.setattr(goal_service_module, "write_system_event_in_session", _write_in_session)
+    monkeypatch.setattr(goal_service_module, "get_database", AsyncMock(return_value=_Db(_Session())))
     return recorded
 
 
@@ -346,7 +334,6 @@ async def test_update_goal_journal_does_not_overwrite_current_summary(
         assert goal_id == "goal_1"
         return snapshot
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
@@ -435,7 +422,6 @@ async def test_update_goal_details_updates_definition_and_records_event(
         assert goal_id == "goal_1"
         return snapshot
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
@@ -551,7 +537,6 @@ async def test_pause_then_resume_cancels_wait_and_enqueues_one_reassessment(
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(
         goal_service_module,
         "enqueue_goal_progress_follow_up",
@@ -640,7 +625,6 @@ async def test_reopen_conversation_goal_enqueues_one_progress_reassessment(
         return snapshot
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
     monkeypatch.setattr(
         GoalService,
@@ -1033,7 +1017,6 @@ async def test_record_checkpoint_keeps_active_continuations_open_after_success(
     async def _notify(conversation_id: str) -> None:
         notifications.append((conversation_id, session.committed))
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
@@ -1119,7 +1102,6 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
     monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
@@ -1164,7 +1146,7 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
         "now": _now(),
     }
     assert transport_cancellations == [
-        ([continuation], "AgentFlow goal checkpointed cancelled."),
+        ((continuation,), "AgentFlow goal checkpointed cancelled."),
     ]
 
 
@@ -1213,7 +1195,6 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
         assert goal_id == "goal_1"
         return snapshot
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
@@ -1294,7 +1275,6 @@ async def test_record_checkpoint_ask_user_persists_review_contract_and_projects_
         assert goal_id == "goal_1"
         return snapshot
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
@@ -1398,7 +1378,6 @@ async def test_record_checkpoint_adds_goal_completed_event_before_stream_notific
     async def _notify(conversation_id: str) -> None:
         side_effects.append((f"notify:{conversation_id}", session.committed))
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
@@ -1451,6 +1430,7 @@ async def test_write_goal_transition_event_persists_one_history_part_per_goal_ev
     after = GoalTransitionState(snapshot=_snapshot(status="blocked"))
 
     await GoalService._write_goal_transition_event(
+        _Session(),
         event_type="checkpointed",
         after=after,
         event_sequence=7,
@@ -1484,11 +1464,12 @@ async def test_write_goal_transition_event_persists_nothing_when_the_state_is_un
 ) -> None:
     state = GoalTransitionState(snapshot=_snapshot())
 
-    await GoalService._write_goal_transition_event(event_type="checkpointed", after=state, event_sequence=8)
+    await GoalService._write_goal_transition_event(_Session(), event_type="checkpointed", after=state, event_sequence=8)
     assert len(persisted_system_events) == 1
 
     for event_type in ("checkpointed", "journal_updated", "criteria_updated", "continuation_closed"):
         await GoalService._write_goal_transition_event(
+            _Session(),
             event_type=event_type,
             after=state,
             event_sequence=9,
@@ -1497,90 +1478,30 @@ async def test_write_goal_transition_event_persists_nothing_when_the_state_is_un
     assert len(persisted_system_events) == 1
 
 
-async def test_write_goal_transition_event_never_fails_the_committed_transaction(
+async def test_write_goal_transition_event_propagates_failure_to_its_transaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _write_system_event(**_kwargs: Any) -> None:
-        raise RuntimeError("history unavailable")
-
-    monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
-
-    await GoalService._write_goal_transition_event(
-        event_type="created",
-        after=GoalTransitionState(snapshot=_snapshot()),
-        event_sequence=1,
-    )
-
-
-async def test_a_lost_transition_write_is_repaired_by_the_next_goal_mode_read(
-    monkeypatch: pytest.MonkeyPatch,
-    persisted_system_events: list[dict[str, Any]],
-) -> None:
-    """A failed event write must not leave the model permanently behind.
-
-    Writing the transition is best-effort after the goal transaction commits,
-    and its part id is derived from that event's sequence, so no later
-    transition ever rewrites it. Before the reconcile, a single failed write
-    meant the state change reached durable goal storage and never reached the
-    model at all.
-
-    Reconciling on read closes it: the goal state is still committed, and the
-    next goal-mode turn compares the current rendering against the digest on
-    the newest persisted transition -- which is missing -- and writes it.
-    """
-    snapshot = _snapshot(status="blocked")
-    state = GoalTransitionState(snapshot=snapshot)
-
-    async def _failing_write(**_kwargs: Any) -> None:
-        raise RuntimeError("history unavailable")
-
-    monkeypatch.setattr(goal_service_module, "write_system_event", _failing_write)
-    await GoalService._write_goal_transition_event(event_type="checkpointed", after=state, event_sequence=11)
-
-    # Nothing reached history, and nothing raised: the goal transaction is
-    # already committed and must not be failed by a rendering problem.
-    assert persisted_system_events == []
-
-    # Now the next goal-mode turn reads the goal.
-    monkeypatch.undo()
-    recorded: list[dict[str, Any]] = []
-
-    async def _write_system_event(**kwargs: Any) -> None:
-        recorded.append(kwargs)
-
-    async def _latest_transition_part(_conversation_id: str, id_prefix: str) -> Any:
-        for event in reversed(recorded):
-            if str(event["part_id"]).startswith(id_prefix):
-                return SimpleNamespace(extra_metadata=dict(event["metadata"]))
-        return None
-
-    monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
     monkeypatch.setattr(
-        goal_service_module.ConversationService,
-        "get_latest_conversation_part_by_id_prefix",
-        staticmethod(_latest_transition_part),
+        goal_service_module, "write_system_event_in_session", AsyncMock(side_effect=RuntimeError("history unavailable"))
     )
-    monkeypatch.setattr(
-        GoalService,
-        "_capture_transition_state",
-        staticmethod(AsyncMock(return_value=state)),
-    )
-    monkeypatch.setattr(
-        GoalService,
-        "list_recent_events",
-        staticmethod(AsyncMock(return_value=[SimpleNamespace(sequence=11, event_type="checkpointed")])),
-    )
-    monkeypatch.setattr(goal_service_module, "get_database", AsyncMock(return_value=_Db(_Session())))
+    with pytest.raises(RuntimeError, match="history unavailable"):
+        await GoalService._write_goal_transition_event(
+            _Session(),
+            event_type="created",
+            after=GoalTransitionState(snapshot=_snapshot()),
+            event_sequence=1,
+        )
+
+
+async def test_a_certified_goal_turn_does_not_read_or_repair_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = _snapshot()
+    snapshot.goal.transition_event_part_id = "goal_transition_goal_1_1"
+    repair = AsyncMock()
+    monkeypatch.setattr(GoalService, "_repair_goal_transition_event", repair)
 
     await GoalService.reconcile_goal_state_event(snapshot)
 
-    (repaired,) = recorded
-    assert repaired["part_id"] == "goal_transition_goal_1_11"
-    assert "Status: blocked" in repaired["body"]
-
-    # And it is not written twice: the digest is now there.
-    await GoalService.reconcile_goal_state_event(snapshot)
-    assert len(recorded) == 1
+    repair.assert_not_awaited()
 
 
 async def test_add_goal_completed_system_event_includes_duration_and_summary(
@@ -1676,7 +1597,6 @@ async def test_archive_conversation_goal_clears_summary_without_remembering_last
     async def _notify(conversation_id: str) -> None:
         notifications.append((conversation_id, session.committed))
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
@@ -1744,7 +1664,6 @@ async def test_archive_conversation_goal_raises_when_summary_has_no_conversation
         nonlocal notified
         notified = True
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
@@ -1825,7 +1744,6 @@ async def test_record_continuation_request_records_callback_and_refreshes_goal_s
     async def _notify(conversation_id: str) -> None:
         notifications.append((conversation_id, session.committed))
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
@@ -1958,7 +1876,6 @@ async def test_record_continuation_request_refreshes_only_visible_goal_summary(
         assert goal_id == "goal_1"
         return snapshot
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
         GoalService,
@@ -2075,7 +1992,6 @@ async def test_record_continuation_request_accepts_active_continuation_armed_at_
         assert goal_id == "goal_1"
         return snapshot
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
         GoalService,
@@ -2156,7 +2072,6 @@ async def test_record_continuation_request_ignores_workflow_run_mismatch(
         assert goal_id == "goal_1"
         return snapshot
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
         GoalService,
@@ -2279,7 +2194,6 @@ async def test_close_continuation_marks_one_active_continuation_failed(
     async def _cancel_goal_external_wait_best_effort(**kwargs: str) -> None:
         cancel_calls.append(kwargs)
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
         "framework.services.goal_workflow_cancellation.cancel_goal_external_wait_best_effort",
@@ -2373,7 +2287,6 @@ async def test_complete_continuation_refreshes_goal_summary_for_panel(
         assert _session is session
         summary_refresh_calls.append(kwargs)
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(GoalService, "_fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
     monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
@@ -2458,7 +2371,6 @@ async def test_record_continuation_workflow_link_persists_generated_primitive_id
     async def _get_database() -> _Db:
         return _Db(session)
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
 
     result = await GoalService.record_continuation_workflow_link(
@@ -2559,7 +2471,6 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     async def _notify(conversation_id: str) -> None:
         notifications.append((conversation_id, session.committed))
 
-    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(

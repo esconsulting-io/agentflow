@@ -67,9 +67,22 @@ class AgentLabEvidenceSnapshot(BaseModel):
     evaluation_context: dict[str, Any] | None = None
     source_trace: dict[str, Any]
     observed_request_snapshot: dict[str, Any] | None = None
+    observed_request_snapshot_status: Literal["available", "unavailable_or_ambiguous"] = "unavailable_or_ambiguous"
     user_feedback: AgentLabFeedback
     messages: list[AgentLabEvidenceMessage]
     available_options: dict[str, Any]
+
+    @model_validator(mode="before")
+    @classmethod
+    def retained_snapshot_availability(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "observed_request_snapshot_status" not in value:
+            return {
+                **value,
+                "observed_request_snapshot_status": "available"
+                if value.get("observed_request_snapshot") is not None
+                else "unavailable_or_ambiguous",
+            }
+        return value
 
 
 class AgentLabChangeExplanation(BaseModel):
@@ -182,8 +195,28 @@ class AgentLabProposal(BaseModel):
         return self
 
 
+class AgentLabRecommendationProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_id: str
+    reasoning: ReasoningConfig
+    response_model: str | None = None
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    finish_reason: str | None = None
+    prompt_name: str
+    prompt_version: str
+    prompt_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    evidence_part_id: str | None = None
+    requested_by_user_id: str | None = None
+    evidence_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    evidence_bytes: int = Field(ge=0, strict=True)
+    created_at: str
+
+
 class AgentLabRecommendationResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    provenance: AgentLabRecommendationProvenance | None = None
 
     proposals: list[AgentLabProposal] = Field(default_factory=list, max_length=2)
 
@@ -203,6 +236,11 @@ class AgentLabRecommendationAttempt(BaseModel):
     status: Literal["idle", "queued", "processing", "completed", "failed"]
     error: str | None = None
     retry_of_attempt_id: str | None = None
+    evidence_part_id: str | None = None
+    evidence_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    evidence_bytes: int | None = Field(default=None, ge=0, strict=True)
+    analyst_model_id: str | None = None
+    provenance: AgentLabRecommendationProvenance | None = None
 
 
 class AgentLabStoredProposal(BaseModel):
@@ -212,6 +250,7 @@ class AgentLabStoredProposal(BaseModel):
     status: Literal["recommended", "edited", "approved", "rejected"] = "recommended"
     revision: int = 0
     approved_candidate_id: str | None = None
+    provenance: AgentLabRecommendationProvenance | None = None
 
 
 class AgentLabAutoState(BaseModel):
@@ -221,3 +260,18 @@ class AgentLabAutoState(BaseModel):
     feedback: AgentLabFeedback | None = None
     attempt: AgentLabRecommendationAttempt | None = None
     proposals: list[AgentLabStoredProposal] = Field(default_factory=list, max_length=2)
+
+
+class AgentLabRecommendationReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    seq: int
+    attempt_id: str
+    job_id: str
+    result: AgentLabRecommendationResult
+
+
+class AgentLabRecommendationHistory(BaseModel):
+    receipts: list[AgentLabRecommendationReceipt]
+    next_before_seq: int | None

@@ -17,7 +17,6 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["deadline", "cancel"])
 async def test_stopped_usage_batch_cancels_postgres_waits_and_returns_pool_connections(
     requires_database: str, monkeypatch: pytest.MonkeyPatch, stop: str
@@ -129,7 +128,6 @@ def _count_statements_per_checkout(db: PostgreSQLDatabase, checkouts: list[int])
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", statement)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("managed", [True, False], ids=["managed_registry", "plain_pool"])
 async def test_usage_report_holds_a_managed_lease_for_one_query_and_a_pool_session_for_two(
     requires_database: str, monkeypatch: pytest.MonkeyPatch, managed: bool

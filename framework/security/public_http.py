@@ -7,7 +7,7 @@ from typing import cast
 import httpcore
 import httpx
 
-from framework.knowledge.sources.url_safety import (
+from framework.security.url_safety import (
     UnsafeUrlError,
     UrlHostResolutionTimeoutError,
     resolve_public_addresses,

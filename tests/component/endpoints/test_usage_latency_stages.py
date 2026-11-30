@@ -16,8 +16,6 @@ from framework.database import PostgreSQLDatabase
 from framework.database.errors import DatabaseBusyError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = pytest.mark.component
-
 
 class _FakeRows:
     def mappings(self) -> _FakeRows:

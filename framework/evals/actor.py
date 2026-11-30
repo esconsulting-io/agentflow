@@ -4,12 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import os
-from typing import TYPE_CHECKING
 
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
-
-if TYPE_CHECKING:
-    from starlette.requests import Request
 
 EVAL_ENVIRONMENT_HEADER = "X-AgentFlow-Eval-Environment"
 EVAL_GUARDRAILS_HEADER = "X-AgentFlow-Eval-Guardrails"
@@ -89,17 +85,6 @@ def eval_guardrails_enabled_from_headers(headers: Mapping[str, str]) -> bool | N
     return eval_guardrails_enabled_from_header(headers.get(EVAL_GUARDRAILS_HEADER), eval_environment=eval_environment)
 
 
-def principal_for_eval_environment_request(
-    principal: AuthenticatedPrincipal,
-    request: Request | None,
-) -> AuthenticatedPrincipal:
-    """Bind a machine replay actor without replacing a signed-in human."""
-    if request is None:
-        return principal
-    eval_environment = eval_environment_from_headers(request.headers)
-    return principal_for_eval_environment(principal, eval_environment=eval_environment)
-
-
 def eval_actor_request_headers(*, auth_mode: str) -> dict[str, str]:
     """Optional client headers for eval replay.
 
@@ -126,5 +111,4 @@ __all__ = [
     "eval_guardrails_enabled_from_header",
     "eval_guardrails_enabled_from_headers",
     "principal_for_eval_environment",
-    "principal_for_eval_environment_request",
 ]

@@ -31,7 +31,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 _STOPPED = "Sub-agent stopped. No completion follow-up will arrive."
 _STOP_RECORDED = "Stop recorded; the sub-agent halts within 30 seconds. No completion follow-up will arrive."

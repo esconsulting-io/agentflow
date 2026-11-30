@@ -32,6 +32,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, set_current_tenant
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -51,6 +52,7 @@ pytestmark = [
 
 async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str) -> None:
     grant_id = "cg_" + hashlib.sha256(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()[:32]
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -84,6 +86,7 @@ async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str)
 
 
 async def _seed_knowledge_base(tenant: str, *, kb_id: str, name: str) -> None:
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -109,6 +112,7 @@ async def _count_rows(tenant: str, table: str, pk_col: str, pk_value: str) -> in
     """Count rows matching the primary key — a cheap way to prove the DB
     actually holds (or doesn't hold) the seeded row without going through
     any service layer."""
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -141,6 +145,7 @@ class TestFactoryIdentityIsolation:
     requests stay independently authenticated even when interleaved.
     """
 
+    @pytest.mark.protected_behavior("security-0111")
     async def test_two_clients_stay_isolated(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         conv_a_id = f"conv-{uuid.uuid4().hex[:8]}"
@@ -194,6 +199,7 @@ class TestFactoryIdentityIsolation:
 
 
 class TestConversationIsolation:
+    @pytest.mark.protected_behavior("security-0110")
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
@@ -210,6 +216,7 @@ class TestConversationIsolation:
             "Cross-tenant lookup must 404 — leaking 200 here is a data exfiltration bug."
         )
 
+    @pytest.mark.protected_behavior("security-0109")
     async def test_cross_tenant_delete_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
@@ -237,6 +244,7 @@ class TestConversationIsolation:
 
 
 class TestKnowledgeBaseIsolation:
+    @pytest.mark.protected_behavior("security-0113")
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         kb_id = str(uuid.uuid4())
@@ -248,6 +256,7 @@ class TestKnowledgeBaseIsolation:
             f"Tenant B GET returned {resp.status_code} (body={resp.text!r}). Cross-tenant KB lookup must 404."
         )
 
+    @pytest.mark.protected_behavior("security-0112")
     async def test_cross_tenant_delete_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         kb_id = str(uuid.uuid4())
@@ -258,6 +267,7 @@ class TestKnowledgeBaseIsolation:
         assert resp.status_code in (403, 404)
         assert await _count_rows(tenant_a, "knowledge_bases", "id", kb_id) == 1
 
+    @pytest.mark.protected_behavior("security-0114")
     async def test_cross_tenant_list_excludes_others_kbs(self, isolated_tenants: tuple[str, str], asgi_client_as):
         """Tenant A seeds a KB; tenant B's list endpoint must not surface it.
 
@@ -297,6 +307,7 @@ async def _seed_artifact_instance(tenant: str, *, artifact_id: str, conversation
     store (distinct from the ``artifacts`` type catalog). Uses a minimal
     insert that matches the post-migration-0025 schema.
     """
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -322,6 +333,7 @@ async def _seed_artifact_instance(tenant: str, *, artifact_id: str, conversation
 
 
 class TestArtifactIsolation:
+    @pytest.mark.protected_behavior("security-0101")
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
@@ -341,6 +353,7 @@ class TestArtifactIsolation:
             "Cross-tenant artifact lookup must 404."
         )
 
+    @pytest.mark.protected_behavior("security-0100")
     async def test_cross_tenant_conversation_artifacts_listing_empty(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
@@ -404,6 +417,7 @@ async def _seed_attachment(
     out of the way — the 404 must come from "row not in tenant B's DB",
     not from "wrong agent_id".
     """
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -437,6 +451,7 @@ class TestAttachmentIsolation:
     we actually want to verify.
     """
 
+    @pytest.mark.protected_behavior("security-0103")
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         attachment_id = str(uuid.uuid4())
@@ -451,6 +466,7 @@ class TestAttachmentIsolation:
             f"(body={resp.text!r}). Cross-tenant attachment lookup must 404."
         )
 
+    @pytest.mark.protected_behavior("security-0102")
     async def test_cross_tenant_delete_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         attachment_id = str(uuid.uuid4())
@@ -466,6 +482,7 @@ class TestAttachmentIsolation:
             "Tenant B's DELETE on a cross-tenant attachment id must not reach tenant A's row"
         )
 
+    @pytest.mark.protected_behavior("security-0104")
     async def test_cross_tenant_list_excludes_others_attachments(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
@@ -503,6 +520,7 @@ class TestAttachmentIsolation:
 
 async def _seed_user_settings(tenant: str, *, user_id: str, settings_json: str) -> None:
     """Seed a ``user_settings`` row for a canonical principal ID."""
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -517,6 +535,7 @@ async def _seed_user_settings(tenant: str, *, user_id: str, settings_json: str) 
 
 
 async def _read_about_user(tenant: str, user_id: str) -> str | None:
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -534,6 +553,7 @@ async def _read_about_user(tenant: str, user_id: str) -> str | None:
 class TestSettingsIsolation:
     """User settings stay isolated when the same principal belongs to two tenants."""
 
+    @pytest.mark.protected_behavior("security-0119")
     async def test_cross_tenant_get_returns_defaults_not_other_tenants_override(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
@@ -557,6 +577,7 @@ class TestSettingsIsolation:
         )
         assert resp.json()["settings"]["personalization"]["aboutUser"] == ""
 
+    @pytest.mark.protected_behavior("security-0120")
     async def test_cross_tenant_update_does_not_touch_other_tenants_row(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
@@ -582,6 +603,7 @@ class TestSettingsIsolation:
         assert await _read_about_user(tenant_b, principal_id) == tenant_b_value
         assert await _read_about_user(tenant_a, principal_id) == tenant_a_marker
 
+    @pytest.mark.protected_behavior("security-0121")
     async def test_reset_in_one_tenant_does_not_clear_other_tenants_row(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
@@ -626,6 +648,7 @@ async def _seed_user_agent(tenant: str, *, agent_id: str, name: str) -> None:
     creates these without requiring a Python implementation class,
     which keeps the test independent of the system-agent import graph.
     """
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -654,6 +677,7 @@ async def _seed_prompt_config(
     """
     import json
 
+    clear_context()
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -726,6 +750,7 @@ class TestPromptConfigIsolation:
 
         monkeypatch.setattr("app.endpoints.prompts.is_tenant_admin_principal", _allow)
 
+    @pytest.mark.protected_behavior("security-0117")
     async def test_cross_tenant_get_returns_tenant_b_snapshot_not_tenant_a_override(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
@@ -754,6 +779,7 @@ class TestPromptConfigIsolation:
             f"Tenant B's prompt-config GET leaked tenant A's custom_instructions {marker!r}. Full payload: {payload!r}"
         )
 
+    @pytest.mark.protected_behavior("security-0118")
     async def test_cross_tenant_put_does_not_touch_other_tenants_row(
         self, isolated_tenants: tuple[str, str], asgi_client_as, monkeypatch
     ):
@@ -807,6 +833,7 @@ class TestPromptConfigIsolation:
         assert saved_b.json()["revision"] == resp.json()["revision"]
         assert saved_b.json()["prompt_block_ids"] == []
 
+        clear_context()
         set_current_tenant(tenant_a)
         try:
             db = await get_database()
@@ -851,6 +878,7 @@ class TestConversationAccessControl:
     via GET, DELETE, and list.
     """
 
+    @pytest.mark.protected_behavior("security-0106")
     async def test_cross_user_get_same_tenant_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, _ = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
@@ -867,6 +895,7 @@ class TestConversationAccessControl:
             f"(body={resp.text!r}). Same-tenant cross-user read must 404."
         )
 
+    @pytest.mark.protected_behavior("security-0105")
     async def test_cross_user_delete_same_tenant_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, _ = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
@@ -887,6 +916,7 @@ class TestConversationAccessControl:
             "User-A2's DELETE modified user-A1's row in the same tenant"
         )
 
+    @pytest.mark.protected_behavior("security-0107")
     async def test_cross_user_list_same_tenant_excludes_others(self, isolated_tenants: tuple[str, str], asgi_client_as):
         """User-A2's list must not include user-A1's conversations (default user_filter path)."""
         tenant_a, _ = isolated_tenants
@@ -916,6 +946,7 @@ class TestConversationAccessControl:
             f"Full response: {payload!r}"
         )
 
+    @pytest.mark.protected_behavior("security-0108")
     async def test_owner_can_still_access_own_conversation(self, isolated_tenants: tuple[str, str], asgi_client_as):
         """The owning user receives the conversation they are authorized to read."""
         tenant_a, _ = isolated_tenants
@@ -941,6 +972,7 @@ class TestPersonalContextAccessControl:
     path with both an allowed read and forbidden reads/mutations.
     """
 
+    @pytest.mark.protected_behavior("security-0115")
     async def test_memory_cannot_cross_users_in_one_tenant(self, isolated_tenants, asgi_client_as):
         tenant_a, _ = isolated_tenants
         marker = f"USER_A_MEMORY_{uuid.uuid4().hex}"
@@ -970,6 +1002,7 @@ class TestPersonalContextAccessControl:
         assert marker in owner_list.text
         assert (await owner.get(f"/api/v1/memories/{memory_id}")).status_code == 200
 
+    @pytest.mark.protected_behavior("security-0116")
     async def test_wiki_cannot_cross_users_in_one_tenant(self, isolated_tenants, asgi_client_as):
         tenant_a, _ = isolated_tenants
         marker = f"USER_A_WIKI_{uuid.uuid4().hex}"

@@ -1,13 +1,13 @@
 """Code-declared guardrail definition + deterministic catalog id.
 
 A :class:`GuardrailDefinition` is the code-owned source of truth for one
-guardrail, held in ``framework.registry.guardrail_registry``. It is the
+guardrail, held in ``framework.guardrails.registry.guardrail_registry``. It is the
 guardrail analog of an ``ArtifactDefault`` (see
 ``framework.artifacts.defaults``): the registry formalizes the definition,
 tenant bootstrap upserts it into the per-tenant ``guardrails`` catalog table,
 and an agent holds it through an ``agent_guardrails`` instance created only by an explicit assignment.
 
-This module is a leaf (stdlib only) so the low-level ``framework.registry`` can
+This module is a leaf (stdlib only) so the low-level ``framework.guardrails.registry`` can
 import it without a cycle.
 """
 

@@ -13,7 +13,7 @@ import os
 
 import litellm
 
-from framework.llm.litellm_service import _extract_cache_tokens
+from framework.llm.usage_helpers import extract_cache_tokens
 
 _MODEL = os.getenv("GEMINI_PROMPT_CACHE_MODEL", "gemini/gemini-3.6-flash")
 _SYNTHETIC_PREFIX = "Synthetic immutable cache probe content. " * 1_400
@@ -50,7 +50,7 @@ async def _run_probe() -> list[dict[str, int | str]]:
         prompt_tokens = getattr(usage, "prompt_tokens", None)
         if type(prompt_tokens) is not int or prompt_tokens <= 0:
             raise RuntimeError(f"Gemini probe request {request_number} omitted valid prompt-token usage")
-        cache_usage = _extract_cache_tokens(usage)
+        cache_usage = extract_cache_tokens(usage)
         results.append(
             {
                 "request": request_number,

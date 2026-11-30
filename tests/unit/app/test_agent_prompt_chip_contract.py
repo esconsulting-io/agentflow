@@ -6,8 +6,6 @@ import pytest
 from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 from framework.models.prompt_chips import PromptChip
 
-pytestmark = pytest.mark.unit
-
 _CHIP = {"icon": "chat", "label": "Prepare me", "prompt": "Summarize my day."}
 
 

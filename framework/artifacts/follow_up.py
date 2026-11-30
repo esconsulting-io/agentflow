@@ -17,6 +17,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_enabled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -284,9 +285,12 @@ async def trigger_artifact_action_follow_up(
                 "event_id": event_id,
                 ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
             },
-            run_on_duplicate_seed=True,
+            run_on_incomplete_duplicate_seed=True,
+            background=True,
             run_kwargs={"request_context": request_context},
         )
+    except BackgroundTurnDeferred:
+        raise
     except Exception as exc:  # noqa: BLE001 - artifact follow-up failures should be visible on active goals
         if goal_context is not None:
             await _record_goal_follow_up_failure(
@@ -315,7 +319,7 @@ async def trigger_artifact_action_follow_up(
                 "error": result.error,
             },
         )
-    elif goal_context is not None and not result.skipped and result.root_call_id is not None:
+    elif goal_context is not None and result.root_call_id is not None:
         await enforce_goal_turn_contract(goal_context.snapshot.goal.id, result.root_call_id)
     elif goal_context is not None and not result.skipped:
         await _record_goal_follow_up_failure_or_raise(
@@ -353,7 +357,7 @@ async def trigger_goal_progress_after_artifact_action(
             allow_waiting_start=True,
             fallback_knowledge_base_scope=knowledge_base_scope,
         )
-    except GoalBackgroundRunInFlightError:
+    except (GoalBackgroundRunInFlightError, BackgroundTurnDeferred):
         raise
     except Exception as exc:  # noqa: BLE001 - keep goal state observable, then let the batch job fail.
         await _record_goal_follow_up_failure(

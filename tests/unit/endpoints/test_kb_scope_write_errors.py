@@ -1,5 +1,6 @@
 """Scope-write rejection is a safe wire response, with no post-failure work."""
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
@@ -15,7 +16,7 @@ from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.plugins.contracts import PluginProviderUnavailableError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize(
@@ -57,6 +58,7 @@ async def test_scope_write_errors_have_safe_http_responses(
         source_paths=[],
         _tenant="scope_guard",
         updated_at=None,
+        created_at=datetime(2026, 11, 28),
         to_dict=Mock(),
         close=AsyncMock(),
     )
@@ -70,7 +72,7 @@ async def test_scope_write_errors_have_safe_http_responses(
     monkeypatch.setattr(create_from_files, "submit_file_creation_job", failing_write)
     monkeypatch.setattr(create_from_url, "submit_website_creation_job", failing_write)
 
-    async def upload(*, kb_id, local_file_path, original_filename):
+    async def upload(*, kb_id, local_file_path, original_filename, expected_kb_created_at):
         return f"knowledge_bases/{kb_id}/{local_file_path.rsplit('/', 1)[-1]}"
 
     monkeypatch.setattr(create_from_files, "get_s3_service", lambda _tenant: SimpleNamespace(upload_kb_file=upload))
@@ -116,6 +118,7 @@ async def test_scope_write_errors_have_safe_http_responses(
             if unavailable
             else "Knowledge-base ownership scope is unavailable.",
             "details": None,
+            "request_id": "unknown",
         }
     )
     failing_write.assert_awaited_once()

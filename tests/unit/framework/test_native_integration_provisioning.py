@@ -16,8 +16,6 @@ from framework.integrations.native_provisioners import (
 )
 from framework.integrations.native_provisioning import NativeIntegrationProvisioningService
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def register_test_native_manifest():
@@ -79,7 +77,6 @@ def test_native_provisioner_registry_rejects_duplicate_ownership_and_reports_abs
         NativeIntegrationProvisionerRegistry().require("test_native")
 
 
-@pytest.mark.asyncio
 async def test_native_provisioning_service_dispatches_each_operation_once() -> None:
     state = _state()
     install_result = NativeIntegrationInstallResult(
@@ -117,7 +114,6 @@ async def test_native_provisioning_service_dispatches_each_operation_once() -> N
     ]
 
 
-@pytest.mark.asyncio
 async def test_native_provisioning_service_rejects_non_contract_results() -> None:
     class InvalidProvisioner:
         async def get_state(self, tenant_id: str) -> dict[str, str]:

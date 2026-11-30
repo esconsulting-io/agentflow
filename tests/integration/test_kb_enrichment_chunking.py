@@ -182,7 +182,9 @@ async def test_invalid_json_fails_only_that_file_with_a_retryable_error(
         rows = {row.document_id: row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources}
         assert rows["good"].state == "indexed"
         assert rows["broken"].state == "failed"
-        assert "is not valid JSON" in rows["broken"].error_message
+        assert rows["broken"].error_message == (
+            "File processing failed: Document metadata extraction failed. Check the file and retry."
+        )
         assert await _chunks(kb.id, "broken") == []
     finally:
         await _delete_jobs([job_id])

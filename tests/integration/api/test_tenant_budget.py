@@ -27,13 +27,17 @@ from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
 from framework.budget import funder_runtime
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
-from framework.budget.funder_rebuild import initialize_funder
+from framework.budget.funder_enrollment import enroll_funder
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import (
     append_budget_policy_version_in_session,
     ensure_budget_policy_in_session,
     get_active_budget_policy_in_session,
+)
+from framework.budget.user_settings import (
+    list_user_monthly_budgets,
+    set_user_monthly_budget,
 )
 from framework.database import connection
 from framework.database.connection import get_database, set_current_tenant
@@ -44,17 +48,7 @@ from framework.database.migration_models import (
     TenantMonthSpend,
     UserBudgetConfig,
 )
-from framework.services import tenant_config_service, user_budget_service
-from framework.services.tenant_config_service import (
-    _SINGLETON_ID,
-    get_tenant_monthly_budget,
-    set_tenant_monthly_budget,
-)
-from framework.services.user_budget_service import (
-    get_user_monthly_budget,
-    list_user_monthly_budgets,
-    set_user_monthly_budget,
-)
+from framework.services.tenant_config_service import _SINGLETON_ID
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
@@ -64,7 +58,6 @@ pytestmark = [
 ]
 
 TENANT = os.getenv("TENANT", "")
-OTHER_TENANT = "other-tenant"
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +79,7 @@ def _tenant_context():
 async def _isolated_budget_database(monkeypatch, clean_test_environment, _tenant_context):
     from types import SimpleNamespace
 
-    async with isolated_attempts(monkeypatch) as (sessions, engine):
+    async with isolated_attempts(monkeypatch, opening_ledger=True) as (sessions, engine):
         async with engine.begin() as conn:
             # Replace the helper's minimal cap table with the full API model.
             await conn.run_sync(TenantConfigModel.__table__.drop)
@@ -130,18 +123,8 @@ async def _isolated_budget_database(monkeypatch, clean_test_environment, _tenant
             yield
 
 
-@pytest.fixture(autouse=True)
-async def _reset_tenant_config(_isolated_budget_database):
-    """Invalidate service caches around each test's independently seeded schema."""
-    tenant_config_service._cache.clear()
-    user_budget_service._cache.clear()
-    yield
-    tenant_config_service._cache.clear()
-    user_budget_service._cache.clear()
-
-
 @pytest.fixture
-async def enrolled_budget(_reset_tenant_config, _tenant_context, monkeypatch):
+async def enrolled_budget(_isolated_budget_database, _tenant_context, monkeypatch):
     """Own a fresh authority; never borrow an existing tenant's financial state."""
     context = BudgetContext(
         provider="default",
@@ -167,8 +150,8 @@ async def enrolled_budget(_reset_tenant_config, _tenant_context, monkeypatch):
         active.document.monthly_cap_usd,
     )
     async with FunderRedisAuthority.connect(os.environ["BUDGET_TEST_REDIS_URL"]) as authority:
-        await initialize_funder(
-            db.async_session_factory, authority, fence, actor="test-admin", reason="isolated API test"
+        fence = await enroll_funder(
+            db.async_session_factory, authority, fence, context=context, actor="test-admin", reason="isolated API test"
         )
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         try:
@@ -298,20 +281,22 @@ async def test_put_stores_caps_exactly_to_their_stored_precision(authed_client):
     """F8: caps were silently rounded to cents; the tenant cap now keeps eight places, user caps two."""
     alice = canonical_test_user_id("auth0|alice")
     async with authed_client as client:
-        tenant_put = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 12.345})
+        tenant_put = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": "80000000.00000002"})
         tenant_get = await client.get("/api/v1/admin/budget")
         user_too_fine = await client.put("/api/v1/admin/budget/users", json={"user_id": alice, "user_cap_usd": 12.345})
         user_put = await client.put("/api/v1/admin/budget/users", json={"user_id": alice, "user_cap_usd": 12.34})
 
+        user_list = await client.post("/api/v1/admin/budget/users/query", json={"user_ids": [alice]})
+
     assert tenant_put.status_code == 200, tenant_put.text
-    assert tenant_get.json()["tenant_cap_usd_exact"] == "12.345"
-    assert tenant_get.json()["monthly_budget_usd_exact"] == "12.345"
-    assert tenant_put.json()["monthly_budget_usd"] == 12.345
+    assert tenant_get.json()["tenant_cap_usd_exact"] == "80000000.00000002"
+    assert tenant_get.json()["monthly_budget_usd_exact"] == "80000000.00000002"
+    assert user_put.json()["tenant_cap_usd_exact"] == "80000000.00000002"
+    assert user_list.json()["users"][0]["tenant_cap_usd_exact"] == "80000000.00000002"
     assert user_too_fine.status_code == 422, user_too_fine.text
     assert user_put.status_code == 200, user_put.text
     assert user_put.json()["monthly_budget_usd"] == 12.34
     assert user_put.json()["monthly_budget_usd_exact"] == "12.34"
-    assert await get_user_monthly_budget(alice) == pytest.approx(12.34)
 
 
 async def test_put_null_clears_override(authed_client):
@@ -409,7 +394,6 @@ async def test_put_user_budget_sets_value_and_get_reflects(authed_client):
         )
     assert get_resp.status_code == 200
     assert get_resp.json()["users"][0]["user_cap_usd"] == pytest.approx(12.5)
-    assert await get_user_monthly_budget(canonical_test_user_id("auth0|alice")) == pytest.approx(12.5)
 
 
 @pytest.mark.parametrize("bad_value", [0, 0.001, -0.01])
@@ -481,34 +465,6 @@ async def test_list_user_budgets_without_filter_is_capped():
 # ---------------------------------------------------------------------------
 # Tenant isolation
 # ---------------------------------------------------------------------------
-
-
-async def test_tenant_isolation_put_on_a_does_not_affect_b_cache():
-    """Setting tenant A's cap doesn't change tenant B's cached effective cap.
-
-    Per-tenant isolation is architecturally enforced by the database-per-
-    tenant model — the ``tenant_config`` row lives in tenant A's DB and
-    can't physically leak into tenant B's DB. What we CAN test here
-    without provisioning a second real Postgres is that the in-process
-    TTL cache is keyed by tenant name, so a write in tenant A's context
-    doesn't evict or corrupt tenant B's cached value.
-    """
-    # Seed tenant A's cache with a cap.
-    await set_tenant_monthly_budget(5.0, updated_by=canonical_test_user_id("auth0|admin"))
-    assert await get_tenant_monthly_budget() == pytest.approx(5.0)
-    assert TENANT in tenant_config_service._cache
-
-    # Populate a hand-set entry for tenant B directly in the cache —
-    # simulates tenant B having previously read its own (different) value
-    # without needing to hit a second DB.
-    tenant_config_service._cache.set(OTHER_TENANT, 999.0)
-
-    # Another write on tenant A busts tenant A's cache entry only.
-    await set_tenant_monthly_budget(10.0, updated_by=canonical_test_user_id("auth0|admin"))
-    assert TENANT not in tenant_config_service._cache, "tenant A's cache should be busted on PUT"
-    assert tenant_config_service._cache.get(OTHER_TENANT) == 999.0, (
-        "tenant B's cache entry must survive a PUT against tenant A"
-    )
 
 
 async def test_saved_tenant_intent_distinguishes_explicit_default_from_clear(authed_client):
@@ -638,7 +594,6 @@ async def test_saved_user_intent_survives_default_equality_and_clear_query(authe
         assert cleared.json()["monthly_budget_usd"] is None
         assert cleared.json()["user_cap_usd"] == LLM_BUDGET_PER_USER
 
-    user_budget_service.invalidate_user_budget_cache(user_id)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         query = await client.post("/api/v1/admin/budget/users/query", json={"user_ids": [user_id], "limit": 1})
         assert query.status_code == 200, query.text
@@ -649,23 +604,3 @@ async def test_saved_user_intent_survives_default_equality_and_clear_query(authe
         stored = await client.get("/api/v1/admin/budget/users")
         assert stored.status_code == 200, stored.text
         assert stored.json()["users"] == []
-
-
-async def test_tenant_service_keeps_stored_precision_and_clear_intent(authed_client):
-    stored = await set_tenant_monthly_budget(12.345, updated_by=canonical_test_user_id("auth0|admin"))
-    assert stored == 12.35
-    async with authed_client as client:
-        prepared = await client.post("/api/v1/admin/budget/prepare")
-        assert prepared.status_code == 200, prepared.text
-        read = await client.get("/api/v1/admin/budget")
-        assert read.status_code == 200, read.text
-        assert read.json()["tenant_cap_usd"] == stored
-        assert read.json()["monthly_budget_usd"] == stored
-        assert read.json()["monthly_budget_usd_exact"] == "12.35"
-        assert await set_tenant_monthly_budget(None, updated_by=canonical_test_user_id("auth0|admin")) is None
-        prepared = await client.post("/api/v1/admin/budget/prepare")
-        assert prepared.status_code == 200, prepared.text
-        cleared = await client.get("/api/v1/admin/budget")
-        assert cleared.status_code == 200, cleared.text
-        assert cleared.json()["monthly_budget_usd"] is None
-        assert cleared.json()["tenant_cap_usd"] == LLM_BUDGET_PER_TENANT

@@ -2,11 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
-
 from framework.utils import redis_pool
-
-pytestmark = pytest.mark.unit
 
 
 def _reset_pool_state() -> None:

@@ -46,8 +46,15 @@ class OperationConfig:
     presence_penalty: float | None = None
     allow_model_policy_fallback: bool = True
 
+    def resolved_response_format(self) -> dict[str, Any] | None:
+        """Use the explicit format or the named template's default for both batch modes."""
+        if self.response_format is not None:
+            return self.response_format
+        template = LABELING_TEMPLATES.get(self.template_name) if self.template_name else None
+        return template.get("response_format") if template else None
 
-def _build_message_builder(config: OperationConfig) -> Callable[[OperationItem], list[dict]]:
+
+def build_message_builder(config: OperationConfig) -> Callable[[OperationItem], list[dict]]:
     """
     Produce a message builder function based on the supplied configuration.
 
@@ -109,13 +116,9 @@ async def execute_operation(
 
     batch_service = ServiceRegistry.get("batch_service", BatchLLMService)
 
-    message_builder = _build_message_builder(config)
+    message_builder = build_message_builder(config)
 
-    # Let a named template supply the default response_format (its strict
-    # JSON schema). An explicit `config.response_format` still wins so
-    # callers can override.
-    template = LABELING_TEMPLATES.get(config.template_name) if config.template_name else None
-    resolved_response_format = config.response_format or (template.get("response_format") if template else None)
+    resolved_response_format = config.resolved_response_format()
     model = config.model
     if model is None:
         from framework.services.tenant_llm_service import resolve_tenant_model
@@ -133,7 +136,7 @@ async def execute_operation(
 
     results = await batch_service.process_batch(
         items=config.items,
-        build_messages=lambda item: message_builder(item),
+        build_messages=message_builder,
         model=model,
         temperature=config.temperature,
         max_tokens=config.max_tokens,

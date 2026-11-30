@@ -25,6 +25,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import InitErrorDetails
 
+from app.agent_catalog import require_main_agent as require_main_agent
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
     is_tenant_admin_principal,
@@ -45,7 +46,7 @@ from framework.agent_request_options import (
 )
 from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
 from framework.artifacts.markers import artifact_marker_ids
@@ -69,14 +70,13 @@ from framework.database.base import (
     ConversationRunData,
     validate_conversation_grant_values,
 )
-from framework.database.connection import get_current_tenant
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.runtime_context import AgentInvocationMode
-from framework.extensions.eval_environments import eval_environment_registry
-from framework.knowledge.retrieval_mode import RetrievalMode
+from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.model_registry import (
     SupportedModelId,
     is_provider_qualified_catalog_model_id,
+    temperature_range_error,
     validate_model_response_format,
 )
 from framework.llm.reasoning import (
@@ -99,7 +99,6 @@ from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalO
 from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
-    invalidate_tenant_prompt_block_cache,
     validate_prompt_block_name,
     validate_prompt_block_placement,
     validate_prompt_tags,
@@ -107,7 +106,7 @@ from framework.prompts.block_registry import (
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.user_templates import PromptTemplateInput
-from framework.registry import GlobalToolRegistry, tool_registry
+from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import (
     classification_from_error_info,
@@ -718,8 +717,8 @@ def _add_memory_recall_to_turn(
     """
     # Local imports avoid potential cycles between app.endpoints.shared and
     # the framework/tools modules during application bootstrap.
+    from framework.memory.conversation_records import count_rendered_conversations
     from framework.prompts.system_context import data_provenance_disclosure, named_context_block
-    from tools.conversations._render import count_rendered_conversations
 
     if archival_matches:
         recall_items = build_archival_recall_items(archival_matches)
@@ -935,6 +934,18 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Server-only: set by in-process callers whose client cannot answer approval or question prompts mid-turn
     # (agent MCP ``ask_agent``). A private attribute, so no JSON body can set it.
     _non_interactive_client: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="after")
+    def validate_requested_temperature(self) -> Self:
+        pairs = [(self.model, self.temperature)]
+        for variant in self.response_variants or ():
+            pairs.append(
+                (variant.model or self.model, self.temperature if variant.temperature is None else variant.temperature)
+            )
+        for model, temperature in pairs:
+            if model is not None and temperature is not None and (error := temperature_range_error(model, temperature)):
+                raise ValueError(error)
+        return self
 
     @field_validator("retrieval_mode", mode="before")
     @classmethod
@@ -1238,7 +1249,9 @@ class BaseAgentRequest(AgentRuntimeOverrides):
         return value
 
     @model_validator(mode="after")
-    def validate_failed_turn_retry(self) -> "BaseAgentRequest":
+    def validate_turn_control(self) -> "BaseAgentRequest":
+        if self.regenerate_after_user_part_id is not None and self.conversation_id is None and self.origin_id is None:
+            raise ValueError("'regenerate_after_user_part_id' requires 'conversation_id' or an 'origin_id'")
         if not self.retry_failed_turn:
             return self
         if self.conversation_id is None:
@@ -1580,7 +1593,7 @@ class AgentPromptPreviewDefinition(BaseModel):
     voice: str
     style: str
     verbosity: str
-    retrieval_mode: RetrievalMode = "both"
+    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     tool_ids: list[str] = Field(default_factory=list)
@@ -1646,6 +1659,7 @@ class SystemPromptPreviewRequest(BaseModel):
     prompt_blocks: list[InlinePromptBlock] | None = None
     prompt_config: PromptConfigurationDraft | None = None
     invocation_mode: AgentInvocationMode = AgentInvocationMode.DIRECT
+    token_count_mode: Literal["local", "provider"] = "local"
 
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
@@ -1677,6 +1691,7 @@ class ProspectiveSystemPromptPreviewRequest(AgentPromptPreviewDefinition):
     prompt_config: PromptConfigurationDraft
     message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     client_timezone: ClientTimezone | None = None
+    token_count_mode: Literal["local", "provider"] = "local"
 
     @model_validator(mode="after")
     def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":
@@ -1712,6 +1727,9 @@ class SystemPromptPreviewResponse(BaseModel):
     system_prompt: str
     messages: list[dict[str, Any]]
     tokens_estimated: int
+    token_count_method: Literal["local_estimate", "provider_estimate"] = "local_estimate"
+    token_count_model: str | None = None
+    provider_token_count_available: bool = False
     assigned_blocks: list[AssignedPromptBlock]
     rendered_blocks: list[RenderedPromptBlock]
     invocation_mode: AgentInvocationMode
@@ -1759,57 +1777,6 @@ def set_agent_registry(registry):
 def get_agent_registry():
     """Get the agent registry."""
     return agent_registry_provider.get_agent_registry()
-
-
-async def invalidate_runtime_caches_after_commit(
-    *agent_ids: str,
-    tools: bool,
-    operation: str,
-    tool_state: GlobalToolRegistry,
-    registry_factory: Callable[[], DatabaseBackedRegistry],
-) -> None:
-    """Best-effort cache invalidation after an irreversible database commit."""
-    unique_agent_ids = list(dict.fromkeys(agent_ids))
-
-    def warn(action: str, cache: str, exc: Exception, agent_id: str | None = None) -> None:
-        data = {"operation": operation, "agent_ids": unique_agent_ids, "cache": cache}
-        if agent_id is not None:
-            data["agent_id"] = agent_id
-        logger.warning(
-            f"Failed to {action} after committed {operation}: {redact_text(str(exc))}",
-            event="agent.cache_invalidation_failed",
-            data=data,
-        )
-
-    tenant_id = get_current_tenant()
-    if tenant_id is not None:
-        try:
-            # Complete the existing broadcast before the next worker reads the
-            # independently cached resource disclosures.
-            invalidation = invalidate_tenant_prompt_block_cache(tenant_id)
-            if invalidation is not None:
-                await invalidation
-        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
-            warn("invalidate prompt blocks", "prompt_blocks", exc)
-
-    if tools:
-        try:
-            tool_state.invalidate_tenant_state()
-        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
-            warn("invalidate tenant tool state", "tools", exc)
-
-    try:
-        registry = registry_factory()
-    except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
-        warn("acquire agent registry", "agent_registry", exc)
-        return
-
-    cache_ids: tuple[str | None, ...] = tuple(unique_agent_ids) or (None,)
-    for agent_id in cache_ids:
-        try:
-            await registry.invalidate_cache(agent_id)
-        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
-            warn("invalidate agent cache", "agent", exc, agent_id)
 
 
 async def invalidate_agent_resource_runtime_cache(
@@ -1884,22 +1851,6 @@ async def get_agent_by_id(agent_id: str) -> Agent:
 
     if not agent_is_accessible(agent.name, get_auth_principal()):
         raise HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
-    return agent
-
-
-async def require_main_agent(*, detail: str = "MainAgent not available") -> Agent:
-    """Resolve the configured MainAgent from the registry or 503.
-
-    Endpoints that funnel a request through MainAgent (chat preload, email
-    drafting) share the same lookup. The ``detail`` override lets callers
-    surface a feature-specific message (e.g. "Email drafting agent not
-    available") without duplicating the registry lookup + guard pair.
-    """
-    from config.settings import MAIN_AGENT_NAME
-
-    agent = await get_agent_registry().get_agent_by_name(MAIN_AGENT_NAME)
-    if not agent:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
     return agent
 
 
@@ -1999,7 +1950,9 @@ async def require_sub_agent(agent: Agent, subagent_id: str) -> SubAgent:
     return cast(SubAgent, sub_agent)
 
 
-async def _agent_text_response_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:
+async def _agent_text_response_payload(
+    conversation_id: str, root_call_id: str | None, *, error_info: dict[str, Any] | None = None
+) -> dict[str, Any]:
     if not root_call_id:
         return {}
     parts = await ConversationService.get_conversation_parts(
@@ -2012,6 +1965,17 @@ async def _agent_text_response_payload(conversation_id: str, root_call_id: str |
         for part in sorted(parts, key=lambda p: p.seq)
         if part.part_type == AGENT_TEXT_PART_TYPE and part.call_id == root_call_id
     ]
+    if error_info and (
+        error_info.get("stop_reason") == "max_turns" or error_info.get("error_type") == "MaxTurnsExhaustedError"
+    ):
+        # A completed pre-tool segment is intermediate activity. Only a recorded partial answer or a
+        # persisted error represents the result of a turn that exhausted its budget without finishing.
+        assistant_parts = [
+            part
+            for part in assistant_parts
+            if part.extra_metadata
+            and (part.extra_metadata.get("partial") is True or part.extra_metadata.get("is_error") is True)
+        ]
     assistant_parts = await expand_visible_citation_parts(assistant_parts, surface="agent_response")
     assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
     if not assistant_message:
@@ -2345,7 +2309,7 @@ async def _existing_chat_response_payload(
         run_status, in_progress = _no_run_row_replay_status(existing_part)
         root_call_id = None
         error_info = None
-    assistant_payload = await _agent_text_response_payload(conversation_id, root_call_id)
+    assistant_payload = await _agent_text_response_payload(conversation_id, root_call_id, error_info=error_info)
     artifacts_payload = await _presented_artifacts_payload(
         conversation_id,
         assistant_payload.get("assistant_message"),
@@ -2438,12 +2402,3 @@ async def _persist_error_assistant_message(
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
-
-
-def validate_eval_environment_header(eval_environment: str | None) -> str | None:
-    """Return the `X-AgentFlow-Eval-Environment` value when it names a registered eval environment; 422 otherwise."""
-    if eval_environment is None:
-        return None
-    if eval_environment_registry.get(eval_environment) is None:
-        raise HTTPException(status_code=422, detail=f"Unknown eval environment {eval_environment!r}.")
-    return eval_environment

@@ -50,8 +50,7 @@ if TYPE_CHECKING:
 class ArgumentOwner(Protocol):
     """An executable whose tool-call arguments a workspace may fix or bind: a tool or a sub-agent.
 
-    Only an owner with ``strict_runtime_contract`` classifies its model, reasoning-effort and choice arguments by
-    their declared types.
+    Its parameter model classifies model, reasoning-effort and choice arguments by their declared types.
     """
 
     @property
@@ -460,7 +459,7 @@ def _background_effort(model: str | None) -> str | None:
 def _optional_arguments(tool: ArgumentOwner) -> dict[str, tuple[Any, tuple[Any, ...], bool]]:
     """The type of each optional argument of a code-defined tool, which classifies its model, reasoning-effort and
     choice arguments."""
-    if not getattr(tool, "strict_runtime_contract", False) or tool.args_schema is None:
+    if tool.args_schema is None:
         return {}
     return {
         name: _value_type(field)

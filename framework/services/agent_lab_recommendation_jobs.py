@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any
+import uuid
 
 from framework.batch.job_store import (
     JobMetadata,
@@ -26,6 +28,7 @@ from framework.execution.runtime_scope_snapshot import capture_current_runtime_s
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
+    AgentLabRecommendationProvenance,
     AgentLabRecommendationResult,
     AgentLabStoredProposal,
 )
@@ -74,6 +77,7 @@ async def enqueue_agent_lab_recommendation(
     tenant_id: str,
     budget_context: BudgetContext,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    analyst_model_id: str | None = None,
 ) -> str:
     job_id = recommendation_job_id(attempt_id)
     await create_job(
@@ -97,6 +101,8 @@ async def enqueue_agent_lab_recommendation(
                 "session_id": session_id,
                 "attempt_id": attempt_id,
                 "evidence_part_id": evidence_part_id,
+                "requested_by_user_id": user_id,
+                **({"analyst_model_id": analyst_model_id} if analyst_model_id is not None else {}),
             },
         ),
     )
@@ -118,7 +124,17 @@ async def process_agent_lab_recommendation_job(
     session_id = request_payload.get("session_id")
     attempt_id = request_payload.get("attempt_id")
     evidence_part_id = request_payload.get("evidence_part_id")
-    if not all(isinstance(value, str) and value.strip() for value in (session_id, attempt_id, evidence_part_id)):
+    if (
+        not isinstance(session_id, str)
+        or not session_id
+        or session_id != session_id.strip()
+        or not isinstance(attempt_id, str)
+        or not attempt_id
+        or attempt_id != attempt_id.strip()
+        or not isinstance(evidence_part_id, str)
+        or not evidence_part_id
+        or evidence_part_id != evidence_part_id.strip()
+    ):
         await _finalize_failed_recommendation(
             ownership,
             session_id,
@@ -126,13 +142,6 @@ async def process_agent_lab_recommendation_job(
             "Recommendation job metadata is invalid",
             "Recommendation job metadata is invalid",
         )
-        if (
-            isinstance(session_id, str)
-            and session_id.strip()
-            and isinstance(evidence_part_id, str)
-            and evidence_part_id.strip()
-        ):
-            await remove_agent_lab_recommendation_evidence(session_id, evidence_part_id, job_id)
         return
 
     try:
@@ -164,11 +173,41 @@ async def process_agent_lab_recommendation_job(
         ):
             result: AgentLabRecommendationResult = await asyncio.wait_for(
                 run_with_processing_lease(
-                    recommend_agent_lab_configurations(snapshot, tenant_id=tenant_id),
+                    recommend_agent_lab_configurations(
+                        snapshot, tenant_id=tenant_id, analyst_model_id=request_payload.get("analyst_model_id")
+                    ),
                     ownership,
                 ),
                 timeout=RECOMMENDATION_TIMEOUT_SECONDS,
             )
+
+        if result.provenance is None:
+            raise ValueError("Recommendation result has no retained analyst provenance")
+        retained_bytes = evidence_part.content.encode()
+        provenance = AgentLabRecommendationProvenance.model_validate(
+            {
+                **result.provenance.model_dump(),
+                "evidence_part_id": evidence_part_id,
+                "evidence_sha256": hashlib.sha256(retained_bytes).hexdigest(),
+                "evidence_bytes": len(retained_bytes),
+                "requested_by_user_id": request_payload.get("requested_by_user_id"),
+            }
+        )
+        result = result.model_copy(update={"provenance": provenance})
+        await ConversationService.add_system_event_part(
+            conversation_id=session_id,
+            part_id=f"labrec_result_{uuid.uuid4().hex}",
+            content=result.model_dump_json(),
+            extra_metadata={
+                "agent_lab_event": "recommendation_result",
+                "attempt_id": attempt_id,
+                "job_id": job_id,
+                "evidence_part_id": evidence_part_id,
+                "show_in_history": False,
+                "show_in_timeline": False,
+                "ui_hidden": True,
+            },
+        )
 
         latest = await ConversationService.get_conversation(session_id)
         if latest is None:
@@ -181,8 +220,12 @@ async def process_agent_lab_recommendation_job(
             return
         completed_auto = latest_auto.model_copy(
             update={
-                "attempt": latest_auto.attempt.model_copy(update={"status": "completed", "error": None}),
-                "proposals": [AgentLabStoredProposal(proposal=proposal) for proposal in result.proposals],
+                "attempt": latest_auto.attempt.model_copy(
+                    update={"status": "completed", "error": None, "provenance": provenance}
+                ),
+                "proposals": [
+                    AgentLabStoredProposal(proposal=proposal, provenance=provenance) for proposal in result.proposals
+                ],
             }
         )
         await update_agent_lab_auto_state(latest, completed_auto, expected_auto=latest_auto)
@@ -205,9 +248,6 @@ async def process_agent_lab_recommendation_job(
             failure,
             failure,
         )
-    finally:
-        if isinstance(session_id, str) and isinstance(evidence_part_id, str):
-            await remove_agent_lab_recommendation_evidence(session_id, evidence_part_id, job_id)
 
 
 async def _finalize_failed_recommendation(

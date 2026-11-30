@@ -8,9 +8,8 @@ import pytest
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.tenant_llm_service import TenantLLMService
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
-
+@pytest.mark.protected_behavior("security-0293")
 def test_credential_fingerprint_matches_persisted_value_and_is_not_a_raw_digest() -> None:
     credential = "sk-secret-value"
 
@@ -20,11 +19,12 @@ def test_credential_fingerprint_matches_persisted_value_and_is_not_a_raw_digest(
     assert fingerprint != hashlib.sha256(credential.encode()).hexdigest()
 
 
+@pytest.mark.protected_behavior("security-0292")
 def test_credential_fingerprint_distinguishes_credentials() -> None:
     assert credential_fingerprint("first") != credential_fingerprint("second")
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0294")
 async def test_repeated_credential_resolution_derives_each_fingerprint_once(monkeypatch) -> None:
     """Resolving the same tenant/provider credential again must not rerun PBKDF2 on the event loop."""
     real_pbkdf2 = hashlib.pbkdf2_hmac

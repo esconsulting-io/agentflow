@@ -86,6 +86,27 @@ def test_duplicate_numeric_prefix_is_rejected(tmp_path: Path):
     assert str(beta_folder) in duplicate_error
 
 
+def test_distinct_extension_prompt_sources_fail_instead_of_dropping_the_second(tmp_path):
+    from framework.content_sources import ContentCollisionError
+    from framework.prompts.block_registry import prompt_block_registry
+    from framework.prompts.discovery import discover_prompts
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        roots = [tmp_path / name for name in ("first", "second")]
+        for root, body in zip(roots, ("First body", "Second body"), strict=True):
+            directory = root / "static" / "collision_prompt"
+            directory.mkdir(parents=True)
+            (directory / "PROMPT.md").write_text("---\ncategory: context\n---\n" + body, encoding="utf-8")
+        discover_prompts(roots[0], source_layer="extension", skip_existing=True, raise_on_failure=True)
+        discover_prompts(roots[0], source_layer="extension", skip_existing=True, raise_on_failure=True)
+        with pytest.raises(ContentCollisionError, match="Duplicate extension prompt 'collision_prompt'"):
+            discover_prompts(roots[1], source_layer="extension", skip_existing=True, raise_on_failure=True)
+        assert prompt_block_registry.get_block("collision_prompt").content == "First body"
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+
 def test_prompt_block_agents_preserve_exact_names():
     from framework.prompts.block_registry import prompt_block_registry, static_block
 

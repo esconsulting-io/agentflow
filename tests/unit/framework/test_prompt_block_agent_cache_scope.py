@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import pytest
-
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
 from framework.prompts.block_registry import prompt_block_registry
-
-pytestmark = pytest.mark.unit
 
 
 def test_safe_dynamic_blocks_share_cache_across_agents() -> None:

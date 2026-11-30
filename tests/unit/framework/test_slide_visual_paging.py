@@ -21,8 +21,6 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.vision import file_views
 from tools.attachments.view_file import view_file
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture
 def visual_deck(monkeypatch):
@@ -119,7 +117,6 @@ def _image_count(request):
     )
 
 
-@pytest.mark.asyncio
 async def test_latest_visual_batch_survives_other_tools_and_parent_continuations(visual_deck):
     history = [{"role": "user", "content": "Compare the slide colors"}]
     await _view(history, visual_deck.source, [1, 2], "")
@@ -142,7 +139,6 @@ async def test_latest_visual_batch_survives_other_tools_and_parent_continuations
     assert _image_count(await _provider_request(history)) == 0
 
 
-@pytest.mark.asyncio
 async def test_replacement_requires_bound_observations_before_loading_new_visuals(visual_deck):
     history = [{"role": "user", "content": "Review the deck"}]
     await _view(history, visual_deck.source, [1, 2], "")
@@ -158,7 +154,6 @@ async def test_replacement_requires_bound_observations_before_loading_new_visual
     assert _image_count(await _provider_request(history)) == 2
 
 
-@pytest.mark.asyncio
 async def test_full_deck_paging_keeps_durable_visual_findings_beyond_sixteen_slides(visual_deck):
     history = [{"role": "user", "content": "Review all 24 slide panels"}]
     observations = [

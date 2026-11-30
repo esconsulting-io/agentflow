@@ -31,18 +31,18 @@ async def _snapshot(sessions: SessionFactory, fence: FunderFence) -> dict[str, A
                     sa.text("""
             SELECT a.generation, a.epoch, a.policy_digest, a.cap_usd, a.status, a.replay_cutoff,
                 coalesce(s.enrollment,0) AS enrollment, coalesce(s.event_sequence,0) AS event_sequence,
-                coalesce(s.settled,0)+coalesce(r.legacy_settled_usd,0) AS settled,
-                coalesce(s.reserved,0)+coalesce(r.legacy_reserved_usd,0) AS reserved,
-                coalesce(s.active,0)+coalesce(r.legacy_active_attempts,0) AS active,
+                coalesce(s.settled,0)+coalesce(r.opening_settled_usd,0) AS settled,
+                coalesce(s.reserved,0) AS reserved,
+                coalesce(s.active,0) AS active,
                 coalesce(s.preparing,false) AS preparing,
                 EXISTS(SELECT 1 FROM funder_delivery_events d JOIN funder_attempt_bindings b USING(attempt_id)
                     WHERE b.subject_key=a.subject_key AND b.period_start=a.period_start
                         AND d.sequence>a.replay_cutoff AND d.delivered_generation IS NULL) AS pending
             FROM funder_authorities a
-            LEFT JOIN LATERAL (SELECT legacy_settled_usd,legacy_reserved_usd,legacy_active_attempts
+            LEFT JOIN LATERAL (SELECT opening_settled_usd
                 FROM funder_rebuild_runs
                 WHERE subject_key=a.subject_key AND period_start=a.period_start AND generation=a.generation
-                    AND completed_at IS NOT NULL AND legacy_revision=a.legacy_revision
+                    AND completed_at IS NOT NULL AND opening_revision=a.opening_revision
                 ORDER BY epoch DESC LIMIT 1) r ON true
             LEFT JOIN LATERAL (
                 SELECT max(b.enrollment_order) AS enrollment, max(e.sequence) AS event_sequence,
@@ -136,13 +136,17 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
             (
                 await session.execute(
                     sa.text("""
-            SELECT a.*, r.run_id AS resume_run_id, a.lease_until<=clock_timestamp() AS lease_expired
-            FROM funder_authorities a LEFT JOIN funder_rebuild_runs r
-                ON r.run_id=a.lease_token AND r.actor=:actor AND r.completed_at IS NULL
+            SELECT a.*,
+                CASE WHEN r.actor=:actor AND r.completed_at IS NULL THEN r.run_id END AS resume_run_id,
+                a.lease_until<=clock_timestamp() AS lease_expired,
+                r.opening_revision IS NOT NULL AND r.opening_revision<>a.opening_revision AS opening_changed
+            FROM funder_authorities a LEFT JOIN funder_rebuild_runs r ON r.run_id=a.lease_token
             WHERE a.tenant_name=:tenant AND (
                 (a.status='active' AND (a.reconciled_at IS NULL OR a.reconciled_at<now()-interval '1 hour'))
-                OR (a.status='rebuilding' AND (r.run_id IS NOT NULL OR a.legacy_dirty
-                    OR (a.epoch=0 AND a.lease_token IS NULL AND a.lease_until<=clock_timestamp()))))
+                OR (a.status='rebuilding' AND (
+                    (r.actor=:actor AND r.completed_at IS NULL)
+                    OR r.opening_revision<>a.opening_revision
+                    OR (a.lease_token IS NULL AND (a.lease_until IS NULL OR a.lease_until<=clock_timestamp())))))
             ORDER BY CASE WHEN a.status='rebuilding' THEN 0 ELSE 1 END,
                 a.reconciled_at NULLS FIRST, a.subject_key, a.period_start LIMIT 10
         """),
@@ -161,14 +165,14 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
         fence = fence_from_row(row)
         try:
             async with asyncio.timeout(remaining):
-                if row["resume_run_id"] is not None or row["legacy_dirty"] or row["status"] == "rebuilding":
+                if row["resume_run_id"] is not None or row["opening_changed"] or row["status"] == "rebuilding":
                     await rebuild_funder(
                         sessions,
                         authority,
                         fence,
                         actor=RECONCILIATION_ACTOR,
                         reason="Resume bounded hourly reconciliation",
-                        resume_run_id=None if row["lease_expired"] or row["legacy_dirty"] else row["resume_run_id"],
+                        resume_run_id=None if row["lease_expired"] or row["opening_changed"] else row["resume_run_id"],
                         max_pages=1,
                     )
                     result = "recovered"

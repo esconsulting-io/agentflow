@@ -17,7 +17,6 @@ seeded system catalog or on sibling test ordering.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 import json
 import os
 from types import SimpleNamespace
@@ -28,7 +27,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.endpoints import conversations, execution, internal_evals
+from app.endpoints import conversations, execution as execution_routes, internal_evals
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_SCOPE,
     MACHINE_EVAL_AGENTS_SCOPE,
@@ -45,6 +44,7 @@ from framework.goals import feature_policy
 from framework.identity.principal import PrincipalRef
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import ArtifactService
+from framework.services.goal_service import GoalService
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_turn_contract import goal_turn_is_declared
 from framework.utils import redis_pool
@@ -104,10 +104,10 @@ async def _machine_principal() -> AuthenticatedPrincipal:
 
 def _build_goal_eval_app() -> FastAPI:
     app = FastAPI()
-    app.include_router(execution.internal_router)
+    app.include_router(execution_routes.internal_router)
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
-    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     return app
 
 
@@ -179,15 +179,17 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
         assert conversation_response.status_code == 200, conversation_response.text
         conversation_id = conversation_response.json()["conversation"]["id"]
 
-        goal_response = await client.post(
-            f"/api/v1/conversations/{conversation_id}/goal",
-            headers={"X-AgentFlow-Eval-Environment": "generic"},
-            json={
-                "objective": (f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}."),
-                "autonomy": "autonomous",
-                "criteria": [{"title": "The next step is ready for review."}],
-            },
-        )
+        seed_path = f"/internal/evals/conversations/{conversation_id}/goal"
+        seed = {
+            "objective": f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}.",
+            "autonomy": "autonomous",
+            "criteria": [{"title": "The next step is ready for review."}],
+        }
+        assert (await client.post(seed_path, json=seed)).status_code == 422
+        unknown = await client.post(seed_path, json=seed, headers={"X-AgentFlow-Eval-Environment": "unknown"})
+        assert unknown.status_code == 422
+        assert await GoalService.get_latest_conversation_goal(conversation_id) is None
+        goal_response = await client.post(seed_path, headers={"X-AgentFlow-Eval-Environment": "generic"}, json=seed)
         assert goal_response.status_code == 201, goal_response.text
         assert goal_response.json()["goal"]["autonomy"] == "autonomous"
 
@@ -241,20 +243,14 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     assert declaration.reason == "active_continuation"
 
     async with db.async_session_factory() as session:
-        due_at = (
-            await session.execute(text("SELECT run_after FROM batch_jobs WHERE id = :id"), {"id": timer_job_id})
+        generation = (
+            await session.execute(text("SELECT claim_generation FROM batch_jobs WHERE id = :id"), {"id": timer_job_id})
         ).scalar_one()
-
-    class ClaimClock(datetime):
-        current = due_at - timedelta(seconds=1)
-
-        @classmethod
-        def now(cls, tz=None):
-            return cls.current.astimezone(tz) if tz is not None else cls.current.replace(tzinfo=None)
-
-    # Keep the real queued-to-processing SQL and durable wake path. Only time
-    # is controlled: request/DB latency must not turn the early claim into a due one.
-    monkeypatch.setattr(job_store, "datetime", ClaimClock)
+    # Claiming uses the database clock. Keep the real generation-fenced queue transition instead of patching
+    # Python time, which cannot make a PostgreSQL deadline due.
+    assert await job_store.defer_queued_job_if_generation(
+        job_id=timer_job_id, claim_generation=generation, delay_seconds=60
+    )
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         early_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
@@ -264,7 +260,15 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
         assert early_response.status_code == 409
         assert early_response.json()["detail"] == "Goal timer is not due or was claimed concurrently."
 
-        ClaimClock.current = due_at
+        async with db.async_session_factory() as session, session.begin():
+            scheduled = await session.execute(
+                text(
+                    "UPDATE batch_jobs SET run_after=statement_timestamp() "
+                    "WHERE id=:id AND status='queued' AND claim_generation=:generation RETURNING id"
+                ),
+                {"id": timer_job_id, "generation": generation},
+            )
+            assert scheduled.scalar_one() == timer_job_id
         resumed_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
             headers={"X-AgentFlow-Eval-Environment": "generic"},

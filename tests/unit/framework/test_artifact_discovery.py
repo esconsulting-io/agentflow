@@ -18,6 +18,8 @@ import sys
 
 import pytest
 
+from framework import content_paths
+
 
 def _spy_on_logger_warnings(monkeypatch, module) -> list[str]:
     """Intercept calls to ``module.logger.warning`` and return the captured
@@ -349,13 +351,13 @@ class TestArtifactDecorator:
 
 
 # ---------------------------------------------------------------------------
-# Teaching-body resolution: PROMPT.md beats docstring; docstring is fallback.
+# Teaching-body resolution: exactly one authored source.
 # ---------------------------------------------------------------------------
 
 
 class TestTeachingBodyResolution:
-    def test_prompt_md_sibling_becomes_teaching_body(self, isolated_registries, tmp_path: Path):
-        _write_artifact_py(
+    def test_ambiguous_teaching_body_is_rejected_then_corrected(self, isolated_registries, tmp_path: Path):
+        source = _write_artifact_py(
             tmp_path / "fromfile_type",
             '''
 from framework.artifacts import artifact
@@ -374,6 +376,11 @@ def summarize(content, _type):
 
         from framework.artifacts.defaults import load_artifact_defaults
 
+        with pytest.raises(ValueError, match="exactly one place"):
+            load_artifact_defaults(root=tmp_path)
+        source.write_text(
+            source.read_text().replace('    """docstring should be ignored when PROMPT.md is present."""\n', "")
+        )
         defaults = load_artifact_defaults(root=tmp_path)
         fixture = next(d for d in defaults if d.name == "fromfile_type")
         assert "authored in PROMPT.md" in fixture.body
@@ -605,10 +612,12 @@ def summarize(content):
         assert "idempotent" in _DEFAULTS
         assert not any("idempotent" in message and "shadows" in message for message in warnings)
 
-    def test_folder_name_mismatch_raises(self, isolated_registries, tmp_path: Path):
+    def test_misnamed_artifact_can_be_corrected_without_leaving_a_phantom_type(
+        self, isolated_registries, tmp_path: Path
+    ):
         from framework.artifacts.defaults import load_artifact_defaults
 
-        _write_artifact_py(
+        source = _write_artifact_py(
             tmp_path / "renamed_folder",
             """
 from framework.artifacts import artifact
@@ -623,6 +632,11 @@ def summarize(content):
 
         with pytest.raises(ValueError, match="renamed_folder"):
             load_artifact_defaults(root=tmp_path)
+
+        source.write_text(source.read_text().replace("wrong_name", "renamed_folder"))
+        types = {row.name for row in load_artifact_defaults(root=tmp_path)}
+        assert "renamed_folder" in types
+        assert "wrong_name" not in types
 
     def test_nonexistent_root_returns_list_without_raising(self, isolated_registries, tmp_path: Path):
         from framework.artifacts.defaults import load_artifact_defaults
@@ -641,6 +655,35 @@ def summarize(content):
 
 
 class TestExternalRootsUnion:
+    def test_distinct_extension_artifact_sources_fail_instead_of_dropping_the_second(
+        self, isolated_registries, monkeypatch, tmp_path
+    ):
+        from framework.artifacts import defaults
+        from framework.content_sources import ContentCollisionError
+
+        roots = [tmp_path / "first", tmp_path / "second"]
+        for root, label in zip(roots, ("First", "Second"), strict=True):
+            _write_artifact_py(
+                root / "collision_type",
+                f'''
+from framework.artifacts import artifact
+@artifact(name="collision_type", description="Fixture.", label="{label}")
+def summarize(content):
+    """Fixture artifact teaching prompt."""
+    return {{"label": "{label}"}}
+''',
+            )
+        enabled = [roots[0]]
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: enabled)
+        monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: tmp_path / "empty")
+        defaults.load_artifact_defaults()
+        defaults.load_artifact_defaults()
+        enabled.append(roots[1])
+        with pytest.raises(ContentCollisionError, match="Duplicate extension artifact 'collision_type'"):
+            defaults.load_artifact_defaults()
+        assert defaults._DEFAULTS["collision_type"].label == "First"
+
     def test_default_call_imports_extension_roots(self, isolated_registries, monkeypatch, tmp_path: Path):
         extension_root = tmp_path / "extension" / "artifacts"
         _write_artifact_py(
@@ -656,10 +699,9 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         names = {d.name for d in load_artifact_defaults()}
         assert "extension_only_type" in names, (
@@ -708,7 +750,7 @@ def summarize(content):
                 None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
             ),
         )
-        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         load_artifact_defaults()
 
@@ -753,7 +795,7 @@ def summarize(content):
                 None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
             ),
         )
-        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         load_artifact_defaults()
@@ -795,9 +837,9 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "base_content_roots", lambda _kind: [base_root])
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [base_root])
         monkeypatch.setattr(artifact_defaults_module, "_default_artifacts_root", lambda: framework_root)
-        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         load_artifact_defaults()
@@ -825,7 +867,7 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "base_content_roots", lambda _kind: [base_root])
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [base_root])
         monkeypatch.setattr(
             artifact_defaults_module,
             "_scan_artifact_root",
@@ -857,8 +899,8 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "base_content_roots", lambda _kind: ())
-        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: ())
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
 
         framework_only = {
             d.name for d in load_artifact_defaults(root=artifact_defaults_module._default_artifacts_root())
@@ -883,16 +925,19 @@ from framework.artifacts.defaults import _scan_artifact_root as _real_scan  # no
 
 def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_registries, monkeypatch, tmp_path):
     """Tenant types avoid repeated filesystem scans without hiding new extensions or discovery errors."""
+    from dataclasses import replace
+
     from framework.artifacts import defaults
     from framework.artifacts.action_metadata import resolve_artifact_action_surface
+    from framework.artifacts.catalog import Artifact
 
     framework_root = tmp_path / "framework"
     framework_root.mkdir()
     extension_root = tmp_path / "extension"
     monkeypatch.setattr(defaults, "_DISCOVERED_ROOTS", None)
-    monkeypatch.setattr(defaults, "base_content_roots", lambda _kind: [])
+    monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [])
     monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: framework_root)
-    monkeypatch.setattr(defaults, "extension_content_roots", lambda _kind: [])
+    monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [])
     scanned = []
     original = defaults._scan_artifact_root
 
@@ -901,13 +946,24 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
         return original(root, **kwargs)
 
     monkeypatch.setattr(defaults, "_scan_artifact_root", scan)
+    row = Artifact(
+        id="tenant-id",
+        name="example",
+        label="Example",
+        description="",
+        icon="file",
+        body="",
+        default_status="draft",
+        in_progress_status="streaming",
+        supports_streaming=False,
+    )
     for size in (1, 50):
         for index in range(size):
             name = f"tenant_custom_{index}"
-            assert defaults.get_artifact_runtime_config(name) == {
+            assert defaults.get_artifact_runtime_config(replace(row, name=name)) == {
                 "auto_open": "on_complete",
                 "stream_progress": False,
-                "stream_result": True,
+                "stream_result": False,
             }
             surface = resolve_artifact_action_surface(name, {"published": "published_at"})
             assert surface.state_actions == {"published": "published_at"}
@@ -924,11 +980,16 @@ def summarize(content, _type):
     return {}
 """,
     )
-    monkeypatch.setattr(defaults, "extension_content_roots", lambda _kind: [extension_root])
+    monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
     discovered = defaults.get_artifact_default("late_discovery_fixture")
     assert discovered is not None and discovered.stream_result is False
     assert scanned == [framework_root, framework_root, extension_root]
-    assert defaults.get_artifact_runtime_config("late_discovery_fixture")["stream_result"] is False
+    assert (
+        defaults.get_artifact_runtime_config(replace(row, name="late_discovery_fixture", supports_streaming=True))[
+            "stream_result"
+        ]
+        is False
+    )
     assert defaults.get_artifact_default("still_a_tenant_custom_type") is None
     assert len(scanned) == 3
 

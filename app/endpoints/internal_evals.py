@@ -8,23 +8,30 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from starlette.requests import Request as StarletteRequest
 
-from app.endpoints.execution import _chat_with_agent_impl, internal_router
-from app.endpoints.meta import tenant_model_payloads
+from app.agent_start_service import execute_agent_chat
+from app.endpoints.conversations import get_conversation_principal, start_authorized_conversation_goal
+from app.endpoints.detached_stream import agent_turn_http_response
+from app.endpoints.execution import internal_router
+from app.endpoints.execution_principal import bind_selected_scope_partition
+from app.endpoints.meta import CatalogModelResponse, tenant_model_payloads
 from app.endpoints.principal_guards import (
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
 )
-from app.endpoints.shared import BaseAgentRequest, get_agent_registry, validate_eval_environment_header
+from app.endpoints.shared import BaseAgentRequest, get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from app.schemas.goals import GoalOverviewResponse, GoalStartRequest
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
+from framework.database.connection import require_resolved_tenant_name
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
-from framework.evals.context import eval_environment_scope
+from framework.evals.context import EvalChatContext, eval_environment_scope
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.services.goal_continuation_runner import (
@@ -36,6 +43,7 @@ from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_wake import WakeReason
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 
 
 class EvalConversationRunContextResponse(BaseModel):
@@ -76,11 +84,49 @@ async def get_eval_conversation_run_context(
     )
 
 
+def validate_eval_environment_header(eval_environment: str | None) -> str | None:
+    """Return the `X-AgentFlow-Eval-Environment` value when it names a registered eval environment; 422 otherwise."""
+    if eval_environment is None:
+        return None
+    if eval_environment_registry.get(eval_environment) is None:
+        raise HTTPException(status_code=422, detail=f"Unknown eval environment {eval_environment!r}.")
+    return eval_environment
+
+
+def require_goal_seed_environment(principal: AuthenticatedPrincipal, environment: str) -> None:
+    require_scoped_machine_principal(
+        principal,
+        required_scope=MACHINE_EVAL_CHAT_SCOPE,
+        detail="Eval-backed goal seed requires a machine eval principal.",
+    )
+    validate_eval_environment_header(environment)
+
+
+@internal_router.post(
+    "/conversations/{conversation_id}/goal",
+    response_model=GoalOverviewResponse,
+    status_code=201,
+    dependencies=[Depends(bind_selected_scope_partition)],
+)
+async def seed_eval_goal(
+    http_request: StarletteRequest,
+    conversation_id: str,
+    payload: GoalStartRequest,
+    eval_environment: str = Header(alias="X-AgentFlow-Eval-Environment"),
+    current_principal: AuthenticatedPrincipal = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Seed a durable goal for the internal unattended driver."""
+    require_goal_seed_environment(current_principal, eval_environment)
+    return await start_authorized_conversation_goal(
+        http_request, payload, conversation_id, current_principal, eval_environment
+    )
+
+
 async def _internal_experiment_id(conversation_id: str | None, principal: AuthenticatedPrincipal) -> str:
     """The experiment a machine eval turn belongs to: a new one, or the one its conversation already carries.
 
     A follow-up turn names the conversation its first turn created. Continuing it keeps that conversation's
-    experiment; ``_chat_with_agent_impl`` still enforces editor access and refuses every non-experiment conversation.
+    experiment; ``execute_agent_chat`` still enforces editor access and refuses every non-experiment conversation.
     """
     if conversation_id is None:
         return str(uuid4())
@@ -90,10 +136,10 @@ async def _internal_experiment_id(conversation_id: str | None, principal: Authen
     return conversation.origin_id
 
 
-@internal_router.post("/{agent_id}/chat")
+@internal_router.post("/{agent_id}/chat", responses=AGENT_CHAT_RESPONSES)
 async def chat_with_agent_internal(
     request: BaseAgentRequest,
-    http_request: StarletteRequest = None,  # type: ignore[assignment]
+    http_request: StarletteRequest,
     agent_id: str = Path(..., description="The agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
@@ -107,19 +153,21 @@ async def chat_with_agent_internal(
         detail="Internal eval chat endpoint requires a machine principal.",
     )
     eval_environment = validate_eval_environment_header(eval_environment)
-    return await _chat_with_agent_impl(
+    eval_principal = principal_for_eval_environment(current_principal, eval_environment=eval_environment)
+    return await execute_agent_chat(
+        delivery=agent_turn_http_response,
         request=request,
         id=agent_id,
-        current_user=current_principal,
+        current_user=eval_principal,
         credentials=credentials,
         http_request=http_request,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
-        eval_environment=eval_environment,
-        eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, eval_environment=eval_environment),
-        experiment_id=await _internal_experiment_id(request.conversation_id, current_principal),
-        request_started_at=(
-            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
+        evaluation=EvalChatContext(
+            environment=eval_environment,
+            guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, eval_environment=eval_environment),
+            experiment_id=await _internal_experiment_id(request.conversation_id, eval_principal),
         ),
+        request_started_at=http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY),
     )
 
 
@@ -225,6 +273,7 @@ async def run_goal_turn_internal(
                     record = wake.record
                     root_call_id = goal_wake_follow_up_call_id(record)
                     await process_goal_continuation_follow_up_job(
+                        tenant_id=require_resolved_tenant_name(),
                         job_id=goal_continuation_follow_up_job_id(
                             continuation_id=record.continuation_id,
                             idempotency_key=record.idempotency_key,
@@ -261,7 +310,17 @@ async def run_goal_turn_internal(
     )
 
 
-@internal_router.get("/agents")
+class EvalAgentOption(BaseModel):
+    id: str
+    name: str
+    display_name: str
+
+
+class EvalAgentsResponse(BaseModel):
+    agents: list[EvalAgentOption]
+
+
+@internal_router.get("/agents", response_model=EvalAgentsResponse)
 async def list_eval_agents_internal(
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     include_subagents: bool = Query(
@@ -308,7 +367,11 @@ async def list_eval_agents_internal(
     return {"agents": agents}
 
 
-@internal_router.get("/models")
+class EvalModelsResponse(BaseModel):
+    models: list[CatalogModelResponse]
+
+
+@internal_router.get("/models", response_model=EvalModelsResponse, response_model_exclude_unset=True)
 async def list_eval_models_internal(
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ):

@@ -1,140 +1,115 @@
-"""Regression: LiteLLMEmbedder's query LRU is keyed by ``(model, query)``.
+"""Query reuse follows tenant, effective payer/credential version and model; misses retain admission."""
 
-Earlier, the cache key was just the query string. If an admin script rotated
-``self.model`` mid-process, cached embeddings against the OLD model would be
-returned for queries embedded under the NEW model (different vector space →
-silently wrong nearest-neighbor results).
-
-The fix uses ``(model, query)`` as the cache key so a model rotation simply
-misses the cache and re-embeds.
-"""
-
-from __future__ import annotations
-
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.billing.provider_billing_identity import byo_billing_identity, platform_billing_identity
+import framework.knowledge.embedders.litellm_embedder as module
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
-@pytest.fixture()
-def _mock_budget():
-    async def _noop(_tenant_id):
-        return None
+@pytest.mark.parametrize("batched", [False, True])
+async def test_query_reuse_tracks_effective_identity_and_credential_rotation(
+    monkeypatch, admitted_budget_context, batched
+):
+    state = {"tenant": "cache-a", "key": "fixture-provider-key-one", "kind": "platform"}
+    wire = []
 
-    with patch(
-        "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
-        side_effect=_noop,
-    ):
-        yield
+    async def resolve(tenant, _model):
+        identity_args = {"tenant_id": tenant, "provider": "openai", "credential_components": {"api_key": state["key"]}}
+        identity = (
+            platform_billing_identity(**identity_args)
+            if state["kind"] == "platform"
+            else byo_billing_identity(configuration_id="fixture-configuration", **identity_args)
+        )
+        return ResolvedLiteLLMCredentials(
+            params={"api_key": state["key"]},
+            billing_scope_id=identity.billing_scope_id,
+            credential_version_id=identity.credential_version_id,
+            billing_scope_kind=state["kind"],
+        )
 
+    async def provider(**kwargs):
+        wire.append(kwargs)
+        return SimpleNamespace(
+            data=[{"embedding": [float(len(wire)), float(i)]} for i, _ in enumerate(kwargs["input"])]
+        )
 
-@pytest.fixture()
-def _mock_metrics_client():
-    client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
-        yield client
+    resolver = AsyncMock(side_effect=resolve)
+    admission = AsyncMock(return_value=None)
+    monkeypatch.setattr(module, "get_tenant_id", lambda: state["tenant"])
+    monkeypatch.setattr(module, "resolve_tenant_litellm_credentials", resolver)
+    monkeypatch.setattr(module, "admit_llm_request", admission)
+    monkeypatch.setattr(module, "capture_provider_charge_plan", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt", provider)
+    monkeypatch.setattr(module.LiteLLMEmbedder, "_safe_record_embedding_usage", AsyncMock())
+    embedder = module.LiteLLMEmbedder(enforce_tenant_model_policy=False)
 
+    async def query():
+        return (
+            await embedder.embed_queries(["same question", "second question"])
+            if batched
+            else await embedder.embed_query("same question")
+        )
 
-async def _resolve_test_credentials(_tenant_id, _model):
-    return ResolvedLiteLLMCredentials(
-        billing_scope_id="billing-scope-test",
-        credential_version_id="credential-version-test",
-        billing_scope_kind="platform",
-    )
-
-
-async def test_query_cache_key_includes_model(admitted_budget_context, _mock_budget, _mock_metrics_client):
-    """Direct inspection: cache entries are keyed by (model, query) tuples."""
-    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-
-    async def _fake_aembedding(**_kwargs):
-        return MagicMock(data=[{"embedding": [0.1, 0.2, 0.3]}])
-
-    with (
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
-            side_effect=_fake_aembedding,
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
-            side_effect=_resolve_test_credentials,
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
-            new=AsyncMock(return_value=True),
-        ),
-    ):
-        await embedder.embed_query("hello")
-
-    assert ("openai/text-embedding-3-small", "hello") in embedder._query_cache
-    # The bare query string (old key shape) must NOT be a cache key anymore.
-    assert "hello" not in embedder._query_cache
-
-
-async def test_model_rotation_misses_cache(admitted_budget_context, _mock_budget, _mock_metrics_client):
-    """If self.model is rotated, the cached entry against the OLD model
-    must NOT be returned for the NEW model — instead, a fresh API call.
-    """
-    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-
-    # Seed cache with a known stale entry under the OLD model.
-    stale_vector = [0.99, 0.99, 0.99]
-    embedder._query_cache[("openai/text-embedding-3-small", "hello")] = stale_vector
-
-    # Rotate the model in place (simulates admin EMBEDDING_MODEL rotation flowing
-    # into the live embedder instance).
+    first = await query()
+    assert await query() == first
+    state["tenant"] = "cache-b"
+    second_tenant = await query()
+    assert second_tenant != first
+    state["tenant"] = "cache-a"
+    assert await query() == first
+    state["key"] = "fixture-provider-key-two"
+    rotated = await query()
+    assert rotated != first
+    state["kind"] = "byo"
+    assert await query() != rotated
     embedder.model = "openai/text-embedding-3-large"
-
-    fresh_vector = [0.1, 0.2, 0.3]
-    aembedding_calls: list[dict] = []
-
-    async def _fake_aembedding(**kwargs):
-        aembedding_calls.append(kwargs)
-        return MagicMock(data=[{"embedding": fresh_vector}])
-
-    with (
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
-            side_effect=_fake_aembedding,
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
-            side_effect=_resolve_test_credentials,
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
-            new=AsyncMock(return_value=True),
-        ),
-    ):
-        result = await embedder.embed_query("hello")
-
-    assert result == fresh_vector, (
-        "After model rotation, the embedder must re-embed against the new model — "
-        "not return the stale entry cached against the old model."
+    await query()
+    assert len(wire) == admission.await_count == 5
+    assert resolver.await_count == 7  # One frozen resolution per public request, including hits.
+    assert [call["api_key"] for call in wire] == ["fixture-provider-key-one"] * 2 + ["fixture-provider-key-two"] * 3
+    assert wire[-1]["model"] == embedder.model
+    assert all(
+        state_key not in repr(tuple(embedder._query_cache))
+        for state_key in ("fixture-provider-key-one", "fixture-provider-key-two")
     )
-    assert len(aembedding_calls) == 1
-    assert aembedding_calls[0]["model"] == "openai/text-embedding-3-large"
 
-    # Both entries should now exist in the cache, distinguished by model.
-    assert embedder._query_cache[("openai/text-embedding-3-small", "hello")] == stale_vector
-    assert embedder._query_cache[("openai/text-embedding-3-large", "hello")] == fresh_vector
+    # Revocation must be checked even when the query was cached for this payer.
+    resolver.side_effect = RuntimeError("credential revoked")
+    with pytest.raises(RuntimeError, match="credential revoked"):
+        await query()
+    assert len(wire) == 5
+
+    # A new credential namespace is a miss and cannot bypass dispatch admission.
+    resolver.side_effect = resolve
+    state["key"] = "fixture-provider-key-three"
+    gate = AsyncMock(side_effect=RuntimeError("budget denied"))
+    monkeypatch.setattr(module, "arm_provider_dispatch_accounting", gate)
+    with pytest.raises(RuntimeError, match="budget denied"):
+        await query()
+    gate.assert_awaited_once()
+    assert len(wire) == 5
 
 
-async def test_same_query_two_models_caches_independently(_mock_budget, _mock_metrics_client):
-    """Two embedder instances with different models must NOT share cache entries."""
-    embedder_a = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-    embedder_b = LiteLLMEmbedder(model="openai/text-embedding-3-large")
-
-    # Per-instance caches, but pin the key shape regardless.
-    embedder_a._query_cache[(embedder_a.model, "hello")] = [1.0, 0.0, 0.0]
-    embedder_b._query_cache[(embedder_b.model, "hello")] = [0.0, 1.0, 0.0]
-
-    # Each instance's cache is keyed by its own model.
-    assert (embedder_a.model, "hello") in embedder_a._query_cache
-    assert (embedder_b.model, "hello") in embedder_b._query_cache
-    assert (embedder_b.model, "hello") not in embedder_a._query_cache
+@pytest.mark.parametrize("unbound", [False, True])
+async def test_unidentified_credential_context_does_not_cache(monkeypatch, admitted_budget_context, unbound):
+    monkeypatch.setattr(module, "get_tenant_id", lambda: None if unbound else "cache-a")
+    resolver = AsyncMock(return_value=ResolvedLiteLLMCredentials())
+    monkeypatch.setattr(module, "resolve_tenant_litellm_credentials", resolver)
+    monkeypatch.setattr(module, "capture_provider_charge_plan", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "admit_llm_request", AsyncMock())
+    monkeypatch.setattr(module.LiteLLMEmbedder, "_safe_record_embedding_usage", AsyncMock())
+    provider = AsyncMock(return_value=SimpleNamespace(data=[{"embedding": [0.1, 0.2]}]))
+    monkeypatch.setattr("framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt", provider)
+    embedder = module.LiteLLMEmbedder(enforce_tenant_model_policy=False)
+    assert await embedder.embed_queries(["", "  "]) == [None, None]
+    resolver.assert_not_awaited()
+    await embedder.embed_query("same question")
+    await embedder.embed_query("same question")
+    assert provider.await_count == 2
+    assert embedder._query_cache == {}

@@ -18,11 +18,13 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints import execution
+from app import agent_start_service as execution
+from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import rebuild
 from framework.agents.sub_agent import SubAgent
@@ -36,6 +38,7 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import RuntimeContext
+from framework.first_party.model_council.tool import _run_member_model_turn
 from framework.llm.model_registry import (
     REASONING_EFFORT_ORDER,
     get_model_catalog_ids,
@@ -51,7 +54,6 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.services.subagent_service import SubAgentService
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.argument_locks import (
     FILLED_ARGUMENTS_KEY,
@@ -62,12 +64,12 @@ from framework.tools.argument_locks import (
 from framework.utils.kwargs_utils import build_call_id
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
 from tools.internal.list_models import list_models
-from tools.internal.model_council import _run_member_model_turn
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _QUESTION = "Which of my accounts renew in the next 60 days?"
 _CHILD_QUERY = "Find the accounts whose renewal date falls in the next 60 days."
@@ -155,7 +157,7 @@ async def _chat(
         runtime_model_policy_overlay=model_policy_overlay,
     )
     streamed = live_events is not None
-    response = await execution._chat_with_agent_impl(
+    response = await execution.execute_agent_chat(
         request=BaseAgentRequest(
             message=_QUESTION,
             message_id=f"message_{uuid4().hex}",
@@ -166,6 +168,7 @@ async def _chat(
         id=agent.id,
         current_user=principal,
         credentials=None,
+        delivery=agent_turn_http_response,
     )
     if live_events is None:
         return response["conversation_id"]
@@ -297,13 +300,13 @@ async def test_a_model_the_workspace_fixed_on_a_sub_agent_is_hidden_refused_and_
     set_full_context_fixture(None, os.environ["TENANT"], canonical_test_user_id(f"admin-{uuid4().hex}"))
     try:
         with pytest.raises(ValueError, match=r"can fix only \['model', 'reasoning_effort'\]"):
-            await SubAgentService.update_agent(research.id, {"locked_arguments": {"voice": "candid"}})
+            await AgentConfigurationService.update_agent(research.id, {"locked_arguments": {"voice": "candid"}})
         runnable = (await chat_model_choices()).models
         with pytest.raises(ValueError, match="is not enabled in this workspace"):
-            await SubAgentService.update_agent(
+            await AgentConfigurationService.update_agent(
                 research.id, {"locked_arguments": {"model": _unrunnable_model(runnable)}}
             )
-        await SubAgentService.update_agent(research.id, {"locked_arguments": {"model": _CHOSEN_MODEL}})
+        await AgentConfigurationService.update_agent(research.id, {"locked_arguments": {"model": _CHOSEN_MODEL}})
 
         llm = _DelegatingLLM([{"model": _PARENT_RUN_MODEL}, {}])
         conversation_id = await _chat(monkeypatch, llm)
@@ -320,7 +323,7 @@ async def test_a_model_the_workspace_fixed_on_a_sub_agent_is_hidden_refused_and_
         assert response.extra_metadata["requested_model"] == _CHOSEN_MODEL
     finally:
         set_full_context_fixture(None, os.environ["TENANT"], canonical_test_user_id(f"admin-{uuid4().hex}"))
-        await SubAgentService.update_agent(research.id, {"locked_arguments": {}})
+        await AgentConfigurationService.update_agent(research.id, {"locked_arguments": {}})
         clear_context()
 
 
@@ -466,7 +469,7 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
     """Fails when a background delegation's ``reasoning_effort`` is missing from the queued job, when the worker
     starts the child with the dispatch-time effort after an approver changed it, or when an approver edit that adds
     ``temperature`` starts the child."""
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "model-choice-internal-token")
+    configure_test_internal_proxy(monkeypatch)
     monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
     user_id = owned_agent_runtime.identity.user_id
     parent = Agent(name="BackgroundParent", description="t")
@@ -582,7 +585,7 @@ async def test_a_background_delegation_records_what_it_asked_for_on_its_saved_re
 ) -> None:
     """Fails when a background delegation's queued job drops the ``model`` / ``reasoning_effort`` the call asked for,
     or when the worker's saved response stops recording them, the values the reloaded timeline END reports."""
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "model-choice-internal-token")
+    configure_test_internal_proxy(monkeypatch)
     user_id = owned_agent_runtime.identity.user_id
     parent = Agent(name="BackgroundRecorder", description="t")
     child = _RecordingChild("RecordedChild")

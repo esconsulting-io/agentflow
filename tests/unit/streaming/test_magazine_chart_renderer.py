@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from framework.streaming.magazine_chart_renderer import (
+from framework.artifacts.magazine_charts import (
     render_bar,
     render_chart,
     render_donut,
@@ -18,8 +18,6 @@ from framework.streaming.magazine_chart_renderer import (
     render_sparkline,
     render_word_cloud,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _assert_valid_svg(svg: str) -> ET.Element:

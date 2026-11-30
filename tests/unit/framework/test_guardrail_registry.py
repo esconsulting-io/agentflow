@@ -13,9 +13,7 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import GuardrailDefinition, guardrail_id_for
 from framework.guardrails.definitions import load_guardrail_definitions
-from framework.registry import GuardrailRegistry
-
-pytestmark = pytest.mark.unit
+from framework.guardrails.registry import GuardrailRegistry
 
 
 def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:

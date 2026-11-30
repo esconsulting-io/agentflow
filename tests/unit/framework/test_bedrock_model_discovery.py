@@ -1,15 +1,13 @@
 import httpx
 import pytest
 
-from framework.services.bedrock_llm import (
+from framework.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_API_KEY,
     BedrockCredentialPayload,
     BedrockModelDiscovery,
     BedrockModelDiscoveryError,
     _is_supported_bedrock_model,
 )
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
@@ -24,7 +22,6 @@ def test_bedrock_discovery_accepts_supported_embedding_and_chat_models(model_id:
     assert _is_supported_bedrock_model(model_id) is expected
 
 
-@pytest.mark.asyncio
 async def test_bedrock_api_key_inventory_failure_is_typed_as_upstream_error(monkeypatch) -> None:
     response = httpx.Response(
         503,
@@ -49,14 +46,13 @@ async def test_bedrock_api_key_inventory_failure_is_typed_as_upstream_error(monk
     )
 
     with monkeypatch.context() as scoped:
-        scoped.setattr("framework.services.bedrock_llm.httpx.AsyncClient", lambda **_kwargs: Client())
+        scoped.setattr("framework.llm.providers.bedrock_access.httpx.AsyncClient", lambda **_kwargs: Client())
         with pytest.raises(BedrockModelDiscoveryError, match="HTTP 503") as raised:
             await discovery.discover_from_payload(credentials)
 
     assert raised.value.status_code == 502
 
 
-@pytest.mark.asyncio
 async def test_bedrock_api_key_transport_timeout_is_gateway_timeout(monkeypatch) -> None:
     class TimedOutClient:
         async def __aenter__(self):
@@ -68,7 +64,7 @@ async def test_bedrock_api_key_transport_timeout_is_gateway_timeout(monkeypatch)
         async def get(self, *_args, **_kwargs):
             raise httpx.ReadTimeout("timed out")
 
-    monkeypatch.setattr("framework.services.bedrock_llm.httpx.AsyncClient", lambda **_kwargs: TimedOutClient())
+    monkeypatch.setattr("framework.llm.providers.bedrock_access.httpx.AsyncClient", lambda **_kwargs: TimedOutClient())
     credentials = BedrockCredentialPayload(auth_mode=BEDROCK_AUTH_MODE_API_KEY, aws_region="us-west-2", api_key="key")
 
     with pytest.raises(BedrockModelDiscoveryError, match="timed out") as exc_info:

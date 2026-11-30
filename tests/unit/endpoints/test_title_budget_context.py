@@ -5,21 +5,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import conversation_title_generation, execution
+from app import agent_start_service as execution
 from app.endpoints.chat_preparation import ChatRunPreparation
 from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope, get_current_budget_context
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
+from framework.database.connection import tenant_context
 from framework.execution.runtime_context import RuntimeContext
-from framework.services import conversation_title_store
+from framework.services import conversation_title_generation, conversation_title_store
 from framework.services.conversation_service import ConversationData
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.conversation_title_store import TitleState
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])
 async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     monkeypatch: pytest.MonkeyPatch, funding: str
@@ -30,7 +28,6 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
             provider="fabrikam", subjectType="tenant" if funding == "tenant" else "hq_pool", subjectId=funding
         ),
     )
-    monkeypatch.setattr("framework.services.conversation_title_service.get_tenant_id", lambda: "tenant-a")
     # Titles are read and published through the durable title store; stub it so the test stays off the database.
     written: list[str] = []
 
@@ -77,6 +74,7 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
         should_auto_title=True,
         schedule_memory=False,
         initial_seq=0,
+        seq_block_end=0 + 65535,
         user_seq=-1,
     )
     now = datetime.now(timezone.utc)
@@ -92,12 +90,13 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
         is_active=True,
     )
     original = tenant_budget_context("tenant-a")
-    with budget_context_scope(original):
-        execution._schedule_auto_title_if_needed(
-            prepared, conversation=conversation, user_settings={"general": {"titleRegenerationInterval": 5}}
-        )
-        assert get_current_budget_context() is original
-        await asyncio.gather(*tasks)
-        assert get_current_budget_context() is original
+    async with tenant_context("tenant-a"):
+        with budget_context_scope(original):
+            execution._schedule_auto_title_if_needed(
+                prepared, conversation=conversation, user_settings={"general": {"titleRegenerationInterval": 5}}
+            )
+            assert get_current_budget_context() is original
+            await asyncio.gather(*tasks)
+            assert get_current_budget_context() is original
     assert observed == [canonical_budget_subject_key(context)]
     assert written == ["Welcome phrase"]

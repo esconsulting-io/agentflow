@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -34,6 +34,7 @@ from framework.plugins.registry import (
     is_builtin_provider,
     plugin_registry,
 )
+from framework.services._scoped_storage_common import validate_key, validate_required_string
 from framework.services.catalog_ownership import CatalogOwnershipError
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
@@ -132,13 +133,17 @@ class ScopePathResponse(BaseModel):
     resolved: bool
 
 
+ScopeKey = Annotated[str, AfterValidator(lambda value: validate_key(value, "scope key"))]
+ScopeText = Annotated[str, AfterValidator(lambda value: validate_required_string(value, "scope value"))]
+
+
 class ScopeRefRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: str | None = None
-    provider_id: str | None = None
-    scope_type: str
-    scope_id: str
+    provider: ScopeKey | None = None
+    provider_id: ScopeKey | None = None
+    scope_type: ScopeKey
+    scope_id: ScopeText
 
     @model_validator(mode="after")
     def _validate_provider_aliases(self) -> ScopeRefRequest:
@@ -150,7 +155,7 @@ class ScopeRefRequest(BaseModel):
 class EffectiveConfigRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider_id: str
+    provider_id: ScopeKey
     scope: ScopeRefRequest | None = None
     path: list[ScopeRefRequest] = Field(default_factory=list)
     tenant_baseline: dict[str, Any] = Field(default_factory=dict)
@@ -189,19 +194,26 @@ class ScopedResourceBindingResponse(BaseModel):
 class ScopedResourceBindingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider_id: str
-    scope_type: str
-    scope_id: str
+    provider_id: ScopeKey
+    scope_type: ScopeKey
+    scope_id: ScopeText
     path: list[ScopeRefRequest] = Field(default_factory=list)
-    resource_type: str
-    resource_id: str
-    binding_action: str | None = None
+    resource_type: ScopeKey
+    resource_id: ScopeText
+    binding_action: ScopeKey | None = None
     binding_document: dict[str, Any] = Field(default_factory=dict)
-    inheritance_policy: str | None = None
-    binding: str | None = None
-    action: str | None = None
-    included_external_scope_ids: list[str] = Field(default_factory=list)
-    excluded_external_scope_ids: list[str] = Field(default_factory=list)
+    inheritance_policy: ScopeKey | None = None
+    binding: ScopeKey | None = None
+    action: ScopeKey | None = None
+    included_external_scope_ids: list[ScopeText] = Field(default_factory=list)
+    excluded_external_scope_ids: list[ScopeText] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_action_aliases(self) -> ScopedResourceBindingRequest:
+        actions = {action for action in (self.binding_action, self.binding, self.action) if action is not None}
+        if len(actions) > 1:
+            raise ValueError("binding_action, binding, and action must match when provided together")
+        return self
 
     def resolved_binding_action(self) -> str:
         return self.binding_action or self.action or self.binding or "add"
@@ -265,22 +277,16 @@ class EffectiveConfigResponse(BaseModel):
 class ScopedConfigOverrideRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider_id: str
-    scope_type: str
-    scope_id: str
+    provider_id: ScopeKey
+    scope_type: ScopeKey
+    scope_id: ScopeText
     path: list[ScopeRefRequest] = Field(default_factory=list)
+    expected_lock_version: int = Field(default=0, strict=True, ge=0)
     override_document: dict[str, Any]
-    display_name: str | None = None
+    display_name: ScopeText | None = None
     reason: str = Field(
         default="Administrative scoped configuration update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
     )
-
-    @field_validator("display_name", mode="before")
-    @classmethod
-    def _blank_display_name(cls, value: object) -> object:
-        if isinstance(value, str):
-            return value.strip() or None
-        return value
 
 
 class ScopedConfigOverrideResponse(BaseModel):
@@ -302,13 +308,13 @@ class ScopedConfigOverrideResponse(BaseModel):
 class ScopedBudgetPatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider_id: str
-    scope_type: str
-    scope_id: str
+    provider_id: ScopeKey
+    scope_type: ScopeKey
+    scope_id: ScopeText
     path: list[ScopeRefRequest] = Field(default_factory=list)
     expected_lock_version: int = Field(ge=0)
     fields: dict[str, Any]
-    display_name: str | None = None
+    display_name: ScopeText | None = None
     reason: str = Field(
         default="Administrative scoped budget update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
     )
@@ -326,26 +332,19 @@ class ScopedConfigOverrideGetResponse(BaseModel):
 class TenantMappingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider_id: str
-    external_scope_type: str
-    external_scope_id: str
-    agentflow_tenant: str
-    display_name: str | None = None
-
-    @field_validator("display_name", mode="before")
-    @classmethod
-    def _blank_display_name(cls, value: object) -> object:
-        if isinstance(value, str):
-            return value.strip() or None
-        return value
+    provider_id: ScopeKey
+    external_scope_type: ScopeKey
+    external_scope_id: ScopeText
+    agentflow_tenant: ScopeKey
+    display_name: ScopeText | None = None
 
 
 class TenantMappingResolveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider_id: str
-    scope_type: str | None = None
-    scope_id: str | None = None
+    provider_id: ScopeKey
+    scope_type: ScopeKey | None = None
+    scope_id: ScopeText | None = None
     persist: bool = False
 
     @model_validator(mode="after")
@@ -1268,12 +1267,15 @@ async def put_scoped_config_override(
             scope_type=request.scope_type,
             scope_id=request.scope_id,
             override_document=request.override_document,
+            expected_lock_version=request.expected_lock_version,
             display_name=request.display_name,
             user_id=current_principal.user_id,
             **audit,
         )
     except AuthorityUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    except ScopedConfigConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except PluginProviderUnavailableError as exc:
         raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
     except ValueError as exc:

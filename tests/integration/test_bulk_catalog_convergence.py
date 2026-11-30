@@ -42,7 +42,7 @@ async def _wait_until_blocked(observer, waiter_pid, blocker_pid):
                 return row.wait_event
 
 
-@pytest.mark.parametrize("system_count", [2, 8])
+@pytest.mark.parametrize("system_count", [2, 50])
 async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_tenant, monkeypatch, system_count):
     """Concurrent startup must wait before touching rows held by prompt seeding."""
     from framework.agents.sub_agent import SubAgent
@@ -73,11 +73,13 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
     count_pid: asyncio.Queue[int] = asyncio.Queue()
     tasks = []
     count_statements = []
+    seed_statements = []
     count_task = None
+    seed_task = None
 
-    async def pause_after_first_seed(session, **kwargs):
+    async def pause_after_first_seed(session, seeds):
         nonlocal seed_pid
-        result = await db.seed_agent_prompt_snapshot_in_session(session, **kwargs)
+        result = await db.seed_agent_prompt_snapshots_in_session(session, seeds)
         if not first_seeded.is_set():
             seed_pid = await session.scalar(text("SELECT pg_backend_pid()"))
             first_seeded.set()
@@ -95,13 +97,15 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
     def query(_conn, _cursor, statement, _params, _context, _many):
         if asyncio.current_task() is count_task and "pg_backend_pid" not in statement:
             count_statements.append(statement)
+        if asyncio.current_task() is seed_task and "pg_backend_pid" not in statement:
+            seed_statements.append(statement)
 
     event.listen(db.engine.sync_engine, "before_cursor_execute", query)
     try:
         seed_db = SimpleNamespace(
             async_session_factory=db.async_session_factory,
             list_prompt_blocks=db.list_prompt_blocks,
-            seed_agent_prompt_snapshot_in_session=pause_after_first_seed,
+            seed_agent_prompt_snapshots_in_session=pause_after_first_seed,
         )
         seed_task = asyncio.create_task(_sync_prompt_defaults(seed_db, get_current_tenant()))
         tasks.append(seed_task)
@@ -115,6 +119,7 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
         release_seed.set()
         seeded, counted = await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
         assert seeded == system_count + 1
+        assert len(seed_statements) == 10  # Preflight and locked bulk writes stay flat across 2/50 system agents.
         assert counted == 1  # Only the parent's count changed.
         assert len(count_statements) == 3  # Exact IDs, one ordered lock set, one update, independent of cardinality.
         async with db.async_session_factory() as session:
@@ -159,12 +164,17 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
     pids: asyncio.Queue[int] = asyncio.Queue()
     task = None
 
+    session_count = 0
+
     @asynccontextmanager
     async def seed_session():
+        nonlocal session_count
+        session_count += 1
         async with db.async_session_factory() as session:
-            pid = await session.scalar(text("SELECT pg_backend_pid()"))
-            assert pid is not None
-            await pids.put(pid)
+            if session_count > 1:  # Observe the locking writer after the nonlocking consistent preflight.
+                pid = await session.scalar(text("SELECT pg_backend_pid()"))
+                assert pid is not None
+                await pids.put(pid)
             yield session
 
     try:
@@ -178,7 +188,7 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
             seed_db = SimpleNamespace(
                 async_session_factory=seed_session,
                 list_prompt_blocks=db.list_prompt_blocks,
-                seed_agent_prompt_snapshot_in_session=db.seed_agent_prompt_snapshot_in_session,
+                seed_agent_prompt_snapshots_in_session=db.seed_agent_prompt_snapshots_in_session,
             )
             task = asyncio.create_task(_sync_prompt_defaults(seed_db, get_current_tenant()))
             pid = await asyncio.wait_for(pids.get(), timeout=5)
@@ -415,10 +425,15 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
     # Migrations can seed system tools. Retire those against the controlled
     # empty catalog before measuring only this test's 300-tool bulk delta.
     monkeypatch.setattr(tool_registry, "_code_tool_snapshot", lambda: {})
-    monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {})
+    monkeypatch.setattr(
+        "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
+    )
     await TenantToolState().sync_system_tools_to_db(db)
     monkeypatch.setattr(tool_registry, "_code_tool_snapshot", lambda: tools)
-    monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {"MainAgent": frozenset(tools)})
+    monkeypatch.setattr(
+        "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults",
+        lambda: {"MainAgent": frozenset(tools)},
+    )
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name="MainAgent", is_system_agent=True))
         await session.commit()
@@ -447,7 +462,9 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
         assert await state.sync_system_tools_to_db(db) == 0
         assert state.active_tool_assignment_count() == 299
         tools.clear()
-        monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {})
+        monkeypatch.setattr(
+            "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
+        )
         await state.sync_system_tools_to_db(db)
         async with db.async_session_factory() as session:
             assert (
@@ -468,3 +485,152 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
             await session.execute(text("DELETE FROM tools WHERE name LIKE 'bulk-tool-%'"))
             await session.commit()
+
+
+async def test_prompt_snapshot_batch_has_flat_sql_and_preserves_revision_history(processing_tenant):
+    """Bootstrap inserts/updates a whole snapshot batch without per-agent reads or no-op writes."""
+    db = await get_database()
+    agent_ids = [str(uuid4()) for _ in range(50)]
+    statements = []
+
+    def query(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    async with db.async_session_factory() as session:
+        session.add_all(Agent(id=agent_id, name=f"batch-prompt-{agent_id}") for agent_id in agent_ids)
+        await session.commit()
+    block = {
+        "block_id": "batch_role",
+        "body": "Original instructions",
+        "description": "Batch role",
+        "message": "system",
+        "type": "static",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": [],
+        "order": 1,
+        "ttl": None,
+    }
+    seeds = [
+        {
+            "agent_id": agent_id,
+            "block_ids": ["batch_role"],
+            "snapshot_blocks": [block],
+            "actor_user_id": None,
+            "configuration_source": "system_default",
+        }
+        for agent_id in agent_ids
+    ]
+
+    async def write(batch):
+        statements.clear()
+        event.listen(db.engine.sync_engine, "before_cursor_execute", query)
+        try:
+            async with db.async_session_factory() as session:
+                changed = await db.seed_agent_prompt_snapshots_in_session(session, batch)
+                await session.commit()
+            return changed, len(statements)
+        finally:
+            event.remove(db.engine.sync_engine, "before_cursor_execute", query)
+
+    try:
+        assert await write(seeds[:1]) == (2, 5)
+        assert await write(seeds[1:]) == (98, 5)
+        assert await write(seeds) == (0, 3)
+        revised = [{**seed, "snapshot_blocks": [{**block, "body": "Revised instructions"}]} for seed in seeds]
+        # Updated snapshots append immutable definition history in one bulk write.
+        assert await write(revised[:1]) == (1, 5)
+        assert await write(revised[1:]) == (49, 5)
+        async with db.async_session_factory() as session:
+            rows = (
+                await session.execute(
+                    text("SELECT body, revision, previous FROM prompt_blocks WHERE owner_agent_id = ANY(:ids)"),
+                    {"ids": agent_ids},
+                )
+            ).all()
+        assert len(rows) == 50
+        assert all(
+            (row.body, row.revision, row.previous["body"]) == ("Revised instructions", 2, "Original instructions")
+            for row in rows
+        )
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": agent_ids})
+            await session.commit()
+
+
+async def test_prompt_bootstrap_does_not_lock_unknown_release_agents(processing_tenant):
+    """An untouched other-release row cannot stall this release's unrelated snapshot convergence."""
+    db = await get_database()
+    unknown_id, user_id = str(uuid4()), str(uuid4())
+    unknown_name = f"UnknownReleaseAgent-{unknown_id}"
+    async with db.async_session_factory() as session, session.begin():
+        session.add_all(
+            [
+                Agent(id=unknown_id, name=unknown_name, is_system_agent=True),
+                Agent(id=user_id, name=f"TenantAgent-{user_id}", is_system_agent=False),
+            ]
+        )
+        await session.flush()
+        session.add(PromptConfig(agent_id=unknown_id, block_ids=["other_release_policy"], revision=7))
+        session.add(PromptBlock(name="other_release_policy", owner_agent_id=unknown_id, body="Other release bytes"))
+    try:
+        async with db.async_session_factory() as writer:
+            await acquire_locks(writer, [agent_lock_key(unknown_id)])
+            await writer.execute(text("SELECT id FROM agents WHERE id=:id FOR UPDATE"), {"id": unknown_id})
+            async with asyncio.timeout(5):
+                changed = await _sync_prompt_defaults(db, get_current_tenant())
+            assert writer.in_transaction() and changed > 0
+            assert await db.get_prompt_config(user_id, None) is not None
+            retained = await db.get_prompt_config(unknown_id, None)
+            assert retained.revision == 7 and retained.block_ids == ["other_release_policy"]
+            assert (
+                await writer.scalar(text("SELECT body FROM prompt_blocks WHERE owner_agent_id=:id"), {"id": unknown_id})
+                == "Other release bytes"
+            )
+            await writer.rollback()
+    finally:
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": [unknown_id, user_id]})
+
+
+async def test_current_known_prompt_snapshots_do_not_block_unrelated_bootstrap(processing_tenant):
+    """A publisher holding a current known agent cannot stall no-op or another agent's initial convergence."""
+    from framework.agents.agent_factory import AgentFactory
+
+    db = await get_database()
+    tenant = get_current_tenant()
+    agent_id = str(uuid4())
+    known_name = next(iter(AgentFactory.list_implementations()))
+    async with db.async_session_factory() as session, session.begin():
+        session.add(Agent(id=agent_id, name=known_name, is_system_agent=True))
+    await _sync_prompt_defaults(db, tenant)
+    before = await db.get_prompt_config(agent_id, None)
+    new_id = str(uuid4())
+    statements = []
+
+    def query(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    try:
+        async with db.async_session_factory() as writer:
+            await acquire_locks(writer, [agent_lock_key(agent_id)])
+            await writer.execute(text("SELECT id FROM agents WHERE id=:id FOR UPDATE"), {"id": agent_id})
+            event.listen(db.engine.sync_engine, "before_cursor_execute", query)
+            try:
+                async with asyncio.timeout(5):
+                    assert await _sync_prompt_defaults(db, tenant) == 0
+                assert len(statements) == 2
+                assert all("FOR UPDATE" not in statement and "advisory" not in statement for statement in statements)
+            finally:
+                event.remove(db.engine.sync_engine, "before_cursor_execute", query)
+            async with db.async_session_factory() as session, session.begin():
+                session.add(Agent(id=new_id, name=f"new-prompt-{new_id}", is_system_agent=False))
+            async with asyncio.timeout(5):
+                assert await _sync_prompt_defaults(db, tenant) > 0
+            assert await db.get_prompt_config(new_id, None) is not None
+            assert await db.get_prompt_config(agent_id, None) == before
+            await writer.rollback()
+    finally:
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": [new_id, agent_id]})

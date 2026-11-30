@@ -9,6 +9,7 @@ import time
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -25,11 +26,10 @@ _PLATFORM_PROVIDER_API_KEY_ENV_NAMES = {
 }
 
 _NEGATIVE_CACHE_TTL = 60  # seconds — avoid hammering AWS on known-missing secrets
-_POSITIVE_CACHE_TTL = int(os.getenv("SECRETS_CACHE_TTL_SEC", "3600"))
-"""Positive cache TTL for platform API keys. Defaults to 1 hour so that
-rotating a secret in AWS Secrets Manager propagates without a redeploy.
-Previously this was process-lifetime which meant key rotation required
-a rolling restart of every agentflow worker."""
+
+
+class PlatformSecretUnavailable(RuntimeError):
+    """Configured platform credential authority is unavailable; never select another payer implicitly."""
 
 
 class SecretsManagerService:
@@ -41,9 +41,9 @@ class SecretsManagerService:
     """
 
     def __init__(self):
-        self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.environment = os.getenv("ENVIRONMENT", "dev")
-        self.bedrock_api_key_secret_id = os.getenv("BEDROCK_API_KEY_SECRET_ID", "").strip()
+        self.region = settings.AWS_REGION
+        self.environment = settings.ENVIRONMENT
+        self.bedrock_api_key_secret_id = settings.BEDROCK_API_KEY_SECRET_ID.strip()
         self.client = None
         self._client_lock = threading.Lock()
         self._inflight_fetch_lock = asyncio.Lock()
@@ -62,7 +62,7 @@ class SecretsManagerService:
     def _cache_fetch_result(self, provider: str, result: str | None) -> None:
         cache_time = time.monotonic()
         if result is not None:
-            self._cache[provider] = (result, cache_time + _POSITIVE_CACHE_TTL)
+            self._cache[provider] = (result, cache_time + settings.SECRETS_CACHE_TTL_SEC)
             self._negative_cache.pop(provider, None)
         else:
             self._cache.pop(provider, None)
@@ -100,9 +100,8 @@ class SecretsManagerService:
         Bedrock is opt-in via BEDROCK_API_KEY_SECRET_ID; without it, return
         None so callers can use AWS credential-chain authentication.
 
-        Caches successful results for ``_POSITIVE_CACHE_TTL`` seconds (1 hour
-        default, tunable via SECRETS_CACHE_TTL_SEC env var) and failed
-        lookups for ``_NEGATIVE_CACHE_TTL`` seconds. TTL on positive
+        Caches successful results for ``SECRETS_CACHE_TTL_SEC`` seconds (one hour by default) and genuinely missing
+        secrets for ``_NEGATIVE_CACHE_TTL`` seconds. TTL on positive
         entries means rotating a secret propagates without a redeploy.
         Uses a thread pool for the blocking boto3 call to avoid stalling
         the event loop.
@@ -159,7 +158,7 @@ class SecretsManagerService:
 
     def _fetch_secret(self, provider: str) -> str | None:
         """Synchronous boto3 fetch — always called via asyncio.to_thread."""
-        secret_prefix = os.getenv("AGENTFLOW_SECRET_PREFIX", "agentflow").strip("/") or "agentflow"
+        secret_prefix = settings.AGENTFLOW_SECRET_PREFIX.strip("/") or "agentflow"
         secret_name = f"{secret_prefix}/{self.environment}/llm/{provider}"
         if provider == "bedrock":
             if not self.bedrock_api_key_secret_id:
@@ -169,47 +168,32 @@ class SecretsManagerService:
         try:
             response = self._get_client().get_secret_value(SecretId=secret_name)
             secret = json.loads(response["SecretString"])
+            if not isinstance(secret, dict):
+                raise ValueError("Platform secret must contain an API key object")
             api_key = secret.get("api_key")
-            if not api_key:
-                logger.warning(
-                    "No api_key field found in configured secret",
-                    event="secrets_manager.api_key_missing",
-                )
-                return None
-            return api_key
-
-        except ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code", "Unknown")
+            if not isinstance(api_key, str) or not api_key.strip():
+                raise ValueError("Platform secret must contain a non-empty API key")
+            return api_key.strip()
+        except ClientError as error:
+            error_code = error.response.get("Error", {}).get("Code", "Unknown")
             if error_code == "ResourceNotFoundException":
                 logger.debug("Configured secret not found", event="secrets_manager.secret_not_found")
-            elif error_code == "AccessDeniedException":
-                logger.error(
-                    "Access denied to configured secret. Check AWS permissions.",
-                    event="secrets_manager.access_denied",
-                )
-            else:
-                logger.error(
-                    "AWS error fetching configured secret",
-                    event="secrets_manager.aws_error",
-                    data={"error_code": error_code, "error_type": type(e).__name__},
-                )
-            return None
-
-        except BotoCoreError as e:
-            logger.warning(
-                "AWS unavailable while fetching configured secret",
-                event="secrets_manager.aws_unavailable",
-                data={"error_type": type(e).__name__},
-            )
-            return None
-
-        except (ValueError, TypeError, RuntimeError) as e:
+                return None
             logger.error(
-                "Unexpected error fetching configured secret",
-                event="secrets_manager.fetch_failed",
-                data={"error_type": type(e).__name__},
+                "Configured platform secret unavailable",
+                event="secrets_manager.aws_error",
+                exc_info=False,
+                data={"error_type": type(error).__name__},
             )
-            return None
+            raise PlatformSecretUnavailable("Platform credential authority is unavailable") from error
+        except (BotoCoreError, KeyError, ValueError, TypeError, RuntimeError) as error:
+            logger.error(
+                "Configured platform secret unavailable",
+                event="secrets_manager.fetch_failed",
+                exc_info=False,
+                data={"error_type": type(error).__name__},
+            )
+            raise PlatformSecretUnavailable("Platform credential authority is unavailable") from error
 
     def invalidate_cache(self):
         """Clear cached secrets to force refresh.
@@ -230,13 +214,16 @@ async def resolve_platform_provider_api_key(
     *,
     secrets_manager: SecretsManagerService,
 ) -> str | None:
-    """Resolve one installation platform key from AWS first, then its local env fallback."""
-    try:
+    """Select the declared platform key source; only genuine absence permits the legacy environment fallback."""
+    if provider not in VALID_PROVIDERS:
+        raise ValueError("Unsupported platform credential provider")
+    source = settings.PLATFORM_LLM_API_KEY_SOURCE
+    if source != "environment":
         api_key = await secrets_manager.get_api_key(provider)
-    except ValueError:
-        api_key = None
-    if api_key and api_key.strip():
-        return api_key.strip()
+        if api_key is not None:
+            return api_key
+        if source == "secrets_manager":
+            return None
     environment_name = _PLATFORM_PROVIDER_API_KEY_ENV_NAMES.get(provider)
     environment_value = os.getenv(environment_name, "").strip() if environment_name else ""
     return environment_value or None

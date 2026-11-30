@@ -5,10 +5,9 @@ Configuration for unit tests.
 Unit tests focus on testing individual functions and classes in complete isolation.
 """
 
-import pytest
+import sys
 
-# Apply unit test markers to all tests in this directory
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+import pytest
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -39,9 +38,6 @@ def _reset_agent_registry():
     Resetting to None ensures each test starts with a clean slate.
     """
     yield
-    try:
-        from framework.agents.shared_registry import set_agent_registry
-
-        set_agent_registry(None)
-    except ImportError:
-        pass
+    registry = sys.modules.get("framework.agents.shared_registry")
+    if registry is not None:
+        registry.set_agent_registry(None)

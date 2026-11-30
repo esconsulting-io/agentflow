@@ -6,7 +6,7 @@ behind ``tests/e2e/agents/reasoning_capture_proxy.py``. Assertions read the capt
 request bodies, the same evidence as ``tests/e2e/agents/test_agent_turn_reasoning_e2e.py``.
 
 - Slack: a real Slack ``message.im`` event goes through ``normalize_slack_event`` and
-  ``build_runtime_request`` into ``AgentFlowSlackRuntimeService.stream_turn``, the runtime the Slack
+  ``build_runtime_request`` into ``AgentFlowChannelRuntimeService.stream_turn``, the runtime the Slack
   turn handler builds. Slack installation lookup and reply posting (Slack Web API I/O) are not run.
 - Automation: the exact request body the API's journey Agent Request node posts
   (``origin_type="workflow_chat"``, ``automated``, ``stream=false``, an ``automation_context`` prompt
@@ -113,8 +113,8 @@ async def _set_main_reasoning(client: httpx.AsyncClient, main_id: str, reasoning
 
 
 async def _slack_turn(text: str) -> None:
+    from app.channel_runtime import AgentFlowChannelRuntimeService
     from app.middleware.auth0_middleware import _get_dev_user
-    from app.slack_runtime import AgentFlowSlackRuntimeService
     from config.settings import MAIN_AGENT_NAME
     from framework.slack.agent_bridge import build_runtime_request
     from framework.slack.events import normalize_slack_event
@@ -137,7 +137,9 @@ async def _slack_turn(text: str) -> None:
         }
     )
     assert turn is not None
-    runtime = AgentFlowSlackRuntimeService(
+    runtime = AgentFlowChannelRuntimeService(
+        bot_provider="slack-bot",
+        budget_source_version="slack-workspace-access/v1",
         tenant_id=principal.tenant_name,
         principal_user_id=principal.identity.user_id,
         email=principal.email,

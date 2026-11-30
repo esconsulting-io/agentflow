@@ -1,17 +1,27 @@
 """Model specifications: the ``ModelSpec`` type, the checked-in catalog loader, model lookup and capability queries."""
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
-from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, TypeAlias, get_args
 
-from pydantic import AfterValidator, BeforeValidator, Field, WithJsonSchema
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    PositiveInt,
+    WithJsonSchema,
+    model_validator,
+)
 
+from framework.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, EmbeddingCapabilities
 from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_provider
@@ -289,6 +299,7 @@ class ModelSpec:
     # Vision/image input support
     supports_vision: bool = False
     image_generation: ImageGenerationCapabilities | None = None
+    embedding: EmbeddingCapabilities | None = None
     # Native function/tool calling support. ``None`` means the provider has
     # not published capability metadata; it is distinct from explicit false.
     supports_tools: bool | None = False
@@ -305,6 +316,7 @@ class ModelSpec:
     # Exact provider-published TTLs. Bedrock models must declare these per
     # model; an empty set means AgentFlow must not emit a TTL-specific marker.
     supported_prompt_cache_ttls: frozenset[str] = field(default_factory=frozenset)
+    supported_openai_cache_retention: frozenset[str] = field(default_factory=frozenset)
     # How the provider realizes reasoning_effort as a thinking channel.
     # "budget": LiteLLM maps the effort to Anthropic extended-thinking
     # budget_tokens, so the chat path must fit the budget under max_tokens
@@ -343,6 +355,8 @@ class ModelSpec:
     decision_question_types: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if self.embedding is not None and not isinstance(self.embedding, EmbeddingCapabilities):
+            raise ValueError("embedding must be an EmbeddingCapabilities object")
         self.decision_question_types = tuple(self.decision_question_types)
         if len(set(self.decision_question_types)) != len(self.decision_question_types) or set(
             self.decision_question_types
@@ -413,6 +427,12 @@ class ModelSpec:
         if cache_ttls and not self.supports_prompt_caching:
             raise ValueError("Prompt-cache TTLs require supports_prompt_caching=True")
         self.supported_prompt_cache_ttls = cache_ttls
+        retention = frozenset(self.supported_openai_cache_retention)
+        if retention and (
+            self.provider != "openai" or not self.supports_prompt_caching or retention - {"24h", "in_memory"}
+        ):
+            raise ValueError("Invalid OpenAI prompt-cache retention capability")
+        self.supported_openai_cache_retention = retention
 
     @property
     def supports_top_p(self) -> bool:
@@ -494,31 +514,106 @@ PROVIDER_ALIASES = {"gemini": "google"}
 
 _CODE_CATALOG_PATH = Path(__file__).with_name("catalog") / "models.json"
 
-_STATIC_MODEL_SPEC_FIELDS = frozenset(item.name for item in fields(ModelSpec))
-_STATIC_REASONING_FIELDS = frozenset(item.name for item in fields(ReasoningCapabilities))
-_STATIC_BOOLEAN_FIELDS = frozenset(
-    {
-        "supports_vision",
-        "supports_json_object_response_format",
-        "supports_json_schema_response_format",
-        "supports_prompt_caching",
-        "top_p_max_inclusive",
-        "requires_responses_api",
-        "rejects_prefix_change",
-    }
-)
-_STATIC_NUMBER_FIELDS = frozenset({"default_temperature", "min_temperature", "max_temperature"})
-_STATIC_NULLABLE_NUMBER_FIELDS = frozenset({"top_p_min", "top_p_max"})
-_STATIC_NULLABLE_INTEGER_FIELDS = frozenset({"context_window", "long_context_token_threshold", "max_tokens"})
-_STATIC_RATE_BUCKETS = frozenset({"input", "output", "cached", "cache_write"})
-_STATIC_RATE_TABLE_FIELDS = (
-    "cost_per_1k_tokens",
-    "long_context_cost_per_1k_tokens",
-)
-_STATIC_SERVICE_TIER_RATE_TABLE_FIELDS = (
-    "service_tier_cost_per_1k_tokens",
-    "long_context_service_tier_cost_per_1k_tokens",
-)
+# The catalog is a checked-in JSON contract. Extension-authored ModelSpec instances
+# retain their Python defaults; every catalog field must be present, including nulls.
+_CatalogName = Annotated[str, Field(pattern=r"^\S(?:[\s\S]*\S)?$")]
+_RateString = Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
+
+
+class _CatalogObject(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+
+
+class _CatalogRates(_CatalogObject):
+    input: _RateString
+    output: _RateString
+    cached: _RateString | None
+    cache_write: _RateString | None
+
+
+_CatalogTiers = Annotated[dict[_CatalogName, _CatalogRates], Field(min_length=1)]
+
+
+class _CatalogReasoning(_CatalogObject):
+    state: ReasoningCapabilityState
+    effort_support: ReasoningEffortSupport
+    supported_efforts: list[ReasoningEffortValue]
+    supports_max_tokens: bool | None
+    default_effort: ReasoningEffortValue | None
+    provider_default_effort: ReasoningEffortValue | None
+    supports_enabled: bool
+    supports_disabled: bool
+
+
+class _CatalogImage(_CatalogObject):
+    sizes: list[str]
+    qualities: list[str]
+    output_formats: list[str]
+    backgrounds: list[str]
+    aspect_ratios: list[str]
+    default_size: str
+    default_quality: str | None
+    image_output_cost_per_1k_tokens: _RateString
+    pricing_source: str
+
+
+class _CatalogSpec(_CatalogObject):
+    name: _CatalogName
+    provider: _CatalogName
+    description: str
+    released_at: str
+    catalog_source: _CatalogName | None
+    catalog_discovered_at: _CatalogName | None
+    context_window: PositiveInt | None
+    max_tokens: PositiveInt | None
+    long_context_token_threshold: PositiveInt | None
+    cost_per_1k_tokens: _CatalogRates
+    long_context_cost_per_1k_tokens: _CatalogRates | None
+    service_tier_cost_per_1k_tokens: _CatalogTiers | None
+    long_context_service_tier_cost_per_1k_tokens: _CatalogTiers | None
+    default_temperature: FiniteFloat
+    min_temperature: FiniteFloat
+    max_temperature: FiniteFloat
+    top_p_min: FiniteFloat | None
+    top_p_max: FiniteFloat | None
+    top_p_max_inclusive: bool
+    supported_sampling_params: list[SamplingParameter]
+    supports_tools: bool | None
+    supports_vision: bool
+    supports_json_object_response_format: bool
+    supports_json_schema_response_format: bool
+    supports_prompt_caching: bool
+    supported_prompt_cache_ttls: list[Literal["5m", "1h"]]
+    supported_openai_cache_retention: list[Literal["24h", "in_memory"]]
+    supported_text_verbosity: list[Literal["low", "medium", "high"]] | None
+    requires_responses_api: bool
+    transport: ModelTransport
+    reasoning_artifact: ReasoningArtifact
+    reasoning_display: ReasoningDisplay
+    native_compaction: NativeCompaction
+    rejects_prefix_change: bool
+    reasoning: _CatalogReasoning
+    thinking_mechanism: Literal["budget", "adaptive"] | None
+    image_generation: _CatalogImage | None
+    decision_question_types: list[Literal["noul", "choice", "score"]]
+
+    @model_validator(mode="after")
+    def validate_controls(self) -> "_CatalogSpec":
+        if not self.min_temperature <= self.default_temperature <= self.max_temperature:
+            raise ValueError("temperature bounds must contain the default temperature")
+        if self.requires_responses_api and self.transport != "responses":
+            raise ValueError("requires_responses_api requires the Responses API transport")
+        verbosity = self.supported_text_verbosity
+        if verbosity is not None and len(verbosity) != len(set(verbosity)):
+            raise ValueError("supported_text_verbosity must contain unique values")
+        return self
+
+
+class CatalogEntry(_CatalogObject):
+    aliases: list[_CatalogName]
+    default_enabled: bool
+    spec: _CatalogSpec
+    upstream: dict[str, Any]
 
 
 def _canonical_json_bytes(value: object) -> bytes:
@@ -534,159 +629,6 @@ def is_provider_qualified_catalog_model_id(model_id: object) -> bool:
     if separator != "/" or not provider or not route_id:
         return False
     return provider[0].isalpha() and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
-
-
-def _validate_static_rate_table(
-    model_id: str,
-    field_name: str,
-    rates: object,
-    *,
-    nullable: bool,
-) -> None:
-    if rates is None and nullable:
-        return
-    error_prefix = f"Static model catalog entry {model_id!r} has incomplete required pricing; {field_name}"
-    if not isinstance(rates, dict) or set(rates) != _STATIC_RATE_BUCKETS:
-        raise RuntimeError(f"{error_prefix} must contain exactly input, output, cached, and cache_write")
-    for bucket in ("input", "output", "cached", "cache_write"):
-        value = rates[bucket]
-        if value is None:
-            if bucket in {"input", "output"}:
-                raise RuntimeError(f"{error_prefix} bucket {bucket!r} must be non-null")
-            continue
-        try:
-            exact_rate(value)
-        except ValueError as exc:
-            raise RuntimeError(
-                f"{error_prefix} bucket {bucket!r} must be a finite non-negative decimal or null"
-            ) from exc
-
-
-def _validate_static_service_tier_rate_tables(model_id: str, field_name: str, tables: object) -> None:
-    if tables is None:
-        return
-    if not isinstance(tables, dict) or not tables:
-        raise RuntimeError(
-            f"Static model catalog entry {model_id!r} field {field_name!r} must be null or a non-empty object"
-        )
-    for tier, rates in tables.items():
-        if not isinstance(tier, str) or not tier or tier != tier.strip():
-            raise RuntimeError(
-                f"Static model catalog entry {model_id!r} field {field_name!r} "
-                "tier names must be non-empty trimmed strings"
-            )
-        _validate_static_rate_table(model_id, f"{field_name}.{tier}", rates, nullable=False)
-
-
-def _validate_static_spec_payload(model_id: str, spec_payload: Mapping[str, Any]) -> None:
-    """Require an explicit, typed JSON value for every ModelSpec field.
-
-    Optional fields remain explicit as ``null`` or an empty list. That keeps a
-    missing catalog fact from silently acquiring a dataclass default and makes
-    new execution controls a deliberate catalog-schema change.
-    """
-    provided_fields = set(spec_payload)
-    missing_fields = sorted(_STATIC_MODEL_SPEC_FIELDS - provided_fields)
-    unknown_fields = sorted(provided_fields - _STATIC_MODEL_SPEC_FIELDS)
-    if missing_fields or unknown_fields:
-        details = []
-        if missing_fields:
-            details.append(f"missing ModelSpec fields: {', '.join(missing_fields)}")
-        if unknown_fields:
-            details.append(f"unknown ModelSpec fields: {', '.join(unknown_fields)}")
-        raise RuntimeError(f"Static model catalog entry {model_id!r} has an incomplete spec: {'; '.join(details)}")
-
-    for field_name in ("name", "provider"):
-        value = spec_payload[field_name]
-        if not isinstance(value, str) or not value or value != value.strip():
-            raise RuntimeError(
-                f"Static model catalog entry {model_id!r} field {field_name!r} must be a non-empty trimmed string"
-            )
-    if not isinstance(spec_payload["description"], str):
-        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'description' must be a string")
-    for field_name in ("catalog_source", "catalog_discovered_at"):
-        value = spec_payload[field_name]
-        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
-            raise RuntimeError(
-                f"Static model catalog entry {model_id!r} field {field_name!r} "
-                "must be a non-empty trimmed string or null"
-            )
-    for field_name in _STATIC_RATE_TABLE_FIELDS:
-        _validate_static_rate_table(
-            model_id,
-            field_name,
-            spec_payload[field_name],
-            nullable=field_name != "cost_per_1k_tokens",
-        )
-    for field_name in _STATIC_SERVICE_TIER_RATE_TABLE_FIELDS:
-        _validate_static_service_tier_rate_tables(model_id, field_name, spec_payload[field_name])
-
-    reasoning = spec_payload["reasoning"]
-    if not isinstance(reasoning, dict) or set(reasoning) != _STATIC_REASONING_FIELDS:
-        raise RuntimeError(
-            f"Static model catalog entry {model_id!r} must declare every reasoning capability field explicitly"
-        )
-
-    for field_name in _STATIC_BOOLEAN_FIELDS:
-        if not isinstance(spec_payload[field_name], bool):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a boolean")
-    if spec_payload["supports_tools"] is not None and not isinstance(spec_payload["supports_tools"], bool):
-        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'supports_tools' must be a boolean or null")
-
-    for field_name in _STATIC_NUMBER_FIELDS:
-        value = spec_payload[field_name]
-        if isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(float(value)):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a finite number")
-    if not (spec_payload["min_temperature"] <= spec_payload["default_temperature"] <= spec_payload["max_temperature"]):
-        raise RuntimeError(
-            f"Static model catalog entry {model_id!r} temperature bounds must contain the default temperature"
-        )
-    for field_name in _STATIC_NULLABLE_NUMBER_FIELDS:
-        value = spec_payload[field_name]
-        if value is not None and (
-            isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(float(value))
-        ):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a number or null")
-    for field_name in _STATIC_NULLABLE_INTEGER_FIELDS:
-        value = spec_payload[field_name]
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
-            raise RuntimeError(
-                f"Static model catalog entry {model_id!r} field {field_name!r} must be a positive integer or null"
-            )
-
-    for field_name in ("supported_sampling_params", "supported_prompt_cache_ttls", "decision_question_types"):
-        value = spec_payload[field_name]
-        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a string list")
-    text_verbosity = spec_payload["supported_text_verbosity"]
-    if text_verbosity is not None and (
-        not isinstance(text_verbosity, list) or any(not isinstance(item, str) for item in text_verbosity)
-    ):
-        raise RuntimeError(
-            f"Static model catalog entry {model_id!r} field 'supported_text_verbosity' must be a string list or null"
-        )
-    if text_verbosity is not None and (
-        len(set(text_verbosity)) != len(text_verbosity) or set(text_verbosity) - set(TEXT_VERBOSITY_VALUES)
-    ):
-        raise RuntimeError(
-            f"Static model catalog entry {model_id!r} field 'supported_text_verbosity' contains unsupported values"
-        )
-    for field_name, allowed in (
-        ("transport", get_args(ModelTransport)),
-        ("reasoning_artifact", get_args(ReasoningArtifact)),
-        ("reasoning_display", get_args(ReasoningDisplay)),
-        ("native_compaction", get_args(NativeCompaction)),
-    ):
-        if spec_payload[field_name] not in allowed:
-            raise RuntimeError(
-                f"Static model catalog entry {model_id!r} field {field_name!r} must be one of {', '.join(allowed)}"
-            )
-    if spec_payload["requires_responses_api"] and spec_payload["transport"] != "responses":
-        raise RuntimeError(f"Static model catalog entry {model_id!r} requires the Responses API transport")
-    if spec_payload["thinking_mechanism"] not in {None, "budget", "adaptive"}:
-        raise RuntimeError(
-            f"Static model catalog entry {model_id!r} field 'thinking_mechanism' must be budget, adaptive, or null"
-        )
 
 
 def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str, ModelSpec], dict[str, Any], str]:
@@ -724,24 +666,15 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
     for model_id, entry in raw_models.items():
         if not is_provider_qualified_catalog_model_id(model_id):
             raise RuntimeError(f"Static model catalog contains invalid model id {model_id!r}")
-        if not isinstance(entry, dict) or not isinstance(entry.get("upstream"), dict):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} has no upstream provenance")
-        if not isinstance(entry.get("default_enabled"), bool):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} requires a boolean default_enabled")
-        aliases = entry.get("aliases")
-        if not isinstance(aliases, list) or not all(
-            isinstance(alias, str) and alias and alias == alias.strip() for alias in aliases
-        ):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} requires an aliases list of trimmed ids")
-        for alias in aliases:
+        try:
+            catalog_entry = CatalogEntry.model_validate(entry)
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid static model catalog entry {model_id!r}: {exc}") from exc
+        for alias in catalog_entry.aliases:
             if alias in raw_models or alias in alias_owners:
                 raise RuntimeError(f"Static model catalog alias {alias!r} is not unique")
             alias_owners[alias] = model_id
-        spec_payload = entry.get("spec")
-        if not isinstance(spec_payload, dict):
-            raise RuntimeError(f"Static model catalog entry {model_id!r} has no spec object")
-        _validate_static_spec_payload(model_id, spec_payload)
-        normalized = dict(spec_payload)
+        normalized = catalog_entry.spec.model_dump()
         if isinstance(normalized.get("supported_text_verbosity"), list):
             normalized["supported_text_verbosity"] = tuple(normalized["supported_text_verbosity"])
         try:
@@ -758,69 +691,38 @@ _DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = tuple(
     model_id for model_id, entry in _CODE_CATALOG_METADATA["models"].items() if entry["default_enabled"]
 )
 
-_EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
-    "openai/text-embedding-3-small": ModelSpec(
-        "Text Embedding 3 Small",
-        8191,
-        "openai",
-        "OpenAI text embedding model",
-        cost_per_1k_tokens={
-            "input": OPERATION_PRICES["openai/text-embedding-3-small"].unit_price,
-            "output": Decimal("0"),
-            "cached": None,
-            "cache_write": None,
-        },
-        released_at="2024-01-25",
-    ),
-    "openai/text-embedding-3-large": ModelSpec(
-        "Text Embedding 3 Large",
-        8191,
-        "openai",
-        "OpenAI text embedding model",
-        cost_per_1k_tokens={
-            "input": OPERATION_PRICES["openai/text-embedding-3-large"].unit_price,
-            "output": Decimal("0"),
-            "cached": None,
-            "cache_write": None,
-        },
-        released_at="2024-01-25",
-    ),
-    "openai/text-embedding-ada-002": ModelSpec(
-        "Text Embedding Ada 002",
-        8191,
-        "openai",
-        "OpenAI text embedding model",
-        cost_per_1k_tokens={
-            "input": OPERATION_PRICES["openai/text-embedding-ada-002"].unit_price,
-            "output": Decimal("0"),
-            "cached": None,
-            "cache_write": None,
-        },
-        released_at="2022-12-15",
-    ),
-    "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(
-        "Amazon Titan Text Embeddings V2",
-        8192,
-        "bedrock",
-        "Amazon Bedrock text embedding model",
-        cost_per_1k_tokens={
-            "input": OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_price
-            * Decimal("1000")
-            / OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_size,
-            "output": Decimal("0"),
-            "cached": None,
-            "cache_write": None,
-        },
-        released_at="2024-05-30",
-    ),
-    "openrouter/openai/text-embedding-3-small": ModelSpec(
-        "Text Embedding 3 Small (OpenRouter)",
-        8191,
-        OPENROUTER_PROVIDER_ID,
-        "OpenAI text embedding model routed through OpenRouter",
-        released_at="2024-01-25",
-    ),
-}
+
+def _embedding_specs() -> dict[str, ModelSpec]:
+    specs: dict[str, ModelSpec] = {}
+    for model_id, entry in _CODE_CATALOG_METADATA["embedding_models"].items():
+        provider, _, model = model_id.partition("/")
+        if not provider or not model or model_id in _CANONICAL_REGISTRY:
+            raise ValueError(f"Invalid embedding model ID {model_id!r}")
+        if set(entry) != {"name", "context_window", "description", "released_at"}:
+            raise ValueError(f"Invalid embedding specification for {model_id!r}")
+        if type(entry["context_window"]) is not int or entry["context_window"] < 1:
+            raise ValueError(f"Invalid embedding context window for {model_id!r}")
+        if any(type(entry[key]) is not str or not entry[key].strip() for key in ("name", "description", "released_at")):
+            raise ValueError(f"Invalid embedding metadata for {model_id!r}")
+        rates: RateTable | None = None
+        if provider != OPENROUTER_PROVIDER_ID:
+            price = OPERATION_PRICES[model_id]
+            if price.operation != "embedding" or price.unit != "token":
+                raise ValueError(f"Expected embedding token price for {model_id!r}")
+            rates = {
+                "input": price.unit_price * 1000 / price.unit_size,
+                "output": Decimal("0"),
+                "cached": None,
+                "cache_write": None,
+            }
+        specs[model_id] = ModelSpec(
+            **entry, provider=provider, cost_per_1k_tokens=rates, embedding=CORE_EMBEDDING_CAPABILITIES[model_id]
+        )
+    return specs
+
+
+_EMBEDDING_MODEL_SPECS = _embedding_specs()
+
 
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
 _PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google", "openrouter")
@@ -978,6 +880,8 @@ def get_known_model_ids() -> list[str]:
 def get_model_category(model: str) -> ModelCategory:
     """Return the runtime and display category for an exact model ID."""
     spec = get_model_spec(model)
+    if spec is not None and spec.embedding is not None:
+        return "embedding"
     if spec is not None and spec.decision_question_types:
         return "decision"
     if spec is not None and spec.image_generation is not None:
@@ -1312,16 +1216,12 @@ def get_model_spec(model: str) -> ModelSpec | None:
     return _CANONICAL_REGISTRY.get(canonical_model)
 
 
-def normalize_temperature_for_model(model: str, temperature: float) -> float:
-    """Clamp a requested temperature to the model's allowed range.
-
-    A model whose minimum equals its maximum accepts exactly one temperature.
-    A model without a registry spec receives the requested value unchanged.
-    """
+def temperature_range_error(model: str, temperature: float) -> str | None:
+    """Return the catalog range violation for a supplied temperature."""
     spec = get_model_spec(model)
-    if spec is None:
-        return temperature
-    return max(spec.min_temperature, min(spec.max_temperature, temperature))
+    if spec is not None and not spec.min_temperature <= temperature <= spec.max_temperature:
+        return f"temperature must be between {spec.min_temperature:g} and {spec.max_temperature:g} for model '{model}'"
+    return None
 
 
 def map_text_verbosity_for_model(verbosity: str | None, model: str) -> str | None:

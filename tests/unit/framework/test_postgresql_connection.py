@@ -9,7 +9,6 @@ import framework.database.postgresql as postgresql_module
 from framework.database.postgresql import PostgreSQLDatabase
 
 
-@pytest.mark.asyncio
 async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch):
     captured: dict[str, object] = {}
     fake_engine = SimpleNamespace(sync_engine=object())
@@ -57,7 +56,7 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
         "pool_pre_ping": True,
         "pool_use_lifo": True,
         "echo": False,
-        "connect_args": {},
+        "connect_args": {"server_settings": {"timezone": "UTC"}},
     }
     assert captured["sessionmaker_kwargs"] == {
         "bind": fake_engine,
@@ -68,7 +67,6 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
     assert captured["metrics_engine"] is fake_engine.sync_engine
 
 
-@pytest.mark.asyncio
 async def test_close_disposes_engine_and_clears_session_factory():
     class FakeEngine:
         def __init__(self):
@@ -96,7 +94,6 @@ async def test_close_disposes_engine_and_clears_session_factory():
         _ = db.async_session_factory
 
 
-@pytest.mark.asyncio
 async def test_initialize_disposes_engine_when_sessionmaker_fails(monkeypatch):
     class FakeEngine:
         def __init__(self):

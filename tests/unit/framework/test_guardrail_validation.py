@@ -10,8 +10,6 @@ from framework.guardrails.validation import (
     validate_guardrail_replacement_message,
 )
 
-pytestmark = pytest.mark.unit
-
 
 def test_guardrail_text_validation_preserves_exact_text() -> None:
     assert validate_guardrail_policy("  Keep this spacing.  ") == "  Keep this spacing.  "

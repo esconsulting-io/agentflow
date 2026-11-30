@@ -7,7 +7,7 @@ import json
 from typing import Any
 
 from fastapi import HTTPException, status
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from app.endpoints.shared import (
     AGENTFLOW_ERROR_CODE_HEADER,
@@ -16,6 +16,7 @@ from app.endpoints.shared import (
     conflict_error,
 )
 from framework.services.failed_turn_retry import (
+    AcceptedChatTurnTarget,
     FailedTurnRetryInFlight,
     FailedTurnRetryInputChanged,
     FailedTurnRetryRefused,
@@ -42,6 +43,52 @@ FAILED_TURN_RETRY_TRANSPORT_FIELDS = frozenset(
 )
 
 
+class FailedTurnRetryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    stream: bool = True
+    verbose: bool = False
+
+
+def restore_failed_turn_request(
+    target: AcceptedChatTurnTarget, *, conversation_id: str, message_id: str, delivery: FailedTurnRetryRequest
+) -> BaseAgentRequest:
+    """Validate only the recorded explicit execution fields, never infer old field presence."""
+    return BaseAgentRequest.model_validate(
+        {
+            **restore_accepted_chat_input(target, conversation_id=conversation_id, message_id=message_id),
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "retry_failed_turn": True,
+            **delivery.model_dump(),
+        }
+    )
+
+
+def restore_accepted_chat_input(
+    target: AcceptedChatTurnTarget, *, conversation_id: str, message_id: str
+) -> dict[str, Any]:
+    """Restore only explicit accepted execution values, preserving omitted defaults."""
+    fields = set(target.request_fields_set)
+    if fields & FAILED_TURN_RETRY_TRANSPORT_FIELDS or not fields <= BaseAgentRequest.model_fields.keys():
+        raise FailedTurnRetryRefused(
+            "accepted_input_unavailable", run_id=target.run_id, root_call_id=target.root_call_id
+        )
+    try:
+        restored = BaseAgentRequest.model_validate(
+            {
+                **{field: target.request[field] for field in fields},
+                "message_id": message_id,
+                "conversation_id": conversation_id,
+            }
+        )
+    except ValidationError as exc:
+        raise FailedTurnRetryRefused(
+            "accepted_input_unavailable", run_id=target.run_id, root_call_id=target.root_call_id
+        ) from exc
+    return restored.model_dump(include=fields)
+
+
 def accepted_chat_request(request: BaseAgentRequest) -> dict[str, Any]:
     """The sanitized request a chat turn is accepted with, before any server-side enrichment.
 
@@ -52,7 +99,12 @@ def accepted_chat_request(request: BaseAgentRequest) -> dict[str, Any]:
 
 
 def accepted_execution_request(
-    inputs: dict[str, Any], agent: Any, settings: dict[str, Any], user_id: str
+    inputs: dict[str, Any],
+    agent: Any,
+    settings: dict[str, Any],
+    user_id: str,
+    *,
+    request_fields_set: set[str] | None = None,
 ) -> dict[str, Any]:
     """Audit the hydrated execution graph without freezing its configuration for future retries."""
     pending, seen, configurations = [agent], set(), []
@@ -98,6 +150,11 @@ def accepted_execution_request(
             entry["agent_id"]: {"name": entry["agent"]["name"], "role": entry["role"]} for entry in configurations
         },
         "principal_id": user_id,
+        **(
+            {"request_fields_set": sorted(request_fields_set - FAILED_TURN_RETRY_TRANSPORT_FIELDS)}
+            if request_fields_set is not None
+            else {}
+        ),
     }
 
 

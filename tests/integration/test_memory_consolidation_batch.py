@@ -1255,7 +1255,7 @@ async def test_keyword_recall_retains_rows_from_a_different_embedding_model(memo
 
     matches = await database.recall_archival_memories(
         user_id,
-        "quasarledger",
+        "quasarledger absentterm",
         limit=10,
         min_score=0.0,
         query_embedding=_vector(1),
@@ -1391,3 +1391,135 @@ async def test_archival_duplicate_lookup_round_trips_stay_bounded_as_batch_grows
         assert sum("memory_duplicate_preload" in query for query in statements) == 1
         assert sum("memory_embedding_batch" in query for query in statements) == 1
     assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize("owned_rows", [1, 1000])
+async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case, owned_rows):
+    """Exact recall and curator candidates survive a legal ANN-favoring planner profile."""
+    from contextlib import asynccontextmanager
+
+    from framework.database._memory_mixin import ARCHIVAL_VECTOR_SQL
+
+    database, user_id = memory_case.database, memory_case.user_id
+    foreign_owner = f"memory-filtered-other-{uuid4().hex}"
+    near = vector_literal(_vector(0))
+    target = _vector(0)
+    target[1] = 0.3
+    original_factory = database.async_session_factory
+    async with original_factory() as session:
+        await session.execute(
+            text(
+                "INSERT INTO memories (owner_user_id, scope, kind, content, "
+                "content_embedding, content_embedding_model) "
+                "SELECT :owner, 'user', 'archival', 'unrelated ballast ' || n, CAST(:embedding AS vector), :model "
+                "FROM generate_series(1, 800) n"
+            ),
+            {"owner": foreign_owner, "embedding": near, "model": DEFAULT_EMBEDDING_MODEL},
+        )
+        await session.commit()
+    [expected] = await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="sparse owner fact",
+                content_embedding=target,
+                content_embedding_model=DEFAULT_EMBEDDING_MODEL,
+            )
+        ],
+    )
+
+    if owned_rows > 1:
+        async with original_factory() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO memories (owner_user_id, scope, kind, content, "
+                    "content_embedding, content_embedding_model) "
+                    "SELECT :owner, 'user', 'archival', 'owned ballast ' || n, CAST(:embedding AS vector), :model "
+                    "FROM generate_series(1, :count) n"
+                ),
+                {
+                    "owner": user_id,
+                    "embedding": vector_literal(_vector(1)),
+                    "model": DEFAULT_EMBEDDING_MODEL,
+                    "count": owned_rows - 1,
+                },
+            )
+            await session.commit()
+    async with original_factory() as session:
+        await session.execute(text("ANALYZE memories"))
+        await session.commit()
+
+    encouraged = False
+
+    @asynccontextmanager
+    async def scoped_factory():
+        async with original_factory() as session:
+            if encouraged:
+                for setting in ("enable_seqscan", "enable_bitmapscan", "enable_sort"):
+                    await session.execute(text(f"SET LOCAL {setting} = off"))
+            yield session
+
+    def plan_nodes(node):
+        yield {key: node[key] for key in ("Node Type", "Index Name", "Actual Rows") if key in node}
+        for child in node.get("Plans", []):
+            yield from plan_nodes(child)
+
+    try:
+        from framework.database._memory_mixin import ARCHIVAL_SCOPE_CANDIDATES_SQL
+
+        database.install_session_factory(scoped_factory)
+        params = {
+            "user_id": user_id,
+            "agent_id": None,
+            "scope": "user",
+            "query_embedding": near,
+            "embedding_model": DEFAULT_EMBEDDING_MODEL,
+            "scope_partition_key": None,
+            "min_score": 0.5,
+            "limit": 4,
+        }
+        for profile in ("default", "index_encouraged"):
+            encouraged = profile == "index_encouraged"
+            for label, sql in (("recall", ARCHIVAL_VECTOR_SQL), ("curation", ARCHIVAL_SCOPE_CANDIDATES_SQL)):
+                async with scoped_factory() as session:
+                    plan = await session.scalar(text("EXPLAIN (ANALYZE, FORMAT JSON) " + sql), params)
+                nodes = list(plan_nodes(plan[0]["Plan"]))
+                assert not any("hnsw" in node.get("Index Name", "") for node in nodes)
+                print(
+                    "[memory_ranking_plan]",
+                    json.dumps(
+                        {
+                            "owned_rows": owned_rows,
+                            "profile": profile,
+                            "query": label,
+                            "nodes": nodes,
+                            "execution_ms": plan[0]["Execution Time"],
+                        }
+                    ),
+                )
+            recalled = await database.recall_archival_memories(
+                user_id,
+                "lexically absent needle",
+                limit=1,
+                min_score=0.5,
+                query_embedding=_vector(0),
+                query_embedding_model=DEFAULT_EMBEDDING_MODEL,
+            )
+            assert [row.id for row in recalled.matches] == [expected.id]
+            candidates = await database.select_archival_candidates(
+                user_id,
+                scope="user",
+                agent_id=None,
+                query_embedding=_vector(0),
+                query_embedding_model=DEFAULT_EMBEDDING_MODEL,
+                limit=1,
+            )
+            assert [row.id for row in candidates] == [expected.id]
+    finally:
+        database.install_session_factory(original_factory)
+        async with original_factory() as session:
+            await session.execute(text("DELETE FROM memories WHERE owner_user_id = :owner"), {"owner": foreign_owner})
+            await session.commit()

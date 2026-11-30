@@ -14,17 +14,15 @@ import contextlib
 from datetime import datetime, timezone
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.context.tool_context import clear_context, current_tenant_id
-from framework.llm.litellm_service import ProviderChargePlan
 from framework.llm.utils import extract_provider
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, _TenantModelPolicyState
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _TEST_CREDENTIALS = ResolvedLiteLLMCredentials(
     billing_scope_id="billing-scope-test",
@@ -74,8 +72,10 @@ class TestResolveLiteLLMCredentials:
 
     @pytest.fixture
     def service(self, monkeypatch):
+        from config import settings as config
         from framework.services.tenant_llm_service import TenantLLMService
 
+        monkeypatch.setattr(config.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
         svc = TenantLLMService()
         svc.secrets_manager = MagicMock()
         return svc
@@ -433,7 +433,7 @@ class TestResolveLiteLLMCredentials:
             assert payer_fact not in f"{first.credential_version_id}:{second.credential_version_id}"
 
     def test_platform_bedrock_default_chain_components_come_from_frozen_credentials_and_sts(self, monkeypatch):
-        from framework.services import bedrock_identity
+        from framework.llm.providers import bedrock_identity
         from framework.services.tenant_llm_service import _platform_bedrock_default_chain_components
 
         monkeypatch.setattr(bedrock_identity, "_sessions", OrderedDict())
@@ -503,6 +503,8 @@ class TestResolveLiteLLMCredentials:
         captured_client_kwargs = {}
 
         class FakeBedrockClient:
+            close = Mock()
+
             def list_foundation_models(self):
                 return {
                     "modelSummaries": [
@@ -573,7 +575,7 @@ class TestResolveLiteLLMCredentials:
             captured_client_kwargs.update({"service_name": service_name, **kwargs})
             return FakeBedrockClient()
 
-        monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", fake_boto3_client)
+        monkeypatch.setattr("boto3.client", fake_boto3_client)
 
         models = service._bedrock_discovery._discover_bedrock_foundation_models_sync(
             BedrockCredentialPayload(
@@ -585,6 +587,7 @@ class TestResolveLiteLLMCredentials:
             )
         )
 
+        FakeBedrockClient.close.assert_called_once()
         assert captured_client_kwargs == {
             "service_name": "bedrock",
             "region_name": "us-west-2",
@@ -598,6 +601,8 @@ class TestResolveLiteLLMCredentials:
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         class FakeBedrockClient:
+            close = Mock()
+
             def list_foundation_models(self):
                 return {
                     "modelSummaries": [
@@ -622,7 +627,7 @@ class TestResolveLiteLLMCredentials:
                 }
 
         monkeypatch.setattr(
-            "framework.services.bedrock_llm.boto3.client",
+            "boto3.client",
             lambda *_args, **_kwargs: FakeBedrockClient(),
         )
 
@@ -636,6 +641,8 @@ class TestResolveLiteLLMCredentials:
                 )
             )
 
+        FakeBedrockClient.close.assert_called_once()
+
     def test_bedrock_discovery_includes_exact_active_inference_profiles_with_pagination(
         self,
         service,
@@ -646,6 +653,8 @@ class TestResolveLiteLLMCredentials:
         calls: list[dict[str, object]] = []
 
         class FakeBedrockClient:
+            close = Mock()
+
             def list_foundation_models(self):
                 return {"modelSummaries": []}
 
@@ -675,11 +684,11 @@ class TestResolveLiteLLMCredentials:
                 }
 
         monkeypatch.setattr(
-            "framework.services.bedrock_llm.boto3.client",
+            "boto3.client",
             lambda *_args, **_kwargs: FakeBedrockClient(),
         )
         monkeypatch.setattr(
-            "framework.services.bedrock_llm._is_supported_bedrock_model",
+            "framework.llm.providers.bedrock_access._is_supported_bedrock_model",
             lambda model_id: (
                 model_id
                 in {
@@ -714,6 +723,8 @@ class TestResolveLiteLLMCredentials:
         calls: list[tuple[str, str]] = []
 
         class FakeBedrockClient:
+            close = Mock()
+
             def list_foundation_models(self):
                 raise AssertionError("runtime access verification must not scan the provider inventory")
 
@@ -742,7 +753,7 @@ class TestResolveLiteLLMCredentials:
                 }
 
         monkeypatch.setattr(
-            "framework.services.bedrock_llm.boto3.client",
+            "boto3.client",
             lambda *_args, **_kwargs: FakeBedrockClient(),
         )
         target_ids = [
@@ -751,7 +762,7 @@ class TestResolveLiteLLMCredentials:
             "bedrock/anthropic.claude-sonnet-5-5",
         ]
         monkeypatch.setattr(
-            "framework.services.bedrock_llm._is_supported_bedrock_model",
+            "framework.llm.providers.bedrock_access._is_supported_bedrock_model",
             lambda model_id: model_id in target_ids,
         )
 
@@ -802,10 +813,12 @@ class TestResolveLiteLLMCredentials:
             return True
 
         monkeypatch.setattr(
-            "framework.services.bedrock_llm.boto3.client",
-            lambda *_args, **_kwargs: object(),
+            "boto3.client",
+            lambda *_args, **_kwargs: Mock(),
         )
-        monkeypatch.setattr("framework.services.bedrock_llm._is_supported_bedrock_model", lambda _model_id: True)
+        monkeypatch.setattr(
+            "framework.llm.providers.bedrock_access._is_supported_bedrock_model", lambda _model_id: True
+        )
         monkeypatch.setattr(
             service._bedrock_discovery,
             "_bedrock_foundation_model_is_available",
@@ -1036,7 +1049,7 @@ class TestKeyCaching:
         service._validate_model_list.assert_not_called()
 
     async def test_bedrock_rotation_without_allowed_models_preserves_existing_unavailable_id(self, service):
-        from framework.services.bedrock_llm import (
+        from framework.llm.providers.bedrock_access import (
             BEDROCK_AUTH_MODE_API_KEY,
             BedrockCredentialPayload,
             BedrockDiscoveredModel,
@@ -1271,7 +1284,6 @@ class TestAutoResolveTenantId:
         svc = LiteLLMService.__new__(LiteLLMService)
         svc.default_model = "openai/gpt-5.4-mini"
         svc.request_timeout = 60
-        svc.enable_cost_tracking = True
         return svc
 
     async def test_auto_resolve_from_context_var_chat(self):
@@ -1657,7 +1669,11 @@ class TestBudgetGating:
                 "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
                 new_callable=AsyncMock,
             ),
-            patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
+            patch(
+                "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+                new_callable=AsyncMock,
+                return_value=mock_embedding_response,
+            ),
         ):
             await embedder.embed_documents(["test doc"])
             mock_budget.assert_awaited_once_with("budget-tenant")
@@ -1690,7 +1706,11 @@ class TestBudgetGating:
                 "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
                 new_callable=AsyncMock,
             ),
-            patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
+            patch(
+                "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+                new_callable=AsyncMock,
+                return_value=mock_embedding_response,
+            ),
         ):
             await embedder.embed_query("test query")
             mock_budget.assert_awaited_once_with("budget-tenant")
@@ -1758,6 +1778,10 @@ class TestBudgetGating:
         current_tenant_id.set("over-budget-tenant")
 
         with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=_TEST_CREDENTIALS),
+            ),
             patch(
                 "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
@@ -19,8 +20,6 @@ from framework.services.goal_progress_follow_up import (
     run_goal_progress_follow_up,
 )
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _now() -> datetime:
@@ -111,8 +110,10 @@ def test_goal_progress_follow_up_ids_include_optional_reason_key() -> None:
     ) != goal_progress_follow_up_part_id("goal_1", 2)
 
 
+@pytest.mark.parametrize("deferred", [False, True])
 async def test_run_goal_progress_follow_up_enforces_contract(
     monkeypatch: pytest.MonkeyPatch,
+    deferred: bool,
 ) -> None:
     from framework.services import goal_progress_follow_up
 
@@ -136,6 +137,16 @@ async def test_run_goal_progress_follow_up_enforces_contract(
     monkeypatch.setattr(goal_progress_follow_up, "enforce_goal_turn_contract", enforce_contract)
     _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
+    if deferred:
+        trigger_follow_up.side_effect = BackgroundTurnDeferred("foreground admitted")
+        record_checkpoint = AsyncMock()
+        monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+        with pytest.raises(BackgroundTurnDeferred):
+            await run_goal_progress_follow_up(snapshot, run_user_id="auth0|editor_1")
+        record_checkpoint.assert_not_awaited()
+        enforce_contract.assert_not_awaited()
+        return
+
     result = await run_goal_progress_follow_up(snapshot, run_user_id="auth0|editor_1")
 
     root_call_id = goal_progress_follow_up_call_id("goal_1", 2)
@@ -152,6 +163,8 @@ async def test_run_goal_progress_follow_up_enforces_contract(
     )
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs
+    assert follow_up_kwargs["background"] is True
+    assert follow_up_kwargs["run_on_incomplete_duplicate_seed"] is True
     assert follow_up_kwargs["conversation_id"] == "conv_1"
     assert follow_up_kwargs["seed_part_id"] == seed_part_id
     assert follow_up_kwargs["root_call_id"] == root_call_id

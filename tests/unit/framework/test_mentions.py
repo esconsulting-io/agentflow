@@ -50,6 +50,115 @@ from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
 
+async def test_mention_provider_completion_preserves_the_concrete_adapter_on_conflicting_registration(monkeypatch):
+    from framework.mentions import providers
+    from framework.mentions.models import MentionOption
+
+    class FixtureProvider(MentionSearchProvider):
+        key = "fixture_registry"
+        label = "Fixture source"
+        description = "Locally bound fixture source."
+
+        def __init__(self, entity_name):
+            self.entity_name = entity_name
+
+        async def search(self, definition, *, query, limit=10, context=None):
+            return [MentionOption(id="owned-record", name=self.entity_name)]
+
+        async def hydrate(self, definition, *, ref_id, ref=None):
+            return MentionHydrationResult(id=ref_id, name=self.entity_name)
+
+    monkeypatch.setattr(providers, "_PROVIDERS", dict(providers._PROVIDERS))
+    key = "fixture_registry"
+    providers.register_placeholder_mention_provider(key, "Pending adapter", "Declared by this extension.")
+    providers.register_placeholder_mention_provider(key, "Pending adapter", "Declared by this extension.")
+    assert providers.get_provider(key).generic_hydration_available is False
+    concrete = FixtureProvider("Original source")
+    providers.register_mention_provider(concrete)
+    providers.register_mention_provider(concrete)
+    with pytest.raises(ValueError, match="already has a concrete registered adapter"):
+        providers.register_placeholder_mention_provider(key, "Pending adapter", "Declared by this extension.")
+    conflicting = FixtureProvider("Unintended replacement")
+    with pytest.raises(ValueError, match="already has a concrete registered adapter"):
+        providers.register_mention_provider(conflicting)
+    definition = mention_defaults.system_mention_definition(
+        key=key, label="Fixture", trigger="@", provider_key=key, system="fixture", icon="keyword-tag"
+    )
+    [option] = await providers.get_provider(key).search(definition, query="owned-record")
+    assert (option.id, option.name) == ("owned-record", "Original source")
+    hydrated = await providers.get_provider(key).hydrate(definition, ref_id=option.id)
+    assert hydrated == MentionHydrationResult(id="owned-record", name="Original source")
+
+
+def test_extension_mention_collision_rolls_back_partial_definitions_and_providers(monkeypatch, tmp_path):
+    from framework.content_sources import ContentCollisionError
+    from framework.mentions import providers
+
+    prefix = """from framework.mentions.defaults import register_mention_definitions, system_mention_definition
+def entry(key, label):
+    return system_mention_definition(key=key, label=label, trigger="@", provider_key="static",
+                                     system="fixture", icon="keyword-tag")
+"""
+    first, second = (tmp_path / name for name in ("first", "second"))
+    first.mkdir()
+    second.mkdir()
+    (first / "MENTIONS.py").write_text(
+        prefix
+        + """register_mention_definitions(
+    [entry("collision_mention", "First")], layer="fixture", source=__file__)
+""",
+        encoding="utf-8",
+    )
+    (second / "MENTIONS.py").write_text(
+        prefix
+        + """from framework.mentions.providers import register_placeholder_mention_provider
+register_placeholder_mention_provider("partial_provider", "Partial provider", "Fixture")
+register_mention_definitions([entry("partial_mention", "Partial"), entry("collision_mention", "Second")],
+                             layer="fixture", source=__file__)
+""",
+        encoding="utf-8",
+    )
+    try:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(mention_defaults, "_DEFINITIONS", {})
+            scoped.setattr(mention_defaults, "_DEFINITION_SOURCES", {})
+            scoped.setattr(providers, "_PROVIDERS", dict(providers._PROVIDERS))
+            result = mention_defaults.MentionDiscoveryResult()
+            mention_defaults._scan_mention_root(first, result, layer="extension")
+            mention_defaults._scan_mention_root(first, result, layer="extension")
+            with pytest.raises(ContentCollisionError, match="Duplicate extension mention 'collision_mention'"):
+                mention_defaults._scan_mention_root(second, result, layer="extension")
+            assert {key: definition.label for key, definition in mention_defaults._DEFINITIONS.items()} == {
+                "collision_mention": "First"
+            }
+            assert not providers.is_mention_provider_registered("partial_provider")
+            existing = mention_defaults._DEFINITIONS["collision_mention"]
+            assert "_content_source" not in existing.model_dump()
+            # The failed import must not leave extension provenance bound to a later built-in declaration.
+            assert (
+                mention_defaults.register_mention_definition(existing.model_copy(update={"label": "Built-in"})) is False
+            )
+            corrected = (
+                (second / "MENTIONS.py")
+                .read_text()
+                .replace('entry("collision_mention", "Second")', 'entry("renamed_mention", "Second")')
+            )
+            (second / "MENTIONS.py").write_text(corrected, encoding="utf-8")
+            mention_defaults._scan_mention_root(second, result, layer="extension")
+            assert {key: definition.label for key, definition in mention_defaults._DEFINITIONS.items()} == {
+                "collision_mention": "First",
+                "partial_mention": "Partial",
+                "renamed_mention": "Second",
+            }
+            assert providers.is_mention_provider_registered("partial_provider")
+    finally:
+        import sys
+
+        for root in (first, second):
+            sys.modules.pop(mention_defaults._external_mention_module_name(root / "MENTIONS.py"), None)
+        mention_defaults._refresh_caches()
+
+
 def _fake_get_database():
     class _Db:
         async def list_db_mention_types(self, *, session=None):
@@ -298,13 +407,13 @@ async def test_static_provider_search_and_hydration_escape_template_values():
             "options": [
                 {
                     "id": "TICK-1",
-                    "name": "Login is broken",
+                    "name": "Login shows {status}",
                     "subtitle": "Priority <high>",
                     "status": "Escalated <script>",
                 }
             ]
         },
-        enrichment_config={"template": "Ticket {id}: {name} is {status}"},
+        enrichment_config={"template": "Ticket {id}: {name} is {status} {unknown}"},
     )
 
     options = await search_mentions(definition, query="login", limit=5)
@@ -315,7 +424,7 @@ async def test_static_provider_search_and_hydration_escape_template_values():
     assert hydrated is not None
     assert hydrated["system"] == "dynamic"
     assert hydrated["type"] == "support_ticket"
-    assert hydrated["content"] == "Ticket TICK-1: Login is broken is Escalated &lt;script&gt;"
+    assert hydrated["content"] == "Ticket TICK-1: Login shows {status} is Escalated &lt;script&gt; {unknown}"
 
     # An option removed from the config resolves to nothing rather than echoing
     # back whatever the caller happened to pass in.
@@ -387,7 +496,7 @@ async def test_http_provider_search_maps_configured_json_response(monkeypatch):
     from framework.mentions import http_provider
 
     async def fake_assert_url_fetch_allowed(url: str) -> str:
-        assert url == "https://tickets.example/search?q=login&limit=3"
+        assert url == "https://tickets.example/search?q=login%20%7Blimit%7D&limit=3"
         return url
 
     class _Response:
@@ -416,8 +525,8 @@ async def test_http_provider_search_maps_configured_json_response(monkeypatch):
 
         async def request(self, method, url, **kwargs):
             assert method == "GET"
-            assert url == "https://tickets.example/search?q=login&limit=3"
-            assert kwargs["headers"] == {"x-api-key": "test-key"}
+            assert url == "https://tickets.example/search?q=login%20%7Blimit%7D&limit=3"
+            assert kwargs["headers"] == {"x-api-key": "test-key", "x-search": "login {limit}"}
             return _Response()
 
     monkeypatch.setattr(http_provider, "assert_url_fetch_allowed", fake_assert_url_fetch_allowed)
@@ -430,7 +539,7 @@ async def test_http_provider_search_maps_configured_json_response(monkeypatch):
         provider_key="http",
         source_config={
             "search_url_template": "https://tickets.example/search?q={query_urlencoded}&limit={limit}",
-            "headers": {"x-api-key": "test-key"},
+            "headers": {"x-api-key": "test-key", "x-search": "{query}"},
             "results_path": "items",
             "id_path": "ticket.id",
             "name_path": "ticket.title",
@@ -438,7 +547,7 @@ async def test_http_provider_search_maps_configured_json_response(monkeypatch):
         },
     )
 
-    options = await search_mentions(definition, query="login", limit=3)
+    options = await search_mentions(definition, query="login {limit}", limit=3)
 
     assert options[0]["id"] == "TICK-1"
     assert options[0]["name"] == "Login broken"
@@ -1099,6 +1208,34 @@ async def test_http_provider_hydrate_rejects_malformed_hydrate_url_template():
 
     with pytest.raises(MentionProviderError, match="hydrate_url_template"):
         await hydrate_mention_context(definition, ref_id="TICK-1")
+
+
+@pytest.mark.asyncio
+async def test_http_mention_hydrates_only_the_requested_record_fields(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    provider = get_provider("http")
+    definition = MentionDefinition(
+        id="9f07e681-ae50-4719-96bc-92ddc08723e8",
+        key="support_ticket",
+        label="Support ticket",
+        provider_key="http",
+        source_config={
+            "search_url_template": "https://tickets.example/search",
+            "hydrate_url_template": "https://tickets.example/{ref_id}",
+            "fields_path": "visible",
+        },
+    )
+    payload = {"name": "Ticket", "private_notes": "internal", "visible": {"status": "open"}}
+    request_json = AsyncMock(side_effect=[payload, {**payload, "visible": None}, [payload, payload]])
+    monkeypatch.setattr(provider, "_request_json", request_json)
+
+    hydrated = await provider.hydrate(definition, ref_id="TICK-1")
+    assert hydrated.fields == {"status": "open"}
+    with pytest.raises(MentionProviderError, match="fields path"):
+        await provider.hydrate(definition, ref_id="TICK-1")
+    with pytest.raises(MentionProviderError, match="single record"):
+        await provider.hydrate(definition, ref_id="TICK-1")
 
 
 @pytest.mark.asyncio

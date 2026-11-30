@@ -24,7 +24,7 @@
   "tests/component/llm/test_hot_path_observability.py::test_post_answer_generation_starts_at_visible_text_before_tool_arguments": 0.2,
   "tests/component/llm/test_hot_path_observability.py::test_stream_drain_measures_the_tail_after_the_last_content_chunk": 0.4,
   "tests/component/llm/test_litellm_responses_api.py::TestCreateResponse::test_stream_open_rate_limit_surfaces_typed_litellm_error": 4.5,
-  "tests/component/llm/test_litellm_service_core.py::test_adapter_silent_tool_call_stream_is_rescued_by_responses_event_heartbeat": 0.4,
+  "tests/component/llm/test_litellm_service_core.py::test_streamed_tool_arguments_keep_idle_budget_without_silent_rescue": 0.4,
   "tests/component/llm/test_litellm_service_core.py::test_anthropic_adaptive_thinking_mechanism_is_observable[anthropic/claude-opus-4-8-medium-native_thinking0]": 0.1,
   "tests/component/llm/test_litellm_service_core.py::test_openai_reasoning_completion_preserves_native_limits_and_effort[openai/gpt-6-astra]": 0.5,
   "tests/component/llm/test_litellm_service_core.py::test_pre_first_chunk_gap_longer_than_idle_timeout_does_not_abort": 0.2,

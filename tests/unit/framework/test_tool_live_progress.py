@@ -25,7 +25,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _PART_ID = build_execution_part_id("conv_1", "tool_call_1")
 

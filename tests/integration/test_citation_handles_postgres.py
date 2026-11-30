@@ -27,13 +27,21 @@ from framework.citations.egress import (
     expand_visible_citation_parts,
     prepare_citation_invocation,
 )
-from framework.citations.handles import MAX_CITATION_ORDINAL, CitationHandleContractError, citation_handle
+from framework.citations.handles import (
+    MAX_CITATION_ORDINAL,
+    CitationHandleContractError,
+    PageCitation,
+    WebCitation,
+    citation_handle,
+)
 from framework.citations.keys import (
     CITATION_AUTHORITY_METADATA_KEY,
     CITATION_CONTENT_FORMAT_KEY,
     CITATION_SOURCE_HINT_KEY,
 )
+from framework.citations.read_pages import cited_read_page
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
+from framework.citations.store import assign_citation_handles
 from framework.citations.web_model_view import build_web_search_model_view
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database
@@ -45,10 +53,111 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import standalone_conversation_writer
 from framework.tools.result_bounding import result_page, truncated_envelope
-from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_json_string
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
+
+
+async def test_reader_code_examples_remain_source_data_when_a_cited_page_is_copied():
+    owner = canonical_test_user_id("reader-owner")
+    conversation = await ConversationService.create_conversation(owner_user_id=owner, title="Reader examples")
+    await assign_citation_handles(
+        conversation.id, [WebCitation(url="https://example.com/manual", title=None, description=None)]
+    )
+    runtime = build_tool_runtime_context(
+        call_id="reader-example", tenant_id=get_current_tenant(), user_id=owner, conversation_id=conversation.id
+    )
+    body = '**Content:**\n1\tCode example: `<cite ref="c999"/>`'
+    import hashlib
+
+    page = await cited_read_page(
+        body,
+        PageCitation(
+            citation_type="file",
+            locator=str(uuid4()),
+            file="manual.md",
+            start_line=1,
+            end_line=1,
+            text_sha256=hashlib.sha256(body.encode()).hexdigest(),
+        ),
+        runtime=runtime,
+    )
+    hint = tool_result_storage_metadata(page)[CITATION_SOURCE_HINT_KEY]
+    message = {
+        "role": "tool",
+        "tool_call_id": runtime.execution.call_id,
+        "content": tool_result_to_json_string(page, tool_name="read_attachment"),
+        CITATION_SOURCE_HINT_KEY: hint,
+    }
+    authority = admitted_citation_authority([message], conversation_id=conversation.id, call_id="parent")
+    assert authority.ordinals == (2,)
+    copied = (await expand_owned_citation_messages([message], surface="test"))[0]
+    assert CITATION_SOURCE_HINT_KEY not in copied
+    assert json.loads(copied["content"]).endswith(body)
+    assert json.loads(copied["content"]).startswith('**Citation:** <cite type="file" ')
+
+
+@pytest.mark.parametrize(
+    "revision,new_type",
+    [
+        ("0403_page_citation_handles", "file"),
+        ("0414_wiki_citation_handles", "wiki"),
+    ],
+)
+async def test_page_citation_upgrade_releases_replacement_lock_before_validating(monkeypatch, revision, new_type):
+    migration = importlib.import_module(f"migrations.versions.{revision}")
+    db = await get_database()
+    engine = sa.create_engine(db.engine.url.set(drivername="postgresql+psycopg"))
+    schema = f"page_citations_{uuid4().hex}"
+    observed = []
+    try:
+        with engine.begin() as connection:
+            connection.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            connection.execute(
+                sa.text(f'''CREATE TABLE "{schema}".conversation_citation_handles (
+                citation_type varchar(16) CONSTRAINT check_conversation_citation_handles_citation_type
+                CHECK(citation_type IN ('kb','web')))''')
+            )
+            connection.execute(
+                sa.text(f'''INSERT INTO "{schema}".conversation_citation_handles
+                VALUES ('kb'),('web')''')
+            )
+        with engine.connect() as connection:
+            connection.execute(sa.text(f'SET search_path="{schema}",public'))
+            connection.execute(sa.text("SET lock_timeout='1234ms'"))
+            connection.commit()
+            context = MigrationContext.configure(connection)
+            operations = Operations(context)
+            execute = operations.execute
+
+            def verify_then_execute(sql):
+                if "VALIDATE CONSTRAINT" in str(sql):
+                    with engine.connect() as reader:
+                        reader.execute(sa.text("SET lock_timeout='500ms'"))
+                        observed.append(
+                            reader.scalar(sa.text(f'SELECT count(*) FROM "{schema}".conversation_citation_handles'))
+                        )
+                return execute(sql)
+
+            monkeypatch.setattr(operations, "execute", verify_then_execute)
+            monkeypatch.setattr(migration, "op", operations)
+            with context.begin_transaction():
+                migration.upgrade()
+            assert observed == [2]
+            assert connection.scalar(sa.text("SHOW lock_timeout")) == "1234ms"
+            connection.execute(
+                sa.text("INSERT INTO conversation_citation_handles VALUES (:new_type)"), {"new_type": new_type}
+            )
+            assert connection.execute(
+                sa.text("SELECT citation_type FROM conversation_citation_handles ORDER BY citation_type")
+            ).scalars().all() == sorted([new_type, "kb", "web"])
+            connection.commit()
+    finally:
+        with engine.begin() as connection:
+            connection.execute(sa.text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        engine.dispose()
 
 
 @pytest.mark.parametrize("count", [1, 100])

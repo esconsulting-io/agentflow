@@ -1,0 +1,310 @@
+"""Explicit measurement of the persisted agent created from a validated Lab selection."""
+
+from decimal import Decimal
+from typing import Annotated, Any, Literal, cast
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from sqlalchemy import select
+
+from app import agent_lab_sessions
+from app.endpoints import agent_lab as lab, evals
+from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
+from app.endpoints.execution_principal import get_execution_principal
+from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.database.base import ConversationData
+from framework.database.connection import get_database
+from framework.database.migration_models import EvaluationRun
+from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.judge_contract import capture_judge_contract
+from framework.evals.regression import (
+    IncomparableRuns,
+    ProductRunReceipt,
+    product_question_references,
+    product_scoring_receipt,
+)
+from framework.models.agent_models import AgentConfig
+from framework.models.evaluation_configuration import EvaluationAgentConfiguration
+from framework.models.evaluation_lab import AgentLabPromotionEvidence
+from framework.services.agent_lab_promotions import load_promotion_evidence
+from framework.services.evaluation_config_integrity import capture_configuration
+from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
+
+router = APIRouter(prefix="/agent-lab/sessions", tags=["Agent Lab evaluations"])
+
+
+class SavedAgentEvaluationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    configuration_fingerprint: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    max_cost_usd: StrictStr = Field(pattern=r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$")
+
+    @field_validator("max_cost_usd")
+    @classmethod
+    def positive_cap(cls, value: str) -> str:
+        return LabEvaluationRequest.positive_cap(value)
+
+
+class SavedAgentEvaluationResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str
+    configuration_fingerprint: str
+    validation_run_id: str
+    validation_candidate_position: int
+    question_count: int
+    trials_per_question: int = 1
+    distinct_question_count: int
+    source_passed: int
+    validated_passed: int
+    run_id: str | None = None
+    request_id: str | None = None
+    status: Literal["not_started", "queued", "running", "completed", "failed", "cancelled"]
+    comparison: Literal["pending", "measured", "incomparable"]
+    reason: str | None = None
+    saved_agent_passed: int | None = None
+    improved: int | None = None
+    regressed: int | None = None
+    changed_from_validation: int | None = None
+
+
+async def _target(
+    session_id: str, agent_id: str, user: AuthenticatedPrincipal, *, write: bool, source_change_id: str | None = None
+) -> tuple[AgentConfig, str, dict[str, Any], AgentLabPromotionEvidence, ConversationData]:
+    parent = await lab._require_agent_lab_session(
+        session_id, user.user_id, access_level="editor" if write else "viewer"
+    )
+    if write and source_change_id is None:
+        await agent_lab_sessions.require_writable_agent_lab_session(parent)
+    db = await get_database()
+    agent = await db.get_agent(agent_id)
+    if agent is None or not agent.is_active or agent.metadata is None:
+        raise HTTPException(404, "Promoted agent not found")
+    if source_change_id is not None:
+        from app.endpoints.agent_assignment_routes import load_assignment_agent
+        from framework.services.agent_lab_source_changes import get_source_change
+
+        await require_tenant_admin_principal(user, detail="Tenant admin permission required to inspect source checks")
+        await load_assignment_agent(agent_id, user)
+        try:
+            change = await get_source_change(agent_id, source_change_id, user)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        if change is None or change.session_id != session_id:
+            raise HTTPException(404, "Applied source change not found")
+        if write and change.rolled_back_at is not None:
+            raise HTTPException(409, "This source change was rolled back; validate the current configuration instead")
+        evidence = AgentLabPromotionEvidence.model_validate(change.validation)
+        return agent, change.after_fingerprint, {"promotion_receipt_id": change.id}, evidence, parent
+    origin = agent.metadata.get("agent_lab_origin")
+    initial = agent.metadata.get("initial_configuration")
+    if not isinstance(origin, dict) or origin.get("session_id") != session_id:
+        raise HTTPException(404, "Promoted agent not found")
+    if not isinstance(initial, dict) or not isinstance(initial.get("fingerprint"), str):
+        raise HTTPException(409, "This historical copy has no retained initial configuration")
+    try:
+        evidence = await load_promotion_evidence(session_id, origin)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return agent, initial["fingerprint"], origin, evidence, parent
+
+
+def _result(
+    agent_id: str, fingerprint: str, evidence: AgentLabPromotionEvidence, run=None
+) -> SavedAgentEvaluationResult:
+    before, validated = evidence.baseline.questions, evidence.validated.questions
+    result = SavedAgentEvaluationResult(
+        agent_id=agent_id,
+        configuration_fingerprint=fingerprint,
+        validation_run_id=evidence.validated.run_id,
+        validation_candidate_position=evidence.validated.candidate_position,
+        question_count=len(before),
+        trials_per_question=evidence.trials_per_question,
+        distinct_question_count=len(before) // evidence.trials_per_question,
+        source_passed=sum(q.verdict == "pass" for q in before),
+        validated_passed=sum(q.verdict == "pass" for q in validated),
+        status="not_started" if run is None else run.status,
+        comparison="pending",
+    )
+    if run is None:
+        return result
+    saved = EvaluationAgentConfiguration.model_validate(run.agent_configuration)
+    if (
+        saved.agent_id != agent_id
+        or saved.fingerprint != fingerprint
+        or saved.purpose != "comparison"
+        or saved.promotion_receipt_id is None
+        or saved.source_run_id != evidence.validated.run_id
+        or saved.source_candidate_position != evidence.validated.candidate_position
+        or saved.baseline_run_id != evidence.baseline.run_id
+        or saved.promotion_session_id != evidence.session_id
+    ):
+        raise HTTPException(409, "This evaluation belongs to a different saved agent configuration")
+    result.run_id, result.request_id = run.id, saved.promotion_request_id
+    if run.status in {"queued", "running"}:
+        return result
+    try:
+        after = product_scoring_receipt(
+            ProductRunReceipt.model_validate(run, from_attributes=True), candidate_position=0
+        )
+        if len(after.questions) != len(validated):
+            raise IncomparableRuns("The saved-agent check has different questions")
+        for old, new in zip(validated, after.questions, strict=True):
+            if (
+                (old.position, old.reference_sha256) != (new.position, new.reference_sha256)
+                or old.model_id != new.model_id
+                or old.reasoning != new.reasoning
+                or (old.judge_model_id, old.judge_reasoning, old.judge_contract_sha256)
+                != (new.judge_model_id, new.judge_reasoning, new.judge_contract_sha256)
+            ):
+                raise IncomparableRuns(
+                    "Questions, model, reasoning or scoring contract differ from the validated selection"
+                )
+    except IncomparableRuns as exc:
+        result.comparison, result.reason = "incomparable", str(exc)
+        return result
+    except ValueError:
+        result.comparison = "incomparable"
+        result.reason = "The saved-agent scoring evidence is incomplete or invalid"
+        return result
+    result.comparison = "measured"
+    result.saved_agent_passed = sum(q.verdict == "pass" for q in after.questions)
+    result.improved = sum(
+        old.verdict == "fail" and new.verdict == "pass" for old, new in zip(before, after.questions, strict=True)
+    )
+    result.regressed = sum(
+        old.verdict == "pass" and new.verdict == "fail" for old, new in zip(before, after.questions, strict=True)
+    )
+    result.changed_from_validation = sum(
+        old.verdict != new.verdict for old, new in zip(validated, after.questions, strict=True)
+    )
+    return result
+
+
+@router.get("/{session_id}/created-agents/{agent_id}/evaluation", response_model=SavedAgentEvaluationResult)
+async def saved_agent_evaluation(
+    session_id: str,
+    agent_id: str,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    source_change_id: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
+) -> SavedAgentEvaluationResult:
+    _, fingerprint, origin, evidence, _ = await _target(
+        session_id, agent_id, current_user, write=False, source_change_id=source_change_id
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        run_id = await session.scalar(
+            select(EvaluationRun.id)
+            .where(
+                EvaluationRun.agent_configuration["agent_id"].as_string() == agent_id,
+                EvaluationRun.agent_configuration["promotion_session_id"].as_string() == session_id,
+                EvaluationRun.agent_configuration["promotion_receipt_id"].as_string() == origin["promotion_receipt_id"],
+            )
+            .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
+            .limit(1)
+        )
+    run = await EvaluationRunService.get_run(run_id=run_id) if run_id is not None else None
+    return _result(agent_id, fingerprint, evidence, run)
+
+
+@router.post(
+    "/{session_id}/created-agents/{agent_id}/evaluation", response_model=SavedAgentEvaluationResult, status_code=202
+)
+async def evaluate_saved_agent(
+    session_id: str,
+    agent_id: str,
+    request: SavedAgentEvaluationRequest,
+    http_request: Request,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    source_change_id: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
+) -> SavedAgentEvaluationResult:
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required to evaluate a saved agent"
+    )
+    principal = await get_execution_principal(http_request, current_user)
+    _, fingerprint, origin, evidence, _ = await _target(
+        session_id, agent_id, principal, write=True, source_change_id=source_change_id
+    )
+    saved = await capture_configuration(agent_id, current_user.user_id)
+    if request.configuration_fingerprint != fingerprint or saved.fingerprint != fingerprint:
+        raise HTTPException(
+            409, "The agent changed since creation; validate the changed configuration before comparing it"
+        )
+    current_contract = capture_judge_contract(
+        instructions=evals.JUDGE_INSTRUCTIONS,
+        role=evals.EVALUATION_JUDGE_ROLE,
+        response_format=cast(dict[str, Any], evals.EVALUATION_JUDGE_RESPONSE_FORMAT),
+    )
+    if any(q.judge_contract_sha256 != current_contract.sha256 for q in evidence.validated.questions):
+        raise HTTPException(409, "The scoring contract changed; create a newly validated promotion before comparing it")
+    original = await EvaluationRunService.get_run(run_id=evidence.validated.run_id)
+    if original is None:
+        raise HTTPException(409, "The validated questions are no longer available")
+    try:
+        reference = ProductRunReceipt.model_validate(original, from_attributes=True)
+        if product_question_references(reference) != [
+            (q.position, q.reference_sha256) for q in evidence.validated.questions
+        ]:
+            raise ValueError("The retained validation questions changed")
+    except ValueError as exc:
+        raise HTTPException(409, "The retained validation questions changed or are incomplete") from exc
+    selected = evidence.validated.questions[0]
+    if saved.model_id != selected.model_id or saved.reasoning != selected.reasoning:
+        raise HTTPException(409, "The persisted agent does not retain the validated model and reasoning")
+    judge_id, judge = await evals._evaluation_judge_config(
+        evals.EvaluationJudgeCreateRequest(model_id=selected.judge_model_id, reasoning=selected.judge_reasoning),
+        principal=principal,
+    )
+    judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=evidence.validated.run_id)
+    await evals._require_runnable_evaluation_models(
+        principal.tenant_name,
+        principal=principal,
+        candidate_model_ids=[selected.model_id],
+        judge_model_ids=[selected.judge_model_id],
+    )
+    configuration = saved.model_copy(
+        update={
+            "purpose": "comparison",
+            "baseline_run_id": evidence.baseline.run_id,
+            "source_run_id": evidence.validated.run_id,
+            "source_candidate_position": evidence.validated.candidate_position,
+            "promotion_session_id": session_id,
+            "promotion_receipt_id": origin["promotion_receipt_id"],
+            "promotion_request_id": idempotency_key,
+            "promotion_judge_contract_sha256": current_contract.sha256,
+        }
+    )
+    try:
+        run_id = await EvaluationRunService.create_run(
+            question_set_ids=cast(list[str], original.question_set_ids),
+            agent_id=agent_id,
+            candidates=[EvaluationModelConfig(model_id=selected.model_id, reasoning=selected.reasoning)],
+            judge_agent_id=judge_id,
+            judge=EvaluationModelConfig(
+                model_id=judge.model_id,
+                reasoning=judge.reasoning,
+                request_overrides=judge_overrides,
+            ),
+            execution_principal=principal,
+            idempotency_key=idempotency_key,
+            max_cost_usd=Decimal(request.max_cost_usd),
+            snapshot_questions=[
+                EvaluationQuestionInput(
+                    turns=q.turns,
+                    scenario_id=q.scenario_id,
+                    eval_environment=q.eval_environment,
+                    tool_mocks=q.tool_mocks,
+                    tool_effects_mode=q.tool_effects_mode,
+                )
+                for q in original.questions
+            ],
+            agent_configuration=configuration.model_dump(mode="json"),
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    run = await EvaluationRunService.get_run(run_id=run_id)
+    if run is None:
+        raise HTTPException(503, "The accepted evaluation could not be loaded; refresh to recover it")
+    return _result(agent_id, fingerprint, evidence, run)

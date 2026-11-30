@@ -18,7 +18,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.settings import read_settings as read_settings_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _AGENT_ID = "agent-123"
 

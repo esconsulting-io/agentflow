@@ -13,12 +13,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-import pytest
-
 from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
 from tests.utils.postgresql_helpers import make_postgresql_db
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _BASE_HANDLE = "agent_397500f5"
 # A root execution from an unrelated turn. It is not in the group, but it does
@@ -61,7 +57,6 @@ def _like_matches(candidate: str, pattern: str, escape: str) -> bool:
     return bool(matched)
 
 
-@pytest.mark.asyncio
 async def test_variant_lookup_pattern_matches_only_real_group_members() -> None:
     database = make_postgresql_db()
     session = _CapturingSession()

@@ -1,7 +1,7 @@
 """Exact parser and token-counting contracts for file attachments."""
 
+import os
 from pathlib import Path
-from types import SimpleNamespace
 
 from PIL import Image
 import pytest
@@ -11,10 +11,7 @@ from framework.attachments.parsers import CSVParser, ImageParser, JSONParser, Te
 from framework.vision.analyzer import VisionAnalysisError
 from framework.vision.types import MAX_IMAGE_SIZE
 
-pytestmark = [pytest.mark.core]
 
-
-@pytest.mark.asyncio
 async def test_token_counting_uses_the_model_tokenizer():
     counts = {
         text: await count_attachment_tokens(text) for text in ("", "Hello world", "Short", "This is a longer text")
@@ -28,7 +25,6 @@ async def test_token_counting_uses_the_model_tokenizer():
     }
 
 
-@pytest.mark.asyncio
 async def test_text_parser_preserves_content_and_summary(tmp_path):
     original_content = "Hello, world!\nThis is a test file."
     file_path = tmp_path / "document.txt"
@@ -43,7 +39,6 @@ async def test_text_parser_preserves_content_and_summary(tmp_path):
     }
 
 
-@pytest.mark.asyncio
 async def test_csv_parser_preserves_schema_counts_and_preview_values(tmp_path):
     file_path = tmp_path / "people.csv"
     file_path.write_text("name,age,city\nJohn,25,NYC\nJane,30,SF", encoding="utf-8")
@@ -59,7 +54,6 @@ async def test_csv_parser_preserves_schema_counts_and_preview_values(tmp_path):
     assert all(value in result["text"] for value in ("John", "25", "NYC", "Jane", "30", "SF"))
 
 
-@pytest.mark.asyncio
 async def test_json_parser_preserves_structured_content(tmp_path):
     file_path = tmp_path / "person.json"
     file_path.write_text('{"name": "John", "age": 25}', encoding="utf-8")
@@ -72,7 +66,6 @@ async def test_json_parser_preserves_structured_content(tmp_path):
     }
 
 
-@pytest.mark.asyncio
 async def test_image_parser_keeps_metadata_when_vision_analysis_fails(tmp_path, monkeypatch):
     file_path = tmp_path / "square.png"
     Image.new("RGB", (100, 100), color="red").save(file_path)
@@ -93,13 +86,22 @@ async def test_image_parser_keeps_metadata_when_vision_analysis_fails(tmp_path, 
     }
 
 
-@pytest.mark.asyncio
 async def test_image_parser_skips_vision_for_images_over_provider_limit(tmp_path, monkeypatch):
     file_path = tmp_path / "large.png"
     Image.new("RGB", (100, 100), color="red").save(file_path)
     parser = ImageParser()
 
-    monkeypatch.setattr(Path, "stat", lambda _path: SimpleNamespace(st_size=MAX_IMAGE_SIZE + 1))
+    original_stat = Path.stat
+
+    def oversized_stat(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path == file_path:
+            fields = list(result)
+            fields[6] = MAX_IMAGE_SIZE + 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", oversized_stat)
 
     async def _unexpected_analysis(_file_path, *, prompt):  # noqa: ARG001
         raise AssertionError("oversized images must not be sent to vision")

@@ -22,6 +22,7 @@ async def resolve_assigned_tools(
         else {tool.name: tool for tool in await ToolService.list_tools_by_names(missing_names)}
     )
     tools = []
+    observations = []
     for tool_name in tool_names:
         tool = registered_tools[tool_name]
         if tool is None:
@@ -32,7 +33,7 @@ async def resolve_assigned_tools(
                 )
             try:
                 tool = tool_runtime_from_data(persisted_tool)
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, RuntimeError) as exc:
                 # One stored tool that no longer loads (the tools API reports it as tool_unloadable) is left out
                 # of the agent; it never stops the agent's other tools from loading.
                 tenant = get_current_tenant()
@@ -42,7 +43,10 @@ async def resolve_assigned_tools(
                     event="tool.unloadable_excluded",
                     data={"tool_name": tool_name, "agent_name": agent_name, "tenant": tenant},
                 )
+                observations.append((persisted_tool, True))
                 continue
+            observations.append((persisted_tool, False))
         tools.append(tool)
+    await ToolService.record_runtime_load_results(observations)
     available = await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
     return tools, available

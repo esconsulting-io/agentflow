@@ -53,7 +53,6 @@ def _admin_principal(**updates):
     )
 
 
-@pytest.mark.asyncio
 async def test_selected_kb_scope_uses_shared_verified_admin_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
     hq = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
@@ -76,7 +75,6 @@ async def test_selected_kb_scope_uses_shared_verified_admin_selection(monkeypatc
     )
 
 
-@pytest.mark.asyncio
 async def test_selected_kb_scope_preserves_unscoped_tenant_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     resolve = AsyncMock()
     monkeypatch.setattr(authorization, "resolve_admin_scope_selection", resolve)
@@ -87,7 +85,6 @@ async def test_selected_kb_scope_preserves_unscoped_tenant_requests(monkeypatch:
     resolve.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_verified_execution_principal_remains_kb_scoped_without_headers() -> None:
     principal = _admin_principal(
         runtime_provider="fabrikam",
@@ -103,7 +100,6 @@ async def test_verified_execution_principal_remains_kb_scoped_without_headers() 
     )
 
 
-@pytest.mark.asyncio
 async def test_verified_execution_principal_rejects_a_scope_segment_without_its_provider() -> None:
     principal = _admin_principal(
         runtime_provider="fabrikam",
@@ -117,7 +113,6 @@ async def test_verified_execution_principal_rejects_a_scope_segment_without_its_
     assert exc_info.value.body.message == "Knowledge-base scope is invalid."
 
 
-@pytest.mark.asyncio
 async def test_runtime_session_owner_boundary_allows_inherited_reads_but_only_local_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -142,7 +137,6 @@ async def test_runtime_session_owner_boundary_allows_inherited_reads_but_only_lo
     assert knowledge_base_scope_allows(scope, kb_id="kb-ownerless", owner_scope=None, manage=False)
 
 
-@pytest.mark.asyncio
 async def test_runtime_session_creation_uses_signed_leaf_owner() -> None:
     account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
     principal = _admin_principal(
@@ -161,7 +155,6 @@ async def test_runtime_session_creation_uses_signed_leaf_owner() -> None:
     assert scoped_principal is principal
 
 
-@pytest.mark.asyncio
 async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
     product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
     hq = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
@@ -206,7 +199,6 @@ async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypa
     )
 
 
-@pytest.mark.asyncio
 async def test_selected_scope_rejects_kb_bound_only_outside_effective_path(monkeypatch: pytest.MonkeyPatch) -> None:
     selected_path = (
         ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1"),
@@ -230,7 +222,6 @@ async def test_selected_scope_rejects_kb_bound_only_outside_effective_path(monke
     )
 
 
-@pytest.mark.asyncio
 async def test_selected_scope_allows_inherited_owner_but_denies_unknown_legacy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -270,7 +261,6 @@ async def test_selected_scope_allows_inherited_owner_but_denies_unknown_legacy(
     assert knowledge_base_scope_allows(scope, kb_id="kb-locally-disabled", owner_scope=selected_path[-1], manage=True)
 
 
-@pytest.mark.asyncio
 async def test_omitted_scope_addresses_only_ownerless_legacy_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -286,7 +276,6 @@ async def test_omitted_scope_addresses_only_ownerless_legacy_namespace(
     )
 
 
-@pytest.mark.asyncio
 async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -323,7 +312,6 @@ async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
     assert calls == 1
 
 
-@pytest.mark.asyncio
 async def test_real_authorization_helper_returns_404_for_sibling_bound_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
     hq = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
@@ -366,7 +354,6 @@ async def test_real_authorization_helper_returns_404_for_sibling_bound_kb(monkey
     assert exc_info.value.status_code == 404
 
 
-@pytest.mark.asyncio
 async def test_runtime_session_direct_id_enforces_owner_before_public_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

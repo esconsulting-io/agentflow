@@ -10,7 +10,7 @@ from app.api_errors import ApiError
 from app.endpoints import skills
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.mark.parametrize("kind", ["detail", "file"])

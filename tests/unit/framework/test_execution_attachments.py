@@ -6,17 +6,14 @@ import pytest
 
 from framework.execution import attachments as attachments_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 FILE_ID = "11111111-1111-4111-8111-111111111111"
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_returns_empty_for_no_ids():
     assert await attachments_module.gather_attachment_contents(None) == []
     assert await attachments_module.gather_attachment_contents([]) == []
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_requires_tenant_context(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: None)
 
@@ -24,7 +21,6 @@ async def test_gather_attachment_contents_requires_tenant_context(monkeypatch):
         await attachments_module.gather_attachment_contents([FILE_ID])
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_rejects_blank_attachment_id(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
@@ -32,7 +28,6 @@ async def test_gather_attachment_contents_rejects_blank_attachment_id(monkeypatc
         await attachments_module.gather_attachment_contents(["   "])
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_raises_when_attachment_missing(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
@@ -50,7 +45,6 @@ async def test_gather_attachment_contents_raises_when_attachment_missing(monkeyp
         await attachments_module.gather_attachment_contents([FILE_ID])
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_fetches_with_tenant_context(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
     seen: list[tuple[str, str | None, bool]] = []
@@ -76,7 +70,6 @@ async def test_gather_attachment_contents_fetches_with_tenant_context(monkeypatc
     assert result[0]["metadata"]["file_id"] == FILE_ID
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_reuses_authorized_metadata(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
     authorized_metadata = {"file_id": FILE_ID, "file_type": ".png", "s3_key": f"attachments/{FILE_ID}.png"}
@@ -105,7 +98,6 @@ async def test_gather_attachment_contents_reuses_authorized_metadata(monkeypatch
     assert result[0]["metadata"] == authorized_metadata
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_exposes_unavailable_metadata_without_reparsing(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
     authorized_metadata = {
@@ -132,7 +124,6 @@ async def test_gather_attachment_contents_exposes_unavailable_metadata_without_r
     ]
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_rejects_padded_attachment_id_before_fetch(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
@@ -150,7 +141,6 @@ async def test_gather_attachment_contents_rejects_padded_attachment_id_before_fe
         await attachments_module.gather_attachment_contents([f" {FILE_ID} "])
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_authorizes_before_content_fetch(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
     calls: list[tuple[str, str]] = []
@@ -177,7 +167,6 @@ async def test_gather_attachment_contents_authorizes_before_content_fetch(monkey
     assert calls == [("authorize", FILE_ID), ("content", FILE_ID)]
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_does_not_fetch_after_authorization_failure(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
@@ -198,7 +187,6 @@ async def test_gather_attachment_contents_does_not_fetch_after_authorization_fai
         await attachments_module.gather_attachment_contents([FILE_ID], authorize_file_id=_authorize)
 
 
-@pytest.mark.asyncio
 async def test_gather_attachment_contents_propagates_task_cancellation(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 

@@ -8,7 +8,9 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from bisect import bisect_left
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing
 from dataclasses import asdict
 from datetime import date
 import hashlib
@@ -18,8 +20,13 @@ import time
 from typing import Annotated, Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from app import agent_lab_sessions
+from app.agent_catalog import get_active_agent_catalog_entry, require_main_agent
+from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_response import ArtifactResponse, artifacts_to_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
@@ -29,10 +36,6 @@ from app.endpoints.conversation_cursor import (
     encode_conversation_cursor,
 )
 from app.endpoints.conversation_read_scope import resolve_conversation_read_visibility
-from app.endpoints.conversation_title_generation import (
-    generate_title_background as _generate_title_background,
-    log_title_generation_error as _log_title_generation_error,
-)
 from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
@@ -40,10 +43,8 @@ from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
     MACHINE_CONVERSATIONS_SCOPE,
-    MACHINE_EVAL_CHAT_SCOPE,
     is_tenant_admin_principal,
     principal_has_scope,
-    require_scoped_machine_principal,
     require_tenant_admin_principal,
     require_user_or_scoped_machine_principal,
 )
@@ -60,8 +61,6 @@ from app.endpoints.shared import (
     _validate_origin_string,
     conversation_access_policy_to_grants,
     require_conversation_agent_scope,
-    require_main_agent,
-    validate_eval_environment_header,
 )
 from app.endpoints.sse_event_shapes import (
     CONVERSATION_STREAM_RECOVERY_MODE,
@@ -69,6 +68,14 @@ from app.endpoints.sse_event_shapes import (
     conversation_stream_event,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.schemas.conversation_stream import (
+    CONVERSATION_LAST_MESSAGE_AT_DESCRIPTION,
+    CONVERSATION_STREAM_RESPONSES,
+    ConversationMarkerResponse,
+    ConversationMetadataResponse,
+    ConversationRunResponse,
+    ConversationStreamEvent,
+)
 from app.schemas.goals import (
     GoalActionRequest,
     GoalEventsResponse,
@@ -95,6 +102,8 @@ from framework.conversation_scope import (
     UnrecordedConversationCreationScope,
     creation_scope_attribution,
 )
+from framework.database import clock as database_clock
+from framework.database._conversation_recovery_mixin import ConversationRecoverySource
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -112,18 +121,24 @@ from framework.database.base import (
     ConversationGrantData,
     ConversationMarkerData,
     ConversationMarkerKind,
-    ConversationMarkerSourceType,
     ConversationMarkerState,
     ConversationOriginType,
     ConversationPartData,
     ConversationRunData,
     ConversationRunStatus,
+    ConversationTruncationBlocked,
     is_user_visible_part,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
 from framework.evals.context import eval_environment_scope
+from framework.execution.request_lock import (
+    CONVERSATION_TURN_LOCK_MESSAGE,
+    RequestLockUnavailable,
+    try_acquire_request_lock,
+)
+from framework.execution.root_turn import RootTurnBusy
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
@@ -149,13 +164,15 @@ from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalTimelineState
+from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text, redact_value
-from framework.services.access_control_service import require_conversation_access
-from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
+from framework.services.access_control_service import verify_conversation_access
+from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_candidate_conversation
 from framework.services.artifact_draft_projection import (
+    artifact_control_parts_changed,
     load_artifact_privacy_context,
     public_model_messages,
     public_request_snapshot_payload,
@@ -164,8 +181,14 @@ from framework.services.artifact_draft_projection import (
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
+from framework.services.conversation_root_turn_service import RootTurnAuthorityLost, RootTurnAuthorityUnavailable
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.conversation_stream_signatures import pending_execution_signature
+from framework.services.conversation_tail_projection import incremental_tail_parts, tail_scope
+from framework.services.conversation_title_generation import (
+    generate_title_background as _generate_title_background,
+    log_title_generation_error as _log_title_generation_error,
+)
 from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState, validate_title_metadata
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
@@ -174,6 +197,7 @@ from framework.services.goal_background_run_guard import GoalBackgroundRunInFlig
 from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
 from framework.services.goal_service import (
     ActiveGoalConflictError,
+    GoalDeadlineNotFutureError,
     GoalNotFoundError,
     GoalService,
     GoalServiceError,
@@ -185,6 +209,7 @@ from framework.services.goal_start_follow_up import (
     record_goal_start_follow_up_failure,
     run_goal_start_follow_up,
 )
+from framework.services.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.response_write_fences import public_writer_metadata
 from framework.services.timeline_service import TimelineBuilder
@@ -194,7 +219,8 @@ from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.streaming.response import create_sse_response
+from framework.streaming.response import SSE_RESPONSE, create_sse_response
+from framework.streaming.run_contract import RUN_SSE_MEDIA
 from framework.tools.datasets import DatasetColumn
 from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import fire_and_forget
@@ -316,12 +342,14 @@ async def _require_tenant_scope_conversation_access(current_user: AuthenticatedP
     raise HTTPException(status_code=403, detail=detail)
 
 
-async def _require_conversation_debug_access(current_user: AuthenticatedPrincipal) -> None:
+async def get_conversation_debug_principal(
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AuthenticatedPrincipal:
     detail = f"Conversation LLM debug output requires {MACHINE_CONVERSATIONS_DEBUG_SCOPE} or tenant admin scope."
     if principal_has_scope(current_user, MACHINE_CONVERSATIONS_DEBUG_SCOPE):
-        return
+        return current_user
     if await is_tenant_admin_principal(current_user, detail=detail):
-        return
+        return current_user
     raise HTTPException(status_code=403, detail=detail)
 
 
@@ -422,8 +450,12 @@ class ConversationPartFeedbackResponse(BaseModel):
     success: bool
     conversation_id: str
     part_id: str
-    feedback: ConversationPartFeedbackValue | None = None
-    feedback_updated_at: str | None = None
+    feedback: ConversationPartFeedbackValue | None
+    feedback_updated_at: str | None
+    saved_agent_definition: SavedAgentDefinition | None = Field(
+        default=None,
+        description="Saved base definition of the unique final successful root request; excludes invocation overrides.",
+    )
 
 
 class ConversationMarkReadResponse(BaseModel):
@@ -498,13 +530,6 @@ class ConversationCreateRequest(BaseModel):
         return value
 
 
-_LAST_MESSAGE_AT_DESCRIPTION = (
-    "Bumped only by user-visible parts so the SPA's unread blue-dot ignores "
-    "tool/system/sub-agent activity. ``updated_at`` still bumps on every part "
-    "insert (sidebar sort + change detection)."
-)
-
-
 async def _conversation_agent_id_or_default(agent_id: str | None) -> str:
     """Return a canonical DB agent id for conversation persistence."""
     if agent_id is not None:
@@ -519,37 +544,6 @@ async def _conversation_agent_id_or_default(agent_id: str | None) -> str:
             detail="MainAgent database id must be available before conversation persistence.",
         )
     return default_agent_id
-
-
-class ConversationMetadataResponse(BaseModel):
-    """Canonical conversation metadata response."""
-
-    id: str
-    title: str | None = None
-    agent_id: str | None = None
-    owner_user_id: str | None = None
-    creation_scope: ConversationCreationScopeAttribution = Field(
-        default_factory=lambda: UnrecordedConversationCreationScope(status="unknown")
-    )
-    created_at: str
-    updated_at: str
-    is_active: bool
-    metadata: dict[str, Any]
-    origin_type: ConversationOriginType
-    origin_id: str | None = None
-    origin_metadata: dict[str, Any] | None = None
-    last_read_at: str | None = None
-    last_message_at: str | None = Field(default=None, description=_LAST_MESSAGE_AT_DESCRIPTION)
-    has_active_generation: bool = False
-    latest_run_status: ConversationRunStatus | None = None
-    message_count: int | None = None
-    attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
-    active_goal_attention_since: str | None
-    has_active_goal: bool = False
-    active_goal_id: str | None = None
-    active_goal_status: GoalRunStatus | None = None
-    active_goal_version: int | None = None
-    access_level: Literal["owner", "editor", "viewer"] | None = None
 
 
 class ConversationInfoResponse(BaseModel):
@@ -681,22 +675,6 @@ class ConversationTitlesResponse(BaseModel):
     titles: dict[str, str]
 
 
-class ConversationRunResponse(BaseModel):
-    """Response body for a conversation run row."""
-
-    id: str
-    conversation_id: str
-    message_id: str | None = None
-    root_call_id: str | None = None
-    user_id: str | None = None
-    status: ConversationRunStatus
-    started_at: str
-    updated_at: str
-    completed_at: str | None = None
-    error_info: dict[str, Any] | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-
 class ConversationRunListResponse(BaseModel):
     """Response body for listing conversation runs."""
 
@@ -704,22 +682,6 @@ class ConversationRunListResponse(BaseModel):
     total: int
     limit: int
     offset: int
-
-
-class ConversationMarkerResponse(BaseModel):
-    """Response body for a conversation marker row."""
-
-    id: str
-    conversation_id: str
-    user_id: str | None = None
-    kind: ConversationMarkerKind
-    state: ConversationMarkerState
-    source_type: ConversationMarkerSourceType | None = None
-    source_id: str | None = None
-    value: dict[str, Any]
-    created_at: str
-    updated_at: str
-    resolved_at: str | None = None
 
 
 class ConversationMarkerListResponse(BaseModel):
@@ -955,7 +917,7 @@ class ConversationSummary(BaseModel):
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None
-    last_message_at: str | None = Field(default=None, description=_LAST_MESSAGE_AT_DESCRIPTION)
+    last_message_at: str | None = Field(default=None, description=CONVERSATION_LAST_MESSAGE_AT_DESCRIPTION)
     has_active_generation: bool = False
     message_count: int | None = None
     feedback_summary: dict[str, bool] = Field(default_factory=lambda: {"positive": False, "negative": False})
@@ -1013,7 +975,7 @@ def _to_iso(value: Any) -> str | None:
     return str(value)
 
 
-def _conversation_run_to_response(run: ConversationRunData) -> ConversationRunResponse:
+def conversation_run_to_response(run: ConversationRunData) -> ConversationRunResponse:
     return ConversationRunResponse(
         id=run.id,
         conversation_id=run.conversation_id,
@@ -1061,13 +1023,15 @@ async def _goal_overview_for_snapshot(
         return goal_overview_response(
             conversation_id=conversation_id,
             snapshot=None,
+            reference_time=None,
             timeline_total=0,
         )
 
-    events, continuations, raw_marker = await asyncio.gather(
+    events, continuations, raw_marker, reference_time = await asyncio.gather(
         GoalService.list_recent_events(snapshot.goal.id, limit=20),
         GoalService.list_continuations(snapshot.goal.id, limit=20),
         ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
+        database_clock.utc_now_naive(),
     )
     timeline_total = events[-1].sequence
     marker = visible_goal_attention_marker(
@@ -1079,6 +1043,7 @@ async def _goal_overview_for_snapshot(
     return goal_overview_response(
         conversation_id=conversation_id,
         snapshot=snapshot,
+        reference_time=reference_time,
         timeline_total=timeline_total,
         events=events,
         continuations=continuations,
@@ -1208,9 +1173,8 @@ async def _require_conversation_mutation_access(
         return None
     # Keep the Agent Lab policy owned by its endpoint/service boundary while
     # applying it to generic conversation mutation routes too.
-    from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
 
-    await _require_writable_agent_lab_conversation(conversation)
+    await agent_lab_sessions.require_writable_agent_lab_conversation(conversation)
     return conversation
 
 
@@ -1325,6 +1289,7 @@ _CONVERSATION_STREAM_CHANGE_STATE_CURSOR_KEYS = frozenset(
         "pending_execution_signature",
         "pending_collaboration",
         "marker_signatures",
+        "budget_warning_signatures",
         "conversation_replay_version",
     }
 )
@@ -1341,12 +1306,15 @@ def _conversation_snapshot_signature(snapshot: dict[str, Any]) -> str:
     runs_signature = [
         {k: v for k, v in run.items() if k not in _RUN_SIGNATURE_VOLATILE_FIELDS} for run in snapshot.get("runs", [])
     ]
-    signature_view = {**snapshot, "runs": runs_signature}
+    signature_view = {**_public_conversation_stream_snapshot(snapshot), "runs": runs_signature}
+    signature_view["_public_parts"] = [
+        _public_conversation_stream_part_delta(part) for part in snapshot.get("_parts", [])
+    ]
     return json.dumps(signature_view, default=str, separators=(",", ":"), sort_keys=True)
 
 
 def _conversation_run_change_signature(run: ConversationRunData) -> dict[str, Any]:
-    payload = _conversation_run_to_response(run).model_dump()
+    payload = conversation_run_to_response(run).model_dump()
     return {k: v for k, v in payload.items() if k not in _RUN_SIGNATURE_VOLATILE_FIELDS}
 
 
@@ -1488,6 +1456,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
 
     return {
         "is_active": is_active,
+        "_conversation": conversation,
         "_run_result": run_result,
         "_markers": markers,
         "cursor": {
@@ -1516,16 +1485,45 @@ async def _build_conversation_stream_snapshot(
     conversation_id: str,
     user_id: str,
     *,
+    conversation: ConversationData | None = None,
+    budget_warnings: dict[str, dict[str, Any]] | None = None,
     run_result: tuple[list[ConversationRunData], list[ConversationRunData]] | None = None,
     markers: list[ConversationMarkerData] | None = None,
     pending_collaboration: bool | None = None,
+    recovery_source: ConversationRecoverySource | None = None,
+    previous_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a durable, UI-ready snapshot for stream resume/reconnect clients."""
-    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is None:
+        conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
+    preceding_source = recovery_source
+    recovery_source = await db.get_conversation_recovery_source(conversation_id, preceding_source)
+    preceding_controls = (
+        previous_snapshot.get("_projection_controls")
+        if (
+            previous_snapshot is not None
+            and previous_snapshot.get("_recovery_source") is preceding_source
+            and preceding_source is not None
+        )
+        else None
+    )
+    reusable_artifact_controls = (
+        preceding_controls
+        if (
+            preceding_controls is not None
+            and preceding_source is not None
+            and preceding_controls["viewer"] == user_id
+            and not recovery_source.changed_artifact_ids
+            and not artifact_control_parts_changed(
+                recovery_source.parts, preceding_source.parts, recovery_source.changed_part_ids
+            )
+        )
+        else None
+    )
     if pending_collaboration is None:
         pending_collaboration = await db.has_pending_root_wake(conversation_id)
     run_result_source: Awaitable[tuple[list[ConversationRunData], list[ConversationRunData]]]
@@ -1549,44 +1547,82 @@ async def _build_conversation_stream_snapshot(
         (budget_warnings_result, draft_ids_result),
     ) = await asyncio.gather(
         asyncio.gather(
-            db.get_conversation_metrics(conversation_id),
+            _ready_result(sorted(recovery_source.metrics.values(), key=lambda metric: (metric.timestamp, metric.id))),
             db.get_conversation_attachments(conversation_id),
-            ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
+            _ready_result(recovery_source.hydrated_parts),
             run_result_source,
             marker_source,
-            ConversationService.list_runs(conversation_id, limit=None),
+            _ready_result(sorted(recovery_source.runs.values(), key=lambda run: run.updated_at, reverse=True)),
             return_exceptions=True,
         ),
         asyncio.gather(
-            list_budget_warnings_for_viewer(conversation_id, user_id),
-            load_artifact_privacy_context(conversation_id),
+            list_budget_warnings_for_viewer(conversation_id, user_id)
+            if budget_warnings is None
+            else _ready_result(budget_warnings),
+            _ready_result(reusable_artifact_controls["privacy"])
+            if reusable_artifact_controls is not None
+            else load_artifact_privacy_context(conversation_id),
             return_exceptions=True,
         ),
     )
     metrics = _unwrap_gathered_result(metrics_result)
     attachments = _unwrap_gathered_result(attachments_result)
     artifact_privacy = _unwrap_gathered_result(draft_ids_result)
-    parts = withhold_drafts_from_parts(
-        _unwrap_gathered_result(parts_result),
-        artifact_privacy,
-    )
-    parts = await expand_visible_citation_parts(parts, surface="conversation_stream")
+    raw_parts = _unwrap_gathered_result(parts_result)
     run_result = _unwrap_gathered_result(run_result_value)
     markers = _unwrap_gathered_result(markers_result)
     budget_warnings = _unwrap_gathered_result(budget_warnings_result)
+    timeline_runs = _unwrap_gathered_result(timeline_runs_result)
+    approvals = (
+        reusable_artifact_controls["approvals"]
+        if reusable_artifact_controls is not None
+        else await _timeline_approval_states(conversation_id, raw_parts)
+    )
+    controls = {
+        "viewer": user_id,
+        "conversation_metadata": conversation.metadata,
+        "privacy": artifact_privacy,
+        "attachments": attachments,
+        "runs": [_conversation_run_change_signature(run) for run in timeline_runs],
+        "approvals": approvals,
+        "warnings": budget_warnings,
+    }
+    selected_parts = incremental_tail_parts(recovery_source, previous_snapshot, controls)
+    incremental = selected_parts is not None
+    if selected_parts is None:
+        selected_parts = raw_parts
+    projected = withhold_drafts_from_parts(selected_parts, artifact_privacy)
+    projected = await expand_visible_citation_parts(projected, surface="conversation_stream")
+    selected_ids = {part.id for part in projected}
+    selected_calls = {part.call_id for part in projected}
+    messages = _build_timeline_from_parts(
+        parts=projected,
+        metrics=[metric for metric in metrics if metric.call_id in selected_calls] if incremental else metrics,
+        attachments=[attachment for attachment in attachments if attachment.part_id in selected_ids]
+        if incremental
+        else attachments,
+        conversation_metadata=conversation.metadata,
+        runs=timeline_runs,
+        memory_recall_viewer_user_id=user_id,
+        budget_warnings_by_part_id=budget_warnings,
+        approval_states=approvals,
+    )
+    projected_by_id = {part.id: part for part in projected}
+    part_payloads = [_conversation_stream_part_payload(part) for part in projected]
+    if incremental:
+        assert previous_snapshot is not None
+        scope_seq = previous_snapshot["_tail_scope"][1]
+        prefix_parts = previous_snapshot["_parts"]
+        prefix_end = bisect_left(prefix_parts, scope_seq, key=lambda part: part["seq"])
+        part_payloads = prefix_parts[:prefix_end] + part_payloads
+        messages = [message for message in previous_snapshot["messages"] if message["seq"] < scope_seq] + messages
+        projected_by_id = {
+            key: part for key, part in previous_snapshot["_projection_parts"].items() if part.seq < scope_seq
+        } | projected_by_id
+    parts = [projected_by_id[part.id] for part in raw_parts]
     attention_status = _attention_status_from_active_markers(markers)
     runs, active_runs = run_result
 
-    messages = _build_timeline_from_parts(
-        parts=parts,
-        metrics=metrics,
-        attachments=attachments,
-        conversation_metadata=conversation.metadata,
-        runs=_unwrap_gathered_result(timeline_runs_result),
-        memory_recall_viewer_user_id=user_id,
-        budget_warnings_by_part_id=budget_warnings,
-        approval_states=await _timeline_approval_states(conversation_id, parts),
-    )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
     pending_execution_parts = [part for part in parts if _is_pending_execution_part(part)]
     # Historical conversations may have a durable streaming assistant row but no
@@ -1602,7 +1638,7 @@ async def _build_conversation_stream_snapshot(
     max_seq = max((part.seq for part in parts), default=0)
     parts_latest_time = max((part.started_at for part in parts if part.started_at), default=None)
 
-    run_payloads = [_conversation_run_to_response(run).model_dump() for run in runs]
+    run_payloads = [conversation_run_to_response(run).model_dump() for run in runs]
     marker_payloads = [_conversation_marker_to_response(marker).model_dump() for marker in markers]
     active_run_ids = [run.id for run in active_runs]
     streaming_part_ids = [part.id for part in streaming_parts]
@@ -1613,10 +1649,14 @@ async def _build_conversation_stream_snapshot(
     )
     conversation_payload["attention_status"] = attention_status
 
-    return {
+    result = {
         "conversation": conversation_payload,
         "messages": messages,
-        "_parts": [_conversation_stream_part_payload(part) for part in parts],
+        "_projection_controls": controls,
+        "_projection_parts": projected_by_id,
+        "_tail_scope": tail_scope(raw_parts),
+        "_recovery_source": recovery_source,
+        "_parts": part_payloads,
         "runs": run_payloads,
         "markers": marker_payloads,
         "is_active": is_active,
@@ -1643,6 +1683,22 @@ async def _build_conversation_stream_snapshot(
             "budget_warning_signatures": budget_warnings,
         },
     }
+
+    if incremental:
+        assert previous_snapshot is not None
+        result["_delta_base_id"] = id(previous_snapshot)
+        scope_seq = previous_snapshot["_tail_scope"][1]
+
+        def tail_view(value: dict[str, Any]) -> dict[str, Any]:
+            return {
+                **value,
+                "messages": [message for message in value["messages"] if message["seq"] >= scope_seq],
+                "_parts": [part for part in value["_parts"] if part["seq"] >= scope_seq],
+            }
+
+        result["_delta"] = _conversation_stream_delta(tail_view(previous_snapshot), tail_view(result))
+
+    return result
 
 
 def _conversation_stream_cursor_fingerprint(cursor: dict[str, Any]) -> str:
@@ -1730,7 +1786,7 @@ def _exact_non_empty_string(value: Any) -> str | None:
 
 
 def _public_conversation_stream_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in snapshot.items() if key != "_parts"}
+    return {key: value for key, value in snapshot.items() if not key.startswith("_")}
 
 
 def _public_conversation_stream_part_delta(part: dict[str, Any]) -> dict[str, Any]:
@@ -1745,6 +1801,8 @@ def _public_conversation_stream_part_delta(part: dict[str, Any]) -> dict[str, An
 
 
 def _conversation_stream_delta(previous_snapshot: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    if snapshot.get("_delta_base_id") == id(previous_snapshot):
+        return snapshot["_delta"]
     previous_parts = {part["id"]: _public_conversation_stream_part_delta(part) for part in previous_snapshot["_parts"]}
     current_parts = [_public_conversation_stream_part_delta(part) for part in snapshot["_parts"]]
     changed_parts = [part for part in current_parts if previous_parts.get(part["id"]) != part]
@@ -1828,7 +1886,7 @@ async def _conversation_stream_events(
     initial_snapshot: dict[str, Any] | None = None,
     resume_cursor: str | None = None,
     resume_seq: int | None = None,
-) -> AsyncIterator[dict[str, Any]]:
+) -> AsyncGenerator[dict[str, Any], None]:
     """Yield initial and changed durable conversation snapshots until idle.
 
     Resume cursors do not trigger partial event replay. This stream is a
@@ -1900,46 +1958,90 @@ async def _conversation_stream_events(
             if snapshot is None:
                 if db is None:
                     db = await get_database()
-                change_token: dict[str, Any] | None = None
-                change_token_available = False
-                change_token_method = getattr(db, "get_conversation_stream_change_token", None)
-                if callable(change_token_method):
-                    typed_change_token_method = cast(Callable[[str], Awaitable[Any]], change_token_method)
-                    change_token_value = await typed_change_token_method(conversation_id)
-                    if change_token_value is None:
-                        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
-                    if isinstance(change_token_value, dict):
-                        change_token = change_token_value
-                        change_token_available = True
+                previous_source = (
+                    last_emitted_snapshot.get("_recovery_source") if last_emitted_snapshot is not None else None
+                )
+                change_token = await db.get_conversation_stream_change_token(
+                    conversation_id, recovery_snapshot=previous_source.snapshot if previous_source is not None else None
+                )
+                if change_token is None:
+                    raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
                 title_wait_expired = (
                     last_emitted_snapshot is not None
                     and not last_emitted_snapshot["is_active"]
                     and 0 < _conversation_stream_pending_title_until(last_emitted_snapshot) <= time.time()
                 )
-                if change_token_available and change_token == last_change_token and not title_wait_expired:
+                if (
+                    change_token == last_change_token
+                    and not change_token.get("recovery_changed", False)
+                    and not title_wait_expired
+                ):
                     await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
                     continue
-                change_state = await _build_conversation_stream_change_state(conversation_id, user_id)
-                change_state_signature = _conversation_stream_change_signature(change_state)
-                if change_state_signature == last_change_state_signature and not title_wait_expired:
-                    if change_token_available:
+                if not await verify_conversation_access(conversation_id, user_id):
+                    # A revoked viewer's open connection must close before reading the next update.
+                    return
+                if previous_source is not None and (
+                    last_change_token is not None or change_token.get("recovery_changed", False)
+                ):
+                    # An established source refresh computes the exact cursor for
+                    # indexed and parent-only changes alike. A preliminary parts
+                    # statistics query would scan the same history redundantly.
+                    # Reap/reconcile lifecycle state before capturing its source snapshot.
+                    run_result = await _list_conversation_stream_runs(conversation_id)
+                    snapshot = await _build_conversation_stream_snapshot(
+                        conversation_id,
+                        user_id,
+                        run_result=run_result,
+                        recovery_source=previous_source,
+                        previous_snapshot=last_emitted_snapshot,
+                    )
+                    change_state_signature = _conversation_stream_change_signature(
+                        _conversation_stream_change_state_from_snapshot(snapshot)
+                    )
+                else:
+                    change_state = await _build_conversation_stream_change_state(conversation_id, user_id)
+                    change_state_signature = _conversation_stream_change_signature(change_state)
+                    if change_state_signature == last_change_state_signature and not title_wait_expired:
                         last_change_token = change_token
-                    await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
-                    continue
-                snapshot = await _build_conversation_stream_snapshot(
-                    conversation_id,
-                    user_id,
-                    run_result=change_state.get("_run_result"),
-                    markers=change_state.get("_markers"),
-                    pending_collaboration=change_state["cursor"]["pending_collaboration"],
-                )
-                if change_token_available:
-                    last_change_token = change_token
+                        await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
+                        continue
+                    snapshot = await _build_conversation_stream_snapshot(
+                        conversation_id,
+                        user_id,
+                        conversation=change_state["_conversation"],
+                        budget_warnings=change_state["cursor"]["budget_warning_signatures"],
+                        run_result=change_state.get("_run_result"),
+                        markers=change_state.get("_markers"),
+                        pending_collaboration=change_state["cursor"]["pending_collaboration"],
+                        recovery_source=previous_source,
+                        previous_snapshot=last_emitted_snapshot,
+                    )
+                last_change_token = {**change_token, "recovery_changed": False}
             else:
                 change_state = _conversation_stream_change_state_from_snapshot(snapshot)
                 change_state_signature = _conversation_stream_change_signature(change_state)
 
-            snapshot_signature = _conversation_snapshot_signature(snapshot)
+            if last_emitted_snapshot is not None and snapshot.get("_delta_base_id") == id(last_emitted_snapshot):
+                delta = snapshot["_delta"]
+
+                def metadata(value: dict[str, Any]) -> dict[str, Any]:
+                    return {key: item for key, item in value.items() if not key.startswith("_") and key != "messages"}
+
+                changed = any(
+                    delta[key] for key in ("messages", "changed_parts", "removed_message_ids", "removed_part_ids")
+                ) or _conversation_snapshot_signature(metadata(snapshot)) != _conversation_snapshot_signature(
+                    metadata(last_emitted_snapshot)
+                )
+                snapshot_signature = f"incremental:{id(snapshot)}" if changed else last_snapshot_signature
+            else:
+                if (
+                    last_emitted_snapshot is not None
+                    and last_snapshot_signature
+                    and last_snapshot_signature.startswith("incremental:")
+                ):
+                    last_snapshot_signature = _conversation_snapshot_signature(last_emitted_snapshot)
+                snapshot_signature = _conversation_snapshot_signature(snapshot)
             if snapshot_signature != last_snapshot_signature:
                 event = _conversation_stream_snapshot_or_update_event(
                     "conversation_snapshot" if last_snapshot_signature is None else "conversation_update",
@@ -1968,6 +2070,8 @@ async def _conversation_stream_events(
                 yield event
                 last_snapshot_signature = snapshot_signature
                 last_emitted_snapshot = snapshot
+            if last_emitted_snapshot is not None:
+                last_emitted_snapshot.update({key: value for key, value in snapshot.items() if key.startswith("_")})
             last_change_state_signature = change_state_signature
 
             if not snapshot["is_active"] and _conversation_stream_pending_title_until(snapshot) <= time.time():
@@ -1997,6 +2101,15 @@ async def _conversation_stream_events(
                 await detached_run_subscriber_detached(root_call_id, subscriber_token)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
                 logger.warning(f"Conversation stream subscriber detach failed for root call {root_call_id}: {exc}")
+
+
+async def _conversation_stream_wire_events(
+    events: AsyncGenerator[dict[str, Any], None],
+) -> AsyncGenerator[dict[str, Any], None]:
+    """Validate the public envelope once at HTTP handoff; keep domain JSON flexible."""
+    async with aclosing(events) as owned:
+        async for event in owned:
+            yield ConversationStreamEvent.model_validate(event).model_dump(exclude_unset=True)
 
 
 def _conversation_stream_pending_title_until(snapshot: dict[str, Any]) -> float:
@@ -2718,8 +2831,6 @@ async def select_compare_variant(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     try:
-        from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
-
         sibling_root_call_ids, parts_replaced, writer = await ConversationService.select_compare_variant(
             conversation_id, payload.root_call_id, selector_user_id=current_user.user_id
         )
@@ -2774,6 +2885,23 @@ async def start_conversation_goal(
     eval_environment: Annotated[str | None, Header(alias="X-AgentFlow-Eval-Environment")] = None,
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
+    if eval_environment is not None:
+        # Older runners use this route with the machine-only eval header.
+        from app.endpoints.internal_evals import require_goal_seed_environment
+
+        require_goal_seed_environment(current_user, eval_environment)
+    return await start_authorized_conversation_goal(
+        http_request, payload, conversation_id, current_user, eval_environment
+    )
+
+
+async def start_authorized_conversation_goal(
+    http_request: Request,
+    payload: GoalStartRequest,
+    conversation_id: str,
+    current_user: AuthenticatedPrincipal,
+    eval_environment: str | None,
+) -> GoalOverviewResponse:
     current_user = await get_execution_principal(http_request, current_user)
     _require_goal_feature_tenant(current_user)
     conversation = await _require_conversation_mutation_access(
@@ -2786,14 +2914,6 @@ async def start_conversation_goal(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
     if not conversation.agent_id:
         raise HTTPException(status_code=400, detail="Conversation goal start requires an agent.")
-    if eval_environment is not None:
-        require_scoped_machine_principal(
-            current_user,
-            required_scope=MACHINE_EVAL_CHAT_SCOPE,
-            detail="Eval-backed goal seed requires a machine eval principal.",
-        )
-        validate_eval_environment_header(eval_environment)
-
     await bind_knowledge_base_scope_authority(http_request, current_user)
 
     try:
@@ -2813,6 +2933,10 @@ async def start_conversation_goal(
         )
     except ActiveGoalConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoalDeadlineNotFutureError as exc:
+        raise RequestValidationError(
+            [{"type": "value_error", "loc": ("body", "deadline_at"), "msg": f"Value error, {exc}"}]
+        ) from exc
     except GoalServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2980,6 +3104,10 @@ async def update_conversation_goal(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except GoalVersionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoalDeadlineNotFutureError as exc:
+        raise RequestValidationError(
+            [{"type": "value_error", "loc": ("body", "deadline_at"), "msg": f"Value error, {exc}"}]
+        ) from exc
     except GoalServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3166,7 +3294,7 @@ async def get_cached_result(
         current_user.user_id,
     )
     from framework.exceptions import ToolError
-    from tools.internal.cached_result import read_visible_cached_tool_result
+    from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 
     try:
         result = await read_visible_cached_tool_result(conversation_id, cache_id)
@@ -3189,7 +3317,7 @@ async def get_cached_result_items(
         current_user.user_id,
     )
     from framework.exceptions import ToolError
-    from tools.internal.cached_result import read_visible_cached_tool_result
+    from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 
     try:
         result = await read_visible_cached_tool_result(conversation_id, cache_id)
@@ -3376,7 +3504,7 @@ async def get_conversation_timeline(
     }
 
 
-@router.get("/{conversation_id}/changes/stream")
+@router.get("/{conversation_id}/changes/stream", response_class=StreamingResponse, responses=SSE_RESPONSE)
 async def stream_conversation_changes(
     conversation_id: Annotated[str, Path(description="The conversation ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
@@ -3412,7 +3540,7 @@ async def stream_conversation_changes(
         raise
 
 
-@router.get("/{conversation_id}/stream")
+@router.get("/{conversation_id}/stream", response_class=StreamingResponse, responses=CONVERSATION_STREAM_RESPONSES)
 async def stream_conversation_updates(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
@@ -3482,7 +3610,7 @@ async def stream_conversation_updates(
             resume_seq=resume_seq,
         )
         return create_sse_response(
-            event_generator,
+            _conversation_stream_wire_events(event_generator),
             cancel_on_disconnect=False,
             sse_lease=sse_lease,
         )
@@ -3519,22 +3647,21 @@ async def update_conversation_part_feedback(
     if conversation is not None and scope == "tenant":
         # Import lazily to keep the generic conversations module independent
         # during router initialization while reusing Agent Lab's catalog policy.
-        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
 
-        await _require_writable_agent_lab_conversation(conversation)
+        await agent_lab_sessions.require_writable_agent_lab_conversation(conversation)
 
     db = await get_database()
-    conv_parts = await ConversationService.get_conversation_parts(
-        conversation_id, limit=None, omit_summarized_tool_output=True
-    )
-    part = next((p for p in conv_parts if p.id == part_id), None)
+    part = await ConversationService.get_conversation_part(part_id, conversation_id=conversation_id)
     if part is None:
         raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
     if part.part_type != AGENT_TEXT_PART_TYPE:
         raise HTTPException(status_code=400, detail="Feedback can only be set on assistant messages")
-    if part.id not in TimelineBuilder(conv_parts, []).visible_assistant_part_ids():
+    if not await ConversationService.is_visible_feedback_assistant_part(conversation_id, part_id):
         raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
 
+    saved_definition = (
+        await get_final_saved_agent_definition(conversation_id, part.call_id) if part.call_id is not None else None
+    )
     feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
     # ``bump_conversation_activity=False`` so a thumbs-up on an already-read
     # assistant message does not bump ``last_message_at`` and re-flag the
@@ -3557,6 +3684,7 @@ async def update_conversation_part_feedback(
         part_id=updated.id,
         feedback=updated.feedback,
         feedback_updated_at=_to_iso(updated.feedback_updated_at),
+        saved_agent_definition=saved_definition,
     )
 
 
@@ -3576,35 +3704,53 @@ async def delete_conversation_messages_from_part(
         required_access_level="editor",
     )
 
-    conversation_parts = await ConversationService.get_conversation_parts(
-        conversation_id, limit=None, omit_summarized_tool_output=True
-    )
-    part = next((candidate for candidate in conversation_parts if candidate.id == part_id), None)
-    if part is None or part.part_type != "user" or not _is_visible_flat_message_part(part):
+    part = await ConversationService.get_conversation_part(part_id, conversation_id=conversation_id)
+    if (
+        part is None
+        or part.replaced_at is not None
+        or part.part_type != "user"
+        or not _is_visible_flat_message_part(part)
+    ):
         raise HTTPException(status_code=404, detail=f"Conversation message {part_id} not found")
 
-    await cancel_active_runs_for_conversation(
-        conversation_id,
-        tenant=current_user.tenant_name,
-        user_id=current_user.user_id,
-        require_settled=True,
-    )
-
-    replaced_count = await ConversationService.mark_parts_replaced_from_seq(conversation_id, part.seq)
-    if replaced_count == 0:
-        raise HTTPException(
-            status_code=409,
-            detail="Conversation message was concurrently replaced; reload the conversation and retry",
+    try:
+        admission = await try_acquire_request_lock(
+            tenant_id=current_user.tenant_name,
+            conversation_id=conversation_id,
+            message_id=CONVERSATION_TURN_LOCK_MESSAGE,
+            ttl_sec=300,
         )
-
-    conversation = await ConversationService.get_conversation(conversation_id)
-    metadata = getattr(conversation, "metadata", None)
-    checkpoint = (
-        metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY) if isinstance(metadata, dict) else None
-    )
-    covered_until_seq = checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
-    if isinstance(covered_until_seq, int) and part.seq <= covered_until_seq:
-        await ConversationService.invalidate_memory_checkpoint(conversation_id)
+    except RequestLockUnavailable as exc:
+        raise HTTPException(503, "Conversation admission is unavailable; retry truncation later") from exc
+    if admission is None:
+        raise HTTPException(409, "Another turn is being submitted; retry truncation after admission completes")
+    try:
+        await cancel_active_runs_for_conversation(
+            conversation_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.user_id,
+            require_settled=True,
+        )
+        try:
+            replaced_count, _ = await ConversationService.truncate_from_user_part(conversation_id, part_id)
+        except ConversationTruncationBlocked as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RootTurnBusy as exc:
+            raise HTTPException(
+                409, "A conversation turn still owns the timeline; retry truncation after it settles"
+            ) from exc
+        except RootTurnAuthorityLost as exc:
+            raise HTTPException(
+                409, "Timeline ownership changed; reload the conversation and retry truncation"
+            ) from exc
+        except RootTurnAuthorityUnavailable as exc:
+            raise HTTPException(503, "Timeline ownership is unavailable; retry truncation later") from exc
+        if replaced_count == 0:
+            raise HTTPException(
+                409, "Conversation message was concurrently replaced; reload the conversation and retry"
+            )
+    finally:
+        await admission.release()
 
 
 @router.post(
@@ -3666,7 +3812,7 @@ async def list_conversation_runs(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return ConversationRunListResponse(
-        runs=[_conversation_run_to_response(run) for run in runs],
+        runs=[conversation_run_to_response(run) for run in runs],
         total=total,
         limit=limit,
         offset=offset,
@@ -3682,14 +3828,110 @@ async def get_conversation_run(
     run_id: str = Path(..., description="The run ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationRunResponse:
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
+    run = await read_accessible_run(run_id, current_user, conversation_id=conversation_id)
+    return conversation_run_to_response(run)
+
+
+async def read_accessible_run(
+    run_id: str,
+    current_user: AuthenticatedPrincipal,
+    *,
+    conversation_id: str | None = None,
+) -> ConversationRunData:
+    if conversation_id is not None:
+        await require_conversation_access(conversation_id, current_user.user_id)
     run = await ConversationService.get_run(run_id)
-    if run is None or run.conversation_id != conversation_id:
+    if run is None or (conversation_id is not None and run.conversation_id != conversation_id):
         raise HTTPException(status_code=404, detail=f"Conversation run {run_id} not found")
-    return _conversation_run_to_response(run)
+    if conversation_id is None:
+        await require_conversation_access(run.conversation_id, current_user.user_id)
+    return run
+
+
+@router.get(
+    "/{conversation_id}/runs/{run_id}/events",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": RUN_SSE_MEDIA}}},
+)
+async def stream_run_events(
+    conversation_id: str,
+    run_id: str,
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    after: str | None = Query(None, max_length=256),
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID", max_length=256)] = None,
+):
+    """Replay retained public frames, then follow the same run across workers."""
+    run = await read_accessible_run(run_id, current_user, conversation_id=conversation_id)
+    return await create_run_event_stream(run, current_user, after=after, last_event_id=last_event_id)
+
+
+async def create_run_event_stream(
+    run: ConversationRunData,
+    current_user: AuthenticatedPrincipal,
+    *,
+    after: str | None,
+    last_event_id: str | None,
+) -> StreamingResponse:
+    from redis.exceptions import RedisError
+
+    from app.endpoints.detached_stream import (
+        detached_run_subscriber_attached,
+        detached_run_subscriber_detached,
+        detached_run_subscriber_refresh,
+    )
+    from app.endpoints.sse_event_shapes import stream_detached_event
+    from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
+    from framework.utils.redis_pool import get_shared_redis
+
+    conversation_id = run.conversation_id
+    run_id = run.id
+    if not run.root_call_id:
+        raise HTTPException(status_code=404, detail="Conversation run not found")
+    root = run.root_call_id
+    if after is not None and last_event_id is not None and after != last_event_id:
+        raise HTTPException(status_code=400, detail="Run event cursors disagree")
+    redis = await get_shared_redis()
+    if redis is None:
+        raise HTTPException(status_code=503, detail="Run event storage is unavailable")
+    journal = RunEventJournal(redis, current_user.tenant_name, conversation_id, root)
+    try:
+        offset = journal.parse_cursor(after if after is not None else last_event_id)
+        finished = await journal.check_cursor(offset)
+    except RunReplayExpired as exc:
+        raise HTTPException(
+            status_code=410, detail="Run event history expired. Read the conversation snapshot."
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (RedisError, TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Run event storage is unavailable") from exc
+
+    async def events():
+        if finished:
+            return
+        token = await detached_run_subscriber_attached(root)
+
+        async def renew(idle: bool) -> None:
+            await detached_run_subscriber_refresh(root, token)
+            if idle:
+                current = await ConversationService.get_run(run_id)
+                if current is None or current.status in {"completed", "cancelled", "failed"}:
+                    raise RunReplayExpired()
+
+        async def can_read() -> bool:
+            return await verify_conversation_access(conversation_id, current_user.user_id)
+
+        try:
+            async for frame in journal.frames(offset, renew=renew, can_read=can_read):
+                # The authorized route also identifies frames retained by older writers.
+                yield {**frame, "run_id": run_id, "conversation_id": conversation_id}
+        except (RedisError, TimeoutError, RunReplayExpired):
+            yield stream_detached_event(root_call_id=root, conversation_id=conversation_id, reason="replay_unavailable")
+        finally:
+            await detached_run_subscriber_detached(root, token)
+
+    lease = await acquire_sse_slot_or_503(tenant_id=current_user.tenant_name, user_id=current_user.user_id)
+    return create_sse_response(events(), cancel_on_disconnect=False, sse_lease=lease, journaled=True)
 
 
 @router.get(
@@ -3797,7 +4039,7 @@ async def dismiss_conversation_attention(
 @router.get("/{conversation_id}/llm-format", response_model=ConversationLlmFormatResponse)
 async def get_conversation_llm_format(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_debug_principal),
 ) -> ConversationLlmFormatResponse:
     """
     Get conversation history in the exact format passed to the LLM.
@@ -3822,7 +4064,6 @@ async def get_conversation_llm_format(
         - Final conversation state (all messages)
         - Per-turn context (what was passed to agent for each message)
     """
-    await _require_conversation_debug_access(current_user)
     await require_conversation_access(
         conversation_id,
         current_user.user_id,
@@ -3898,14 +4139,13 @@ async def get_conversation_llm_format(
 async def get_conversation_call_request_snapshot(
     conversation_id: str = Path(..., description="The conversation ID"),
     call_id: str = Path(..., description="The provider call ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_debug_principal),
 ) -> ConversationRequestSnapshotResponse:
     """Return the stored provider request snapshot for one call."""
     await require_conversation_access(
         conversation_id,
         current_user.user_id,
     )
-    await _require_conversation_debug_access(current_user)
 
     snapshot = await get_request_snapshot(call_id)
     if snapshot is None or snapshot.conversation_id != conversation_id:
@@ -3932,14 +4172,13 @@ async def get_conversation_call_request_snapshot(
 @router.get("/{conversation_id}/trace", response_model=ConversationTraceResponse)
 async def get_conversation_trace_view(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_debug_principal),
 ) -> ConversationTraceResponse:
     """Return joined request snapshots, usage, phase timings, and parts."""
     await require_conversation_access(
         conversation_id,
         current_user.user_id,
     )
-    await _require_conversation_debug_access(current_user)
 
     return ConversationTraceResponse(**await get_conversation_trace(conversation_id))
 
@@ -4161,7 +4400,7 @@ async def delete_conversation(
     Execution metrics (token-spend / cost audit) are preserved with their
     conversation link nulled.
     """
-    await _require_conversation_mutation_access(
+    await require_conversation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",

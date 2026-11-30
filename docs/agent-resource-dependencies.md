@@ -20,6 +20,21 @@ requesting those tools still fails. Passive saved resources whose prerequisites 
 omitted for that run; their saved selections remain intact. Active goal requirements remain mandatory. Agent Lab accepts derived resource IDs
 only when the source agent is entitled to them.
 
+## Moving authored definitions between installations
+
+Fetch the document from the source catalog, then POST it to the destination collection using an identity with create permission. Destination ownership and agent assignments are set there. Resource names referenced by a definition must also exist in the destination.
+
+| Authored definition | Source route | Destination route |
+| --- | --- | --- |
+| Skill and support files | `GET /api/v1/skills/{id}/export` | `POST /api/v1/skills` |
+| Deno tool | `GET /api/v1/tools/{id}/export` | `POST /api/v1/tools` |
+| Tag or A2MDX artifact type | `GET /api/v1/artifact-types/{id}/export` | `POST /api/v1/artifact-types` |
+| Static prompt block or template | `GET /api/v1/prompt-blocks/{name}/export` | `POST /api/v1/prompt-blocks` |
+
+The skill draft panel checks the description, instructions and support files for external links, credential-shaped strings, hidden directional characters, instruction overrides and requests to invoke side-effecting tools. These warnings are advisory. Skill create and update audits record the categories found in the changed text. Matched content stays out of those records.
+
+Tool export requires authoring permission. A tool with locked or bound arguments returns a conflict because those bindings apply to its source installation. For a same-catalog copy, rename the exported JavaScript function, its export name and the tool together. Code-managed prompt blocks and historical artifact renderer formats also return a conflict. An agent's existing manifest describes its live catalog. Moving an entire agent requires resolving destination resources and configuring its assignments separately.
+
 ## Bundled artifact audit
 
 | Artifact | Required resources / inclusion |
@@ -30,9 +45,9 @@ only when the source agent is entitled to them.
 | `motion_html_canvas` | Motion canvas skill, its template companion, creator, skill and spec loaders. Included by creator or skill. |
 | `podcast_episode` | Podcast production skill and spec loader. Included by the skill. Authored inline; the server records its audio after it is saved. |
 | `model_council` | Model Council tool; selecting the tool includes its output. Tool-produced. |
-| `draft_skill` | Skill authoring skill and loaders; included by its authoring skill. Admin-only. |
-| `draft_tool` | Tool authoring skill and loaders; included by its authoring skill. Admin-only. |
-| `draft_artifact_renderer` | Artifact authoring skill and loaders; included by its authoring skill. Admin-only. |
+| `draft_skill` | Skill authoring skill and loaders; included by its authoring skill. Drafting follows agent assignment. Saving the catalog resource requires a tenant admin. |
+| `draft_tool` | Tool authoring skill and loaders; included by its authoring skill. Drafting follows agent assignment. Saving the catalog resource requires a tenant admin. |
+| `draft_artifact_renderer` | Artifact authoring skill and loaders; included by its authoring skill. Drafting follows agent assignment. Saving the catalog resource requires a tenant admin. |
 | `magazine` | Spec loader. Its HTML contract is self-contained; research and brand resources remain optional. |
 | `draft_email` | Spec loader. Drafting grants no sending or mailbox permissions. |
 | `warehouse_query_result` | Spec loader for its cached-reference presentation. Grants no database query tools. |
@@ -82,7 +97,16 @@ recommendations exclude paused resources and unavailable prerequisite closures. 
 durable and inert until their dependencies return. Removing or deleting a resource releases its implicit tools; artifact restoration and skill imports
 reconcile consumers too. Shared and explicit tool owners remain intact throughout these changes.
 
+Migration 0406 starts revision history for tenant-authored skills. The next definition edit archives the
+current text, files and requirements in the editing transaction. Earlier edits cannot be reconstructed.
+Restoring a saved revision creates a new revision and preserves current availability and assignments.
+
 Skill requirement edits, availability changes, archive/restore, and deletion converge all affected agents atomically.
+Settings previews new skill tool grants before saving an edit. The preview resolves direct and indirect consumers
+against the proposed requirements in one read-only snapshot. It names agents that would gain a tool and omits
+assignments they already hold. The save checks the skill revision and records actual grant changes under lock.
+Concurrent changes to agent assignments can change the final audit relative to the preview.
+
 A missing required tool rolls back the metadata, files, revision, and grants together. Metadata dependency writers
 serialize before locking resource rows; ordinary assignments use compatible shared resource locks and stay parallel.
 Skill and artifact writers first hold the ownership activation guard, so operator deactivation waits for queued
@@ -123,3 +147,23 @@ the pinned tool fingerprints under the assignment locks. The measured chat workl
 
 No schema migration is required. Rollback restores the preceding dependency declarations and resolver; no derived
 skill/artifact grants need cleanup. Tool requirements converge on the next resource write or tenant bootstrap.
+
+## Authoring modes and managed defaults
+
+Skills, tools and artifact renderers remain draftable by ordinary authenticated users. Ordinary Chat's **Draft**
+menu opens the existing Skill, Tool or Artifact authoring mode in a new empty conversation; it never sends a kickoff
+message automatically. The mode records `skills_settings`, `tools_settings` or `artifacts_settings` in the
+conversation's origin metadata. Catalog save controls continue to enforce each resource's write policy separately.
+
+In interactive Chat, newly managed MainAgent authoring defaults appear only in the matching authoring mode or an
+explicit per-run resource selection. Ordinary Chat omits those default authoring roots from its runtime skill
+and artifact catalogs. The same dependency graph and real loaders still own their contracts. Other assigned
+resources, purpose-built authors, non-chat/direct producers and automated callers keep their existing behavior.
+The published manifest lists saved grants, including the authoring resources; per-run visibility does not delete them.
+Full skill bodies and artifact specs remain loaded on demand.
+
+Migration `0425_authoring_assignment_provenance` adds skill assignment provenance. Historical and old-writer
+assignments default to `user`: their intent is unknown and is preserved rather than guessed. Only newly inserted
+bootstrap defaults become `system_default`. Explicitly submitting the same skill/artifact selection or assigning it
+again claims user ownership; bootstrap cannot demote that choice. Such user-owned authoring selections remain
+available in ordinary Chat. No historical grant is removed or rewritten by this migration.

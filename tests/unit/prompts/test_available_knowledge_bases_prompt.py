@@ -6,18 +6,16 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_knowledge_bases, set_tools
 from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.knowledge_bases import KnowledgeBase
+from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.prompts.block_registry import PromptBlockEmpty, wrap_prompt_block
-from framework.prompts.catalog_block import tools_available
-from framework.prompts.resource_catalogs import render_knowledge_base_catalog
-from prompts.dynamic.available_knowledge_bases.PROMPT import (
+from framework.prompts.builtins.dynamic.available_knowledge_bases.PROMPT import (
     _DOC_ACCESS_TOOLS,
     _knowledge_base_scope_key,
     render,
 )
+from framework.prompts.catalog_block import tools_available
+from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture
@@ -31,7 +29,7 @@ def test_available_knowledge_bases_renders_one_wrapper() -> None:
     rendered = wrap_prompt_block(
         "available_knowledge_bases",
         render_knowledge_base_catalog(
-            [KnowledgeBase(id="kb_1", name="Playbook", description="Escalation notes.")],
+            [KnowledgeBaseCatalogEntry(id="kb_1", name="Playbook", description="Escalation notes.")],
             include_doc_access=True,
         ),
     )
@@ -41,14 +39,13 @@ def test_available_knowledge_bases_renders_one_wrapper() -> None:
     assert "<knowledge_base_full_doc_access>" in rendered
     root = ElementTree.fromstring(rendered)
     assert root.find("instructions") is not None
-    assert root.find("chunk_citations") is not None
 
 
 def test_catalog_renders_each_canonical_id_name_and_description_once() -> None:
     rendered = render_knowledge_base_catalog(
         [
-            KnowledgeBase(id="kb_ops", name="Operations", description="Current operating procedures."),
-            KnowledgeBase(id="kb_legal", name="Legal", description="Approved legal policies."),
+            KnowledgeBaseCatalogEntry(id="kb_ops", name="Operations", description="Current operating procedures."),
+            KnowledgeBaseCatalogEntry(id="kb_legal", name="Legal", description="Approved legal policies."),
         ],
         include_doc_access=False,
     )
@@ -66,7 +63,7 @@ def test_catalog_renders_each_canonical_id_name_and_description_once() -> None:
 
 def test_doc_access_lines_omitted_when_tools_not_bound() -> None:
     rendered = render_knowledge_base_catalog(
-        [KnowledgeBase(id="kb_1", name="Playbook", description="Escalation notes.")],
+        [KnowledgeBaseCatalogEntry(id="kb_1", name="Playbook", description="Escalation notes.")],
         include_doc_access=False,
     )
 
@@ -79,7 +76,7 @@ def test_doc_access_lines_omitted_when_tools_not_bound() -> None:
 
 
 def test_doc_access_gate_reads_bound_tool_contextvar(_clean_context) -> None:
-    assert tools_available(*_DOC_ACCESS_TOOLS) is True  # unbound catalog
+    assert tools_available(*_DOC_ACCESS_TOOLS) is False  # unbound catalog
     set_tools(["retrieval", "read_kb_document"])
     assert tools_available(*_DOC_ACCESS_TOOLS) is True
     set_tools(["retrieval"])
@@ -101,7 +98,6 @@ def test_scope_key_separates_doc_access_states(_clean_context) -> None:
     assert enabled_key != disabled_key
 
 
-@pytest.mark.asyncio
 async def test_eval_environment_catalog_renders_environment_kbs_without_live_database(_clean_context) -> None:
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases(["kb-product-001"])
@@ -124,7 +120,6 @@ async def test_eval_environment_catalog_renders_environment_kbs_without_live_dat
     assert "read_kb_document" in doc_access
 
 
-@pytest.mark.asyncio
 async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_context) -> None:
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases([])
@@ -136,7 +131,6 @@ async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_conte
         render_knowledge_base_catalog([], include_doc_access=True)
 
 
-@pytest.mark.asyncio
 async def test_prompt_catalog_omits_all_kbs_for_signed_empty_projection(_clean_context) -> None:
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|admin"),

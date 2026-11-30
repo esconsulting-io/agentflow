@@ -3,7 +3,13 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.tools.draft import ToolDraftContent, ToolDraftState
+from framework.tools.draft import (
+    ToolDraftContent,
+    ToolDraftGenerationError,
+    ToolDraftState,
+    validate_generated_tool_draft,
+)
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 
 def _draft(**overrides: object) -> dict:
@@ -78,37 +84,26 @@ def test_tool_draft_content_rejects_partial_content_before_summary() -> None:
         ToolDraftContent.model_validate({"name": "lookup_account"})
 
 
-def test_tool_draft_content_rejects_python_source() -> None:
-    with pytest.raises(ValidationError, match="JavaScript function"):
-        ToolDraftContent.model_validate(_draft(function_code="def lookup_account(): return {}"))
-
-
+@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the provisioned Deno parser")
 @pytest.mark.parametrize(
-    "function_code",
+    "source",
     [
+        "def lookup_account(): return {}",
         "export function lookup_account() {} export function other() {}",
         "export function lookup_account() {} export const schema = {}",
-        "function lookup_account() {}",
         "export default function lookup_account() {}",
     ],
 )
-def test_tool_draft_content_requires_one_named_export(function_code: str) -> None:
-    with pytest.raises(ValidationError, match="export"):
-        ToolDraftContent.model_validate(_draft(function_code=function_code))
+def test_generated_draft_requires_one_named_callable_export(source: str) -> None:
+    with pytest.raises(ToolDraftGenerationError):
+        validate_generated_tool_draft(_draft(function_code=source))
 
 
-@pytest.mark.parametrize(
-    "function_code",
-    [
-        "export async function lookup_account() {}",
-        "export const lookup_account = (account_name) => ({ account_name });",
-        "export let lookup_account = async (account_name) => ({ account_name });",
-    ],
-)
-def test_tool_draft_content_accepts_named_javascript_export_forms(function_code: str) -> None:
-    draft = ToolDraftContent.model_validate(_draft(function_code=function_code))
-
-    assert draft.export_name == "lookup_account"
+@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the provisioned Deno parser")
+def test_comment_and_literal_export_examples_do_not_invalidate_a_real_draft() -> None:
+    source = """// Example: export function example() {}
+export const lookup_account = async () => "export const unrelated = 1";"""
+    validate_generated_tool_draft(_draft(function_code=source))
 
 
 def test_tool_draft_content_requires_matching_export_name() -> None:
@@ -129,3 +124,13 @@ def test_tool_draft_content_matches_tool_registration_limits(field: str, value: 
 def test_tool_draft_state_rejects_coerced_created_value() -> None:
     with pytest.raises(ValidationError):
         ToolDraftState.model_validate({"created": "true"})
+
+
+def test_generated_tool_validation_returns_field_feedback_without_source_or_input() -> None:
+    with pytest.raises(ToolDraftGenerationError) as error:
+        validate_generated_tool_draft(_draft(export_name="wrong", approval_required="false"))
+    message = str(error.value)
+    assert "export_name: Value error, export_name must match name" in message
+    assert "approval_required: Input should be a valid boolean" in message
+    assert "function_code" not in message
+    assert "input_value" not in message

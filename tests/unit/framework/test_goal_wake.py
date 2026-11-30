@@ -12,8 +12,6 @@ from framework.services.goal_continuation_runner import _winning_wait_config
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalServiceError
 from framework.services.goal_wake import WakeReason, continuation_wake_event_type, wake_goal
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _snapshot(*, status: str = "waiting") -> GoalSnapshot:
     now = datetime(2026, 7, 30, 12, 0, 0)

@@ -21,7 +21,7 @@ from framework.models.question_models import (
 from framework.services import question_manager as question_manager_module
 from framework.services.question_manager import QuestionManager
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class _FakeRedis:

@@ -15,8 +15,6 @@ from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _auth_user(tenant_name: str = "contoso") -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
@@ -52,7 +50,6 @@ def test_update_request_rejects_unsupported_animation_type(animation_type: str) 
         UpdateKnowledgeBaseRequest(animation_type=animation_type)
 
 
-@pytest.mark.asyncio
 async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeFileKB()
 
@@ -83,7 +80,6 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
     assert response == "detail"
 
 
-@pytest.mark.asyncio
 async def test_create_from_files_rejects_unsupported_animation_type(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -129,7 +125,6 @@ async def test_create_from_files_rejects_unsupported_animation_type(
     assert not (tmp_path / "uploads").exists()
 
 
-@pytest.mark.asyncio
 async def test_create_from_url_rejects_unsupported_animation_type(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(create_url_endpoint, "assert_url_fetch_allowed", AsyncMock(return_value="https://example.com"))
     validate_kb_config = AsyncMock()

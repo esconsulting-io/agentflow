@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.extensions import register_public_fetch_policy
-from framework.knowledge.sources import public_fetch_policy
-from framework.knowledge.sources.url_safety import (
+from framework.security import public_fetch_policy
+from framework.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
     assert_url_fetch_allowed,
@@ -17,9 +17,8 @@ from framework.knowledge.sources.url_safety import (
     parse_http_url,
 )
 
-pytestmark = pytest.mark.unit
 
-
+@pytest.mark.protected_behavior("security-0518")
 @pytest.mark.parametrize(
     "url",
     [
@@ -36,6 +35,7 @@ def test_parse_http_url_rejects_unsafe_shapes(url: str) -> None:
         parse_http_url(url)
 
 
+@pytest.mark.protected_behavior("security-0517")
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -76,7 +76,7 @@ def test_normalize_user_url_handles_user_input(raw: str | None, expected: str | 
     assert normalize_user_url(raw) == expected
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0510")
 @pytest.mark.parametrize(
     "url",
     [
@@ -97,41 +97,41 @@ async def test_assert_url_fetch_allowed_rejects_non_public_ip_literals(url: str)
         await assert_url_fetch_allowed(url)
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0509")
 async def test_assert_url_fetch_allowed_rejects_hostnames_that_resolve_to_private_addresses(monkeypatch) -> None:
     def _fake_getaddrinfo(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 80))]
 
-    monkeypatch.setattr("framework.knowledge.sources.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("framework.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
     with pytest.raises(UnsafeUrlError, match="non-public"):
         await assert_url_fetch_allowed("https://example.test")
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0507")
 async def test_assert_url_fetch_allowed_accepts_public_resolutions(monkeypatch) -> None:
     def _fake_getaddrinfo(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
-    monkeypatch.setattr("framework.knowledge.sources.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("framework.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
     assert await assert_url_fetch_allowed("https://example.test/path") == "https://example.test/path"
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0508")
 async def test_assert_url_fetch_allowed_bounds_dns_resolution_time(monkeypatch) -> None:
     async def _slow_to_thread(*_args, **_kwargs):
         await asyncio.sleep(0.05)
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
-    monkeypatch.setattr("framework.knowledge.sources.url_safety.asyncio.to_thread", _slow_to_thread)
-    monkeypatch.setattr("framework.knowledge.sources.url_safety.URL_DNS_RESOLUTION_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr("framework.security.url_safety.asyncio.to_thread", _slow_to_thread)
+    monkeypatch.setattr("framework.security.url_safety.URL_DNS_RESOLUTION_TIMEOUT_SECONDS", 0.001)
 
     with pytest.raises(UnsafeUrlError, match="timed out"):
         await assert_url_fetch_allowed("https://example.test/path")
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0519")
 async def test_public_network_resolver_rejects_non_public_connection_targets() -> None:
     class _FakeResolver:
         async def resolve(self, *_args, **_kwargs):
@@ -185,10 +185,10 @@ def _stub_public_dns(monkeypatch) -> None:
     def _fake_getaddrinfo(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
-    monkeypatch.setattr("framework.knowledge.sources.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("framework.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0516")
 async def test_fetch_text_with_safe_redirects_validates_each_location(monkeypatch) -> None:
     _stub_public_dns(monkeypatch)
     monkeypatch.setattr(public_fetch_policy, "_policies", {})
@@ -235,7 +235,7 @@ async def test_fetch_text_with_safe_redirects_validates_each_location(monkeypatc
     assert access.await_count == 2
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0514")
 async def test_fetch_text_with_safe_redirects_rejects_initial_cross_host(monkeypatch) -> None:
     _stub_public_dns(monkeypatch)
     session = _FakeSession([])
@@ -250,7 +250,7 @@ async def test_fetch_text_with_safe_redirects_rejects_initial_cross_host(monkeyp
     assert session.requests == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0515")
 async def test_fetch_text_with_safe_redirects_rejects_private_redirect_targets(monkeypatch) -> None:
     _stub_public_dns(monkeypatch)
     first = _FakeResponse(302, {"Location": "http://127.0.0.1/admin"})
@@ -263,7 +263,7 @@ async def test_fetch_text_with_safe_redirects_rejects_private_redirect_targets(m
     assert [url for url, _ in session.requests] == ["http://example.test/start"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0512")
 async def test_fetch_text_with_safe_redirects_rejects_cross_host_redirects(monkeypatch) -> None:
     _stub_public_dns(monkeypatch)
     first = _FakeResponse(302, {"Location": "https://evil.test/final"})
@@ -280,7 +280,7 @@ async def test_fetch_text_with_safe_redirects_rejects_cross_host_redirects(monke
     assert [url for url, _ in session.requests] == ["http://example.test/start"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0513")
 async def test_fetch_text_with_safe_redirects_rejects_cross_netloc_redirects(monkeypatch) -> None:
     _stub_public_dns(monkeypatch)
     first = _FakeResponse(302, {"Location": "https://example.test:9000/final"})
@@ -298,7 +298,7 @@ async def test_fetch_text_with_safe_redirects_rejects_cross_netloc_redirects(mon
     assert [url for url, _ in session.requests] == ["https://example.test:8080/start"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0511")
 async def test_fetch_text_with_safe_redirects_bounds_response_body(monkeypatch) -> None:
     _stub_public_dns(monkeypatch)
     response = _FakeResponse(200, {"Content-Type": "text/plain"}, "abcdef")

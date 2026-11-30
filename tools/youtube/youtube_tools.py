@@ -239,7 +239,7 @@ async def get_youtube_transcript(
 ) -> dict[str, Any]:
     """Read one transcript page; ``GET_YOUTUBE_TRANSCRIPT_DESCRIPTION`` is the model-facing contract."""
     video_id = _extract_video_id(video_url_or_id)
-    language_codes = list(DEFAULT_YOUTUBE_LANGUAGES) if languages is None else languages
+    language_codes: list[str] = list(DEFAULT_YOUTUBE_LANGUAGES) if languages is None else languages
 
     try:
         fetched = await asyncio.wait_for(

@@ -5,7 +5,6 @@ import pytest
 from framework.tools.jsdoc_tool_parser import parse_sandbox_tools_from_source
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 
-pytestmark = pytest.mark.unit
 requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 

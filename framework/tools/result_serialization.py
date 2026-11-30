@@ -15,7 +15,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.citations.authority import CitationSourceResult
+from framework.citations.authority import CitationSourceResult, CitationSourceText
 from framework.citations.handles import CitationHandleContractError
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.web_model_view import build_web_search_model_view
@@ -24,8 +24,8 @@ from framework.knowledge.kb_search_model_view import (
     build_kb_search_model_view,
     is_kb_search_result,
 )
-from framework.llm.litellm_service import _litellm_token_counter
 from framework.llm.model_registry import get_model_context_window
+from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import ToolResponse
 from framework.security.redaction import redact_text
@@ -172,7 +172,11 @@ def tool_result_to_storage(result: Any) -> dict[str, Any] | None:
 
 def tool_result_storage_metadata(result: Any) -> dict[str, Any]:
     """Mark JSON values and envelope-shaped business objects without changing their data."""
-    metadata = {CITATION_SOURCE_HINT_KEY: result.source_hint} if isinstance(result, CitationSourceResult) else {}
+    metadata: dict[str, Any] = (
+        {CITATION_SOURCE_HINT_KEY: result.source_hint}
+        if isinstance(result, (CitationSourceResult, CitationSourceText))
+        else {}
+    )
     if isinstance(result, dict):
         if set(result) == {"result", "type"} and result.get("type") in ("string", "other"):
             metadata["tool_result_encoding"] = "object"
@@ -349,7 +353,7 @@ def fit_kb_document_result_to_context_window(
         )
 
     def _tokens(value: str) -> int:
-        return _litellm_token_counter(model=model, text=json.dumps(value, ensure_ascii=False))
+        return count_local_tokens(model=model, text=json.dumps(value, ensure_ascii=False))
 
     try:
         result_tokens = _tokens(result)

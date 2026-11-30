@@ -17,6 +17,7 @@ from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, get_agent_id
+from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.reasoning import ReasoningConfig
@@ -39,8 +40,6 @@ from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
-
-pytestmark = [pytest.mark.core, pytest.mark.sub_agents]
 
 
 @pytest.fixture(autouse=True)
@@ -311,58 +310,59 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
 @pytest.mark.asyncio
 async def test_blocking_sub_agent_dispatch_is_approval_gated():
     get_approval_manager.cache_clear()
-    try:
-        master = Agent(name="ApprovalMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
-        sub = _CaptureRunKwargsSubAgent(name="ApprovalSub")
-        sub.approval_config = ApprovalConfig(timeout_seconds=30)
-        master.register_sub_agent(sub)
+    async with tenant_context("tenant-a"):
+        try:
+            master = Agent(name="ApprovalMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
+            sub = _CaptureRunKwargsSubAgent(name="ApprovalSub")
+            sub.approval_config = ApprovalConfig(timeout_seconds=30)
+            master.register_sub_agent(sub)
 
-        tool_calls = [
-            {
-                "id": "tc_approval_sub",
-                "type": "function",
-                "function": {
-                    "name": "ApprovalSub",
-                    "arguments": json.dumps({"message": "go"}),
-                },
-            }
-        ]
-        context = ExecutionContext(
-            call_id=build_call_id("approval_parent"),
-            stream=True,
-            verbose=True,
-            conversation_history=[],
-            user_id=canonical_test_user_id("auth0|approval-user"),
-        )
-        executor = ToolExecutor(
-            tool_manager=master.tool_manager,
-            memory_manager=master.memory_manager,
-            agent_name=master.name,
-        )
+            tool_calls = [
+                {
+                    "id": "tc_approval_sub",
+                    "type": "function",
+                    "function": {
+                        "name": "ApprovalSub",
+                        "arguments": json.dumps({"message": "go"}),
+                    },
+                }
+            ]
+            context = ExecutionContext(
+                call_id=build_call_id("approval_parent"),
+                stream=True,
+                verbose=True,
+                conversation_history=[],
+                user_id=canonical_test_user_id("auth0|approval-user"),
+            )
+            executor = ToolExecutor(
+                tool_manager=master.tool_manager,
+                memory_manager=master.memory_manager,
+                agent_name=master.name,
+            )
 
-        events: list[Event] = []
-        async for event in executor.execute(
-            tool_calls=tool_calls,
-            context=context,
-            content="",
-            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
-        ):
-            events.append(event)
-            if event.type is EventType.APPROVAL_REQUIRED:
-                assert sub.run_kwargs == {}
-                assert event.call_id == "tc_approval_sub"
-                assert event.parent_call_id == context.call_id
-                await get_approval_manager().respond_to_approval(
-                    event.content["id"],
-                    ApprovalStatus.APPROVED,
-                    canonical_test_user_id("auth0|approval-user"),
-                )
+            events: list[Event] = []
+            async for event in executor.execute(
+                tool_calls=tool_calls,
+                context=context,
+                content="",
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
+            ):
+                events.append(event)
+                if event.type is EventType.APPROVAL_REQUIRED:
+                    assert sub.run_kwargs == {}
+                    assert event.call_id == "tc_approval_sub"
+                    assert event.parent_call_id == context.call_id
+                    await get_approval_manager().respond_to_approval(
+                        event.content["id"],
+                        ApprovalStatus.APPROVED,
+                        canonical_test_user_id("auth0|approval-user"),
+                    )
 
-        assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
-        assert any(event.type == EventType.END and event.call_id == "tc_approval_sub" for event in events)
-        assert sub.run_kwargs["parent_call_id"] == context.call_id
-    finally:
-        get_approval_manager.cache_clear()
+            assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
+            assert any(event.type == EventType.END and event.call_id == "tc_approval_sub" for event in events)
+            assert sub.run_kwargs["parent_call_id"] == context.call_id
+        finally:
+            get_approval_manager.cache_clear()
 
 
 @pytest.mark.asyncio
@@ -1262,77 +1262,82 @@ async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypa
     """A sub-agent detached mid-approval-wait must not dispatch after approval:
     the post-approval recheck raises a loud authority error and the child never runs."""
     get_approval_manager.cache_clear()
-    try:
-        master = Agent(name="ApprovalRaceMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
-        master._db_agent_id = "parent-id"
-        sub = _CaptureRunKwargsSubAgent(name="ApprovalRaceSub")
-        sub._db_agent_id = "child-id"
-        sub.approval_config = ApprovalConfig(timeout_seconds=30)
-        master.register_sub_agent(sub)
+    async with tenant_context("tenant-a"):
+        try:
+            master = Agent(name="ApprovalRaceMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
+            master._db_agent_id = "parent-id"
+            sub = _CaptureRunKwargsSubAgent(name="ApprovalRaceSub")
+            sub._db_agent_id = "child-id"
+            sub.approval_config = ApprovalConfig(timeout_seconds=30)
+            master.register_sub_agent(sub)
 
-        reads = {"n": 0}
+            reads = {"n": 0}
 
-        async def relationships(_db, parent_ids, *, session=None):
-            reads["n"] += 1
-            # The pre-dispatch recheck sees the active edge; the post-approval
-            # recheck (second read) sees it removed.
-            active = reads["n"] == 1
-            return {
-                parent_id: (
-                    (ActiveSubAgentRelationship(child_id="child-id", child_name="ApprovalRaceSub", fingerprint="fp"),)
-                    if active and parent_id == "parent-id"
-                    else ()
-                )
-                for parent_id in parent_ids
-            }
+            async def relationships(_db, parent_ids, *, session=None):
+                reads["n"] += 1
+                # The pre-dispatch recheck sees the active edge; the post-approval
+                # recheck (second read) sees it removed.
+                active = reads["n"] == 1
+                return {
+                    parent_id: (
+                        (
+                            ActiveSubAgentRelationship(
+                                child_id="child-id", child_name="ApprovalRaceSub", fingerprint="fp"
+                            ),
+                        )
+                        if active and parent_id == "parent-id"
+                        else ()
+                    )
+                    for parent_id in parent_ids
+                }
 
-        _use_real_authority(monkeypatch, relationship_snapshot=relationships)
+            _use_real_authority(monkeypatch, relationship_snapshot=relationships)
 
-        executor = ToolExecutor(
-            tool_manager=master.tool_manager,
-            memory_manager=master.memory_manager,
-            agent_name=master.name,
-            agent_id="parent-id",
-        )
-        tool_calls = [
-            {
-                "id": "tc_approval_race",
-                "type": "function",
-                "function": {"name": "ApprovalRaceSub", "arguments": json.dumps({"message": "go"})},
-            }
-        ]
-        context = ExecutionContext(
-            call_id=build_call_id("approval_race_parent"),
-            stream=True,
-            verbose=True,
-            conversation_history=[],
-            user_id=canonical_test_user_id("auth0|approval-user"),
-        )
+            executor = ToolExecutor(
+                tool_manager=master.tool_manager,
+                memory_manager=master.memory_manager,
+                agent_name=master.name,
+                agent_id="parent-id",
+            )
+            tool_calls = [
+                {
+                    "id": "tc_approval_race",
+                    "type": "function",
+                    "function": {"name": "ApprovalRaceSub", "arguments": json.dumps({"message": "go"})},
+                }
+            ]
+            context = ExecutionContext(
+                call_id=build_call_id("approval_race_parent"),
+                stream=True,
+                verbose=True,
+                conversation_history=[],
+                user_id=canonical_test_user_id("auth0|approval-user"),
+            )
 
-        events: list[Event] = []
-        async for event in executor.execute(
-            tool_calls=tool_calls,
-            context=context,
-            content="",
-            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
-        ):
-            events.append(event)
-            if event.type is EventType.APPROVAL_REQUIRED:
-                assert sub.run_kwargs == {}
-                await get_approval_manager().respond_to_approval(
-                    event.content["id"],
-                    ApprovalStatus.APPROVED,
-                    canonical_test_user_id("auth0|approval-user"),
-                )
+            events: list[Event] = []
+            async for event in executor.execute(
+                tool_calls=tool_calls,
+                context=context,
+                content="",
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
+            ):
+                events.append(event)
+                if event.type is EventType.APPROVAL_REQUIRED:
+                    assert sub.run_kwargs == {}
+                    await get_approval_manager().respond_to_approval(
+                        event.content["id"],
+                        ApprovalStatus.APPROVED,
+                        canonical_test_user_id("auth0|approval-user"),
+                    )
 
-        # The child never ran, and no APPROVAL_APPROVED was emitted (the recheck
-        # fired before the approval event and aborted dispatch).
-        assert sub.run_kwargs == {}
-        assert not any(event.type == EventType.APPROVAL_APPROVED for event in events)
-        assert reads["n"] >= 2, "the post-approval recheck must issue a second authority read"
-        assert not any(event.type == EventType.END and event.call_id == "tc_approval_race" for event in events)
-    finally:
-        get_approval_manager.cache_clear()
+            # The child never ran, and no APPROVAL_APPROVED was emitted (the recheck
+            # fired before the approval event and aborted dispatch).
+            assert sub.run_kwargs == {}
+            assert not any(event.type == EventType.APPROVAL_APPROVED for event in events)
+            assert reads["n"] >= 2, "the post-approval recheck must issue a second authority read"
+            assert not any(event.type == EventType.END and event.call_id == "tc_approval_race" for event in events)
+        finally:
+            get_approval_manager.cache_clear()
 
 
 @pytest.mark.asyncio

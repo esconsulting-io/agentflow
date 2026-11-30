@@ -8,8 +8,6 @@ import pytest
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
 
-pytestmark = pytest.mark.unit
-
 
 def _usage_event(charge_digest: str) -> LlmUsageOutboxPayload:
     return LlmUsageOutboxPayload.decode(
@@ -85,7 +83,6 @@ class _RetrySession:
         return _MappingResult(self._existing)
 
 
-@pytest.mark.asyncio
 async def test_retry_with_same_total_but_different_charge_digest_is_a_conflict() -> None:
     usage_event = _usage_event("0b6745d19871dc9de39ecafac7a87a112e22c524c2a15ee474e15db9e361095f")
     session = _RetrySession(
@@ -107,7 +104,6 @@ async def test_retry_with_same_total_but_different_charge_digest_is_a_conflict()
         await insert_llm_usage_event_in_session(session, usage_event)
 
 
-@pytest.mark.asyncio
 async def test_retry_with_identical_charge_digest_is_idempotent() -> None:
     usage_event = _usage_event("0b6745d19871dc9de39ecafac7a87a112e22c524c2a15ee474e15db9e361095f")
     session = _RetrySession(
@@ -128,7 +124,6 @@ async def test_retry_with_identical_charge_digest_is_idempotent() -> None:
     assert await insert_llm_usage_event_in_session(session, usage_event) is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field_name", "different_value"),
     [
@@ -161,7 +156,6 @@ async def test_retry_with_different_billing_identity_is_a_conflict(
         await insert_llm_usage_event_in_session(_RetrySession(existing), usage_event)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field_name", "different_value"),
     [
@@ -195,7 +189,6 @@ async def test_retry_with_different_immutable_event_fact_is_a_conflict(
         await insert_llm_usage_event_in_session(_RetrySession(existing), conflicting_event)
 
 
-@pytest.mark.asyncio
 async def test_retry_cannot_cross_accounting_contract_versions() -> None:
     usage_event = _usage_event("0b6745d19871dc9de39ecafac7a87a112e22c524c2a15ee474e15db9e361095f")
     existing = {

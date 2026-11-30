@@ -247,6 +247,7 @@ def _decide(tenant: Tenant, status: ApprovalStatus) -> Callable[[dict[str, Any]]
     return respond
 
 
+@pytest.mark.protected_behavior("security-0091")
 async def test_delete_wiki_pauses_for_approval_with_the_page_args_and_deletes_only_after_approval(
     tenant: Tenant,
 ) -> None:
@@ -268,6 +269,7 @@ async def test_delete_wiki_pauses_for_approval_with_the_page_args_and_deletes_on
     assert await _page(tenant) is None
 
 
+@pytest.mark.protected_behavior("security-0090")
 async def test_delete_wiki_denied_leaves_the_page_and_tells_the_model_it_was_not_executed(tenant: Tenant) -> None:
     token = await _seed_page(tenant)
 
@@ -286,6 +288,7 @@ async def test_delete_wiki_denied_leaves_the_page_and_tells_the_model_it_was_not
     assert await _page(tenant) == (_PAGE_CONTENT, token)
 
 
+@pytest.mark.protected_behavior("security-0093")
 async def test_delete_wiki_rejects_a_page_edited_while_approval_was_pending(tenant: Tenant) -> None:
     token = await _seed_page(tenant)
     edited_content = _PAGE_CONTENT + "\n\nUser added this while the approval card was open."
@@ -317,6 +320,7 @@ async def test_delete_wiki_rejects_a_page_edited_while_approval_was_pending(tena
     assert await _page(tenant) == (edited_content, edited_token)
 
 
+@pytest.mark.protected_behavior("security-0094")
 async def test_delete_wiki_reports_a_page_removed_while_approval_was_pending(tenant: Tenant) -> None:
     token = await _seed_page(tenant)
 
@@ -339,6 +343,7 @@ async def test_delete_wiki_reports_a_page_removed_while_approval_was_pending(ten
     assert await _page(tenant) is None
 
 
+@pytest.mark.protected_behavior("security-0092")
 async def test_delete_wiki_per_agent_opt_out_deletes_without_asking(tenant: Tenant) -> None:
     token = await _seed_page(tenant)
     await _opt_out_of_approval(tenant)

@@ -26,8 +26,6 @@ from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import ToolResultContractError
 
-pytestmark = [pytest.mark.unit]
-
 _RESULT_SEQ = 2
 
 
@@ -202,7 +200,6 @@ async def _compaction_batch(history: list[dict], monkeypatch: pytest.MonkeyPatch
     return watermark.calls
 
 
-@pytest.mark.asyncio
 async def test_batch_watermark_stops_below_a_younger_result_with_a_lower_seq(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a batch's watermark covers a result that is not stale yet, which would later stub it
     without a batch decision."""
@@ -223,7 +220,6 @@ async def test_batch_watermark_stops_below_a_younger_result_with_a_lower_seq(mon
     assert history[5]["content"] == payload
 
 
-@pytest.mark.asyncio
 async def test_batch_emits_governed_metrics_without_tenant_or_identifiers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
     increments: list[tuple[str, list[str] | None, dict[str, object]]] = []
@@ -255,7 +251,6 @@ async def test_batch_emits_governed_metrics_without_tenant_or_identifiers(monkey
     ]
 
 
-@pytest.mark.asyncio
 async def test_metrics_failure_never_changes_a_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
 

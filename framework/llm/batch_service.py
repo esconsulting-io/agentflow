@@ -10,8 +10,9 @@ from typing import Any
 
 from framework.cancellation import OperationCancelled
 from framework.llm.reasoning import ReasoningConfig
+from framework.llm.utils import parse_batch_json_response
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.serialization import cleanup_json_response
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
@@ -121,8 +122,9 @@ class BatchLLMService:
                 message_index_map.append(index)
                 message_usage_event_keys.append(usage_event_keys[index] if usage_event_keys is not None else None)
             except Exception as e:  # noqa: BLE001 — caller-supplied callback; per-item failure must not abort the batch
-                logger.error(f"Failed to build messages for item {index}: {e}")
-                build_errors[index] = f"build_messages failed: {e}"
+                detail = redact_text(str(e), max_chars=500)
+                logger.error(f"Failed to build messages for item {index}: {detail}", exc_info=False)
+                build_errors[index] = f"build_messages failed: {detail}"
 
         # Process valid items only; failed builders already have result slots.
         llm_results: list[dict] = []
@@ -132,7 +134,6 @@ class BatchLLMService:
                 model=model,
                 temperature=temperature,
                 max_concurrent=max_concurrent,
-                stream=False,
                 response_format=response_format,
                 max_tokens=max_tokens,
                 reasoning=reasoning,
@@ -174,18 +175,7 @@ class BatchLLMService:
             if response_format and content:
                 try:
                     if isinstance(content, str):
-                        content = cleanup_json_response(content)
-                        if content.startswith("```json"):
-                            start = content.find("{")
-                            end = content.rfind("}") + 1
-                            if end > start:
-                                content = content[start:end]
-                        elif content.startswith("```"):
-                            lines = content.split("\n")
-                            content = "\n".join([line for line in lines if not line.strip().startswith("```")])
-
-                        # Parse JSON
-                        content = json.loads(content)
+                        content = parse_batch_json_response(content)
                 except json.JSONDecodeError as e:
                     logger.warning(f"Failed to parse JSON response: {e}")
                     results.append({"success": False, "result": None, "error": f"Invalid JSON response: {e}"})

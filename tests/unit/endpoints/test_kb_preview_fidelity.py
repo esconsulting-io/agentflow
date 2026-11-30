@@ -10,8 +10,6 @@ from app.endpoints.knowledge_bases import preview
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = pytest.mark.unit
-
 MARKDOWN_TEXT = "# Guide\n\nIntro paragraph about the rollout.\n\n## Setup\n\nInstall the tool and run it once.\n"
 
 
@@ -38,7 +36,6 @@ async def _preview_response(files: list[UploadFile], **overrides):
     return await preview.preview_knowledge_base(files=files, **params)
 
 
-@pytest.mark.asyncio
 async def test_preview_and_ingestion_chunk_md_with_same_strategy(tmp_path: Path) -> None:
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)
@@ -64,7 +61,6 @@ async def test_preview_and_ingestion_chunk_md_with_same_strategy(tmp_path: Path)
     assert ingest_strategies == preview_strategies
 
 
-@pytest.mark.asyncio
 async def test_preview_and_ingestion_resolve_same_yaml_size_under_auto(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -105,7 +101,6 @@ async def test_preview_and_ingestion_resolve_same_yaml_size_under_auto(
     assert set(resolved_sizes) == preview_resolved
 
 
-@pytest.mark.asyncio
 async def test_preview_surfaces_per_file_load_failure_as_warning() -> None:
     upload = UploadFile(file=io.BytesIO(b"this is not a spreadsheet"), filename="broken.xlsx")
 
@@ -116,7 +111,6 @@ async def test_preview_surfaces_per_file_load_failure_as_warning() -> None:
     assert response["preview"]["files"][0]["chunks"] == []
 
 
-@pytest.mark.asyncio
 async def test_preview_load_failure_warning_redacts_exception_text(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.knowledge.exceptions import IndexingError
     from framework.knowledge.sources import file as file_source

@@ -9,6 +9,8 @@ caller in the process, so workers and request handlers share one pgbouncer pool
 per tenant.
 """
 
+from typing import TYPE_CHECKING, Any
+
 from framework.database.base import (
     AttachmentData,
     ConversationData,
@@ -20,15 +22,34 @@ from framework.database.base import (
     PromptBlockData,
     PromptBlockDefinition,
 )
-from framework.database.connection import (
-    close_database,
-    get_current_tenant,
-    get_database,
-    health_check_database,
-    set_current_tenant,
-)
-from framework.database.postgresql import PostgreSQLDatabase
-from framework.database.tenant_provisioning import TenantProvisioner, provision_tenant_handler
+
+if TYPE_CHECKING:
+    from framework.database.connection import (
+        close_database,
+        get_current_tenant,
+        get_database,
+        health_check_database,
+        set_current_tenant,
+    )
+    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.tenant_provisioning import TenantProvisioner, provision_tenant_handler
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"close_database", "get_current_tenant", "get_database", "health_check_database", "set_current_tenant"}:
+        from framework.database import connection
+
+        return getattr(connection, name)
+    if name == "PostgreSQLDatabase":
+        from framework.database.postgresql import PostgreSQLDatabase
+
+        return PostgreSQLDatabase
+    if name in {"TenantProvisioner", "provision_tenant_handler"}:
+        from framework.database import tenant_provisioning
+
+        return getattr(tenant_provisioning, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     # Base classes

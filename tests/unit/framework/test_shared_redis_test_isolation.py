@@ -1,64 +1,116 @@
-"""Regression: per-test reset of the shared Redis client + dedup state.
+"""The next test must receive fresh loop-bound clients and a released same-key request lease."""
 
-The shared ``redis.asyncio`` client (``framework.utils.redis_pool``) binds
-its connection pool to the event loop that first uses it. pytest-asyncio
-runs every async test on a fresh loop, so a client cached during one test
-raises ``Event loop is closed`` for every operation in the next. That
-silently neuters the request-dedup compare-and-delete in
-``RequestLockLease.release``: a successfully-acquired ``agentflow_request_lock:*``
-key is never freed, so the next same-key request 409s for the full 30s
-TTL. Concretely it made
-``tests/unit/app/endpoints/test_chat_regenerate_validation.py`` flake under
-CI (``REDIS_URL`` set) with a varying subset failing run-to-run.
-
-The fix is an autouse reset in ``tests/conftest.py`` that drops the cached
-client and the in-process dedup fallback before/after every test, so the
-client is rebuilt on the current test's loop and dedup is order- and
-loop-independent. This single-test design exercises both halves of the
-contract in one function so the regression coverage doesn't depend on
-outer test ordering (e.g. ``pytest-randomly``):
-
-1. Pre-assert the autouse fixture left the module-global caches clean
-   before this test ran. If the fixture is unwired or stops invoking
-   ``reset_shared_redis`` / ``_reset_for_testing``, this catches it.
-2. Dirty the same caches the autouse fixture exists to reset.
-3. Call the reset functions directly — the same calls the autouse fixture
-   makes — and assert the state is wiped. If either function regresses,
-   this catches it.
-"""
-
-from __future__ import annotations
-
-import pytest
-
-from framework.execution import request_lock
-from framework.utils import redis_pool
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.regression]
-
-_SENTINEL_KEY = "agentflow_request_lock:isolation-probe:conv:msg"
+import os
+from pathlib import Path
+import subprocess
+import sys
+import textwrap
 
 
-def test_autouse_fixture_resets_shared_redis_and_dedup_state() -> None:
-    # The autouse fixture must have already cleaned these caches before this
-    # test runs — if it didn't wire up or stopped calling the reset helpers,
-    # this assertion catches it.
-    assert redis_pool._redis_checked is False
-    assert redis_pool._redis_client is None
-    assert _SENTINEL_KEY not in request_lock._local_locks
+def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    probe = tmp_path / "test_runtime_reset.py"
+    probe.write_text(
+        textwrap.dedent(
+            """
+            import asyncio
+            from pathlib import Path
 
-    # Dirty the module-global caches the autouse fixture exists to reset.
-    redis_pool._redis_checked = True
-    redis_pool._redis_client = object()  # stand-in for a loop-bound client
-    assert request_lock._local_acquire(_SENTINEL_KEY, 30) is not None
-    assert _SENTINEL_KEY in request_lock._local_locks
+            def test_dirty_runtime():
+                from framework.utils import redis_pool
+                from framework.execution import request_lock
+                from framework.batch import wake_throttle
+                from framework.agents import shared_registry
+                from framework.services import ServiceRegistry
+                from framework.context import tool_context
+                from framework.database import connection
+                from framework.services.tenant_llm_service import (
+                    store_tenant_litellm_credentials, ResolvedLiteLLMCredentials,
+                )
+                from framework.skills.defaults import load_skill_defaults
+                from framework.artifacts.defaults import _DEFAULTS
+                from framework.streaming import artifact_parsers
+                redis_pool._redis_checked = True
+                redis_pool._redis_client = object()
+                assert request_lock._local_acquire('fixture-same-key', 30) is not None
+                wake_throttle._interim_wake_semaphore = asyncio.Semaphore(1)
+                shared_registry.set_agent_registry(object())
+                ServiceRegistry._services['fixture-probe'] = object()
+                connection.set_current_tenant('fixture_tenant')
+                tool_context.set_tenant_context('fixture_tenant')
+                store_tenant_litellm_credentials(
+                    'fixture_tenant', 'openai/gpt-5.4', ResolvedLiteLLMCredentials({'api_key': 'synthetic-key'})
+                )
+                load_skill_defaults()
+                next(iter(_DEFAULTS.values())).default_agents.append('fixture-transient')
+                artifact_parsers._default_artifact_types_cache = {'fixture-transient': True}
 
-    # Invoke the same reset code the autouse fixture calls. If either
-    # helper regresses, the post-assertions below catch it.
-    redis_pool.reset_shared_redis()
-    request_lock._reset_for_testing()
-
-    assert redis_pool._redis_checked is False
-    assert redis_pool._redis_client is None
-    assert _SENTINEL_KEY not in request_lock._local_locks
-    assert request_lock._local_acquire(_SENTINEL_KEY, 30) is not None
+            def test_next_request():
+                from framework.utils import redis_pool
+                from framework.execution import request_lock
+                from framework.batch import wake_throttle
+                from framework.agents import shared_registry
+                from framework.services import ServiceRegistry
+                from framework.context import tool_context
+                from framework.database import connection
+                from framework.services.tenant_llm_service import _credential_cache
+                from framework.skills.defaults import _discover_skill_layers
+                from framework.artifacts.defaults import _DEFAULTS
+                from framework.streaming import artifact_parsers
+                assert redis_pool._redis_client is None and redis_pool._redis_checked is False
+                assert request_lock._local_acquire('fixture-same-key', 30) is not None
+                assert wake_throttle._interim_wake_semaphore is None
+                assert shared_registry._agent_registry is None
+                assert ServiceRegistry._services == {}
+                assert connection.get_current_tenant() is None
+                assert tool_context.get_tenant_id() is None
+                assert _credential_cache == {}
+                assert _discover_skill_layers.cache_info().currsize == 0
+                assert all('fixture-transient' not in item.default_agents for item in _DEFAULTS.values())
+                assert artifact_parsers._default_artifact_types_cache is None
+                Path(__file__).with_suffix('.complete').write_text('fresh-client-and-released-lease')
+            """
+        ),
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    for key in (
+        "DATABASE_URL",
+        "TENANT",
+        "REDIS_URL",
+        "BUDGET_TEST_DATABASE_URL",
+        "BUDGET_TEST_REDIS_URL",
+        "PROVIDER_ACCOUNTING_TEST_REDIS_URL",
+        "RUNTIME_SESSION_TEST_DATABASE_URL",
+        "PYTEST_ADDOPTS",
+    ):
+        environment.pop(key, None)
+    environment.update(PYTHON_DOTENV_DISABLED="1", LITELLM_LOCAL_MODEL_COST_MAP="True")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--noconftest",
+            "-p",
+            "no:cacheprovider",
+            "-c",
+            str(root / "pyproject.toml"),
+            "-p",
+            "tests.conftest",
+            "-p",
+            "tests.unit.conftest",
+            f"{probe}::test_dirty_runtime",
+            f"{probe}::test_next_request",
+            "--no-cov",
+            "-q",
+        ],
+        cwd=root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert probe.with_suffix(".complete").read_text() == "fresh-client-and-released-lease"

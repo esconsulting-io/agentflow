@@ -18,8 +18,6 @@ telemetry = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = telemetry
 SPEC.loader.exec_module(telemetry)
 
-pytestmark = pytest.mark.unit
-
 
 class _Cursor:
     def __init__(self, tenant: str, statements: list[tuple[str, object]]) -> None:

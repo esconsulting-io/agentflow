@@ -18,8 +18,6 @@ from framework.attachments.policy import (
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.vision.types import MAX_IMAGE_SIZE
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 
 def test_build_attachment_excerpt_normalizes_and_bounds_preview_text():
     text = "  Alpha\n\n beta\t" + ("gamma " * 100)
@@ -788,10 +786,7 @@ async def test_count_attachment_tokens_preserves_litellm_exception(monkeypatch):
     def raise_provider_error(**_kwargs):
         raise original
 
-    class _FakeLiteLLM:
-        token_counter = staticmethod(raise_provider_error)
-
-    monkeypatch.setattr(ingestion_module, "litellm", _FakeLiteLLM)
+    monkeypatch.setattr(ingestion_module, "count_local_tokens", raise_provider_error)
     monkeypatch.setattr(ingestion_module, "is_litellm_exception", lambda exc: exc is original)
 
     with pytest.raises(ProviderTokenError) as excinfo:

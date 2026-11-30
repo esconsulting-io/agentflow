@@ -2,9 +2,12 @@
 detached-run consumption and preflight stream lifecycle."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 import contextlib
 from typing import Any
+
+from redis.exceptions import RedisError
+from starlette.responses import JSONResponse, StreamingResponse
 
 from app.endpoints.shared import (
     _existing_chat_response_payload,
@@ -25,9 +28,13 @@ from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.budget_warning_service import BudgetWarningPreflight, project_completed_turn
 from framework.services.conversation_root_turn_service import current_root_turn
+from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.response import create_sse_response
+from framework.streaming.run_contract import CallbackChatAccepted
+from framework.streaming.run_event_journal import RunEventJournal
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.redis_pool import get_shared_redis
 
 PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS = 5.0
 
@@ -295,15 +302,39 @@ class _DetachedSseRelay:
         max_queue_size: int = 512,
         root_call_id: str | None = None,
         conversation_id: str | None = None,
+        journal: RunEventJournal | None = None,
+        include_trace_phases: bool = False,
     ) -> None:
         self._queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=max_queue_size)
+        self._include_trace_phases = include_trace_phases
+        self._journal = journal
         self._subscriber_attached = True
         self._closed = False
+        self._approval_parked = False
         self._root_call_id = root_call_id
         self._conversation_id = conversation_id
 
     async def publish(self, event: Any) -> None:
         """Publish an event while the SSE subscriber is still attached."""
+        from framework.services.foreground_approvals import is_foreground_approval_event
+
+        if is_foreground_approval_event(event):
+            self._approval_parked = True
+        if self._journal is not None:
+            try:
+                event = await self._journal.publish(event, include_trace_phases=self._include_trace_phases)
+                if event is None:
+                    return
+            except Exception:  # noqa: BLE001 - a failed public projection or recording must not stop the run.
+                # A failed recording cannot justify replaying or cancelling a paid provider call.
+                logger.warning(
+                    "Run event replay interrupted",
+                    event="run_event_replay_interrupted",
+                    data={"root_call_id": self._root_call_id},
+                )
+                self._journal = None
+                self._close(terminal_event=self._stream_detached_event("replay_unavailable"), discard_queued=True)
+                return
         if not self._subscriber_attached or self._closed:
             return
         try:
@@ -316,6 +347,24 @@ class _DetachedSseRelay:
 
     async def finish(self) -> None:
         """Signal stream completion if the subscriber is still attached."""
+        lease = current_root_turn()
+        if lease is not None and lease.preserved_for_recovery:
+            # The certified interrupted owner has relinquished writes. Its
+            # successor, rather than a terminal journal seal, owns the stream.
+            self._journal = None
+        if self._journal is not None:
+            try:
+                if self._approval_parked:
+                    await self._journal.suspend()
+                else:
+                    await self._journal.finish()
+            except (RedisError, TimeoutError):
+                logger.warning(
+                    "Could not seal run event replay",
+                    event="run_event_replay_interrupted",
+                    data={"root_call_id": self._root_call_id},
+                )
+            self._journal = None
         self._close()
 
     async def stream(self):
@@ -451,18 +500,38 @@ async def _consume_detached_chat_stream(
             await execution_resources.aclose()
 
 
-async def _start_detached_sse_response(
+def agent_turn_http_response(result: AgentEventStream | CallbackChatAccepted) -> StreamingResponse | JSONResponse:
+    """Deliver public events or an accepted callback receipt through HTTP."""
+    if isinstance(result, CallbackChatAccepted):
+        return JSONResponse(status_code=202, content=result.model_dump(mode="json"))
+    source, lease = result.take_source()
+    return create_sse_response(
+        source,
+        journaled=result.journaled,
+        cancel_on_disconnect=False,
+        include_trace_phases=result.include_trace_phases,
+        sse_lease=lease,
+    )
+
+
+async def start_detached_agent_events(
     *,
     conversation_id: str,
     root_call_id: str,
-    run_detached: Callable[[_DetachedSseRelay], Awaitable[None]],
+    tenant_name: str | None = None,
+    run_detached: Callable[[_DetachedSseRelay], Coroutine[Any, Any, None]],
     description: str,
     accepted_event: dict[str, Any] | None = None,
     event_generator: Any | None = None,
     include_trace_phases: bool = False,
     sse_lease: SseSlotLease | None = None,
+    delivery: AgentDelivery | None = None,
 ) -> Any:
     """Publish the accepted event and fire ``run_detached`` on a fresh relay.
+
+    Without ``delivery`` return owned public events. A synchronous delivery
+    adapter takes the source before the producer starts, so construction failure
+    still closes preparation and releases capacity without dispatching execution.
 
     Immediate-consume callers (direct tool / sub-agent / non-stream-stream
     chat tail) pass a ``run_detached`` that invokes
@@ -476,15 +545,37 @@ async def _start_detached_sse_response(
     # path can find it and the never-attached fast path cannot arm early.
     await _register_detached_run_watchdog(root_call_id)
     try:
-        relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
+        redis = await get_shared_redis() if tenant_name else None
+        journal = (
+            RunEventJournal(redis, tenant_name, conversation_id, root_call_id)
+            if redis is not None and tenant_name
+            else None
+        )
+        if journal is not None:
+            try:
+                await journal.start()
+            except (RedisError, TimeoutError):
+                logger.warning(
+                    "Could not start run event replay",
+                    event="run_event_replay_unavailable",
+                    data={"root_call_id": root_call_id},
+                )
+                journal = None
+        relay = _DetachedSseRelay(
+            root_call_id=root_call_id,
+            conversation_id=conversation_id,
+            journal=journal,
+            include_trace_phases=include_trace_phases,
+        )
         if accepted_event is not None:
             await relay.publish(accepted_event)
-        response = create_sse_response(
+        events = AgentEventStream(
             relay.stream(),
-            cancel_on_disconnect=False,
+            journaled=journal is not None,
             include_trace_phases=include_trace_phases,
-            sse_lease=sse_lease,
+            lease=sse_lease,
         )
+        response = delivery(events) if delivery is not None else events
         fire_and_forget(run_detached(relay), description=description)
         return response
     except BaseException:

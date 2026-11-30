@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -33,8 +34,6 @@ from framework.prompts.block_registry import prompt_block, prompt_block_registry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize("method,suffix,status", [("DELETE", "", 204), ("POST", "/revert", 409)])
 @pytest.mark.parametrize("revision", ["1", "0", "true", "1.5", "01"])
@@ -60,6 +59,11 @@ class _FakePromptBlockDB:
         self.missing_agent_names: set[str] = set()
         self.integrity_error_names: set[str] = set()
 
+    @asynccontextmanager
+    async def async_session_factory(self):
+        # These tests own request validation; PG history tests own transaction behavior.
+        yield SimpleNamespace(commit=AsyncMock())
+
     async def list_prompt_blocks(
         self, agent_name: str | None = None, *, include_body: bool = True
     ) -> list[PromptBlockData]:
@@ -68,7 +72,9 @@ class _FakePromptBlockDB:
             return rows
         return [row for row in rows if not row.agents or agent_name in row.agents]
 
-    async def get_prompt_block(self, name: str, *, owner_agent_id: str | None = None) -> PromptBlockData | None:
+    async def get_prompt_block(
+        self, name: str, *, owner_agent_id: str | None = None, session=None, for_update=False
+    ) -> PromptBlockData | None:
         row = self.rows.get(name)
         return row if row is not None and row.owner_agent_id == owner_agent_id else None
 
@@ -176,12 +182,14 @@ def fake_db(monkeypatch):
         return db
 
     monkeypatch.setattr(prompt_blocks_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(prompt_blocks_endpoint, "record_audit_event", AsyncMock())
+    monkeypatch.setattr(prompt_blocks_endpoint, "record_catalog_mutation", AsyncMock())
 
     async def _noop(**_kwargs):
         return None
 
     monkeypatch.setattr(prompt_blocks_endpoint, "_set_request_tool_context", _noop)
+    runtime_agent = SimpleNamespace(resolve_selected_tool_names=lambda *_args, **_kwargs: {"start_goal"})
+    monkeypatch.setattr(prompt_blocks_endpoint, "get_agent_by_id", AsyncMock(return_value=runtime_agent))
     monkeypatch.setattr(prompt_blocks_endpoint, "load_run_memory_enabled", AsyncMock(return_value=True))
     return db
 
@@ -196,7 +204,6 @@ def _user(*, admin: bool = True):
     )
 
 
-@pytest.mark.asyncio
 async def test_prompt_block_admin_guard_rejects_non_admin_user():
     with pytest.raises(ApiError) as exc:
         await _require_prompt_block_admin(_user(admin=False))
@@ -205,7 +212,6 @@ async def test_prompt_block_admin_guard_rejects_non_admin_user():
     assert exc.value.body.code == "permission_denied"
 
 
-@pytest.mark.asyncio
 async def test_create_static_prompt_block_uses_body(fake_db):
     request = PromptBlockCreateRequest(
         name="account_guidance",
@@ -222,7 +228,6 @@ async def test_create_static_prompt_block_uses_body(fake_db):
     assert fake_db.rows["account_guidance"].body == "Prioritize renewal risk."
 
 
-@pytest.mark.asyncio
 async def test_prompt_block_mutation_invalidates_output_cache(fake_db, monkeypatch):
     calls: list[tuple[Any, ...]] = []
 
@@ -241,7 +246,6 @@ async def test_prompt_block_mutation_invalidates_output_cache(fake_db, monkeypat
     assert calls == [("output", "account_guidance", "tenant-a")]
 
 
-@pytest.mark.asyncio
 async def test_create_static_prompt_block_duplicate_uses_stable_error_code(fake_db):
     fake_db.rows["account_guidance"] = _make_prompt_block(name="account_guidance")
 
@@ -255,7 +259,6 @@ async def test_create_static_prompt_block_duplicate_uses_stable_error_code(fake_
     assert exc.value.body.code == "prompt_block_already_exists"
 
 
-@pytest.mark.asyncio
 async def test_create_static_prompt_block_integrity_error_uses_stable_error_code(fake_db):
     fake_db.integrity_error_names.add("account_guidance")
 
@@ -269,7 +272,6 @@ async def test_create_static_prompt_block_integrity_error_uses_stable_error_code
     assert exc.value.body.code == "prompt_block_already_exists"
 
 
-@pytest.mark.asyncio
 async def test_create_code_managed_static_prompt_block_creates_tenant_override(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     request = PromptBlockCreateRequest(
@@ -285,7 +287,6 @@ async def test_create_code_managed_static_prompt_block_creates_tenant_override(f
     assert fake_db.rows["tenant_role"].body == "Tenant-specific role."
 
 
-@pytest.mark.asyncio
 async def test_agent_owned_override_of_code_block_reports_its_owner(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = prompt_block_row(
@@ -299,7 +300,6 @@ async def test_agent_owned_override_of_code_block_reports_its_owner(fake_db):
     assert detail.body == "Agent role."
 
 
-@pytest.mark.asyncio
 async def test_create_code_managed_static_prompt_block_defaults_to_registry_metadata(fake_db):
     static_block(
         "tenant_role",
@@ -321,7 +321,6 @@ async def test_create_code_managed_static_prompt_block_defaults_to_registry_meta
     assert result.body == "Tenant-specific role."
 
 
-@pytest.mark.asyncio
 async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -346,7 +345,6 @@ async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
     assert "body" not in block
 
 
-@pytest.mark.asyncio
 async def test_update_dynamic_prompt_block_accepts_body_override(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -364,7 +362,6 @@ async def test_update_dynamic_prompt_block_accepts_body_override(fake_db):
     assert fake_db.rows["dynamic_context"].body == "Tenant override"
 
 
-@pytest.mark.asyncio
 async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -421,7 +418,6 @@ def test_prompt_block_create_omits_agents_for_global_targeting():
     assert request.agents is None
 
 
-@pytest.mark.asyncio
 async def test_create_prompt_block_omitted_agents_persists_global_target(fake_db):
     result = await create_prompt_block(
         PromptBlockCreateRequest(name="global_guidance", body="Global guidance."),
@@ -458,7 +454,6 @@ def test_prompt_block_tags_validate_exact_input():
         PromptBlockUpdateRequest(tags=["evidence", "evidence"])
 
 
-@pytest.mark.asyncio
 async def test_update_dynamic_prompt_block_type_only_is_noop(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -474,7 +469,6 @@ async def test_update_dynamic_prompt_block_type_only_is_noop(fake_db):
     assert "dynamic_context" not in fake_db.rows
 
 
-@pytest.mark.asyncio
 async def test_get_static_db_prompt_block_includes_body(fake_db):
     fake_db.rows["account_guidance"] = _make_prompt_block(
         name="account_guidance",
@@ -487,7 +481,6 @@ async def test_get_static_db_prompt_block_includes_body(fake_db):
     assert result.body == "Prioritize renewal risk."
 
 
-@pytest.mark.asyncio
 async def test_get_code_managed_static_prompt_block_uses_tenant_override_body(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(
@@ -502,7 +495,6 @@ async def test_get_code_managed_static_prompt_block_uses_tenant_override_body(fa
     assert result.description == ""
 
 
-@pytest.mark.asyncio
 async def test_update_code_managed_static_prompt_block_updates_tenant_override(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(
@@ -520,7 +512,6 @@ async def test_update_code_managed_static_prompt_block_updates_tenant_override(f
     assert fake_db.rows["tenant_role"].body == "Updated tenant role."
 
 
-@pytest.mark.asyncio
 async def test_update_code_managed_static_prompt_block_creates_metadata_override(fake_db):
     static_block("tenant_role", "Code default role.", description="Role", agents=["MainAgent"])
 
@@ -537,7 +528,6 @@ async def test_update_code_managed_static_prompt_block_creates_metadata_override
     assert fake_db.rows["tenant_role"].agents == ["MainAgent"]
 
 
-@pytest.mark.asyncio
 async def test_update_prompt_block_scope_defaults_message_and_mode_together(fake_db):
     fake_db.rows["tenant_block"] = _make_prompt_block(
         name="tenant_block",
@@ -560,7 +550,6 @@ async def test_update_prompt_block_scope_defaults_message_and_mode_together(fake
     assert fake_db.rows["tenant_block"].mode == "real_time"
 
 
-@pytest.mark.asyncio
 async def test_update_prompt_block_invalid_resolved_metadata_returns_400(fake_db):
     fake_db.rows["tenant_block"] = _make_prompt_block(
         name="tenant_block",
@@ -580,7 +569,6 @@ async def test_update_prompt_block_invalid_resolved_metadata_returns_400(fake_db
     assert "prompt block message must be 'user' when scope is 'turn' for block 'tenant_block'" in exc.value.body.message
 
 
-@pytest.mark.asyncio
 async def test_delete_code_managed_static_prompt_block_deletes_tenant_override(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(
@@ -594,7 +582,6 @@ async def test_delete_code_managed_static_prompt_block_deletes_tenant_override(f
     assert "tenant_role" not in fake_db.rows
 
 
-@pytest.mark.asyncio
 async def test_revert_prompt_block_override_restores_valid_snapshot(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(
@@ -625,7 +612,6 @@ async def test_revert_prompt_block_override_restores_valid_snapshot(fake_db):
     assert fake_db.rows["tenant_role"].agents == ["MainAgent"]
 
 
-@pytest.mark.asyncio
 async def test_revert_prompt_block_override_restores_all_agent_snapshot(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(
@@ -656,7 +642,6 @@ async def test_revert_prompt_block_override_restores_all_agent_snapshot(fake_db)
     assert fake_db.rows["tenant_role"].agents == []
 
 
-@pytest.mark.asyncio
 async def test_revert_prompt_block_override_rejects_malformed_snapshot(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(
@@ -687,7 +672,6 @@ async def test_revert_prompt_block_override_rejects_malformed_snapshot(fake_db):
     assert exc.value.body.code == "prompt_block_snapshot_malformed"
 
 
-@pytest.mark.asyncio
 async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(
@@ -702,7 +686,6 @@ async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db)
     assert exc.value.body.code == "prompt_block_snapshot_missing"
 
 
-@pytest.mark.asyncio
 async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as_static(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -726,7 +709,6 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
     assert result.wrapped == "<dynamic_context>\nruntime body\n</dynamic_context>"
 
 
-@pytest.mark.asyncio
 async def test_preview_static_prompt_block_does_not_expose_validation_exception(fake_db, monkeypatch):
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(name="tenant_role", body="Tenant role.")
@@ -756,7 +738,6 @@ def test_preview_prompt_block_request_rejects_whitespace_repair():
         PromptBlockPreviewRequest(agent_name=" MainAgent ")
 
 
-@pytest.mark.asyncio
 async def test_preview_prompt_block_rejects_unknown_agent(fake_db):
     fake_db.missing_agent_names.add("MissingAgent")
 
@@ -772,7 +753,6 @@ async def test_preview_prompt_block_rejects_unknown_agent(fake_db):
     assert exc.value.body.code == "agent_not_found"
 
 
-@pytest.mark.asyncio
 async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db):
     from framework.context.tool_context import clear_context, get_agent_id, get_agent_name
 
@@ -795,7 +775,6 @@ async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db):
     assert result.wrapped == "<dynamic_context>\nagent_id=agent-MainAgent agent_name=MainAgent\n</dynamic_context>"
 
 
-@pytest.mark.asyncio
 async def test_delete_dynamic_prompt_block_removes_metadata_override(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -813,7 +792,6 @@ async def test_delete_dynamic_prompt_block_removes_metadata_override(fake_db):
     assert "dynamic_context" not in fake_db.rows
 
 
-@pytest.mark.asyncio
 async def test_update_static_prompt_block_rejects_null_body(fake_db):
     fake_db.rows["account_guidance"] = _make_prompt_block(name="account_guidance")
 
@@ -828,7 +806,6 @@ async def test_update_static_prompt_block_rejects_null_body(fake_db):
     assert "require body content" in exc.value.body.message
 
 
-@pytest.mark.asyncio
 async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
     fake_db.rows["old_dynamic_context"] = _make_prompt_block(
         name="old_dynamic_context",
@@ -847,7 +824,6 @@ async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
     assert "local code registration" in exc.value.body.message
 
 
-@pytest.mark.asyncio
 async def test_scoped_library_denies_sibling_reads_and_inherited_writes(fake_db):
     owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
     row = _make_prompt_block(name="scoped_custom").model_copy(update={"owner_scope": owner})
@@ -888,7 +864,6 @@ async def test_scoped_library_denies_sibling_reads_and_inherited_writes(fake_db)
     assert fake_db.rows[row.name].body == "body"
 
 
-@pytest.mark.asyncio
 async def test_creation_uses_authenticated_selected_scope(fake_db):
     owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
     user = _user().model_copy(

@@ -11,10 +11,7 @@ from framework.plugins import (
 )
 from framework.plugins.registry import PluginProviderNotFoundError, PluginProviderSelection, PluginRegistry
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_default_providers_keep_tenant_only_behavior_available():
     registry = PluginRegistry()
     registry.validate_provider_selection(PluginProviderSelection())

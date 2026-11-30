@@ -6,7 +6,7 @@ from config.settings import settings
 from framework.slack.block_kit import SlackRenderedResponse
 from framework.slack.stream_sink import DEFAULT_SLACK_STREAM_BUFFER_CHARS, SlackStreamSink
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class StreamingSlackClient:

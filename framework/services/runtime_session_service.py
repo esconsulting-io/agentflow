@@ -465,14 +465,14 @@ async def _persist_runtime_snapshot(
     """Write one row fencing the session by generation and by scoped policy."""
 
     from framework.database.connection import tenant_context
-    from framework.execution.runtime_sessions import (
-        issue_runtime_snapshot_in_session,
-        runtime_principal_key,
-    )
-    from framework.services.runtime_scope_policy_snapshot_service import (
+    from framework.execution.runtime_scope_keys import (
         canonical_scope_partition,
         policy_digest,
         resource_keys_for_payload,
+    )
+    from framework.execution.runtime_sessions import (
+        issue_runtime_snapshot_in_session,
+        runtime_principal_key,
     )
 
     principal_key = runtime_principal_key(

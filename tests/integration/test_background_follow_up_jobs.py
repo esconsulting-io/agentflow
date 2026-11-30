@@ -285,7 +285,7 @@ async def test_failed_handoff_rolls_back_job_and_retains_outbox_intent(completio
             )
         ).one()
     assert row.attempts == 1
-    assert row.last_error == "handoff interrupted"
+    assert row.last_error == "retryable: handoff interrupted"
     assert completion.runs == []
 
 

@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.execution import (
+from app.agent_start_service import (
     _build_runtime_kwargs,
     _compare_group_id,
     _compare_variant_root_call_id,
@@ -53,7 +53,6 @@ async def _drain(stream: AsyncIterator[Any]) -> list[Any]:
     return [event async for event in stream]
 
 
-@pytest.mark.asyncio
 async def test_every_event_carries_its_variant_index_and_group():
     merged = _merged_compare_variant_stream(
         variant_streams=[
@@ -77,7 +76,6 @@ async def test_every_event_carries_its_variant_index_and_group():
     assert by_content["B"]["root_call_id"] == "call_root__v1"
 
 
-@pytest.mark.asyncio
 async def test_live_variant_tags_match_what_a_reload_rebuilds():
     """A refresh must regroup the cards exactly as the live stream grouped them."""
     merged = _merged_compare_variant_stream(
@@ -96,7 +94,6 @@ def test_the_group_key_is_the_variant_base_handle():
     assert _compare_group_id("agent_397500f5") == "agent_397500f5"
 
 
-@pytest.mark.asyncio
 async def test_tagging_preserves_the_events_own_metadata():
     nested_tool_event = Event.delta(
         call_id="tool_call",
@@ -122,7 +119,6 @@ async def test_tagging_preserves_the_events_own_metadata():
     assert frame["root_call_id"] == "call_root__v1"
 
 
-@pytest.mark.asyncio
 async def test_an_event_without_metadata_is_still_demultiplexable():
     bare = Event(type=EventType.DELTA, call_id="call_root__v1", content="x", seq=3)
 
@@ -137,7 +133,6 @@ async def test_an_event_without_metadata_is_still_demultiplexable():
     assert frame["metadata"]["compare_group_id"] == GROUP_ID
 
 
-@pytest.mark.asyncio
 async def test_failed_primary_preserves_variant_scoped_error_wire():
     merged = _merged_compare_variant_stream(
         variant_streams=[
@@ -162,7 +157,6 @@ async def test_failed_primary_preserves_variant_scoped_error_wire():
     assert error_event["metadata"]["variant_index"] == 0
 
 
-@pytest.mark.asyncio
 async def test_variant_failure_diagnostics_stay_out_of_the_public_error():
     secret = "sk-livekey1234567890abcdef"  # pragma: allowlist secret
 
@@ -180,7 +174,6 @@ async def test_variant_failure_diagnostics_stay_out_of_the_public_error():
     assert error_event["content"]["request_id"] == TURN_ROOT_CALL_ID
 
 
-@pytest.mark.asyncio
 async def test_one_variant_failing_does_not_abort_the_others():
     merged = _merged_compare_variant_stream(
         variant_streams=[
@@ -204,7 +197,6 @@ async def test_one_variant_failing_does_not_abort_the_others():
     assert failed[0]["root_call_id"] == TURN_ROOT_CALL_ID
 
 
-@pytest.mark.asyncio
 async def test_slow_variant_does_not_block_a_fast_one():
     async def slow() -> AsyncIterator[Event]:
         await asyncio.sleep(0.05)
@@ -223,7 +215,6 @@ async def test_slow_variant_does_not_block_a_fast_one():
     assert [event.content for event in events] == ["fast", "slow"]
 
 
-@pytest.mark.asyncio
 async def test_abandoning_the_merged_stream_cancels_the_variant_pumps():
     started = asyncio.Event()
     cancelled = asyncio.Event()
@@ -295,6 +286,15 @@ def _compare_turn_variant_kwargs(
         _variant_runtime_kwargs(base, variant, agent_default_model=agent_default_model)
         for variant in request.response_variants
     ]
+
+
+def test_compare_rejects_an_inherited_temperature_outside_the_variant_model_range():
+    with pytest.raises(ValueError, match="temperature must be between"):
+        _compare_turn_variant_kwargs(temperature=1.9, response_variants=[{}, {"model": "anthropic/claude-sonnet-4-6"}])
+    _, valid = _compare_turn_variant_kwargs(
+        temperature=1.9, response_variants=[{}, {"model": "anthropic/claude-sonnet-4-6", "temperature": 0.0}]
+    )
+    assert valid["temperature"] == 0.0
 
 
 def test_a_variant_carries_its_own_reasoning_not_the_turns():

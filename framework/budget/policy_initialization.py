@@ -30,8 +30,8 @@ async def initialize_budget_policies_in_session(
 ) -> tuple[BudgetPolicyInitializationResult, ...]:
     """Initialize registered templates atomically; the tenant caller owns commit.
 
-    Two batched reads/locks plus three statements per absent template (four for
-    the built-in saved cap). No account enumeration, history replay or Redis I/O.
+    Two batched reads/locks plus three statements per absent template.
+    No account enumeration, history replay or Redis I/O.
     Locks are tenant-database-local and acquired in key order across replicas.
     """
     documents = dict(defaults)

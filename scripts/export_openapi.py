@@ -3,6 +3,7 @@
 
 from argparse import ArgumentParser
 from collections import deque
+from collections.abc import Sequence
 import copy
 import json
 from pathlib import Path
@@ -32,10 +33,16 @@ def _schema_refs(value: Any) -> set[str]:
     return set()
 
 
-def build_openapi_schema(app: FastAPI, path_prefix: str) -> dict[str, Any]:
+def build_openapi_schema(app: FastAPI, path_prefix: str | Sequence[str]) -> dict[str, Any]:
     """The schema ``app`` serves, narrowed to paths under ``path_prefix`` and the component schemas they reach."""
     schema = copy.deepcopy(app.openapi())
-    paths = {path: operations for path, operations in schema["paths"].items() if path.startswith(path_prefix)}
+    prefixes = (path_prefix,) if isinstance(path_prefix, str) else tuple(path_prefix)
+    children = tuple(prefix.rstrip("/") + "/" for prefix in prefixes)
+    paths = {
+        path: operations
+        for path, operations in schema["paths"].items()
+        if path in prefixes or path.startswith(children)
+    }
     if not paths:
         raise ValueError(f"No routes found under {path_prefix!r}")
     schema["paths"] = paths
@@ -62,12 +69,12 @@ def build_openapi_schema(app: FastAPI, path_prefix: str) -> dict[str, Any]:
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Destination JSON file")
-    parser.add_argument("--path-prefix", default="/api/v1", help="Route prefix to include")
+    parser.add_argument("--path-prefix", action="append", help="Route prefix to include; repeat for multiple families")
     args = parser.parse_args()
 
     from app.asgi import app
 
-    schema = build_openapi_schema(app, args.path_prefix)
+    schema = build_openapi_schema(app, args.path_prefix or "/api/v1")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(f"{json.dumps(schema, indent=2, sort_keys=True)}\n", encoding="utf-8")
 

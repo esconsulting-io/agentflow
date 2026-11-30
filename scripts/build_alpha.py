@@ -19,7 +19,18 @@ def alpha_version(tag: str) -> str:
     return tag[1:]
 
 
-def write_release_manifest(output: Path, *, tag: str, source_sha: str) -> None:
+def verify_shared_head(source_sha: str) -> None:
+    """Refuse publication of a feature, legacy, or superseded shared commit."""
+    shared = json.loads(
+        subprocess.check_output(["gh", "api", "repos/esconsulting-io/agentflow/git/ref/heads/alpha/shared"], text=True)
+    )["object"]["sha"]
+    if shared != source_sha:
+        raise ValueError(f"Publish only the current alpha/shared head: expected {shared}, selected {source_sha}")
+
+
+def write_release_manifest(output: Path, *, tag: str, source_sha: str, shared_head_sha: str | None = None) -> None:
+    if shared_head_sha is not None and shared_head_sha != source_sha:
+        raise ValueError("Shared alpha provenance must identify the exact source commit")
     version = alpha_version(tag)
     wheels = list(output.glob("*.whl"))
     if len(wheels) != 1:
@@ -40,15 +51,20 @@ def write_release_manifest(output: Path, *, tag: str, source_sha: str) -> None:
         "source_sha": source_sha,
         "files": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
     }
+    if shared_head_sha is not None:
+        manifest["source_ref"] = "refs/heads/alpha/shared"
+        manifest["shared_head_sha"] = shared_head_sha
     (output / "core-release.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def build(tag: str, commit: str, output: Path) -> None:
+def build(tag: str, commit: str, output: Path, *, shared_release: bool = False) -> None:
     version = alpha_version(tag)
     repository = Path(__file__).resolve().parents[1]
     source_sha = subprocess.check_output(
         ["git", "rev-parse", "--verify", f"{commit}^{{commit}}"], cwd=repository, text=True
     ).strip()
+    if shared_release:
+        verify_shared_head(source_sha)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -68,6 +84,8 @@ def build(tag: str, commit: str, output: Path) -> None:
                 "export",
                 "--locked",
                 "--no-dev",
+                "--extra",
+                "brand",
                 "--no-emit-project",
                 "--no-hashes",
                 "--output-file",
@@ -84,7 +102,11 @@ def build(tag: str, commit: str, output: Path) -> None:
             raise ValueError("Could not set the alpha build version")
         manifest_path.write_text(original)
         subprocess.run(["uv", "build", "--wheel", "--out-dir", str(output)], cwd=source, check=True)
-    write_release_manifest(output, tag=tag, source_sha=source_sha)
+    if shared_release:
+        verify_shared_head(source_sha)
+    write_release_manifest(
+        output, tag=tag, source_sha=source_sha, shared_head_sha=source_sha if shared_release else None
+    )
 
 
 if __name__ == "__main__":
@@ -92,5 +114,8 @@ if __name__ == "__main__":
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit", default="HEAD")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--shared-release", action="store_true", help="Verify the live shared head and record its provenance"
+    )
     args = parser.parse_args()
-    build(args.tag, args.commit, args.output)
+    build(args.tag, args.commit, args.output, shared_release=args.shared_release)

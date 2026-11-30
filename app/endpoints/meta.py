@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
@@ -20,6 +21,7 @@ from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
+    ReasoningCapabilities,
     get_model_catalog_ids,
     get_model_provider,
     get_model_spec,
@@ -48,8 +50,22 @@ logger = get_logger()
 router = APIRouter(tags=["meta"])
 
 
+class GoalFeatures(BaseModel):
+    enabled: bool
+
+
+class HTMLCanvasFeatures(BaseModel):
+    image_hosts: list[str]
+
+
+class ProductFeatures(BaseModel):
+    goals: GoalFeatures
+    html_canvas: HTMLCanvasFeatures
+
+
 @router.get(
     "/features",
+    response_model=ProductFeatures,
     summary="Get product feature availability",
 )
 async def get_product_features(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
@@ -61,6 +77,43 @@ async def get_product_features(current_user: AuthenticatedPrincipal = Depends(ge
             "image_hosts": list(HTML_CANVAS_IMAGE_HOSTS),
         },
     }
+
+
+class ModelCatalogCapabilities(BaseModel):
+    contextWindow: int | None
+    supportsVision: bool
+    supportsStreaming: bool
+    supportsTools: bool | None
+    supportsReasoning: bool
+    reasoning: ReasoningCapabilities | None
+    supportsTextVerbosity: bool
+    supportsJsonObjectResponseFormat: bool
+    supportsJsonSchemaResponseFormat: bool
+    supportedSamplingParameters: list[str]
+    samplingConstraints: dict[str, dict[str, str | bool | None]]
+
+
+class CatalogModelResponse(BaseModel):
+    id: str
+    name: str
+    provider: str
+    description: str
+    providerAccessible: bool | None
+    providerAccessReason: str | None
+    capabilities: ModelCatalogCapabilities
+    capabilityContractVersion: int
+    supportedReasoningEfforts: list[str] | None
+    defaultReasoningEffort: str | None
+    supportedTextVerbosity: list[str] | None
+    available: bool
+    availabilityReason: str | None
+    pricingMode: str
+    byoAllowed: bool
+    assignedHelpers: list[str]
+    costPer1kTokens: dict[str, float | None] | None = None
+    costPer1kTokensExact: dict[str, str | None] | None = None
+    maxTokens: int | None = None
+    releasedAt: str
 
 
 def _model_info_dict(
@@ -190,6 +243,8 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
 @router.get(
     "/models",
     summary="List Available Models",
+    response_model=list[CatalogModelResponse],
+    response_model_exclude_unset=True,
 )
 async def list_available_models(
     scope: Literal["tenant", "catalog"] = Query(

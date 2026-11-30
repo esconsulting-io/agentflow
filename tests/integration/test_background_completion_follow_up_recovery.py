@@ -29,7 +29,7 @@ from framework.workers.outbox_worker import poll_tenant
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent, provider_user_text
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def outbox_row(outbox_id: str) -> dict | None:
@@ -208,6 +208,9 @@ async def test_source_that_lost_its_owner_never_reaches_the_model(completion_int
             await session.execute(sa.text("UPDATE batch_jobs SET run_after=NULL WHERE id=:id"), {"id": job_id})
             await session.commit()
         await run_queued_jobs(state)
+        job = await job_store.get_status(job_id)
+        if job["status"] != "queued":
+            break
     job = await job_store.get_status(job_id)
     assert job["status"] == "failed"
     assert "no longer owned" in job["error"]

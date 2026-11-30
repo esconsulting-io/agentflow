@@ -7,7 +7,7 @@ recognises but cannot load (its source failed, or the ref's type is unavailable 
 reported as a missing entity.
 
 Usage:
-    from framework.context.entity_resolvers import entity_resolver
+    from framework.extensions.api.mentions import entity_resolver
 
     @entity_resolver("crm")
     async def resolve_crm_entities(refs: list[dict]) -> list[dict]:
@@ -21,7 +21,7 @@ from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 import inspect
 import json
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
@@ -94,6 +94,7 @@ class UnavailableContextRef:
 
 EntityResolverResult = Sequence[dict[str, Any] | UnresolvedContextRef]
 EntityResolverFn = Callable[[list[dict[str, Any]]], Coroutine[Any, Any, EntityResolverResult]]
+_ResolverFn = TypeVar("_ResolverFn", bound=EntityResolverFn)
 
 _resolvers: dict[str, EntityResolverFn] = {}
 
@@ -125,7 +126,7 @@ def register_entity_resolver(system: str, resolver: EntityResolverFn) -> None:
     logger.debug(f"Registered entity resolver for system '{system}'")
 
 
-def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverFn]:
+def entity_resolver(system: str) -> Callable[[_ResolverFn], _ResolverFn]:
     """Decorator to register an entity resolver for a system.
 
     Usage:
@@ -134,7 +135,7 @@ def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverF
             ...
     """
 
-    def decorator(fn: EntityResolverFn) -> EntityResolverFn:
+    def decorator(fn: _ResolverFn) -> _ResolverFn:
         register_entity_resolver(system, fn)
         return fn
 
@@ -238,7 +239,9 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
             )
             unavailable.extend(UnavailableContextRef.for_ref(ref, "error") for ref in system_refs)
             continue
-        failed = {item.identity: item.reason for item in result if isinstance(item, UnresolvedContextRef)}
+        failed: dict[ContextRefIdentity, UnresolvedContextRefReason] = {
+            item.identity: item.reason for item in result if isinstance(item, UnresolvedContextRef)
+        }
         try:
             resolved = [
                 ResolvedMention.from_resolver_entity(item)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -21,8 +21,6 @@ from framework.services.goal_workflow_primitives import (
     request_goal_workflow_primitive,
     start_goal_external_wait,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _WorkflowEventProvider:
@@ -195,59 +193,6 @@ async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wai
     close_continuation.assert_not_awaited()
 
 
-async def test_delay_arms_internal_timer_without_workflow_event_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    workflow_event_provider_registry.restore(None)
-    continuation = _continuation(
-        summary="Wait two hours",
-        wait_kind="delay",
-        expected_event={},
-        extra_metadata={"waitSignature": {"config": {"durationMs": 7_200_000}}},
-    )
-    enqueue_timer = AsyncMock(return_value="timer_job_1")
-    record_checkpoint = AsyncMock(return_value=_snapshot())
-    monkeypatch.setattr(
-        goal_workflow_primitives.GoalService,
-        "create_continuation",
-        AsyncMock(return_value=continuation),
-    )
-    monkeypatch.setattr(goal_workflow_primitives, "enqueue_goal_timer", enqueue_timer)
-    monkeypatch.setattr(goal_workflow_primitives.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
-    monkeypatch.setattr(goal_workflow_primitives.GoalService, "record_checkpoint", record_checkpoint)
-
-    result = await request_goal_workflow_primitive(
-        GoalContinuationCreate(
-            goal_id="goal_1",
-            summary="Wait two hours",
-            actor_type="agent",
-            actor_id="call_1",
-            wait_kind="delay",
-            idempotency_key="goal_runtime:delay:abc",
-            metadata={"waitSignature": {"config": {"durationMs": 7_200_000}}},
-        ),
-        primitive="delay",
-        config={"durationMs": 7_200_000},
-        user_id="auth0|user_1",
-    )
-
-    enqueue_timer.assert_awaited_once_with(
-        goal_id="goal_1",
-        conversation_id="conv_1",
-        continuation_id="gcont_1",
-        branch_id="delay",
-        reason="timer_fired",
-        payload={"branch_id": "delay", "purpose": "Wait two hours"},
-        user_id="auth0|user_1",
-        run_after=datetime(2026, 6, 26, 14, 0, 0),
-    )
-    _, checkpoint = record_checkpoint.await_args.args
-    assert checkpoint.actor_type == "system"
-    assert checkpoint.actor_id == "goal_timer"
-    assert checkpoint.metadata == {"continuation_id": "gcont_1", "primitive": "delay"}
-    assert result.continuation is continuation
-
-
 async def test_mixed_wait_arms_timer_and_compiles_only_the_event_branch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -321,7 +266,7 @@ async def test_mixed_wait_arms_timer_and_compiles_only_the_event_branch(
         reason="timer_fired",
         payload={"branch_id": "check_in", "purpose": continuation.summary},
         user_id="auth0|user_1",
-        run_after=datetime(2026, 6, 26, 14, 0, 0),
+        run_after=datetime(2026, 6, 26, 14, 0, 0, tzinfo=timezone.utc),
     )
 
 

@@ -9,8 +9,6 @@ from framework.tools import tool as tool_module, tool_pool
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 
-pytestmark = [pytest.mark.unit]
-
 
 @pytest.fixture(autouse=True)
 def reset_tool_pools():
@@ -88,7 +86,6 @@ def test_lazy_tool_pool_singletons_are_threadsafe(monkeypatch, accessor_name: st
     assert len({id(executor) for executor in results}) == 1
 
 
-@pytest.mark.asyncio
 async def test_shutdown_resets_tool_pool_singletons():
     native = tool_pool.get_tool_executor()
     sandbox = tool_pool.get_sandbox_tool_executor()
@@ -99,7 +96,6 @@ async def test_shutdown_resets_tool_pool_singletons():
     assert tool_pool.get_sandbox_tool_executor() is not sandbox
 
 
-@pytest.mark.asyncio
 async def test_shutdown_timeout_does_not_block_event_loop():
     shutdown_started = threading.Event()
 
@@ -119,7 +115,6 @@ async def test_shutdown_timeout_does_not_block_event_loop():
     assert tool_pool._tool_executor is None
 
 
-@pytest.mark.asyncio
 async def test_sync_tool_execution_uses_dedicated_pool_not_default_executor(monkeypatch):
     sentinel_executor = ThreadPoolExecutor(max_workers=1)
     seen_executors = []

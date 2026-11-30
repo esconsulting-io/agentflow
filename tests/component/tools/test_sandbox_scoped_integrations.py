@@ -1,5 +1,6 @@
 """Exercise scoped integration authorization through the real Deno worker RPC."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -13,12 +14,17 @@ from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 
-pytestmark = pytest.mark.component
-
 
 @pytest.mark.parametrize("use_slug", [True, False])
 @pytest.mark.parametrize("auth_type", ["none", "api_key"])
 async def test_secure_tool_keeps_selected_integration_scope_in_worker(monkeypatch, use_slug, auth_type):
+    # Source/cutover admission has separate real PostgreSQL coverage; retain this worker scope regression.
+    @asynccontextmanager
+    async def admitted(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr("framework.tools.sandbox.host_bridge.raw_credential_admission", admitted)
+    monkeypatch.setattr("framework.tools.sandbox.credential_policy.record_successful_workflow", AsyncMock())
     integration_id = str(uuid4())
     reference = "qa_custom_api" if use_slug else integration_id
     tenant_id = f"qa-sandbox-{uuid4()}"

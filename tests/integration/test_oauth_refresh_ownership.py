@@ -10,6 +10,7 @@ from tests.fixtures.oauth_refresh_ownership import credential_endpoint, observe_
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 
+@pytest.mark.protected_behavior("security-0061")
 async def test_expired_refresh_lease_cannot_disable_a_successful_rotation(processing_tenant, monkeypatch, tmp_path):
     observed = await observe_expired_refresh_lease(monkeypatch, token_refresh.refresh_oauth_credential, tmp_path)
     assert observed.dispatches == 1, "An expired Redis lease admitted a second use of the rotating refresh token"
@@ -18,6 +19,7 @@ async def test_expired_refresh_lease_cannot_disable_a_successful_rotation(proces
     assert not observed.second_rejected
 
 
+@pytest.mark.protected_behavior("security-0062")
 @pytest.mark.parametrize(
     ("http_status", "error", "expected_exception", "expected_status"),
     [
@@ -46,6 +48,7 @@ async def test_owned_refresh_transaction_persists_only_terminal_rejection(
         assert stored.plaintext_payload()["tokens"]["access_token"] == "old-access"
 
 
+@pytest.mark.protected_behavior("security-0063")
 @pytest.mark.parametrize("accepted", [True, False])
 async def test_refresh_cannot_replace_or_disable_a_reconnected_grant(
     processing_tenant, monkeypatch, tmp_path, accepted

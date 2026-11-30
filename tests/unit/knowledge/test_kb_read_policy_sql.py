@@ -1,7 +1,7 @@
 """The SQL read-policy predicate must stay equivalent to the Python policy.
 
 `read_policy_sql_predicate` is the single SQL source for the admin/public/owner
-read policy consumed by both `framework/knowledge_bases/registry.py` and
+read policy consumed by both `framework/knowledge/catalog.py` and
 `app/endpoints/knowledge_bases/authorization.py`. These tests execute the fragment
 against a real (in-memory) database and compare row-for-row with
 `can_read_knowledge_base` so any drift between the two forms fails loudly.
@@ -13,8 +13,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.knowledge.access_policy import can_read_knowledge_base, read_policy_sql_predicate
-
-pytestmark = pytest.mark.unit
 
 _ADMIN = "auth0|admin"
 _OWNER = "auth0|owner"

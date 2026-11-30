@@ -16,8 +16,6 @@ from framework.extensions.registry import ExtensionRegistry, LoadedExtension
 from framework.services.settings_service import SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.core, pytest.mark.unit]
-
 SELECTED_CHAT_AGENT_ID = str(uuid4())
 
 

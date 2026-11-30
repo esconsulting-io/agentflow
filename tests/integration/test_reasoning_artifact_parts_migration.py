@@ -15,7 +15,8 @@ import sqlalchemy as sa
 
 from framework.agents.history_rebuilder import _HistoryRebuilder
 from framework.database.base import ConversationPartData
-from framework.llm.litellm_service import LiteLLMService, _fence_reasoning_artifacts, reasoning_tools_digest
+from framework.llm.litellm_service import _fence_reasoning_artifacts, reasoning_tools_digest
+from framework.llm.providers.responses import messages_to_responses_input
 from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -210,11 +211,7 @@ def test_stored_conversation_replays_every_turn_after_upgrade() -> None:
         _fence_reasoning_artifacts(
             message, target_model=_OPENAI, provider_account=_SCOPE, tools_digest=tools_digest, response_metadata={}
         )
-    replayed = [
-        item
-        for item in LiteLLMService._messages_to_responses_input(history, model=_OPENAI)
-        if item.get("type") == "reasoning"
-    ]
+    replayed = [item for item in messages_to_responses_input(history, model=_OPENAI) if item.get("type") == "reasoning"]
     assert [item["id"] for item in replayed] == ["rs_1"]
     assert replayed[0]["encrypted_content"] == _CIPHERTEXT
     assert history[-1]["role"] == "assistant" and "thinking_blocks" not in history[-1]

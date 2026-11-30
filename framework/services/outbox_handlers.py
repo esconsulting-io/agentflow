@@ -47,6 +47,7 @@ handles transient faults.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import datetime
 import json
@@ -57,13 +58,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     drain_stale_provider_dispatch_attempt,
 )
-from framework.billing.rejected_admission_usage import archive_rejected_admission_usage
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import LLMRequestBlob
@@ -73,6 +73,7 @@ from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import (
     OutboxPostCommit,
+    OutboxRetryPolicy,
     TerminalOutboxError,
     register_outbox_handler,
 )
@@ -317,10 +318,14 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
 
 
 async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | None = None) -> None:
-    # Defense in depth: empty content would insert a zero-length text row.
-    # The agent.py call site already guards on ``turn_result.content`` but
-    # the payload could get here via a broken enqueue. Short-circuit.
-    if not payload.get("content"):
+    # Empty answer segments are invalid; an explicit cancellation marker is a
+    # durable timeline state even when it has no visible text.
+    if not payload.get("content") and not (
+        payload.get("content") == ""
+        and payload.get("status") == "cancelled"
+        and isinstance(payload.get("extra_metadata"), dict)
+        and payload["extra_metadata"].get("cancelled") is True
+    ):
         return
     try:
         await ExecutionService.record_agent_text_segment(
@@ -374,27 +379,6 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: A
             raise
 
 
-async def _insert_llm_usage_event_exactly(session: Any, usage_event: LlmUsageOutboxPayload) -> None:
-    """Delegate exact idempotency to the one canonical usage-event writer."""
-    await insert_llm_usage_event_in_session(session, usage_event)
-
-
-def _rejected_admission_archive_ack(usage_event: LlmUsageOutboxPayload) -> OutboxPostCommit:
-    async def report_ack() -> None:
-        logger.info(
-            "Rejected-admission usage archived and outbox acknowledgement committed",
-            event="outbox.llm_usage.rejected_admission_archived",
-            data={
-                "tenant_name": usage_event.tenant_name,
-                "usage_event_key": usage_event.usage_event_key,
-                "usage_event_digest": usage_event.usage_event_digest,
-                "error_type": usage_event.error_type,
-            },
-        )
-
-    return OutboxPostCommit(callback=report_ack, description="Rejected-admission archive acknowledgement")
-
-
 async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:
     """Insert one row into ``llm_usage_events`` for the current tenant.
 
@@ -412,21 +396,19 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
     - JSON objects are encoded as text and cast to jsonb at the DB boundary,
       matching ``persistence_outbox.payload`` in ``outbox_service.py``.
     """
-    usage_event = LlmUsageOutboxPayload.decode(payload)
+    try:
+        usage_event = LlmUsageOutboxPayload.decode(payload)
+    except UnsupportedUsageContract as exc:
+        raise TerminalOutboxError(str(exc)) from exc
     if get_current_tenant() != usage_event.tenant_name:
         raise ValueError("LLM usage payload tenant must match the active worker tenant")
 
     if session is not None:
-        if await archive_rejected_admission_usage(session, usage_event, payload):
-            return _rejected_admission_archive_ack(usage_event)
-        await _insert_llm_usage_event_exactly(session, usage_event)
+        await insert_llm_usage_event_in_session(session, usage_event)
     else:
         db = await get_database()
         async with db.async_session_factory() as db_session:
-            if await archive_rejected_admission_usage(db_session, usage_event, payload):
-                await db_session.commit()
-                return _rejected_admission_archive_ack(usage_event)
-            await _insert_llm_usage_event_exactly(db_session, usage_event)
+            await insert_llm_usage_event_in_session(db_session, usage_event)
             await db_session.commit()
 
     params = usage_event.sql_bind_projection()
@@ -514,6 +496,16 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
         for kind in blob_kinds
     ]
 
+    provider_hash = None
+    if params.get("provider_request") is not None:
+        from framework.services.llm_request_snapshot_service import provider_request_blob
+
+        # Keep queued payloads readable by old and new workers during a rolling upgrade.
+        params = params.copy()
+        provider_blob = await asyncio.to_thread(provider_request_blob, params.pop("provider_request"))
+        blobs.append(provider_blob)
+        provider_hash = provider_blob["hash"]
+
     async def _apply(active_session: Any) -> None:
         await active_session.execute(
             pg_insert(LLMRequestBlob.__table__).values(blobs).on_conflict_do_nothing(index_elements=["hash"])
@@ -525,6 +517,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             "system_hash": bytes.fromhex(payload["system_hash"]),
             "tools_hash": bytes.fromhex(tools_hash_hex) if tools_hash_hex is not None else None,
             "messages_hash": bytes.fromhex(payload["messages_hash"]),
+            "provider_request_hash": provider_hash,
             "capture_reason": payload.get("capture_reason"),
             "history_scope": history_scope,
             "params": json.dumps(params),
@@ -539,6 +532,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             "system_hash",
             "tools_hash",
             "messages_hash",
+            "provider_request_hash",
             "capture_reason",
             "history_scope",
             "params",
@@ -752,25 +746,53 @@ def register_default_outbox_handlers() -> None:
     Idempotent via ``register_outbox_handler``'s same-function short-circuit,
     so call this at both import time and in test fixtures without fear.
     """
-    register_outbox_handler(HANDLER_CLEANUP_DELETED_CONVERSATIONS, _cleanup_deleted_conversations)
-    register_outbox_handler(HANDLER_COMPLETE_EXECUTION_PART, _complete_execution_part)
-    register_outbox_handler(HANDLER_RECORD_AGENT_TEXT_SEGMENT, _record_agent_text_segment)
-    register_outbox_handler(HANDLER_RECORD_AGENT_REASONING_SEGMENT, _record_agent_reasoning_segment)
-    register_outbox_handler(HANDLER_RECORD_LLM_USAGE, _record_llm_usage)
-    register_outbox_handler(HANDLER_PROVIDER_DISPATCH_ATTEMPT, drain_stale_provider_dispatch_attempt)
-    register_outbox_handler(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, _record_llm_request_snapshot)
-    register_outbox_handler(HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up)
-    register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
-    register_outbox_handler(HANDLER_QUESTION_ANSWER_FOLLOW_UP, _question_answer_follow_up)
-    register_outbox_handler(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, _trigger_background_follow_up)
-    register_outbox_handler(HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, _trigger_child_message_wake)
+    register_outbox_handler(
+        HANDLER_CLEANUP_DELETED_CONVERSATIONS, _cleanup_deleted_conversations, retry_policy=OutboxRetryPolicy(12, True)
+    )
+    register_outbox_handler(
+        HANDLER_COMPLETE_EXECUTION_PART, _complete_execution_part, retry_policy=OutboxRetryPolicy(12, True)
+    )
+    register_outbox_handler(
+        HANDLER_RECORD_AGENT_TEXT_SEGMENT, _record_agent_text_segment, retry_policy=OutboxRetryPolicy(12, True)
+    )
+    register_outbox_handler(
+        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+        _record_agent_reasoning_segment,
+        retry_policy=OutboxRetryPolicy(12, True),
+    )
+    register_outbox_handler(HANDLER_RECORD_LLM_USAGE, _record_llm_usage, retry_policy=OutboxRetryPolicy(64, False))
+    register_outbox_handler(
+        HANDLER_PROVIDER_DISPATCH_ATTEMPT,
+        drain_stale_provider_dispatch_attempt,
+        retry_policy=OutboxRetryPolicy(64, False),
+    )
+    register_outbox_handler(
+        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, _record_llm_request_snapshot, retry_policy=OutboxRetryPolicy(12, True)
+    )
+    register_outbox_handler(
+        HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up, retry_policy=OutboxRetryPolicy(8, True)
+    )
+    register_outbox_handler(
+        HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
+        _goal_progress_after_artifact_action,
+        retry_policy=OutboxRetryPolicy(8, True),
+    )
+    register_outbox_handler(
+        HANDLER_QUESTION_ANSWER_FOLLOW_UP, _question_answer_follow_up, retry_policy=OutboxRetryPolicy(8, True)
+    )
+    register_outbox_handler(
+        HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, _trigger_background_follow_up, retry_policy=OutboxRetryPolicy(8, True)
+    )
+    register_outbox_handler(
+        HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, _trigger_child_message_wake, retry_policy=OutboxRetryPolicy(8, True)
+    )
     # Registered here, not merely at its own module's import, because the whole
     # point of the outbox is that a row is drained by a replica other than the
     # one that enqueued it. Relying on the enqueue path's function-local import
     # means a drain-only replica has never imported the module, so the row hits
     # "unknown handler" and parks with exponential backoff to the one-hour cap
     # — against a caller whose deadline is fifteen minutes.
-    register_outbox_handler(RUN_CALLBACK_HANDLER, deliver_run_callback)
+    register_outbox_handler(RUN_CALLBACK_HANDLER, deliver_run_callback, retry_policy=OutboxRetryPolicy(12, True))
 
 
 # Register at import time so any module that imports

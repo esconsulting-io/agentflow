@@ -24,7 +24,29 @@ from framework.goals.models import (
     goal_status_for_checkpoint,
 )
 
+# The skill an active goal run always includes; the goal feature owns it.
+GOAL_SKILL_NAME = "goal-management"
+
+GOAL_STATE_TOOL_NAMES = frozenset(
+    {
+        "start_goal",
+        "update_goal",
+        "update_goal_criteria",
+        "update_goal_journal",
+        "checkpoint_goal",
+        "complete_goal",
+        "cancel_wait",
+        "reopen_goal",
+        "delay",
+        "wait_until",
+        "wait_for_any",
+        "wait_for_artifact_response",
+    }
+)
+
 __all__ = [
+    "GOAL_SKILL_NAME",
+    "GOAL_STATE_TOOL_NAMES",
     "GOAL_ACTOR_TYPE_VALUES",
     "GOAL_CHECKPOINT_OUTCOME_VALUES",
     "GOAL_CRITERION_STATUS_VALUES",

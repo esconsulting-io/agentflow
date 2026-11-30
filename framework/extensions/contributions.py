@@ -25,6 +25,7 @@ from framework.extensions.model_pricing import (
     ExtensionModelPricingSource,
     build_extension_model_pricing_provenance,
 )
+from framework.extensions.scoped_config import ScopedConfigSectionHandler, builtin_scoped_config_sections
 from framework.security.redaction import redact_text
 
 if TYPE_CHECKING:
@@ -154,6 +155,7 @@ class ExtensionContributionState:
     streaming_tags: dict[str, ExtensionStreamingTagsContribution] = field(default_factory=dict)
     catalog_exposure_policies: dict[str, CatalogExposurePolicyContribution] = field(default_factory=dict)
     tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = field(default_factory=dict)
+    scoped_config_sections: dict[str, ScopedConfigSectionHandler] = field(default_factory=dict)
 
     def copy(self) -> ExtensionContributionState:
         return ExtensionContributionState(**{item.name: dict(getattr(self, item.name)) for item in fields(self)})
@@ -166,6 +168,25 @@ class ExtensionContributionRegistry:
         self._state = ExtensionContributionState()
         self._lock = threading.RLock()
         self._refresh_read_views()
+
+    def register_scoped_config_section(self, handler: ScopedConfigSectionHandler) -> None:
+        if not isinstance(handler, ScopedConfigSectionHandler) or not _SNAKE_NAME_RE.fullmatch(handler.section):
+            raise ExtensionContributionError(
+                "scoped configuration sections require a typed handler and exact section name"
+            )
+        with self._lock:
+            existing = self.scoped_config_sections().get(handler.section)
+            if existing is handler:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(
+                    f"scoped configuration section {handler.section!r} already has an owner"
+                )
+            self._state.scoped_config_sections[handler.section] = handler
+
+    def scoped_config_sections(self) -> Mapping[str, ScopedConfigSectionHandler]:
+        with self._lock:
+            return {**builtin_scoped_config_sections(), **self._state.scoped_config_sections}
 
     def _refresh_read_views(self) -> None:
         """Rebuild the immutable views that request-path reads use without the lock; callers hold the lock."""
@@ -764,15 +785,15 @@ class ExtensionContributionRegistry:
     def validate_agent_tool_defaults(
         self,
         *,
-        registered_agent_names: Collection[str],
+        registered_agent_names: Collection[str] | None = None,
         registered_tool_names: Collection[str],
     ) -> None:
-        agents = frozenset(registered_agent_names)
         tools = frozenset(registered_tool_names)
-        with self._lock:
-            defaults = dict(self._state.agent_tool_defaults)
+        defaults = self.agent_tool_defaults()
 
-        unknown_agents = sorted(set(defaults) - agents)
+        unknown_agents = (
+            sorted(set(defaults) - set(registered_agent_names)) if registered_agent_names is not None else []
+        )
         unknown_tools_by_agent = {
             agent_name: sorted(tool_names - tools) for agent_name, tool_names in defaults.items() if tool_names - tools
         }

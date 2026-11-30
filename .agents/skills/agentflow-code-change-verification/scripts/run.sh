@@ -13,7 +13,7 @@ case "$profile" in
     run uv run ruff check .
     run uv run ruff format --check .
     run uv run pyright
-    run uv run python -m pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+    run uv run python -m pytest tests/unit -m "not real_api and not live" --no-cov
     ;;
   full)
     run uv lock --check
@@ -28,7 +28,7 @@ case "$profile" in
     run uv run ruff format --check .
     ;;
   unit)
-    run uv run python -m pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+    run uv run python -m pytest tests/unit -m "not real_api and not live" --no-cov
     ;;
   ci)
     run uv run bash scripts/run_ci_tests.sh

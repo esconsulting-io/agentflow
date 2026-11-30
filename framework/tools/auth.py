@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal, TypeAlias, cast
 
 from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id, get_user_id
-from framework.services.internal_service_credentials import get_internal_api_token
+from framework.extensions.registry import extension_registry
 
 ToolAuth: TypeAlias = Literal["user", "service", "internal"]
 TOOL_AUTH_VALUES: frozenset[str] = frozenset(("user", "service", "internal"))
@@ -41,6 +41,17 @@ def validate_tool_execution_policy(
     return tool_auth
 
 
+def require_connected_tool_account(tool_name: str, auth: ToolAuth | None) -> None:
+    principal = get_auth_principal()
+    if (
+        auth in {"user", "internal"}
+        and principal is not None
+        and principal.principal_kind == "human"
+        and not principal.has_personal_account
+    ):
+        raise ValueError(f"Tool '{tool_name}' requires a connected personal account. Connect your account to continue.")
+
+
 def require_tool_runtime_policy(
     *,
     tool_name: str,
@@ -56,9 +67,7 @@ def require_tool_runtime_policy(
         auth=auth,
         supports_async=supports_async,
     )
-    principal = get_auth_principal()
-    if tool_auth in {"user", "internal"} and principal is not None and principal.identity.provider == "slack":
-        raise ValueError(f"Tool '{tool_name}' requires a connected personal account. Connect your account to continue.")
+    require_connected_tool_account(tool_name, tool_auth)
     if not blocking and not supports_async:
         raise ValueError(f"Tool '{tool_name}' does not support async execution; omit blocking=false.")
     if tool_auth == "user":
@@ -72,8 +81,8 @@ def require_tool_runtime_policy(
         user_id = get_user_id()
         if not tenant_id or not user_id:
             raise ValueError(f"Tool '{tool_name}' requires tenant and user context for internal auth.")
-        if not get_internal_api_token():
-            raise ValueError(f"Tool '{tool_name}' requires INTERNAL_API_TOKEN for internal auth.")
+        if not extension_registry.internal_proxy_available():
+            raise ValueError(f"Tool '{tool_name}' requires the installation’s internal proxy authentication.")
     return tool_auth
 
 

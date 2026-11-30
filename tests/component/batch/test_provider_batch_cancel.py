@@ -8,7 +8,7 @@ from framework.batch import provider_batches
 from framework.batch.provider_batches import ProviderBatchCredentialUnavailableError, ProviderBatchError
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
-pytestmark = [pytest.mark.component, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 async def test_cancel_provider_batch_uses_gemini_cancel_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:

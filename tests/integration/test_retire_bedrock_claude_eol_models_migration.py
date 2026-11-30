@@ -38,10 +38,11 @@ from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.fixtures.session_database import record_provisioned_database
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("block_external_provider_http")]
 
 _BEFORE = "0386_grant_podcast_artifact_from_retired_tool"
 _REVISION = "0388_retire_bedrock_claude_eol_models"
@@ -256,7 +257,7 @@ async def _bedrock_converse_stream_stub(monkeypatch: pytest.MonkeyPatch, reply: 
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
     port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
-    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", f"http://127.0.0.1:{port}")
+    monkeypatch.setattr("framework.llm.providers.bedrock._runtime_endpoint", lambda _region: f"http://127.0.0.1:{port}")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATESTRETIREDBEDROCK")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "retired-bedrock-test-secret")
     monkeypatch.setenv("AWS_REGION_NAME", "us-east-1")
@@ -319,7 +320,6 @@ def test_upgrade_leaves_stored_turns_and_moves_the_agent_off_the_retired_route()
     assert agent.llm_config["model"] == SONNET_55
 
 
-@pytest.mark.asyncio
 async def test_conversation_stored_on_a_retired_bedrock_model_loads_and_continues_on_the_replacement(
     processing_tenant, funded_processing_tenant, monkeypatch
 ) -> None:

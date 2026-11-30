@@ -101,7 +101,6 @@ async def _run_background_completion_follow_up(state) -> None:
     assert (await job_store.get_status(job_id))["status"] == "completed"
 
 
-@pytest.mark.sub_agents
 @pytest.mark.parametrize(
     ("stored_memory_enabled", "evaluation_conversation", "memory_tool_offered"),
     [(False, False, False), (True, False, True), (True, True, False)],

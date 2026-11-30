@@ -24,6 +24,58 @@ Folder name = canonical identifier. Template folders (`prompts/static/_template/
 `artifacts/_template/`, `skills/_template/`, `knowledge_bases/_template/`) in Core are copy-starting-points, and
 `scripts/new_content.py` scaffolds artifacts, prompts, skills, and KB templates from them.
 
+## Supported Python imports
+
+Use `framework.extensions` for installation descriptors and registrations. The authoring API groups the contracts used in extension code by capability.
+
+| Import path | Contracts |
+| --- | --- |
+| `framework.extensions.api.agents` | Agent classes, decorators, and implementation registration |
+| `framework.extensions.api.tools` | Tool decorator, runtime context, progress, approval declaration, result caching, streaming registered client dependencies, read-only request context, request-local cache and the verified personal-account subject |
+| `framework.extensions.api.mentions` | Mention definitions, search and hydration providers, and entity resolvers |
+| `framework.extensions.api.prompts` | Prompt block builders, context and cache behavior |
+| `framework.extensions.api.artifacts` | Current-tenant artifact catalog reads, declaration, actions and progress phrases |
+| `framework.extensions.api.diagnostics` | Enhanced logger, redaction, read-only execution correlation, safe metrics and spans |
+| `app.extension_artifacts` | Artifact HTTP responses, reviewed action execution, claim release and outcome handling |
+| `app.extension_api` | FastAPI principal dependencies, machine-scope checks, signed request context, authorized attachment reads and root agent lookup |
+| `framework.extensions.api.llm` | Model options, provider capabilities, schema validation, local token estimation, tenant/task model policy resolution and model dispatch |
+| `framework.extensions.api.validation` | Email address schema and exact string, integer-range and timezone-aware timestamp validators |
+| `framework.extensions.api.integrations` | Requester-scoped availability and shared grants, exact manifest reads and external API-key resolution for trusted code |
+| `framework.extensions.api.persistence` | Current tenant, explicit tenant context and tenant-scoped SQLAlchemy sessions |
+
+Code-defined installation tools and providers read the current principal, tenant, user, agent and conversation through `framework.extensions.api.tools`. Its `get_bearer_token` is for trusted installation code forwarding the current request, and does not expose saved integration credentials or make bearer-authenticated calls eligible for background execution. Saved custom tools use host-managed authenticated requests. Trusted code-defined integration adapters may resolve external API keys through `framework.extensions.api.integrations`; this does not grant saved sandbox code raw credential access. `ensure_request_cache` shares data only within the current request.
+
+Artifact `get_artifact(id_or_name, ...)` and `list_artifacts(...)` acquire their tenant database internally and preserve catalog/agent/invocation authority. Installation authors do not acquire a database merely to pass it back into these catalog reads.
+
+Use `async with get_async_session() as session, session.begin():` for a transaction. The session uses the active tenant and the caller owns the transaction boundary.
+
+Version 1 includes the current `register_*` names and the capability modules above. Set a literal `api_version=1` on a descriptor to declare the version it was written for. Omitted versions retain the v1 contract when installed on a later host. Public renames and removals require a new API version and documented consumer migration. These capability imports are additive in version 1. The example below imports its declarations from these modules. Consumer packages can adopt them with a Core pin that includes the authoring API.
+
+The [v1 candidate API notes](extension-api-v1.md) record additive authoring exports, package adoption requirements,
+and the distinction between curated authoring contracts and explicitly qualified advanced host-service imports.
+
+### An explicit base prompt for one invocation
+
+For an extension-owned workflow such as email drafting, pass a trusted base prompt
+to `agent.run(..., request_context=context)`. Import both types from the agent
+authoring API.
+
+```python
+from framework.extensions.api.agents import AgentInvocationMode, RuntimeContext
+
+context = RuntimeContext(
+    agent_invocation_mode=AgentInvocationMode.DIRECT,
+    system_prompt_override="Draft the requested email using the supplied thread.",
+    memory_enabled=False,
+)
+```
+
+The override replaces the static base for this invocation. The runtime still
+adds its invocation overlay, agent response preferences, and applicable context.
+An ordinary programmatic context renders its prompt for this run. Delegated
+children render their own base. Persisted chat prompt composition belongs to
+Prompt Builder and chat preparation.
+
 ## Walkthrough: the hello extension
 
 [`examples/hello_extension/`](../examples/hello_extension/) is a complete, runnable extension:
@@ -47,7 +99,7 @@ from framework.extensions import AgentFlowExtension
 
 
 def register() -> None:
-    from framework.agents.agent_factory import AgentFactory
+    from framework.extensions.api.agents import AgentFactory
     from framework.extensions import register_agent_tool_defaults
     from hello_extension import tools as _tools  # imports the @tool definitions
     from hello_extension.agent import HelloAgent
@@ -69,6 +121,8 @@ Run it against the local stack from the [README quick start](../README.md#quick-
 ```bash
 export PYTHONPATH="$PWD/examples/hello_extension"
 export AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
+# Optional: omit bundled agent discovery when the extension registers every required implementation.
+# export AGENTFLOW_AGENT_PACKAGES=
 make db-migrate            # migrations plus the catalog sync, which now includes HelloAgent
 uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
 ```
@@ -97,8 +151,7 @@ more parent agents delegate to; sub-agents can also be chat roots). Core registe
 
 ```python
 from config.settings import MAIN_AGENT_NAME
-from framework.agents.sub_agent import SubAgent
-from framework.decorators import sub_agent
+from framework.extensions.api.agents import SubAgent, sub_agent
 
 
 @sub_agent(
@@ -116,7 +169,7 @@ class HelloAgent(SubAgent):
 
 ```python
 def register() -> None:
-    from framework.agents.agent_factory import AgentFactory
+    from framework.extensions.api.agents import AgentFactory
     from framework.extensions import register_agent_tool_defaults
     from hello_extension.agent import HelloAgent
 
@@ -168,7 +221,7 @@ Our fiscal year starts February 1.
 Q1 = Feb–Apr, Q2 = May–Jul, Q3 = Aug–Oct, Q4 = Nov–Jan.
 ```
 
-That's it. At startup, discovery registers the block. `uv run python scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), prefix the folder with a number: `prompts/15-fiscal_year/`. The number is stripped from the name but sets the `order` field.
+That's it. At startup, discovery registers the block. `uv run python scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), give the folder a numeric prefix, such as `15-fiscal_year`, under `prompts/static/`. The number is stripped from the name but sets the `order` field.
 
 Tenant admins manage the prompt block library through `/api/v1/prompt-blocks/{prompt_block_id}` (CRUD plus
 `impact`, `revert`, `preview`, `invalidate-cache`). An agent's ordered composition is
@@ -183,13 +236,12 @@ prompts/dynamic/active_deals/PROMPT.py
 ```
 
 ```python
-from framework.prompts.block_registry import prompt_block
-from framework.context.tool_context import get_user_id
+from framework.extensions.api.prompts import PromptContext, prompt_block
 
 
-@prompt_block(name="active_deals", agent=["MainAgent"], tier="session", ttl=300)
-async def render() -> str:
-    user_id = get_user_id()
+@prompt_block(name="active_deals", agents=["MainAgent"], scope="conversation", ttl=300)
+async def render(ctx: PromptContext) -> str:
+    user_id = ctx.user_id
     if not user_id:
         return ""
     deals = await _fetch_top_deals(user_id)
@@ -199,9 +251,9 @@ async def render() -> str:
 async def _fetch_top_deals(user_id: str) -> str: ...
 ```
 
-Convention: the decorated function is named `render`, and `name=` matches the folder name. Naming the block explicitly means the decorator still works correctly when the module is imported directly (e.g. in a test) — there's no filesystem-discovery magic to rely on. `tier="session"` with `ttl=` means the result is cached per `{tenant, user, agent, block}` and rebuilt when stale.
+Convention: the decorated function is named `render`, and `name=` matches the folder name. Naming the block explicitly means the decorator still works correctly when the module is imported directly (e.g. in a test) — there's no filesystem-discovery magic to rely on. `scope="conversation"` with `ttl=` caches the builder result per `{tenant, user, agent, block}`; the assembled conversation system prompt is frozen separately on its first request.
 
-If you need per-agent variation, add an `agent_name: str` parameter — the framework detects it via `inspect.signature` and passes the current agent's name at build time.
+Use `ctx.agent_name` for per-agent variation. The initial prompt and later frozen-prompt refreshes supply the same context contract. Version 1 also supports older no-argument and agent-name builders.
 
 ## Adding an artifact type
 
@@ -212,7 +264,7 @@ artifacts/schedule_followup/ARTIFACT.py
 ```
 
 ```python
-from framework.artifacts import ArtifactBackendActionRoute, ProgressPhrase, StateAction, artifact
+from framework.extensions.api.artifacts import ArtifactBackendActionRoute, ProgressPhrase, StateAction, artifact
 
 
 def normalize_cached_result(result):
@@ -264,7 +316,7 @@ Three facets, one declaration:
   - `authored_content_preparer(content, previous, author)` (async) prepares model-authored content (streamed tags, `create_artifact`, `update_artifact`) before persistence validation. `previous` is the saved content a revision replaces; `author` is the per-response `AuthoredArtifactContent` (its `conversation_id`, and `resolve_dataset_refs` / `resolve_dataset_ref` for conversation datasets). Raise `AuthoredArtifactValidationError` with author feedback. `content_preparer(content)` stays the persistence-time derivation applied to every write of an owned type.
   - `editable_content_view=EditableContentView(project, restore)` is the projection of saved content the agent reads and edits (`read_artifact`, `update_artifact`) and its restore onto saved content, for content that read-only keys cannot express.
   - `view_definition(content)` (sync) returns an `ArtifactViewDefinition` naming the view-controllable maps and visuals of a saved artifact, or `None`.
-- **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
+- **Teaching prompt** — declare exactly one source, either `spec=`, a sibling `PROMPT.md`, or the summarizer docstring. Multiple sources fail registration. Existing extensions with both Markdown and a docstring should remove the ignored docstring before adopting this version. The `available_artifacts` catalog exposes the description. `load_artifact_spec` returns the selected type’s complete teaching body.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews: a non-empty `title` (the chip), facts about the content, and a `preview` key holding a short verbatim excerpt when the artifact has previewable content. On replay the model sees `{"summary": {...}, "preview": ...}`; above 8 KiB the whole dict is replaced by a title-only stub, so keep the excerpt small.
 
 The framework wires the rest: the streaming middleware auto-parses the new XML tag, `GET /api/v1/artifact-types` reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
@@ -280,8 +332,10 @@ What stays manual (by design — domain business logic):
 
 Put scenario JSON under `content/eval_question_sets/` and declare each set in the extension descriptor with an
 explicit name and optional eval environment. These sets are shared read-only defaults; user-created sets remain
-private to their owner in the tenant database. The environment controls which tools are mocked. Tools not defined
-there execute their real implementation.
+private to their owner in the tenant database. The environment controls which tools are mocked and its live-tool
+allowlist controls unmocked calls; an empty allowlist permits no live tools. New environment registrations should
+choose `interaction_mode="generic_v1"`; pure environment-owned simulation and retained legacy session contracts
+are described in [eval simulation](eval-simulation.md).
 
 Only standalone questions with expected answers are imported. Multi-turn scenarios are not flattened into unrelated
 questions. At run creation, question text, expected answers, and the environment binding are copied into the run's
@@ -363,7 +417,7 @@ from framework import tool
 async def enrich_account(account_id: str) -> dict: ...
 ```
 
-`auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
+`auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus the installation’s internal proxy authentication. One extension can declare `AgentFlowExtension.internal_proxy_available`, a synchronous check returning a boolean. The extension owns its transport credentials and supplies the authenticated client. The dispatcher and worker each check availability, including for jobs queued before credential rotation. Omit `auth` when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
 
 ### Tool source and assignment requirements
 
@@ -382,6 +436,11 @@ listing/reading when MCP tools are assigned, and `update_plan` when optional `pl
 messaging is offered only during noninteractive delegated runs. Catalog responses expose
 possible requirement labels through `required_for`; assignment responses expose actual
 reasons through `required_by` and distinguish managed grants with `automatically_attached`.
+Skill uploads preserve portable frontmatter such as `license`, `compatibility`, and `metadata`.
+The import preview identifies additional keys that AgentFlow preserves without applying. This includes
+`allowed-tools`. Declare exact AgentFlow tool names under `required_tools` when the skill depends on them.
+Support files, including scripts, are available as text through `load_skill`. Loading a skill never executes a file.
+
 Tool companions use `required_tools`; conditional run additions use `available_during`.
 The memory switch controls automatic recall and saved memory. Explicit conversation
 search/read remains available with user, conversation, agent, and signed runtime access checks.
@@ -489,6 +548,19 @@ Three rules the contract enforces:
 provider that can hydrate. External providers are not covered by that test —
 the same rule applies to them.
 
+Provider keys have one concrete adapter. Re-registering that same instance is
+idempotent; a different concrete adapter or a placeholder cannot overwrite it.
+A concrete adapter may complete an existing placeholder. Repeating an identical
+placeholder declaration is safe, but conflicting placeholder metadata is an error.
+Placeholders explicitly report generic search/hydration/configuration unavailable;
+they do not provide a working implementation merely by satisfying registration.
+
+Definitions, picker/hydration providers and runtime entity resolvers serve distinct
+phases. Presentation uses the validated `MentionDisplayConfig` wire, including
+optional single-token CSS classes. Those fields are consumed by existing clients
+and extension content; changing their ownership requires a coordinated client and
+persisted-definition migration, not dropping them from Core responses.
+
 ## Customer-owned toolkits
 
 Customers do not write into this repo. A tenant admin imports a JavaScript
@@ -546,6 +618,7 @@ Operational checks:
   `CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER=true` or `ENVIRONMENT=production`;
   either makes startup/readiness fail closed when the Deno sandbox runner is
   unavailable.
+- Toolkit policy flags are validated installation settings; malformed boolean values fail process startup. Unset sandbox requirements inherit the environment policy. Explicit false disables the readiness requirement, and configuration changes require a restart.
 - Customer toolkit JavaScript/TypeScript always uses the Deno sandbox runner.
 - Tenant-created tools with `function_code` are JavaScript modules with
   `sandbox_mode="deno"`; no runtime executes Python `function_code`. Migration
@@ -625,7 +698,9 @@ There is no package scanning or entry-point discovery. An installed package does
 nothing unless its module is named in `AGENTFLOW_EXTENSION_MODULES`. Each module
 must export exactly one `extension` descriptor with a stable lowercase kebab-case
 id, semantic version, and supported extension API version. Duplicate ids fail
-startup.
+startup. If a registration callback fails, fix its cause and restart the process.
+The loader preserves the failure because callbacks can leave partially registered
+providers, tools and jobs.
 
 ### Code module
 
@@ -639,7 +714,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from framework.agents.agent_factory import AgentFactory
+from framework.extensions.api.agents import AgentFactory
 from framework.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
@@ -809,6 +884,11 @@ Supported extension capabilities are:
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
 
+Installations that placed Python modules in the former top-level `toolkits/` prototype must
+import those modules in their extension's `register()` before updating Core. Their existing
+`@tool` definitions register through the same tool registry. Tenant JavaScript toolkit imports
+continue to use the catalog API.
+
 ### Shared chat preferences
 
 An extension can opt its installation into shared chat preferences with
@@ -841,6 +921,17 @@ Removing the exclusion permits the ordinary declared default to be inserted acti
 No relationship IDs, agent definitions, conversation history or migration lineage change.
 
 ### Resource assignment and access policy
+
+Targeting and default assignment are different contracts. Static prompt `agents`
+and `roles` choose eligible render targets. On configurable dynamic blocks,
+`agents` also names code-agent defaults; user-created agents may choose the block,
+and the persisted ordered prompt composition owns the actual selection. Skill
+frontmatter `agents` and artifact decorator `agent` contribute default resource
+grants; `register_resource_policy` replaces their declared default targets, while
+`register_agent_artifact_defaults` adds grants. Tenant convergence grants accepted
+resources only where the assignment is absent and applies explicit exclusions.
+Tool declarations do not name consuming agents: agent manifests/contributions own
+those defaults, while active persisted assignments own runtime availability.
 
 Core's MainAgent can author skills, tools, and custom artifact definitions directly.
 An installation can choose a dedicated agent through `register_resource_policy`:
@@ -909,7 +1000,7 @@ provider credentials can still select them explicitly:
 
 ```python
 from framework.extensions import register_platform_model_policy
-from framework.llm.model_registry import ModelSpec
+from framework.extensions.api.llm import ModelSpec
 
 PROFILE_ID = "bedrock/us.vendor.model-profile"
 
@@ -1168,8 +1259,15 @@ export AGENTFLOW_BASE_CONTENT_PATHS=/abs/path/to/defaults/content
 Base content loads before AgentFlow's generic built-ins for named content, so it
 can replace prompts, artifacts, skills, and KB templates by using the same folder
 name. Descriptor-owned extension content loads after the effective base and can
-add content; duplicate extension names produce a WARN log and the later entry is
-skipped. Entity resolver modules are imported for `@entity_resolver(...)` side
+add content. A collision with base/framework/pack content still warns and keeps
+the earlier definition. Distinct filesystem extension sources declaring the same
+prompt, artifact, skill, KB-template or mention name fail discovery instead of
+silently losing one declaration. Re-importing the same source is idempotent;
+duplicate canonical skill names inside one root also fail. Source provenance is
+private registry metadata and does not add client or persisted catalog fields.
+An unsuccessful mention-module import restores its definitions/providers and
+clears its module entry, so correcting the declaration permits a clean retry.
+Entity resolver modules are imported for `@entity_resolver(...)` side
 effects from `entity_resolvers/`; duplicate resolver systems remain invalid. A
 content root that contains `context/resolvers/` fails at startup; rename the
 folder to `entity_resolvers/`.
@@ -1189,7 +1287,7 @@ uv run python scripts/inspect_agent.py MainAgent
 uv run python scripts/inspect_agent.py MainAgent --json
 
 # Full test + snapshot suite
-uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/unit -m "not real_api and not live" --no-cov
 ```
 
 Startup emits a one-line summary log:
@@ -1309,3 +1407,34 @@ caller-selected family. Family reuse alone would not remove old snapshots.
 Trusted extension `register()` code may call `register_public_fetch_policy(domain, user_agent=..., before_request=...)` from `framework.extensions`. The domain and its subdomains have one non-overlapping owner. Shared SSRF-safe public fetches resolve the identity and await the optional access callback independently on every validated redirect hop; the identity is never forwarded to an unrelated host. Contact addresses belong in installation code, never agent prompts or tenant-user personalization.
 
 An access callback may raise `PublicFetchPolicyError` with code `RATE_LIMITED` or `FETCH_UNAVAILABLE` and an explicit retryable flag. The URL reader retains that failure per page, so other readable pages remain usable. Extensions own any cross-process coordination; a local process lock cannot guarantee a service-wide quota.
+
+
+Agent implementation discovery is installation composition: `AGENTFLOW_AGENT_PACKAGES` is an ordered,
+comma-separated list of importable Python packages (default `agents`). The API and cold workers both load
+configured extensions first, then call each package's required synchronous `register_agent_implementations()` entrypoint (which returns `None`).
+The default `agents` entrypoint uses generic decorated-class discovery and contributes its assignment manifest
+through the same registry used by extensions.
+An explicitly empty value selects extension-only registration; an unknown package or module import failure
+stops bootstrap. No package is silently skipped, and a completed composition must contain an implementation.
+Extension callbacks may register agents directly without adding a package to this list. Repeated factory loads
+reuse the completed composition. Bundled `agents.register_agent_implementations()` remains a direct content
+entrypoint using the same generic discovery.
+
+The import-layer gate rejects reusable framework imports of bundled content. Its exact edge baseline
+lives in `verification/import_layering_baseline.json` (currently empty); first-party composition adapters and
+migration bridges remain explicit exceptions. This ratchet does not claim that every framework package is cycle-free.
+
+
+`AGENTFLOW_TOOL_PACKAGES` selects optional installation tool modules/packages (comma-separated, default `tools`).
+The eight required conversation, cached-result, attachment and mention tools are engine-owned under
+`framework/tools/builtins` and always load through the existing tool discovery pipeline. An explicitly empty
+value selects descriptor-contributed tools plus those required primitives. Missing configured modules fail startup.
+
+`AGENTFLOW_DEFAULT_CONTENT_ENABLED=false` disables optional shipped filesystem content and default first-party
+content roots. It preserves required execution/resource-catalog prompt contracts under `framework/prompts/builtins`,
+including invocation instructions. Base roots still load before engine contracts, and descriptor content still
+loads after them. `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` controls separate content packs.
+A descriptor-only host sets both package lists empty, disables optional default content and packs, and explicitly
+configures its extension modules. Its agents retain the same required kernel-tool authority and prompt validation.
+The API can boot in `AGENTFLOW_ALLOW_NO_DATABASE` mode with health200 and readiness503; its lifecycle still requires
+budget Redis. A migrated tenant can bootstrap and load such an agent without importing top-level bundled packages.

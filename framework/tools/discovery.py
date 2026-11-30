@@ -81,17 +81,22 @@ def _scan_package(package_name: str, result: ToolDiscoveryResult, package: Modul
             _scan_package(full_name, result, module)
 
 
-def import_tool_modules(package: str = "tools", *, raise_on_failure: bool = True) -> ToolDiscoveryResult:
+def import_tool_modules(package: str | None = None, *, raise_on_failure: bool = True) -> ToolDiscoveryResult:
     """
-    Recursively import tool modules under a package.
+    Recursively import an explicit package, or the installation's configured tool packages.
 
     Import-time decorators register tools as modules load. Strict mode is the
     default so framework/system tool failures do not silently ship a partial
     registry; tests and exploratory scripts can opt into result-only behavior.
     """
+    from config.settings import AGENTFLOW_TOOL_PACKAGES
+
     _load_tool_registration_hooks()
     result = ToolDiscoveryResult()
-    _scan_package(package, result)
+    if package is None:
+        _scan_package("framework.tools.builtins", result)
+    for package_name in AGENTFLOW_TOOL_PACKAGES if package is None else (package,):
+        _scan_package(package_name, result)
 
     if raise_on_failure:
         result.raise_for_failures()

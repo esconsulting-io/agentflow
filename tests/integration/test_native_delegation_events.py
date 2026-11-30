@@ -22,7 +22,7 @@ import pytest
 from app.endpoints import (
     cancellation as cancellation_endpoint,
     delegation_events as event_endpoint,
-    execution as execution_endpoint,
+    execution as execution_routes,
 )
 from app.endpoints.scope_selection import principal_with_verified_scope
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
@@ -62,7 +62,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @dataclass
@@ -210,13 +210,14 @@ class Directory:
 
 def app_for(principal: Any) -> FastAPI:
     app = FastAPI()
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
     app.include_router(cancellation_endpoint.router, prefix="/api/v1")
     app.include_router(event_endpoint.router, prefix="/api/v1")
-    from app.endpoints import batches, conversations, runtime_auth
+    from app.endpoints import batches, conversations, runs, runtime_auth
 
     app.include_router(batches.router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
+    app.include_router(runs.router, prefix="/api/v1")
     app.include_router(runtime_auth.router, prefix="/api/v1")
 
     async def authenticated_actor():
@@ -298,7 +299,6 @@ async def native_scenario(
                     name=scenario.registration_name,
                     description="Register this native test invocation.",
                     func=scenario.register,
-                    strict_runtime_contract=True,
                     requires_background_run=True,
                     cache="never",
                 )
@@ -403,7 +403,7 @@ async def start_root(
 ):
     correlation = f"native-{uuid4().hex}" if correlation is None else correlation
     message_id = f"up_{uuid4().hex[:12]}"
-    prepared = await client.post("/api/v1/cancel/client-request/prepare", json={"client_call_id": correlation})
+    prepared = await client.post("/api/v1/runs/client-request/prepare", json={"client_call_id": correlation})
     assert prepared.status_code == 200, prepared.text
     body = {
         "message": message,
@@ -464,7 +464,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
         assert identity["root_call_id"] == root.root_call_id and identity["admitting_call_id"] == root.root_call_id
         assert identity["principal_id"] == principal.user_id and identity["tenant_id"] == harness.tenant
         if session_mode == "tenant_partition":
-            from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+            from framework.execution.runtime_scope_keys import canonical_scope_partition
 
             assert identity["scope_partition_key"] == canonical_scope_partition(harness.tenant, [])
             assert identity["scope_path"] == []
@@ -566,7 +566,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
                 denied = await other.post("/api/v1/delegation-events/inspect", json=target.model_dump(mode="json"))
                 assert denied.status_code == 404, denied.text
                 denied = await other.post(
-                    "/api/v1/cancel/client-request",
+                    "/api/v1/runs/client-request/cancel",
                     json={
                         "client_call_id": body["call_id"],
                         "scope_id": prepared["scope_id"],
@@ -1106,7 +1106,7 @@ async def test_scoped_native_access_denies_other_authority_and_bounds_real_resum
     monkeypatch, processing_tenant, unavailable_attempts
 ):
     from framework.batch import internal_wake_jobs
-    from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+    from framework.execution.runtime_scope_keys import canonical_scope_partition
 
     # Keep the real finite policy/counter but use a short configured delay, rather than sleeping through 30/60s.
     monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 1)

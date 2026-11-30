@@ -89,7 +89,6 @@ def _build_test_agent_config(name_prefix: str = "TestIntegrationAgent") -> Agent
 class TestPostgreSQLIntegration:
     """Integration tests for PostgreSQL database functionality."""
 
-    @pytest.mark.asyncio
     async def test_agent_persistence_crud(self):
         """Test complete agent CRUD operations using direct database calls."""
         db = await get_database()
@@ -122,7 +121,6 @@ class TestPostgreSQLIntegration:
         # Cleanup
         await db.delete_agent(test_agent.id)
 
-    @pytest.mark.asyncio
     async def test_conversation_flow(self, writer_principal: AuthenticatedPrincipal):
         """Test complete conversation creation and message flow."""
         db = await get_database()
@@ -195,7 +193,6 @@ class TestPostgreSQLIntegration:
                 await ConversationService.delete_conversation(conversation_id)
             await db.delete_agent(test_agent.id)
 
-    @pytest.mark.asyncio
     async def test_tool_execution_tracking(self, writer_principal: AuthenticatedPrincipal):
         """Test tool execution tracking and metrics."""
         call_id = f"call-{uuid.uuid4().hex[:8]}"
@@ -249,7 +246,6 @@ class TestPostgreSQLIntegration:
         # Cleanup
         await ConversationService.delete_conversation(conversation_id)
 
-    @pytest.mark.asyncio
     async def test_execution_metrics(self, writer_principal: AuthenticatedPrincipal):
         """Test execution metrics logging and retrieval."""
         call_id = f"call-{uuid.uuid4().hex[:8]}"
@@ -300,7 +296,6 @@ class TestPostgreSQLIntegration:
         # Cleanup
         await ConversationService.delete_conversation(conversation_id)
 
-    @pytest.mark.asyncio
     async def test_execution_metrics_survive_conversation_delete(self, writer_principal: AuthenticatedPrincipal):
         """Deleting a conversation preserves its cost / token-spend audit rows."""
         call_id = f"call-{uuid.uuid4().hex[:8]}"
@@ -346,7 +341,6 @@ class TestPostgreSQLIntegration:
         assert surviving[0].total_tokens == 100
         assert surviving[0].total_cost == 0.01
 
-    @pytest.mark.asyncio
     async def test_list_and_search(self):
         """Test listing and searching conversations."""
         db = await get_database()
@@ -391,40 +385,19 @@ class TestPostgreSQLIntegration:
                 await ConversationService.delete_conversation(conv_id)
             await db.delete_agent(test_agent.id)
 
-    @pytest.mark.asyncio
-    async def test_database_url_is_required_when_database_is_unconfigured(self):
-        """Database access should fail loudly when no PostgreSQL DSN is configured."""
-        import framework.database.connection as conn_module
+    async def test_database_url_is_required_when_database_is_unconfigured(self, monkeypatch):
+        """An entirely unconfigured endpoint must fail before opening a connection."""
+        from framework.database_endpoint import DatabaseEndpoint
 
-        original_url = os.environ.get("DATABASE_URL")
-        original_tenant = os.environ.get("TENANT")
-        original_aurora = {
-            key: os.environ.get(key) for key in ("AURORA_ENDPOINT", "AURORA_USERNAME", "AURORA_PASSWORD")
-        }
-
-        try:
-            await conn_module.close_database()
-            os.environ.pop("DATABASE_URL", None)
-            os.environ.pop("AURORA_ENDPOINT", None)
-            os.environ.pop("AURORA_USERNAME", None)
-            os.environ.pop("AURORA_PASSWORD", None)
-            os.environ["TENANT"] = original_tenant or "testtenant"
-
-            with pytest.raises(RuntimeError, match="DATABASE_URL environment variable is required"):
-                await get_database()
-
-        finally:
-            if original_url is not None:
-                os.environ["DATABASE_URL"] = original_url
-            else:
-                os.environ.pop("DATABASE_URL", None)
-            if original_tenant is not None:
-                os.environ["TENANT"] = original_tenant
-            else:
-                os.environ.pop("TENANT", None)
-            for key, value in original_aurora.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-            await conn_module.close_database()
+        for key in (
+            "DATABASE_URL",
+            "AURORA_ENDPOINT",
+            "AURORA_USERNAME",
+            "AURORA_PASSWORD",
+            "POSTGRES_HOST",
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        with pytest.raises(RuntimeError, match="DATABASE_URL or complete AURORA_.* or POSTGRES_.*"):
+            DatabaseEndpoint.from_env()

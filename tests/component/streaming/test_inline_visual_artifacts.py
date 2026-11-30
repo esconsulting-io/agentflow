@@ -11,8 +11,6 @@ from framework.artifacts.specs import normalize_artifact_content
 from framework.database.base import ArtifactData
 from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactService
 
-pytestmark = [pytest.mark.core, pytest.mark.unit]
-
 
 @pytest.fixture
 def persisted(monkeypatch):
@@ -47,7 +45,6 @@ def persisted(monkeypatch):
     return records
 
 
-@pytest.mark.asyncio
 async def test_layout_children_are_artifacts_but_owning_document_children_and_code_are_not(persisted):
     chart = {
         "kind": "combo",
@@ -85,7 +82,6 @@ async def test_layout_children_are_artifacts_but_owning_document_children_and_co
     assert [event["artifact_id"] for event in snapshots] == [record.id for record in persisted[:2]]
 
 
-@pytest.mark.asyncio
 async def test_chunked_view_opener_is_saved_only_when_complete_with_typed_snapshot(persisted):
     rows = [{"label": "A /> B & C", "value": 0}, {"label": "Other", "value": 42}]
     middleware = ArtifactMiddleware(
@@ -111,7 +107,6 @@ async def test_chunked_view_opener_is_saved_only_when_complete_with_typed_snapsh
     assert "ref" not in persisted[0].content
 
 
-@pytest.mark.asyncio
 async def test_unassigned_and_incomplete_visuals_do_not_create_or_leak_artifacts(persisted):
     unassigned = ArtifactMiddleware(
         conversation_id="conv_visual_denied", message_id="part_visual_denied", allowed_artifact_types=frozenset()

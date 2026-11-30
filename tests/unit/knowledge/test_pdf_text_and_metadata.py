@@ -8,10 +8,10 @@ from pypdf import PdfWriter
 import pytest
 from reportlab.pdfgen import canvas
 
-from framework.knowledge.metadata_extractor import MetadataExtractor, _parse_pdf_date
+from framework.knowledge.metadata_extractor import MetadataExtractor, _parse_pdf_date, extract_document_metadata
 from framework.knowledge.sources.pdf import read_pdf
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _report(path: Path, *, encrypt: bool = False) -> None:
@@ -63,11 +63,30 @@ async def test_pdf_text_keeps_page_and_line_order_and_reports_document_metadata(
     }
 
 
-async def test_metadata_extractor_reads_pdf_document_properties(tmp_path):
+async def test_metadata_extractor_reads_pdf_document_properties(tmp_path, monkeypatch):
     path = tmp_path / "review.pdf"
     _report(path)
 
-    assert await MetadataExtractor()._extract_pdf_metadata(str(path), "") == {
+    from framework.utils import pdf_pages
+
+    def forbid_parent_parse(*_args, **_kwargs):
+        raise AssertionError("Document metadata parsing escaped the owned child")
+
+    monkeypatch.setattr(pdf_pages, "open_pdf", forbid_parent_parse)
+    metadata = await extract_document_metadata(str(path), "")
+    assert {
+        field: getattr(metadata, field)
+        for field in (
+            "page_count",
+            "title",
+            "author",
+            "subject",
+            "keywords",
+            "created_date",
+            "modified_date",
+            "extraction_method",
+        )
+    } == {
         "page_count": 3,
         "title": "Quarterly Supplier Review",
         "author": "Procurement Office",

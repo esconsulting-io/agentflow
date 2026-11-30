@@ -13,11 +13,11 @@ from app.scope_headers import selected_scope_headers_present
 from config import settings
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database.connection import get_current_tenant
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopeDirectoryError, ScopePath
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
 
 async def resolve_conversation_read_visibility(

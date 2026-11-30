@@ -14,8 +14,6 @@ from framework.llm.response_formats import (
     validate_strict_json_schema_response_format,
 )
 
-pytestmark = pytest.mark.unit
-
 
 def test_strict_json_schema_requires_every_property() -> None:
     response_format = strict_json_schema(

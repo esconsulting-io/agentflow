@@ -23,8 +23,6 @@ from framework.llm.litellm_service import (
 from framework.models.executable import Event, EventType, ExecutionContext
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = pytest.mark.unit
-
 
 def _content_chunk(text: str, finish_reason: object | None = None):
     return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=finish_reason)])
@@ -103,7 +101,6 @@ def _is_content_delta(event: Event) -> bool:
     return event.type == EventType.DELTA and isinstance(event.content, str) and bool(event.content)
 
 
-@pytest.mark.asyncio
 async def test_provider_open_start_reaches_client_while_open_is_pending():
     service = _ProviderOpenLLMService(block=True)
     agent = _make_agent(service)
@@ -173,7 +170,6 @@ async def test_provider_open_start_reaches_client_while_open_is_pending():
     assert len(seqs) == len(set(seqs))
 
 
-@pytest.mark.asyncio
 async def test_live_nested_diagnostics_preserve_span_parenting():
     service = _ProviderOpenLLMService(block=True, nested=True)
     agent = _make_agent(service)
@@ -219,7 +215,6 @@ async def test_live_nested_diagnostics_preserve_span_parenting():
     assert ends[inner.call_id].content["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_default_path_registers_no_channel_but_still_emits_open_phases():
     service = _ProviderOpenLLMService(block=False)
     agent = _make_agent(service)
@@ -250,7 +245,6 @@ async def test_default_path_registers_no_channel_but_still_emits_open_phases():
     assert len(seqs) == len(set(seqs))
 
 
-@pytest.mark.asyncio
 async def test_failed_provider_open_flushes_live_diagnostics_once():
     service = _ProviderOpenLLMService(block=False, fail=True)
     agent = _make_agent(service)
@@ -299,7 +293,6 @@ async def test_failed_provider_open_flushes_live_diagnostics_once():
     assert len(seqs) == len(set(seqs))
 
 
-@pytest.mark.asyncio
 async def test_closing_live_open_diagnostics_cancels_provider_and_waiter():
     service = _ProviderOpenLLMService(block=True)
     agent = _make_agent(service)

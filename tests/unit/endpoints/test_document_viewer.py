@@ -114,6 +114,7 @@ async def test_corrupt_cached_slide_preview_returns_rebuild_guidance(monkeypatch
 
     assert response.status_code == 409
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "slide_preview_unavailable",
         "message": "The slide preview is invalid. Re-upload or rebuild this deck.",
         "details": None,

@@ -37,7 +37,6 @@ async def _fresh_db_instance(requires_database):
     yield
 
 
-@pytest.mark.asyncio
 async def test_agent_chat_conversation_persists_and_is_absent_from_the_inbox_page_and_total():
     owner_user_id = canonical_test_user_id(f"auth0|agent-run-origin-{uuid4().hex}")
     workflow = await ConversationService.create_conversation(

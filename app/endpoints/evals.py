@@ -8,6 +8,7 @@ import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
+import hashlib
 import json
 import re
 from typing import Annotated, Any, Literal, Self, cast
@@ -22,21 +23,23 @@ from pydantic import (
     StrictBool,
     StrictStr,
     ValidationError,
+    computed_field,
     field_validator,
     model_validator,
 )
 from starlette.requests import Request as StarletteRequest
 
-from agents.evaluation_judge_agent import (
-    EVALUATION_JUDGE_AGENT_NAME,
-    EVALUATION_JUDGE_RESPONSE_FORMAT,
-)
+from app.agent_start_service import execute_agent_chat
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
+from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
-from app.endpoints.execution import _chat_with_agent_impl
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import is_tenant_admin_principal, require_user_principal
+from app.endpoints.principal_guards import (
+    is_tenant_admin_principal,
+    require_tenant_admin_principal,
+    require_user_principal,
+)
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import (
     AgentRuntimeOverrides,
@@ -79,14 +82,34 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.attempt import prepare_eval_attempt
+from framework.evals.calibration import JudgeReview
+from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn, QuestionTurnMetadata
 from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
+from framework.evals.judge_contract import (
+    EVALUATION_JUDGE_AGENT_NAME,
+    EVALUATION_JUDGE_RESPONSE_FORMAT,
+    EVALUATION_JUDGE_ROLE,
+    EvaluationJudgeContract,
+    capture_judge_contract,
+)
 from framework.evals.judge_input import (
+    JUDGE_INSTRUCTIONS,
     JudgeTurn,
     build_judge_message,
     curated_judge_trace,
     judge_context,
     tool_requirement_failures,
+)
+from framework.evals.judge_reviews import (
+    JudgeReviewConflict,
+    JudgeReviewInput,
+    JudgeReviewNotFound,
+    RunJudgeCalibration,
+    RunJudgeReviews,
+    get_run_judge_calibration,
+    get_run_judge_reviews,
+    record_judge_review,
 )
 from framework.evals.question_sets import (
     PackagedEvaluationQuestionSet,
@@ -95,17 +118,21 @@ from framework.evals.question_sets import (
     packaged_question_set_page,
 )
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
+from framework.evals.regression import ProductRunReceipt, request_overrides_digest
 from framework.evals.tool_behavior import EvaluationToolMock
+from framework.evals.trials import EvaluationTrialSummary, trial_summary
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
 from framework.execution.request_lock import RequestLockUnavailable
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentError,
     eval_environment_registry,
 )
+from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import (
     JsonSchemaModelId,
@@ -123,11 +150,15 @@ from framework.llm.reasoning import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
 from framework.models.evaluation_lab import EvaluationLabRunLink
+from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.security.redaction import redact_text, redact_value
+from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.evaluation_dataset_sources import DatasetQuestionSource, DatasetSourceChanged
 from framework.services.evaluation_run_service import (
     EvaluationAttemptMetrics,
     EvaluationBulkKind,
@@ -451,6 +482,8 @@ class _EvaluationJudgeReply(EvaluationJudgeVerdict):
 
 
 class EvaluationJudgeAttemptResponse(BaseModel):
+    system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
+    judge_contract: EvaluationJudgeContract | None = None
     id: str
     candidate_attempt_id: str
     judge_agent_id: str
@@ -467,9 +500,20 @@ class EvaluationJudgeAttemptResponse(BaseModel):
     error_category: str | None
     metrics: EvaluationAttemptMetricsResponse
 
+    @computed_field
+    @property
+    def human_review_available(self) -> bool:
+        return self.status == "completed" and self.verdict is not None and self.judge_contract is not None
+
 
 class EvaluationCandidateAttemptResponse(BaseModel):
+    system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
     label: str | None = None
+    request_overrides_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{64}$",
+        description="Digest of the persisted per-call settings, including explicit null; absent on older exports.",
+    )
     id: str
     question_id: str
     agent_id: str
@@ -496,6 +540,7 @@ class EvaluationQuestionResponse(BaseModel):
     turns: list[EvaluationSavedQuestionTurn]
     eval_environment: str | None
     tool_mocks: list[EvaluationToolMock] = Field(default_factory=list)
+    tool_effects_mode: Literal["live", "isolated"] | None = Field(default=None, exclude_if=lambda value: value is None)
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
 
 
@@ -513,7 +558,9 @@ class EvaluationBulkActivityResponse(BaseModel):
 
 
 class EvaluationRunResponse(BaseModel):
+    is_skill_preview: bool = False
     source_evaluation: EvaluationLabRunLink | None = None
+    trial_summary: EvaluationTrialSummary | None = None
     agent_configuration: EvaluationConfigurationSummary | None = None
     id: str
     owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
@@ -737,6 +784,12 @@ class EvaluationRunListResponse(BaseModel):
     has_more: bool
 
 
+class EvaluationRunPageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[EvaluationRunListItemResponse]
+    next_cursor: str | None
+
+
 class EvaluationCandidateReportResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -810,10 +863,31 @@ def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> E
 async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
     metrics = await EvaluationRunService.get_attempt_metrics(run.id)
     activity = await EvaluationRunService.get_bulk_activity(run)
+    prompt_uses = await get_system_prompt_uses(
+        [
+            item.conversation_id
+            for question in run.questions
+            for attempt in question.candidate_attempts
+            for item in (attempt, *attempt.judge_attempts)
+            if item.conversation_id is not None
+        ]
+    )
     return EvaluationRunResponse(
         id=run.id,
+        is_skill_preview=(
+            getattr(run, "agent_configuration", None) is not None
+            and run.agent_configuration.get("skill_preview") is not None
+        ),
         owner_user_id=run.owner_user_id,
         source_evaluation=getattr(run, "source_evaluation", None),
+        trial_summary=(
+            trial_summary(
+                ProductRunReceipt.model_validate(run, from_attributes=True),
+                EvaluationLabRunLink.model_validate(run.source_evaluation),
+            )
+            if getattr(run, "source_evaluation", None) and run.source_evaluation.get("trials_per_question", 1) > 1
+            else None
+        ),
         agent_configuration=(
             EvaluationAgentConfiguration.model_validate(run.agent_configuration).summary()
             if getattr(run, "agent_configuration", None) is not None
@@ -836,12 +910,19 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                 position=question.position,
                 scenario_id=question.scenario_id,
                 tool_mocks=question.tool_mocks,
+                tool_effects_mode=question.tool_effects_mode,
                 turns=question.turns,
                 eval_environment=question.eval_environment,
                 candidate_attempts=[
                     EvaluationCandidateAttemptResponse(
+                        system_prompt_provenance=[
+                            use
+                            for use in prompt_uses.get(attempt.conversation_id, [])
+                            if use.agent_id == attempt.agent_id
+                        ],
                         id=attempt.id,
                         label=getattr(attempt, "label", None),
+                        request_overrides_sha256=request_overrides_digest(attempt.request_overrides),
                         question_id=attempt.question_id,
                         agent_id=attempt.agent_id,
                         model_id=attempt.model_id,
@@ -857,6 +938,11 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                         metrics=_evaluation_attempt_metrics_response(metrics[attempt.id]),
                         judge_attempts=[
                             EvaluationJudgeAttemptResponse(
+                                system_prompt_provenance=[
+                                    use
+                                    for use in prompt_uses.get(judge_attempt.conversation_id, [])
+                                    if use.agent_id == judge_attempt.judge_agent_id
+                                ],
                                 id=judge_attempt.id,
                                 candidate_attempt_id=judge_attempt.candidate_attempt_id,
                                 judge_agent_id=judge_attempt.judge_agent_id,
@@ -871,6 +957,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                                     else None
                                 ),
                                 turn_verdicts=judge_attempt.turn_verdicts,
+                                judge_contract=judge_attempt.judge_contract,
                                 error=judge_attempt.error,
                                 error_category=judge_attempt.error_category,
                                 metrics=_evaluation_attempt_metrics_response(metrics[judge_attempt.id]),
@@ -1018,6 +1105,12 @@ class EvaluationQuestionSetListResponse(BaseModel):
     has_more: bool
 
 
+class EvaluationQuestionSetPageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[EvaluationQuestionSetResponse]
+    next_cursor: str | None
+
+
 class EvaluationConversationListResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1112,6 +1205,7 @@ class EvaluationQuestionSetItemRequest(BaseModel):
     expected_updated_at: datetime
     create: StrictBool
     question: EvaluationQuestionSetQuestionResponse
+    source: DatasetQuestionSource | None = None
 
     _parse_revision = field_validator("expected_updated_at", mode="before")(_question_set_revision)
 
@@ -1163,6 +1257,7 @@ def _evaluation_question_set_response(
                 scenario_id=item.scenario_id,
                 eval_environment=item.eval_environment,
                 tool_mocks=item.tool_mocks,
+                tool_effects_mode=item.tool_effects_mode,
             )
             for item in question_set.questions
         ],
@@ -1178,17 +1273,143 @@ def _question_set_input(request: EvaluationQuestionSetRequest) -> EvaluationQues
     )
 
 
-async def require_tenant_evaluation_run(run_id: str, current_user: AuthenticatedPrincipal) -> EvaluationRun:
+async def require_tenant_evaluation_run(
+    run_id: str, current_user: AuthenticatedPrincipal, *, allow_skill_preview: bool = True
+) -> EvaluationRun:
     """Return a run the caller may read and act on: view, report, rerun or cancel.
 
     Evaluations are shared by tenant: any user of the tenant sees and acts on every run, whoever launched it. The
     caller's tenant database is the only place the run is looked up, so another tenant's run is not found (404).
     """
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
+    private_preview = await _require_private_preview_access(run_id, current_user)
+    if private_preview and not allow_skill_preview:
+        raise HTTPException(409, "Start or recover skill previews from their draft Save panel")
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
     return run
+
+
+class EvaluationRequestLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str | None
+    cancel_requested: bool
+    owner_user_id: str
+    tenant_name: str
+    authority_sha256: str
+
+
+@router.get("/requests/{idempotency_key}", response_model=EvaluationRequestLookup)
+async def lookup_evaluation_request(
+    idempotency_key: Annotated[str, Path(min_length=1, max_length=128)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> EvaluationRequestLookup:
+    return await _evaluation_request_lookup(idempotency_key, current_user)
+
+
+async def _evaluation_request_lookup(
+    idempotency_key: str, current_user: AuthenticatedPrincipal
+) -> EvaluationRequestLookup:
+    require_user_principal(current_user, detail="Evaluation request recovery requires a user principal.")
+    if idempotency_key != idempotency_key.strip():
+        raise HTTPException(422, "Use the exact evaluation request key without surrounding whitespace")
+    retained = await EvaluationRunService.get_request_receipt(caller=current_user, idempotency_key=idempotency_key)
+    run_id = retained.run_id if retained is not None else None
+    if retained is not None and run_id is None and not retained.cancel_requested:
+        raise HTTPException(409, "The accepted evaluation was removed; its request key cannot be reused")
+    if run_id is not None:
+        await _require_private_preview_access(run_id, current_user)
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+
+    scope = RuntimeScopeSnapshot.capture(current_user)
+    authority = EvaluationRunService._fingerprint(
+        {
+            "owner_user_id": current_user.user_id,
+            "tenant_name": current_user.tenant_name,
+            "credential_identity": current_user.credential_identity.model_dump(
+                mode="json", exclude_computed_fields=True
+            )
+            if current_user.credential_identity is not None
+            else None,
+            "token_scopes": sorted(current_user.token_scopes),
+            "token_use": current_user.token_use,
+            "scope": scope.to_payload() if scope is not None else None,
+        }
+    )
+    return EvaluationRequestLookup(
+        run_id=run_id,
+        cancel_requested=retained.cancel_requested if retained is not None else False,
+        owner_user_id=current_user.user_id,
+        tenant_name=current_user.tenant_name,
+        authority_sha256=authority,
+    )
+
+
+@router.post("/requests/{idempotency_key}/cancel", response_model=EvaluationRequestLookup)
+async def cancel_evaluation_request(
+    idempotency_key: Annotated[str, Path(min_length=1, max_length=128)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> EvaluationRequestLookup:
+    # Recheck current access before recording intent for an already accepted private run.
+    await _evaluation_request_lookup(idempotency_key, current_user)
+    run_id = await EvaluationRunService.cancel_request(caller=current_user, idempotency_key=idempotency_key)
+    if run_id is not None:
+        await _cancel_evaluation_run_for_user(run_id, current_user)
+    return await _evaluation_request_lookup(idempotency_key, current_user)
+
+
+async def _require_private_preview_access(run_id: str, principal: AuthenticatedPrincipal) -> bool:
+    from framework.services.access_control_service import ConversationAccessDenied
+    from framework.services.catalog_draft_service import CatalogDraftError
+    from framework.services.skill_draft_preview_service import require_private_preview_access
+
+    try:
+        return await require_private_preview_access(run_id, principal.user_id)
+    except (ConversationAccessDenied, CatalogDraftError) as exc:
+        raise HTTPException(404, "Evaluation run was not found") from exc
+
+
+@router.get("/runs/{run_id}/judge-calibration", response_model=RunJudgeCalibration)
+async def show_judge_calibration(
+    run_id: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+) -> RunJudgeCalibration:
+    require_user_principal(current_user, detail="Judge calibration requires a user principal.")
+    await _require_private_preview_access(run_id, current_user)
+    try:
+        return await get_run_judge_calibration(run_id)
+    except JudgeReviewNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/runs/{run_id}/judge-reviews", response_model=RunJudgeReviews)
+async def list_judge_reviews(
+    run_id: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+) -> RunJudgeReviews:
+    require_user_principal(current_user, detail="Judge reviews require a user principal.")
+    await _require_private_preview_access(run_id, current_user)
+    try:
+        return await get_run_judge_reviews(run_id)
+    except JudgeReviewNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.put("/runs/{run_id}/judge-attempts/{attempt_id}/review", response_model=JudgeReview)
+async def review_judge_attempt(
+    run_id: str,
+    attempt_id: str,
+    body: JudgeReviewInput,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> JudgeReview:
+    require_user_principal(current_user, detail="Judge reviews require a user principal.")
+    await _require_private_preview_access(run_id, current_user)
+    try:
+        return await record_judge_review(run_id, attempt_id, current_user.user_id, body)
+    except JudgeReviewNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except JudgeReviewConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 async def _require_question_set_editor(
@@ -1599,6 +1820,18 @@ async def _execute_evaluation_run(
 
     judge_request_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=run_id)
     lab_dispatch, saved_configuration = await EvaluationRunService.get_dispatch_configuration(run_id=run_id)
+    from framework.services.skill_draft_preview_service import preview_plan, require_private_preview_access
+
+    skill_preview = preview_plan(saved_configuration)
+
+    if saved_configuration is not None and saved_configuration.get("promotion_receipt_id") is not None:
+        contract = capture_judge_contract(
+            instructions=JUDGE_INSTRUCTIONS,
+            role=EVALUATION_JUDGE_ROLE,
+            response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
+        )
+        if saved_configuration.get("promotion_judge_contract_sha256") != contract.sha256:
+            raise ValueError("The scoring contract changed after the saved-agent check was accepted")
 
     async def failure_status(
         exc: Exception,
@@ -1618,6 +1851,11 @@ async def _execute_evaluation_run(
             run_id=run_id,
             ownership=ownership,
             judge_attempt_id=judge.id,
+            judge_contract=capture_judge_contract(
+                instructions=JUDGE_INSTRUCTIONS,
+                role=EVALUATION_JUDGE_ROLE,
+                response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
+            ),
         ):
             return
         await EvaluationRunService.record_judge_attempt(
@@ -1636,6 +1874,11 @@ async def _execute_evaluation_run(
             run_id=run_id,
             ownership=ownership,
             judge_attempt_id=judge.id,
+            judge_contract=capture_judge_contract(
+                instructions=JUDGE_INSTRUCTIONS,
+                role=EVALUATION_JUDGE_ROLE,
+                response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
+            ),
         ):
             return
         judge_conversation_id: str | None = None
@@ -1660,6 +1903,8 @@ async def _execute_evaluation_run(
                 prepare_eval_attempt(scoring_request, judge_candidate_attempt_id=attempt.id) as scoring_resources,
             ):
                 try:
+                    if skill_preview is not None:
+                        await require_private_preview_access(run_id, current_user.user_id)
                     raw_trace = await get_conversation_trace(attempt.conversation_id)
                     artifacts = await ArtifactService.get_artifacts_by_conversation(attempt.conversation_id)
                     try:
@@ -1671,9 +1916,6 @@ async def _execute_evaluation_run(
                         )
                         judge_message = build_judge_message(
                             context=judge_context(
-                                agent=raw_trace["calls"][0]["usage"]["agent_name"] if raw_trace["calls"] else None,
-                                candidate_model=attempt.model_id,
-                                reasoning=attempt.reasoning,
                                 eval_environment=question.eval_environment,
                             ),
                             turns=[
@@ -1707,12 +1949,20 @@ async def _execute_evaluation_run(
                     with observe_provider_dispatch_attempts() as armed:
                         submitted = await _submit_evaluation_chat(
                             partial(
-                                _chat_with_agent_impl,
+                                execute_agent_chat,
                                 request=judge_request,
                                 id=judge.judge_agent_id,
                                 current_user=current_user,
                                 credentials=None,
-                                experiment_id=judge.id,
+                                evaluation=EvalChatContext(
+                                    experiment_id=judge.id,
+                                    private_draft_id=skill_preview.source.draft_id
+                                    if skill_preview is not None
+                                    else None,
+                                    private_draft_conversation_id=(
+                                        skill_preview.draft_conversation_id if skill_preview is not None else None
+                                    ),
+                                ),
                             ),
                             armed=armed,
                             attempt_id=judge.id,
@@ -1820,6 +2070,8 @@ async def _execute_evaluation_run(
                 async with prepare_eval_attempt(preparation) as resources:
                     try:
                         for turn, question_turn in enumerate(question.turns, start=1):
+                            if skill_preview is not None:
+                                await require_private_preview_access(run_id, current_user.user_id)
                             if saved_configuration is not None or lab_dispatch is not None:
                                 from framework.services.evaluation_config_integrity import (
                                     require_configuration_fingerprint,
@@ -1867,14 +2119,30 @@ async def _execute_evaluation_run(
                                     armed_turns.append(armed)
                                     submitted = await _submit_evaluation_chat(
                                         partial(
-                                            _chat_with_agent_impl,
+                                            execute_agent_chat,
                                             request=candidate_request,
                                             id=attempt.agent_id,
                                             current_user=current_user,
                                             credentials=None,
-                                            eval_environment=question.eval_environment,
-                                            experiment_id=attempt.id,
-                                            eval_tool_mocks=question.tool_mocks,
+                                            evaluation=EvalChatContext(
+                                                environment=question.eval_environment,
+                                                experiment_id=attempt.id,
+                                                tool_mocks=question.tool_mocks,
+                                                tool_effects_mode=question.tool_effects_mode,
+                                                skill_preview=(
+                                                    skill_preview.source
+                                                    if skill_preview is not None and attempt.candidate_position == 1
+                                                    else None
+                                                ),
+                                                private_draft_id=(
+                                                    skill_preview.source.draft_id if skill_preview is not None else None
+                                                ),
+                                                private_draft_conversation_id=(
+                                                    skill_preview.draft_conversation_id
+                                                    if skill_preview is not None
+                                                    else None
+                                                ),
+                                            ),
                                         ),
                                         armed=armed,
                                         attempt_id=attempt.id,
@@ -1993,6 +2261,10 @@ async def _execute_evaluation_run(
         ownership,
         [{"index": item.index, "success": True, "result": None, "error": None} for item, _, _ in parsed_items],
     )
+    if skill_preview is not None:
+        from framework.services.skill_draft_preview_service import publish_preview
+
+        await publish_preview(run_id)
 
 
 async def process_evaluation_run_job(
@@ -2103,6 +2375,9 @@ async def process_evaluation_run_job(
                 error=error,
                 ownership=ownership,
             )
+            from framework.services.skill_draft_preview_service import publish_preview
+
+            await publish_preview(run_id)
         else:
             await mark_failed(ownership, error)
         raise
@@ -2178,6 +2453,31 @@ async def list_evaluation_environments(
     )
 
 
+@router.get("/question-sets/page", response_model=EvaluationQuestionSetPageResponse)
+async def page_saved_evaluation_question_sets(
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationQuestionSetPageResponse:
+    """Page saved sets in immutable creation order, independently of packaged read-only content."""
+    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    context = _evaluation_page_context(current_user, "saved-evaluation-question-sets")
+    try:
+        after = decode_timestamp_cursor(cursor, context=context, field="created_at") if cursor is not None else None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    items = await EvaluationRunService.page_question_sets(limit=limit + 1, after=after)
+    next_cursor = None
+    if len(items) > limit:
+        anchor = items[limit - 1]
+        next_cursor = encode_timestamp_cursor(
+            cast(datetime, anchor.created_at), cast(str, anchor.id), context=context, field="created_at"
+        )
+    return EvaluationQuestionSetPageResponse(
+        items=[_evaluation_question_set_response(item) for item in items[:limit]], next_cursor=next_cursor
+    )
+
+
 @router.get("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
 async def get_evaluation_question_set(
     question_set_id: str = Path(..., min_length=1),
@@ -2222,6 +2522,10 @@ async def save_evaluation_question_set_item(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
 ) -> EvaluationQuestionSetResponse:
     current = await _require_question_set_editor(question_set_id, current_user)
+    if request.source is not None:
+        await require_tenant_admin_principal(
+            current_user, detail="Tenant admin permission required to copy evaluation questions"
+        )
     if cast(datetime, current.updated_at) != request.expected_updated_at:
         raise HTTPException(status_code=409, detail="The question set changed. Reload it before saving.")
     saved = next((item for item in current.questions if item.id == item_id), None)
@@ -2243,7 +2547,14 @@ async def save_evaluation_question_set_item(
             question=request.question,
             expected_updated_at=request.expected_updated_at,
             create=request.create,
+            **(
+                {"source": request.source, "source_user_id": current_user.user_id} if request.source is not None else {}
+            ),
         )
+    except ConversationAccessDenied as exc:
+        raise HTTPException(status_code=404, detail="Source conversation not found") from exc
+    except DatasetSourceChanged as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except EvaluationQuestionSetConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result is None:
@@ -2269,6 +2580,8 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
     source = await EvaluationRunService.get_run(run_id=request.source_run_id)
     if source is None:
         raise HTTPException(404, "Original evaluation run was not found")
+    if source.agent_configuration is not None and source.agent_configuration.get("skill_preview") is not None:
+        raise HTTPException(409, "Start or recover skill previews from their draft Save panel")
     if request.use_current_question_sets:
         return None
     if request.question_set_ids != source.question_set_ids:
@@ -2276,7 +2589,11 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
     try:
         return [
             EvaluationQuestionInput(
-                turns=q.turns, scenario_id=q.scenario_id, eval_environment=q.eval_environment, tool_mocks=q.tool_mocks
+                turns=q.turns,
+                scenario_id=q.scenario_id,
+                eval_environment=q.eval_environment,
+                tool_mocks=q.tool_mocks,
+                tool_effects_mode=q.tool_effects_mode,
             )
             for q in source.questions
         ]
@@ -2348,9 +2665,9 @@ async def _run_again_configurations(
     if source_link is not None:
         if request.use_current_question_sets or request.question_set_ids != source.question_set_ids:
             raise HTTPException(422, "Keep the tested question snapshots when comparing Lab models")
-        lineage = source_link.model_copy(update={"candidate_ids": linked_candidates}).model_dump(
-            mode="json", exclude_none=True
-        )
+        lineage = source_link.model_copy(
+            update={"candidate_ids": linked_candidates, "baseline_candidate_position": None}
+        ).model_dump(mode="json", exclude_none=True)
     saved_configuration = None
     if source is not None and getattr(source, "agent_configuration", None) is not None:
         saved = EvaluationAgentConfiguration.model_validate(source.agent_configuration)
@@ -2494,6 +2811,38 @@ async def list_evaluation_runs(
     )
 
 
+def _evaluation_page_context(principal: AuthenticatedPrincipal, listing: str) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            [principal.tenant_name, principal.user_id, current_runtime_scope_partition(), listing],
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+
+@router.get("/runs/page", response_model=EvaluationRunPageResponse)
+async def page_evaluation_runs(
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationRunPageResponse:
+    """Continue immutable creation order; new runs are picked up by refreshing page one."""
+    require_user_principal(current_user, detail="Evaluation runs require a user principal.")
+    context = _evaluation_page_context(current_user, "evaluation-runs")
+    try:
+        after = decode_timestamp_cursor(cursor, context=context, field="created_at") if cursor is not None else None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    runs, _ = await EvaluationRunService.list_runs(limit=limit + 1, after=after, include_total=False)
+    next_cursor = None
+    if len(runs) > limit:
+        anchor = runs[limit - 1]
+        next_cursor = encode_timestamp_cursor(anchor.created_at, anchor.id, context=context, field="created_at")
+    return EvaluationRunPageResponse(
+        items=[_evaluation_run_list_item_response(run) for run in runs[:limit]], next_cursor=next_cursor
+    )
+
+
 @router.get("/runs/{run_id}", response_model=EvaluationRunResponse)
 async def get_evaluation_run(
     run_id: str = Path(..., min_length=1),
@@ -2514,6 +2863,10 @@ async def cancel_evaluation_run(
     records each outcome. A cancelled run is final: cancelling it again returns it unchanged, and every rerun is
     refused.
     """
+    return await _cancel_evaluation_run_for_user(run_id, current_user)
+
+
+async def _cancel_evaluation_run_for_user(run_id: str, current_user: AuthenticatedPrincipal) -> EvaluationRunResponse:
     await require_tenant_evaluation_run(run_id, current_user)
     try:
         conversation_ids = await EvaluationRunService.cancel_run(run_id=run_id)
@@ -2525,6 +2878,9 @@ async def cancel_evaluation_run(
             for conversation_id in conversation_ids
         )
     )
+    from framework.services.skill_draft_preview_service import publish_preview
+
+    await publish_preview(run_id)
     return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
@@ -2536,7 +2892,7 @@ async def preflight_evaluation_rerun_failed(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationBulkActionPreflightResponse:
     """Count the slots a rerun-failed would rerun now and show the headroom they would be admitted in."""
-    run = await require_tenant_evaluation_run(run_id, current_user)
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     current_user = await get_execution_principal(http_request, current_user)
     sources = failed_candidate_attempts(run.questions, include_unknown=request.include_unknown)
     return await _bulk_action_preflight(
@@ -2560,7 +2916,7 @@ async def rerun_failed_evaluation_attempts(
     The caller funds the new attempts. Refused with 409 while the run is processing a job (another rerun, bulk or
     single) or once it is cancelled, and with 422 when a budget the attempts are admitted against has nothing left.
     """
-    run = await require_tenant_evaluation_run(run_id, current_user)
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2596,7 +2952,7 @@ async def preflight_evaluation_rejudge(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationBulkActionPreflightResponse:
     """Count the attempts a re-judge would judge again now and show the headroom they would be admitted in."""
-    run = await require_tenant_evaluation_run(run_id, current_user)
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     current_user = await get_execution_principal(http_request, current_user)
     targets = rejudge_candidate_attempts(run.questions, only_verdict=request.only_verdict)
     judge = _rejudge_config(run, request)
@@ -2616,7 +2972,7 @@ async def rejudge_evaluation_attempts(
     ``judge`` overrides the run's judge for these judge attempts only; each records the judge it dispatches with.
     The caller funds them. Refused like rerun-failed.
     """
-    run = await require_tenant_evaluation_run(run_id, current_user)
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2659,7 +3015,7 @@ async def rerun_evaluation_candidate_attempt(
     attempt_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    run = await require_tenant_evaluation_run(run_id, current_user)
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2690,7 +3046,7 @@ async def rerun_evaluation_question(
     question_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    run = await require_tenant_evaluation_run(run_id, current_user)
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2725,7 +3081,7 @@ async def rerun_evaluation_judge_attempt(
     judge_attempt_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    run = await require_tenant_evaluation_run(run_id, current_user)
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2783,12 +3139,13 @@ async def chat_with_agent_for_eval(
         detail="Evaluation chat requires a user principal.",
     )
     current_user = await get_execution_principal(http_request, current_user)
-    return await _chat_with_agent_impl(
+    return await execute_agent_chat(
+        delivery=agent_turn_http_response,
         request=request,
         id=agent_id,
         current_user=current_user,
         credentials=credentials,
-        experiment_id=str(uuid4()),
+        evaluation=EvalChatContext(experiment_id=str(uuid4())),
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
         ),

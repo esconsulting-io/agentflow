@@ -5,8 +5,6 @@ import pytest
 from framework.database.base import ConversationPartData
 from framework.services.timeline_service import TimelineBuilder
 
-pytestmark = [pytest.mark.unit]
-
 
 def _system_event_part(
     *,

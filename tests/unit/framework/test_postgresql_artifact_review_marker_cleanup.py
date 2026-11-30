@@ -12,8 +12,6 @@ from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactReviewMarkerProjection, InternalArtifactPersistenceProjection
 from tests.utils.postgresql_helpers import make_postgresql_db
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _RowsResult:
     def __init__(self, rows: list[tuple[Any, ...]]) -> None:

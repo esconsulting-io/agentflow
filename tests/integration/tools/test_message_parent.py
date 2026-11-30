@@ -18,6 +18,7 @@ import pytest
 import pytest_asyncio
 
 from framework.batch.job_store import sub_agent_async_job_id
+from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     TASK_ID_RE,
@@ -27,7 +28,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 
 @pytest_asyncio.fixture
@@ -243,10 +244,91 @@ async def test_message_parent_errors_and_budget(children) -> None:
         finish.set()
 
 
+async def test_a_stored_send_and_continue_call_still_replays(children) -> None:
+    """Fails when a conversation holding a pre-rename message_parent(send_and_continue) call can no longer run."""
+
+    recap_requests: list[ProviderCall] = []
+
+    def script(call: ProviderCall) -> list[Any]:
+        if call.agent == "MainAgent":
+            if "ResearchAgent" in call.last_tool_results():
+                return ["summary: the child reported progress"]
+            if "SUMMARIZE" in call.last_user_text():
+                return [ToolUse("ResearchAgent", {"message": "RECAP: summarize your earlier work.", "blocking": True})]
+            return _answer_child(call, answer=None)
+        if "RECAP:" in call.last_user_text():
+            recap_requests.append(call)
+            return ["recap: interim progress was reported"]
+        if "message_agent" in call.last_tool_results() or call.follows_own_reply:
+            return ["finished"]
+        return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "Interim progress."})]
+
+    harness: BackgroundChildren = await children(script)
+    await harness.root_turn("START")
+    (task_id,) = await harness.background_task_ids("ResearchAgent")
+    child_call_id = await harness.call_id_of(task_id)
+    await harness.wait_for_status(task_id, {"completed"})
+    await harness.wait_for_parent_wake()
+
+    # Rewrite the stored call, its result and its transcript row to the shape
+    # conversations recorded before the rename.
+    await harness.execute(
+        """
+        UPDATE conversation_parts
+        SET tool_name = 'message_parent',
+            input_data = jsonb_set(input_data - 'recipient', '{mode}', '"send_and_continue"')
+        WHERE part_type = 'tool_request' AND tool_name = 'message_agent' AND parent_call_id = :scope
+        """,
+        {"scope": child_call_id},
+    )
+    await harness.execute(
+        """
+        UPDATE conversation_parts
+        SET tool_name = 'message_parent', output_data = jsonb_build_object(
+            'sent', true, 'task_id', CAST(:task_id AS text), 'mode', 'send_and_continue',
+            'message_part_id', 'legacy_part', 'message_seq', 1, 'parent_wake_enqueued', true,
+            'note', 'Message sent to the parent agent; continuing your work.'
+        )
+        WHERE part_type = 'tool_response' AND tool_name = 'message_agent' AND parent_call_id = :scope
+        """,
+        {"scope": child_call_id, "task_id": task_id},
+    )
+    await harness.execute(
+        """
+        UPDATE conversation_parts
+        SET extra_metadata = jsonb_set(extra_metadata, '{message_mode}', '"send_and_continue"')
+        WHERE parent_call_id = :scope AND extra_metadata->>'message_kind' = 'child_agent_message'
+        """,
+        {"scope": child_call_id},
+    )
+
+    await harness.root_turn("SUMMARIZE")
+    parts = await harness.parts()
+    assert any(part.content == "summary: the child reported progress" for part in parts)
+    (recap,) = recap_requests
+    replayed_calls = [
+        block["input"]
+        for message in recap.messages
+        if message["role"] == "assistant" and isinstance(message["content"], list)
+        for block in message["content"]
+        if block.get("type") == "tool_use" and block["name"] == "message_parent"
+    ]
+    assert replayed_calls == [{"message": "Interim progress.", "mode": "send_and_continue"}]
+    stored = next(
+        part
+        for part in parts
+        if part.part_type == "tool_request"
+        and part.tool_name == "message_parent"
+        and part.parent_call_id == child_call_id
+    )
+    assert stored.input_data["mode"] == "send_and_continue"
+    harness.assert_clean()
+
+
 async def test_conversation_wake_budget_is_atomic_across_children(children, monkeypatch: pytest.MonkeyPatch) -> None:
     """A rejected publication consumes neither budget and sends no transcript row."""
-    monkeypatch.setenv("CONVERSATION_WAKE_BUDGET", "2")
-    monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "1")
+    configure_process_settings(monkeypatch, CONVERSATION_WAKE_BUDGET="2")
+    configure_process_settings(monkeypatch, INTERIM_WAKE_CONCURRENCY="1")
     children_gate = asyncio.Event()
     first_wake_gate = asyncio.Event()
     wakes_started: list[str] = []

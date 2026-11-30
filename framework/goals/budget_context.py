@@ -5,8 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from framework.budget.context import BudgetContext
-
-GOAL_BUDGET_CONTEXT_METADATA_KEY = "agentflow_budget_context"
+from framework.goals.models import GOAL_BUDGET_CONTEXT_METADATA_KEY
 
 
 def goal_budget_context_payload(context: BudgetContext) -> dict[str, Any]:

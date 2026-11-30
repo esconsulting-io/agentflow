@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_current_tenant
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
 
 class PrincipalDisplay(BaseModel):

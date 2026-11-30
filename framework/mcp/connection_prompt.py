@@ -96,7 +96,6 @@ class McpConnectionPromptTool(Tool):
             ),
             func=request_connection,
             secure_execution=False,
-            strict_runtime_contract=True,
             show_prompt_to_user=True,
             icon="plug-2",
             timeline_source="mcp",

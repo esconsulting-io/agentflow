@@ -194,11 +194,11 @@ async def test_seek_pages_bound_summaries_and_resolve_latest_run_ties(processing
             False,
         )
         assert summary_ids == [set(ids[:5:-1])]
-        query_count = len(statements)
+        assert len(statements) == 3
         statements.clear()
         summary_ids.clear()
         single = await ConversationService.list_conversation_page(filters=filters, visibility=visibility, limit=1)
-        assert len(statements) == query_count
+        assert len(statements) == 3
         assert summary_ids == [{single.conversations[0].id}]
         assert all(sql.lstrip().upper().startswith("SELECT") for sql in statements)
         assert not any("count(" in sql.lower() for sql in statements)

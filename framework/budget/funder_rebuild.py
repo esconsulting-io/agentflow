@@ -19,7 +19,8 @@ import sqlalchemy as sa
 from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS
 from framework.database.connection import get_current_tenant
 
 LEASE_SECONDS = 600
@@ -155,58 +156,6 @@ async def _run_script(authority: FunderRedisAuthority, script: str, keys: list[s
         raise AuthorityUnavailable(f"Privileged funder recovery refused: {result}")
 
 
-async def initialize_funder(
-    sessions: SessionFactory, authority: FunderRedisAuthority, fence: FunderFence, *, actor: str, reason: str
-) -> None:
-    """Explicit first initialization, never an ordinary missing-key fallback.
-
-    Historical paid rows require a separate reviewed enrollment/cutover; refuse them
-    instead of silently granting headroom from zero. No history is rewritten here.
-    """
-    _operator_text(actor)
-    _operator_text(reason)
-    tenant = get_current_tenant()
-    require_tenant(tenant)
-    if fence.shard != TenantShardIdentity.from_tenant_database(
-        environment=fence.shard.environment, tenant_database=tenant or ""
-    ):
-        raise AuthorityUnavailable("Initial funder shard differs from the active tenant")
-    async with bounded_session(sessions) as session:
-        await require_recovery_role(session)
-        historical = await session.scalar(
-            sa.text("""
-            SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
-                WHERE tenant_name=:tenant AND budget_subject_key=:subject AND budget_period_start=:period)
-                OR EXISTS(SELECT 1 FROM llm_usage_events WHERE tenant_name=:tenant
-                    AND budget_subject_key=:subject AND budget_period_start=:period AND total_cost_usd > 0)
-        """),
-            {"tenant": tenant, "subject": fence.subject_key, "period": fence.period_start},
-        )
-        if historical:
-            raise AuthorityUnavailable(
-                "Historical funder evidence requires reviewed cutover; zero initialization refused"
-            )
-        await session.execute(
-            sa.text("""
-            INSERT INTO funder_authorities(subject_key, period_start, tenant_name, environment, shard_key,
-                generation, policy_digest, cap_usd, status)
-            VALUES (:subject, :period, :tenant, :environment, :shard, :generation, :policy, :cap, 'rebuilding')
-        """),
-            {
-                "subject": fence.subject_key,
-                "period": fence.period_start,
-                "tenant": tenant,
-                "environment": fence.shard.environment,
-                "shard": fence.shard.tenant_shard_key,
-                "generation": fence.generation,
-                "policy": fence.policy_digest,
-                "cap": fence.cap_usd,
-            },
-        )
-        await session.commit()
-    await rebuild_funder(sessions, authority, fence, actor=actor, reason=reason, initial=True)
-
-
 async def _lock_repair_context(
     session: Any,
     fence: FunderFence,
@@ -296,6 +245,7 @@ async def rebuild_funder(
         raise ValueError("Rebuild invocation must contain 1..100 pages")
     tenant = get_current_tenant()
     require_tenant(tenant)
+    assert tenant is not None
     token = uuid.uuid4()
     target = fence if initial else replace(fence, generation=uuid.uuid4())
     params = {"subject": fence.subject_key, "period": fence.period_start, "tenant": tenant}
@@ -316,6 +266,7 @@ async def rebuild_funder(
                     FROM funder_rebuild_runs r JOIN funder_authorities a USING(subject_key, period_start)
                     WHERE r.run_id=:run AND a.tenant_name=:tenant AND a.subject_key=:subject
                       AND a.period_start=:period AND a.lease_token=r.run_id AND a.generation=r.generation
+                      AND a.opening_revision=r.opening_revision
                       AND a.lease_until > clock_timestamp()+interval '5 seconds'
                 """),
                         {**params, "run": resume_run_id},
@@ -352,7 +303,9 @@ async def rebuild_funder(
                     await session.execute(
                         sa.text("""
                 SELECT generation, epoch, policy_digest, cap_usd, environment, shard_key,
-                    track_legacy, include_unscoped, legacy_revision, legacy_dirty,
+                    include_unscoped, opening_revision,
+                    EXISTS(SELECT 1 FROM funder_rebuild_runs r WHERE r.run_id=funder_authorities.lease_token
+                        AND r.opening_revision<>funder_authorities.opening_revision) AS opening_changed,
                     status, policy_template_id, has_cap_override, cap_scope_provider, cap_scope_type, cap_scope_id,
                     lease_until > clock_timestamp() AS leased
                 FROM funder_authorities WHERE subject_key=:subject AND period_start=:period
@@ -366,7 +319,7 @@ async def rebuild_funder(
             )
             if expected_context is not None:
                 _require_repair_authority(current, fence, expected_context)
-            if current["leased"] and not current["legacy_dirty"]:
+            if current["leased"] and not current["opening_changed"]:
                 raise AuthorityUnavailable("A funder rebuild lease is already held")
             if initial and (current["epoch"] != 0 or current["generation"] != fence.generation):
                 raise AuthorityUnavailable("Initialization cannot reuse an existing generation")
@@ -378,22 +331,15 @@ async def rebuild_funder(
             ):
                 raise AuthorityUnavailable("Rebuild shard identity differs from durable authority")
             epoch = current["epoch"] + 1
-            legacy = {
-                "legacy_settled_usd": Decimal(0),
-                "legacy_event_count": 0,
-                "legacy_reserved_usd": Decimal(0),
-                "legacy_active_attempts": 0,
-            }
-            if current["track_legacy"]:
-                from framework.budget.funder_cutover import legacy_snapshot_in_session
+            from framework.budget.funder_opening import opening_settled_in_session
 
-                legacy = await legacy_snapshot_in_session(
-                    session,
-                    tenant=tenant or "",
-                    subject=fence.subject_key,
-                    period=fence.period_start,
-                    include_unscoped=current["include_unscoped"],
-                )
+            opening = await opening_settled_in_session(
+                session,
+                tenant=tenant or "",
+                subject=fence.subject_key,
+                period=fence.period_start,
+                include_unscoped=current["include_unscoped"],
+            )
             cutoffs = (
                 (
                     await session.execute(
@@ -407,11 +353,10 @@ async def rebuild_funder(
                 .mappings()
                 .one()
             )
-            cutoffs = {**dict(cutoffs), **legacy, "legacy_revision": current["legacy_revision"]}
+            cutoffs = {**dict(cutoffs), "opening_settled_usd": opening, "opening_revision": current["opening_revision"]}
             lease_until = await session.scalar(
                 sa.text("""
                 UPDATE funder_authorities SET status='rebuilding', epoch=:epoch, generation=:generation,
-                    legacy_dirty=false,
                     lease_token=:token, lease_until=clock_timestamp()+make_interval(secs => :seconds)
                 WHERE subject_key=:subject AND period_start=:period RETURNING lease_until
             """),
@@ -421,10 +366,9 @@ async def rebuild_funder(
                 sa.text("""
                 INSERT INTO funder_rebuild_runs(run_id, subject_key, period_start, epoch, generation,
                     previous_generation, actor, reason, event_cutoff, enrollment_cutoff,
-                    legacy_revision, legacy_settled_usd, legacy_event_count,
-                    legacy_reserved_usd, legacy_active_attempts)
+                    opening_revision, opening_settled_usd)
                 VALUES (:token, :subject, :period, :epoch, :generation, :previous, :actor, :reason, :events, :bindings,
-                    :legacy_revision,:legacy_settled_usd,:legacy_event_count,:legacy_reserved_usd,:legacy_active_attempts)
+                    :opening_revision,:opening_settled_usd)
             """),
                 {
                     **params,
@@ -436,8 +380,8 @@ async def rebuild_funder(
                     "reason": reason,
                     "events": cutoffs["event_cutoff"],
                     "bindings": cutoffs["enrollment_cutoff"],
-                    **legacy,
-                    "legacy_revision": current["legacy_revision"],
+                    "opening_settled_usd": opening,
+                    "opening_revision": current["opening_revision"],
                 },
             )
             await session.commit()
@@ -463,12 +407,9 @@ async def rebuild_funder(
     checksum = hashlib.sha256(
         json.dumps(
             {
-                "schema": "agentflow-funder-checkpoint-v2",
-                "legacy_revision": cutoffs["legacy_revision"],
-                "legacy_settled_usd": str(cutoffs["legacy_settled_usd"]),
-                "legacy_event_count": cutoffs["legacy_event_count"],
-                "legacy_reserved_usd": str(cutoffs["legacy_reserved_usd"]),
-                "legacy_active_attempts": cutoffs["legacy_active_attempts"],
+                "schema": "agentflow-funder-checkpoint-v3",
+                "opening_revision": cutoffs["opening_revision"],
+                "opening_settled_usd": str(cutoffs["opening_settled_usd"]),
             },
             sort_keys=True,
         ).encode()
@@ -483,24 +424,24 @@ async def rebuild_funder(
             str(target.generation),
             int(lease_until.timestamp()) - 5,
             checksum,
-            usd_units(cutoffs["legacy_settled_usd"]),
-            usd_units(cutoffs["legacy_reserved_usd"]),
-            cutoffs["legacy_active_attempts"],
+            usd_units(cutoffs["opening_settled_usd"]),
+            0,
+            0,
         ],
     )
     cursor = 0
     settled, reserved, active = (
-        cutoffs["legacy_settled_usd"],
-        cutoffs["legacy_reserved_usd"],
-        cutoffs["legacy_active_attempts"],
+        cutoffs["opening_settled_usd"],
+        Decimal(0),
+        0,
     )
     if checkpoint is not None:
         cursor = checkpoint["checkpoint_cursor"]
         checksum = checkpoint["checkpoint_checksum"] or checksum
         settled, reserved, active = (
-            checkpoint["checkpoint_settled"] if cursor else checkpoint["legacy_settled_usd"],
-            checkpoint["checkpoint_reserved"] if cursor else checkpoint["legacy_reserved_usd"],
-            checkpoint["checkpoint_active"] if cursor else checkpoint["legacy_active_attempts"],
+            checkpoint["checkpoint_settled"] if cursor else checkpoint["opening_settled_usd"],
+            checkpoint["checkpoint_reserved"] if cursor else Decimal(0),
+            checkpoint["checkpoint_active"] if cursor else 0,
         )
     for _page in range(max_pages):
         async with bounded_session(sessions) as session:
@@ -601,26 +542,50 @@ async def rebuild_funder(
         [str(token), checksum, str(target.generation), target.policy_digest, usd_units(target.cap_usd)],
     )
     async with bounded_session(sessions) as session:
-        has_historical_treatment = await session.scalar(
-            sa.text(
-                "SELECT EXISTS(SELECT 1 FROM historical_exposure_holds "
-                "WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period "
-                "UNION ALL SELECT 1 FROM historical_exposure_exclusions "
-                "WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period)"
-            ),
-            params,
+        member_refresh = (
+            (
+                await session.execute(
+                    sa.text("""
+            WITH uncovered AS (
+                SELECT p.evidence #>> '{dispatch_evidence,funding,principal_type}' AS principal_type,
+                    p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
+                    p.evidence #>> '{dispatch_evidence,funding,run_budget,run_id}' AS run_id
+                FROM funder_delivery_events e JOIN funder_attempt_bindings b USING(attempt_id)
+                JOIN provider_attempt_evidence p USING(attempt_id)
+                JOIN funder_authorities a USING(subject_key,period_start)
+                WHERE a.tenant_name=:tenant AND b.subject_key=:subject AND b.period_start=:period
+                    AND e.sequence>a.replay_cutoff AND e.sequence<=:cutoff AND e.delivered_generation IS NULL
+            ) SELECT (
+                :opening_revision>0 OR EXISTS(SELECT FROM historical_exposure_holds
+                    WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period
+                    UNION ALL SELECT FROM historical_exposure_exclusions
+                    WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period)
+                OR EXISTS(SELECT FROM uncovered WHERE principal_type='human'
+                    OR (principal_type='service' AND user_id LIKE ANY(CAST(:bot_patterns AS text[]))))
+            ) AS users, EXISTS(SELECT FROM uncovered WHERE run_id IS NOT NULL) AS runs
+        """),
+                    {
+                        **params,
+                        "cutoff": cutoffs["event_cutoff"],
+                        "opening_revision": cutoffs["opening_revision"],
+                        "bot_patterns": BOT_PRINCIPAL_SQL_PATTERNS,
+                    },
+                )
+            )
+            .mappings()
+            .one()
         )
-    if has_historical_treatment:
-        # Holds and exclusions change historical user reservations; later actual
-        # receipts change spend. Publish the user baseline before reopening.
-        # A concurrent receipt also dirties legacy_revision, so certification
-        # below refuses any stale funder snapshot.
-        from framework.budget.user_reconciliation import reconcile_users
+    # Advancing the replay cutoff acknowledges these outcomes for every member
+    # projection too. Publish their SQL baselines before READY, or an old-month
+    # correction can disappear from user/run accounting without another delivery.
+    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 
-        if not await reconcile_users(
-            sessions, authority, tenant_id=tenant, shard=target.shard, period_start=target.period_start
-        ):
-            raise AuthorityUnavailable("Historical exposure user baseline changed before recovery")
+    if member_refresh["users"] and not await reconcile_users(
+        sessions, authority, tenant_id=tenant, shard=target.shard, period_start=target.period_start
+    ):
+        raise AuthorityUnavailable("User baseline changed before funder recovery")
+    if member_refresh["runs"] and not await reconcile_runs(sessions, authority, tenant_id=tenant, shard=target.shard):
+        raise AuthorityUnavailable("Run baseline changed before funder recovery")
     async with bounded_session(sessions) as session:
         # Generation CAS: a late worker cannot certify a replacement's state.
         certified = await session.scalar(
@@ -628,7 +593,7 @@ async def rebuild_funder(
             UPDATE funder_authorities SET status='active', replay_cutoff=:cutoff
             WHERE subject_key=:subject AND period_start=:period AND tenant_name=:tenant
                 AND generation=:generation AND epoch=:epoch AND lease_token=:token
-                AND legacy_revision=:legacy_revision AND NOT legacy_dirty
+                AND opening_revision=:opening_revision
                 AND lease_until > clock_timestamp()+interval '5 seconds' RETURNING generation
         """),
             {
@@ -637,7 +602,7 @@ async def rebuild_funder(
                 "epoch": epoch,
                 "token": token,
                 "cutoff": cutoffs["event_cutoff"],
-                "legacy_revision": cutoffs["legacy_revision"],
+                "opening_revision": cutoffs["opening_revision"],
             },
         )
         if certified is None:

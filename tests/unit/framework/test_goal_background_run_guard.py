@@ -11,7 +11,7 @@ from framework.services.goal_background_run_guard import (
     ensure_goal_background_run_slot,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _run(run_id: str, root_call_id: str) -> ConversationRunData:

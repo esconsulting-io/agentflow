@@ -13,7 +13,7 @@ from config import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
 from framework.services.artifact_draft_projection import LiveDraftWithholder
-from framework.streaming.capacity import SseSlotLease, _get_running_loop_or_none
+from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_json import create_error_event, event_to_public_dict, is_trace_phase_event
 from framework.utils.serialization import safe_json_serialize
 
@@ -52,20 +52,26 @@ def _extract_sse_id(payload: Any) -> str | None:
     """
     if not isinstance(payload, dict):
         return None
-    for key in ("sse_id", "event_id"):
-        event_id = _coerce_sse_id(payload.get(key))
-        if event_id is not None:
-            return event_id
-    return _coerce_sse_id(payload.get("seq"))
+    if payload.get("type") == "stream_detached":
+        # This delivery notice has no replay position. Preserve the last id received by the browser.
+        return None
+    return (
+        _coerce_sse_id(payload.get("sse_id"))
+        or _coerce_sse_id(payload.get("event_id"))
+        or _coerce_sse_id(payload.get("seq"))
+    )
 
 
-def _encode_sse_frame(payload: Any) -> str:
+def _encode_sse_frame(payload: Any, *, include_id: bool = True) -> str:
     """Serialize a payload into an SSE frame with ``id:`` when available."""
-    event_id = _extract_sse_id(payload)
+    event_id = _extract_sse_id(payload) if include_id else None
     data = _SSE_JSON_ENCODER.encode(payload)
     if event_id is not None:
         return f"id: {event_id}\ndata: {data}\n\n"
     return f"data: {data}\n\n"
+
+
+SSE_RESPONSE = {200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}}
 
 
 class _LeaseOwnedStreamingResponse(StreamingResponse):
@@ -91,6 +97,7 @@ def create_sse_response(
     heartbeat_interval: float = DEFAULT_SSE_HEARTBEAT_INTERVAL,
     sse_lease: SseSlotLease | None = None,
     include_trace_phases: bool = False,
+    journaled: bool = False,
 ) -> StreamingResponse:
     """
     Create a Server-Sent Events (SSE) response from an event generator.
@@ -110,6 +117,7 @@ def create_sse_response(
         cancel_on_disconnect: When true, cancel the tracked root call if the
             client disconnects. Set false only for streams backed by detached
             background execution that should continue after navigation.
+        journaled: The producer owns replay positions. Transport errors leave the browser cursor intact.
         sse_lease: Exact capacity lease owned by this response. Omit only when
             the caller did not acquire managed SSE capacity.
         include_trace_phases: When true, include internal trace-phase diagnostic
@@ -157,17 +165,18 @@ def create_sse_response(
                         event="sse.disconnect_cancel_failed",
                         data={"root_call_id": last_root_call_id},
                     )
-            if hasattr(event_generator, "aclose"):
-                with contextlib.suppress(Exception):
-                    await event_generator.aclose()
 
         def _record_emitted_seq(value: Any) -> None:
             nonlocal last_emitted_seq
             if isinstance(value, int) and not isinstance(value, bool):
                 last_emitted_seq = value if last_emitted_seq is None else max(last_emitted_seq, value)
 
-        def _next_terminal_seq() -> int:
-            return (last_emitted_seq + 1) if last_emitted_seq is not None else seq
+        def _terminal_frame(exc: Exception) -> str:
+            payload = create_error_event(exc, call_id=last_root_call_id)
+            if last_root_call_id:
+                payload["root_call_id"] = last_root_call_id
+            payload["seq"] = (last_emitted_seq + 1) if last_emitted_seq is not None else seq
+            return _encode_sse_frame(payload, include_id=not journaled)
 
         try:
             try:
@@ -214,18 +223,7 @@ def create_sse_response(
                     logger.warning(
                         f"SSE connection timed out after {connection_timeout}s (root_call_id={last_root_call_id})",
                     )
-                    error_event = create_error_event(
-                        TimeoutError(f"SSE connection timed out after {connection_timeout}s"),
-                        call_id=last_root_call_id,
-                    )
-                    if last_root_call_id:
-                        error_event["root_call_id"] = last_root_call_id
-                    error_event["seq"] = _next_terminal_seq()
-                    yield _encode_sse_frame(error_event)
-                    if not pump_task.done():
-                        pump_task.cancel()
-                        with contextlib.suppress(BaseException):
-                            await pump_task
+                    yield _terminal_frame(TimeoutError(f"SSE connection timed out after {connection_timeout}s"))
                     await _handle_stream_disconnect()
                     return
 
@@ -270,6 +268,8 @@ def create_sse_response(
                     safe_event = safe_json_serialize(event, max_depth=None)
                     if isinstance(safe_event, dict):
                         safe_event = dict(safe_event)
+                        if journaled and isinstance(root := safe_event.get("root_call_id"), str):
+                            last_root_call_id = root
                         safe_event.setdefault("seq", seq)
                         _record_emitted_seq(safe_event.get("seq"))
                     seq += 1
@@ -285,10 +285,7 @@ def create_sse_response(
         except GeneratorExit:
             logger.debug(f"SSE generator exit (client disconnect, root_call_id={last_root_call_id})")
             _record_sse_metric("increment", "sse.disconnects", tags=["reason:generator_exit"])
-            loop = _get_running_loop_or_none()
-            if loop is not None:
-                with contextlib.suppress(RuntimeError):
-                    loop.create_task(_handle_stream_disconnect())
+            await _handle_stream_disconnect()
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)
@@ -297,11 +294,7 @@ def create_sse_response(
             # Send standardized error event using the tracked root call_id so the
             # frontend can match it to the active operation and clear loading state.
             # create_error_event classifies failures and controls unknown error wording.
-            error_event = create_error_event(e, call_id=last_root_call_id)  # codeql[py/stack-trace-exposure]
-            if last_root_call_id:
-                error_event["root_call_id"] = last_root_call_id
-            error_event["seq"] = _next_terminal_seq()
-            yield _encode_sse_frame(error_event)
+            yield _terminal_frame(e)
         finally:
             if sse_lease is not None:
                 sse_lease.release()
@@ -309,6 +302,10 @@ def create_sse_response(
                 pump_task.cancel()
                 with contextlib.suppress(BaseException):
                     await pump_task
+            close = getattr(event_generator, "aclose", None)
+            if close is not None:
+                with contextlib.suppress(Exception):
+                    await close()
             _sse_duration = time.perf_counter() - _sse_start
             _record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
             _record_sse_metric("increment", "sse.connections_closed")

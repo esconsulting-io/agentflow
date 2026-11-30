@@ -1,0 +1,63 @@
+"""Invalidate the affected runtime caches after a committed catalog mutation."""
+
+from collections.abc import Callable
+
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.database.connection import get_current_tenant
+from framework.logging.enhanced_logger import get_logger
+from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.registry import GlobalToolRegistry
+from framework.security.redaction import redact_text
+
+logger = get_logger()
+
+
+async def invalidate_runtime_caches_after_commit(
+    *agent_ids: str,
+    tools: bool,
+    operation: str,
+    tool_state: GlobalToolRegistry,
+    registry_factory: Callable[[], DatabaseBackedRegistry],
+) -> None:
+    """Best-effort cache invalidation after an irreversible database commit."""
+    unique_agent_ids = list(dict.fromkeys(agent_ids))
+
+    def warn(action: str, cache: str, exc: Exception, agent_id: str | None = None) -> None:
+        data = {"operation": operation, "agent_ids": unique_agent_ids, "cache": cache}
+        if agent_id is not None:
+            data["agent_id"] = agent_id
+        logger.warning(
+            f"Failed to {action} after committed {operation}: {redact_text(str(exc))}",
+            event="agent.cache_invalidation_failed",
+            data=data,
+        )
+
+    tenant_id = get_current_tenant()
+    if tenant_id is not None:
+        try:
+            # Complete the existing broadcast before the next worker reads the
+            # independently cached resource disclosures.
+            invalidation = invalidate_tenant_prompt_block_cache(tenant_id)
+            if invalidation is not None:
+                await invalidation
+        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+            warn("invalidate prompt blocks", "prompt_blocks", exc)
+
+    if tools:
+        try:
+            tool_state.invalidate_tenant_state()
+        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+            warn("invalidate tenant tool state", "tools", exc)
+
+    try:
+        registry = registry_factory()
+    except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+        warn("acquire agent registry", "agent_registry", exc)
+        return
+
+    cache_ids: tuple[str | None, ...] = tuple(unique_agent_ids) or (None,)
+    for agent_id in cache_ids:
+        try:
+            await registry.invalidate_cache(agent_id)
+        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+            warn("invalidate agent cache", "agent", exc, agent_id)

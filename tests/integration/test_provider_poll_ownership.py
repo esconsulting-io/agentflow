@@ -10,6 +10,7 @@ import os
 import pytest
 import sqlalchemy as sa
 
+from framework.batch import job_store
 from framework.batch.job_store import (
     BatchJobClaimLost,
     JobMetadata,
@@ -26,22 +27,20 @@ from framework.batch.job_store import (
     verify_provider_poll_ownership,
 )
 from framework.batch.models import CompletionRequest
-from framework.batch.processor import _record_provider_batch_usage_event, _serialize_provider_charge_plan
-from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt
+from framework.batch.processor import (
+    _admit_provider_batch_attempt,
+    _record_provider_batch_usage_event,
+    _serialize_provider_charge_plan,
+)
+from framework.billing import usage_recording
+from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
 from framework.identity.principal import PrincipalRef
-from framework.llm.litellm_service import ProviderChargePlan
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.database,
-    pytest.mark.regression,
-]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("funded_processing_tenant")]
 
 _OWNER_USER_ID = PrincipalRef(
     provider="auth0",
@@ -92,14 +91,9 @@ def _provider_batch_charge_plan() -> ProviderChargePlan:
     )
 
 
-@pytest.fixture(autouse=True)
-async def poll_tenant(owned_tenant: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    """A database this module owns: its attempts are armed without funder admission.
-
-    Unadmitted dispatchable evidence is legacy exposure, so the database's fence marks any
-    enrolled authority for the same subject dirty and awaiting recovery. In the shared
-    processing database that stalls every later test whose provider calls admit through it.
-    """
+@pytest.fixture
+async def processing_tenant(owned_tenant: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Isolate queue-wide poll claims and enroll each test's own database."""
     monkeypatch.setenv("TENANT", owned_tenant)
     return owned_tenant
 
@@ -107,47 +101,6 @@ async def poll_tenant(owned_tenant: str, monkeypatch: pytest.MonkeyPatch) -> str
 @pytest.fixture
 def provider_job_ids() -> list[str]:
     return [RealTestDataFactory.create_unique_id("provider-poll") for _ in range(4)]
-
-
-async def _admitted_batch_attempt(job_id: str) -> dict[str, str]:
-    """Durable evidence for the job's admitted attempt, priced from its captured card."""
-    tenant_id = os.environ["TENANT"]
-    charge_plan = _provider_batch_charge_plan()
-    funding = AttemptFundingEvidence(
-        tenant_id=tenant_id,
-        captured_at=datetime.now(timezone.utc),
-        context=None,
-        user_id=_OWNER_USER_ID,
-        principal_type="human",
-    )
-    snapshot = snapshot_provider_rate_card(
-        rate_card=charge_plan.rate_card,
-        model_name="openai/gpt-5.4-mini",
-        operation="chat_completion",
-        request_dimensions=charge_plan.request_dimensions,
-        ceiling_usd=Decimal("1"),
-        conservative=False,
-    )
-    attempt = await arm_provider_dispatch_attempt(
-        tenant_id=tenant_id,
-        usage_event_key=f"provider_batch_usage_{job_id}",
-        dispatchable=True,
-        dispatch_evidence={
-            "funding": funding.model_dump(mode="json", by_alias=True),
-            "provider": "openai",
-            "model_name": "openai/gpt-5.4-mini",
-            "operation": "provider_batch",
-            "pricing_operation": "chat_completion",
-            "installation_id": charge_plan.installation_id,
-            "billing_scope_id": charge_plan.billing_scope_id,
-            "credential_version_id": charge_plan.credential_version_id,
-            "principal_type": "human",
-            "request_digest": "a" * 64,
-            "price_snapshot": snapshot.to_payload(),
-        },
-    )
-    assert attempt is not None
-    return {"attempt_id": attempt.attempt_id, "usage_event_key": attempt.usage_event_key}
 
 
 async def _create_submitted_provider_job(job_id: str) -> None:
@@ -165,18 +118,37 @@ async def _create_submitted_provider_job(job_id: str) -> None:
                 "model": "openai/gpt-5.4-mini",
             },
             budget_context=tenant_budget_context(tenant_id).model_dump(mode="json", by_alias=True),
+            runtime_scope_snapshot=None,
         ),
     )
     processing = await mark_processing(job_id)
     assert processing is not None
+    charge_plan = _provider_batch_charge_plan()
+    request = CompletionRequest.model_validate(
+        {
+            "max_tokens": 2048,
+            "model": "openai/gpt-5.4-mini",
+            "operation": "sentiment",
+            "items": [{"content": "Classify this message"}],
+            "execution_mode": "provider_batch",
+        }
+    )
+    attempt = await _admit_provider_batch_attempt(
+        ownership=processing,
+        tenant_id=tenant_id,
+        owner_user_id=_OWNER_USER_ID,
+        requested_model="openai/gpt-5.4-mini",
+        request=request,
+        charge_plan=charge_plan,
+    )
     assert await checkpoint_provider_batch_submission_intent(
         processing,
         provider="openai",
         model="openai/gpt-5.4-mini",
         item_count=1,
         request_digest="b" * 64,
-        execution_charge_plan=_serialize_provider_charge_plan(_provider_batch_charge_plan()),
-        dispatch_attempt=await _admitted_batch_attempt(job_id),
+        execution_charge_plan=_serialize_provider_charge_plan(charge_plan),
+        dispatch_attempt={"usage_event_key": attempt.usage_event_key, "attempt_id": attempt.attempt_id},
     )
     assert await mark_provider_batch_submitted(
         processing,
@@ -251,10 +223,22 @@ async def test_two_concurrent_pollers_claim_disjoint_submitted_jobs(provider_job
 @pytest.mark.asyncio
 async def test_expired_poll_is_reclaimed_and_every_stale_owner_write_is_rejected(
     provider_job_ids: list[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_id = provider_job_ids[0]
     await _create_submitted_provider_job(job_id)
     claim_a = (await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1))[0].ownership
+
+    class AheadClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=1)
+
+    monkeypatch.setattr(job_store, "datetime", AheadClock)
+    assert not await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1)
+    renewed = await refresh_provider_poll_lease(claim_a)
+    assert renewed is not None
+    assert renewed.lease_expires_at < datetime.now(timezone.utc) + timedelta(hours=1)
     await _expire_provider_poll_lease(job_id)
 
     assert await refresh_provider_poll_lease(claim_a) is None
@@ -308,10 +292,8 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
         }
     )
 
-    from framework.llm import litellm_service
-
     # Keep the durable usage intent in the outbox instead of applying it inline.
-    monkeypatch.setattr(litellm_service, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
     await _record_provider_batch_usage_event(
         job_id=job_id,
         request=request,
@@ -352,7 +334,7 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
                   AND usage_event_key = :usage_event_key
                 """
             ),
-            {"usage_event_key": f"provider_batch_usage_{job_id}"},
+            {"usage_event_key": provider_metadata["submission"]["agentflow_dispatch_attempt"]["usage_event_key"]},
         )
         item = (
             (

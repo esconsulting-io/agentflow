@@ -1,7 +1,7 @@
 """Shared Cost range and prompt-cache calculations."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Literal, TypedDict
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -57,11 +57,18 @@ def uncached_input_tokens(input_tokens: int, cached_tokens: int, cache_write_tok
     return input_tokens - cache_accounted_tokens
 
 
+class CacheUsageFields(TypedDict):
+    cached_tokens: int
+    cache_write_tokens: int
+    uncached_input_tokens: int
+    cache_hit_rate: float | None
+
+
 def cache_usage_fields(
     input_tokens: int,
     cached_tokens: int,
     cache_write_tokens: int,
-) -> dict[str, int | float | None]:
+) -> CacheUsageFields:
     return {
         "cached_tokens": cached_tokens,
         "cache_write_tokens": cache_write_tokens,

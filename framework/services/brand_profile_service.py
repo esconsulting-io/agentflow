@@ -26,9 +26,11 @@ from sqlalchemy import text as sa_text
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
+from framework.first_party import BRAND_MODULE, first_party_enabled
+from framework.first_party.brand import BrandUnavailableError, require_brand_capability
 from framework.logging.enhanced_logger import get_logger
-from framework.services.brand_template_renderer import render_brand_skill
-from framework.skills.defaults import load_skill_defaults
+from framework.services.brand_template_renderer import render_brand_reference, render_brand_skill
+from framework.skills.defaults import SkillDefault, load_skill_defaults
 from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
@@ -110,7 +112,7 @@ def apply_runtime_brand_profile(profile: dict[str, Any], principal: Any) -> dict
     return {**profile, **json.loads(json.dumps(overlay))}
 
 
-async def get_brand_profile() -> dict[str, Any]:
+async def get_persisted_brand_profile() -> dict[str, Any]:
     """Return the singleton brand profile for the current tenant DB.
 
     Always returns a dict with every field populated (NULL for unset
@@ -145,12 +147,17 @@ async def get_brand_profile() -> dict[str, Any]:
             "updated_by_user_id": None,
             "updated_at": None,
         }
-        return apply_runtime_brand_profile(profile, get_auth_principal())
+        return profile
 
     profile = _row_to_profile(row)
     profile["updated_by_user_id"] = row.updated_by_user_id
     profile["updated_at"] = row.updated_at
-    return apply_runtime_brand_profile(profile, get_auth_principal())
+    return profile
+
+
+async def get_brand_profile() -> dict[str, Any]:
+    """Read the brand profile visible to this authenticated session."""
+    return apply_runtime_brand_profile(await get_persisted_brand_profile(), get_auth_principal())
 
 
 async def get_tenant_overview() -> dict[str, str | None]:
@@ -160,29 +167,28 @@ async def get_tenant_overview() -> dict[str, str | None]:
     (e.g. the ``company_context`` prompt block) that only need the
     company context strings, not the full brand structure (colors,
     typography, hierarchy). The website is owned by ``tenant_config`` and
-    is read through its canonical accessor.
+    shares the same joined snapshot and canonical runtime overlay.
     """
-    from framework.services.tenant_config_service import get_brand_assets
+    from framework.services.tenant_config_service import apply_runtime_brand_assets
 
     db = await get_database()
     async with prompt_database_read(db), db.async_session_factory() as session:
-        result = await session.execute(
-            sa_text("SELECT company_name, overview FROM brand_profile WHERE id = CAST(:id AS UUID)"),
-            {"id": _SINGLETON_ID},
-        )
-        row = result.first()
-        website_url = (await get_brand_assets(session=session))["website_url"]
-    overview = (
-        {"company_name": None, "website_url": website_url, "overview": None}
-        if row is None
-        else {"company_name": row.company_name, "website_url": website_url, "overview": row.overview}
+        row = (
+            await session.execute(
+                sa_text(
+                    "SELECT p.company_name,p.overview,c.website_url FROM (VALUES(1)) AS anchor(n) "
+                    "LEFT JOIN brand_profile p ON p.id=CAST(:profile_id AS UUID) "
+                    "LEFT JOIN tenant_config c ON c.id='00000000-0000-0000-0000-000000000001'::uuid"
+                ),
+                {"profile_id": _SINGLETON_ID},
+            )
+        ).one()
+    principal = get_auth_principal()
+    website = apply_runtime_brand_assets({"website_url": row.website_url}, principal)["website_url"]
+    effective = apply_runtime_brand_profile(
+        {"company_name": row.company_name, "website_url": website, "overview": row.overview}, principal
     )
-    effective = apply_runtime_brand_profile(overview, get_auth_principal())
-    return {
-        "company_name": effective.get("company_name"),
-        "website_url": effective.get("website_url"),
-        "overview": effective.get("overview"),
-    }
+    return {key: effective[key] for key in ("company_name", "website_url", "overview")}
 
 
 async def update_brand_profile(
@@ -203,6 +209,7 @@ async def update_brand_profile(
     paying for two full template runs (the first render gets immediately
     overwritten by the second anyway).
     """
+    validate_brand_rendering()
     unknown = set(fields) - set(BRAND_PROFILE_FIELDS)
     if unknown:
         raise ValueError(f"Unknown brand_profile fields: {sorted(unknown)}")
@@ -252,6 +259,7 @@ async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
     files. Tenant-level brand-asset URLs in ``tenant_config`` are NOT
     touched — they're a separate concern owned by ``tenant_config_service``.
     """
+    validate_brand_rendering()
     set_clauses: list[str] = []
     params: dict[str, Any] = {"id": _SINGLETON_ID, "updated_by": updated_by}
     for column in BRAND_PROFILE_FIELDS:
@@ -294,6 +302,7 @@ async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> di
     *overwrites* whatever's there — the user explicitly asked for a fresh
     pass. Asset URLs in ``tenant_config`` are not touched.
     """
+    require_brand_capability()
     # Lazy imports to keep module import time cheap and to break a potential
     # cycle with tenant_config_service / website_to_brand.
     from framework.services.tenant_config_service import get_persisted_brand_assets
@@ -309,6 +318,38 @@ async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> di
     return await update_brand_profile(fields, updated_by=updated_by)
 
 
+def validate_brand_rendering() -> None:
+    """Reject unavailable managed rendering before any profile, asset, or catalog write."""
+    enabled = first_party_enabled(BRAND_MODULE)
+    if enabled:
+        require_brand_capability()
+    elif any(skill.is_templated for skill in load_skill_defaults()):
+        raise BrandUnavailableError("Templated skills require the enabled Brand contribution and Core [brand] extra.")
+
+
+def is_managed_brand_skill(skill_name: str, *, is_system_skill: bool) -> bool:
+    if skill_name != BRAND_SKILL_NAME or not is_system_skill:
+        return False
+    default = _brand_default()
+    return default is not None and default.is_templated
+
+
+def _brand_default() -> SkillDefault | None:
+    if not first_party_enabled(BRAND_MODULE):
+        return None
+    return next((skill for skill in load_skill_defaults() if skill.name == BRAND_SKILL_NAME), None)
+
+
+def scoped_brand_template(skill_name: str, *, is_system_skill: bool) -> SkillDefault | None:
+    if skill_name != BRAND_SKILL_NAME or not is_system_skill or not has_runtime_scope_context(get_auth_principal()):
+        return None
+    default = _brand_default()
+    if default is None:
+        return None
+    # A base-content installation may override the bundled template with a static skill.
+    return default if default.is_templated else None
+
+
 async def render_and_persist_brand_skill() -> None:
     """Render ``skills/brand/`` against the current profile + assets and upsert.
 
@@ -321,13 +362,14 @@ async def render_and_persist_brand_skill() -> None:
     from framework.services.tenant_config_service import get_persisted_brand_assets
 
     try:
-        brand_default = next((d for d in load_skill_defaults() if d.name == BRAND_SKILL_NAME), None)
+        validate_brand_rendering()
+        brand_default = _brand_default()
         # Skip the render when the brand skill template is missing (e.g. a dev
         # environment with skills/brand/ removed). Prompt blocks that read
         # brand_profile directly (e.g. company_context) still need the cache
         # eviction below after the source write.
         if brand_default is not None and brand_default.is_templated:
-            profile = await get_brand_profile()
+            profile = await get_persisted_brand_profile()
             assets = await get_persisted_brand_assets()
 
             body, files = render_brand_skill(profile, assets, brand_default)
@@ -353,13 +395,10 @@ async def render_and_persist_brand_skill() -> None:
             invalidate_tenant_prompt_block_cache(tenant)
 
 
-async def render_runtime_brand_skill() -> tuple[str, dict[str, str]]:
+async def render_runtime_brand_skill(brand_default: SkillDefault) -> tuple[str, dict[str, str]]:
     """Render the managed brand skill from this session's effective branding."""
     from framework.services.tenant_config_service import get_brand_assets
 
-    brand_default = next((default for default in load_skill_defaults() if default.name == BRAND_SKILL_NAME), None)
-    if brand_default is None or not brand_default.is_templated:
-        raise ValueError("Managed brand skill template is unavailable")
     return render_brand_skill(
         await get_brand_profile(),
         await get_brand_assets(),
@@ -371,11 +410,12 @@ async def get_artifact_brand_guidance() -> str:
     """Optional authoring guidance, using this session's existing visual reference."""
     from framework.services.tenant_config_service import get_brand_assets
 
-    brand_default = next((default for default in load_skill_defaults() if default.name == BRAND_SKILL_NAME), None)
+    brand_default = _brand_default()
     if brand_default is None or not brand_default.is_templated:
         return ""
-    _body, files = render_brand_skill(await get_brand_profile(), await get_brand_assets(), brand_default)
-    visual_identity = files.get("references/visual-identity.md")
+    visual_identity = render_brand_reference(
+        "references/visual-identity.md", await get_brand_profile(), await get_brand_assets(), brand_default
+    )
     if not visual_identity:
         return ""
     quoted_reference = "\n".join(f"> {line}" for line in visual_identity.splitlines())

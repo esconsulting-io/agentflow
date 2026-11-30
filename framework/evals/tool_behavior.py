@@ -4,10 +4,20 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
-from typing import Any, get_type_hints
+from typing import Any, Literal, get_type_hints
 
 from jsonschema.validators import validator_for
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, TypeAdapter, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictStr,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic.errors import PydanticInvalidForJsonSchema, PydanticSchemaGenerationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
@@ -27,6 +37,30 @@ class EvaluationToolMock(BaseModel):
         if value != value.strip():
             raise ValueError("tool identities cannot include surrounding whitespace")
         return value
+
+
+class ToolBehavior(BaseModel):
+    """Accepted Lab execution policy; mocks never expand assignments or grant tool authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    mode: Literal["live", "isolated"]
+    tool_mocks: list[EvaluationToolMock] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def unique_mocks(self) -> ToolBehavior:
+        if len({mock.tool_id for mock in self.tool_mocks}) != len(self.tool_mocks) or len(
+            {mock.tool_name for mock in self.tool_mocks}
+        ) != len(self.tool_mocks):
+            raise ValueError("Tool mocks must have unique IDs and names")
+        if len(json.dumps([mock.model_dump(mode="json") for mock in self.tool_mocks]).encode()) > 1024 * 1024:
+            raise ValueError("Lab tool mocks must fit within 1 MiB")
+        return self
+
+
+def blocks_live_tool(mode: str, tool: Any) -> bool:
+    if mode not in {"live", "isolated"}:
+        raise ValueError("Invalid tool effects mode")
+    return mode == "isolated" and tool.side_effects != "none"
 
 
 def tool_output_schema(tool: Any) -> dict[str, Any] | None:

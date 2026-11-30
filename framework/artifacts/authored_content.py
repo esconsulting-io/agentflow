@@ -269,7 +269,7 @@ class AuthoredArtifactContent:
         or cannot be materialized, fail finalization instead of silently saving a
         draft with the attachment removed.
         """
-        from tools.attachments.save_as_file import materialize_artifact_attachment
+        from framework.attachments.artifact_export import materialize_artifact_attachment
 
         tenant_id, _ = get_tenant_context()
         resolved: list[dict[str, Any]] = []
@@ -327,7 +327,7 @@ class AuthoredArtifactContent:
         Memoised across the stream so multiple draft artifacts that reference
         the same ``art_id`` only hit the DB once.
         """
-        from tools.attachments.save_as_file import infer_default_format
+        from framework.artifacts.attachment_formats import artifact_default_export_format
 
         cache = self._art_id_formats
         if art_id in cache:
@@ -339,6 +339,6 @@ class AuthoredArtifactContent:
             cache[art_id] = None
             return None
 
-        fmt = infer_default_format(artifact.artifact_type)
+        fmt = artifact_default_export_format(artifact.artifact_type)
         cache[art_id] = fmt
         return fmt

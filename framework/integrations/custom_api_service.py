@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+import hashlib
 import json
 from typing import Any, cast
 import uuid
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import CustomApiIntegrationModel, TenantIntegrationModel
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
+from framework.identity.principal import PrincipalKind
 from framework.integrations.custom_api_models import (
     CUSTOM_API_CONFIG_KEY,
     CUSTOM_API_CREATED_VIA,
@@ -28,6 +30,7 @@ from framework.integrations.custom_api_models import (
     validate_custom_api_slug,
     validate_custom_api_test_config,
 )
+from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
     INTEGRATION_STATUS_CONFIGURED,
@@ -74,6 +77,83 @@ class CustomApiRuntimeDefinition:
     test_method: str = "GET"
     test_path: str | None = None
     display_name: str = field(kw_only=True)
+
+
+class CustomApiRevisionConflict(RuntimeError):
+    """A supplied catalog revision no longer matches the locked definition."""
+
+
+def _definition_receipt(row: CustomApiIntegrationModel) -> dict[str, Any]:
+    definition = {
+        name: getattr(row, name)
+        for name in (
+            "slug",
+            "display_name",
+            "description",
+            "base_url",
+            "auth_type",
+            "auth_header_name",
+            "auth_query_param",
+            "test_method",
+            "test_path",
+        )
+    }
+    return {
+        "revision": row.revision,
+        "available": row.is_active,
+        "definition_sha256": hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest(),
+    }
+
+
+async def _catalog_sha256(session: AsyncSession, integration_id: str) -> str:
+    """Hash the persisted tool/grant state in SQL without returning private definitions."""
+    await session.flush()
+    return cast(
+        str,
+        await session.scalar(
+            sa.text("""
+        WITH managed AS MATERIALIZED (
+            SELECT id, name, description, configuration, available, archived_at
+            FROM tools WHERE extra_metadata->>'created_via' = :created_via
+              AND extra_metadata->>'custom_api_integration_id' = :integration_id
+        )
+        SELECT encode(sha256(convert_to(jsonb_build_object(
+            'tools', (SELECT jsonb_agg(jsonb_build_object('id', id, 'name', name,
+                'description', description, 'configuration', configuration,
+                'available', available, 'archived', archived_at IS NOT NULL) ORDER BY id) FROM managed),
+            'grants', (SELECT jsonb_agg(jsonb_build_object('tool_id', a.tool_id, 'agent_id', a.agent_id,
+                'active', a.is_active, 'config', a.config, 'source', a.assignment_source)
+                ORDER BY a.tool_id, a.agent_id)
+                FROM agent_tools a JOIN managed m ON m.id=a.tool_id)
+        )::text, 'UTF8')), 'hex')
+    """),
+            {"created_via": CUSTOM_API_CREATED_VIA, "integration_id": integration_id},
+        ),
+    )
+
+
+async def _audit_change(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    user_id: str,
+    actor_principal_kind: PrincipalKind,
+    integration_id: str,
+    action: str,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> None:
+    await record_audit_event_in_session(
+        session,
+        tenant_name=tenant_id,
+        actor_user_id=user_id,
+        actor_principal_kind=actor_principal_kind,
+        action=f"custom_api.{action}",
+        resource_type="integration",
+        resource_id=integration_id,
+        before=before,
+        after=after,
+    )
 
 
 class CustomApiIntegrationService:
@@ -190,6 +270,7 @@ class CustomApiIntegrationService:
         operations: list[dict[str, Any]],
         agent_ids: list[str],
         user_id: str,
+        actor_principal_kind: PrincipalKind,
         auth_query_param: str | None = None,
         test_method: str = "GET",
         test_path: str | None = None,
@@ -251,6 +332,21 @@ class CustomApiIntegrationService:
                 agent_ids=agent_ids,
                 user_id=user_id,
             )
+            after = _definition_receipt(row)
+            after["configured"] = api_key is not None
+            after["catalog_sha256"] = await _catalog_sha256(session, integration_id)
+            after["operations_sha256"] = hashlib.sha256(json.dumps(operations, sort_keys=True).encode()).hexdigest()
+            after["agent_ids"] = sorted(agent_ids)
+            await _audit_change(
+                session,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                actor_principal_kind=actor_principal_kind,
+                integration_id=integration_id,
+                action="create",
+                before=None,
+                after=after,
+            )
             await session.commit()
         created = await self.get_integration(tenant_id, integration_id)
         if created is None:
@@ -268,6 +364,7 @@ class CustomApiIntegrationService:
         base_url: str,
         auth_header_name: str | None,
         user_id: str,
+        actor_principal_kind: PrincipalKind,
         test_path: str | None | object = _UNSET,
     ) -> CustomApiIntegrationRecord | None:
         if not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or expected_revision < 1:
@@ -290,9 +387,10 @@ class CustomApiIntegrationService:
                 return None
             current_revision = cast(int, row.revision)
             if current_revision != expected_revision:
-                raise RuntimeError(
+                raise CustomApiRevisionConflict(
                     f"Integration revision conflict: expected {expected_revision}, found {current_revision}"
                 )
+            before = _definition_receipt(row)
             auth_type = cast(str, row.auth_type)
             header = (
                 validate_custom_api_auth_header(auth_header_name)
@@ -308,6 +406,16 @@ class CustomApiIntegrationService:
                 row.test_path = validated_path
             row.revision = current_revision + 1
             row.updated_by_user_id = user_id
+            await _audit_change(
+                session,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                actor_principal_kind=actor_principal_kind,
+                integration_id=integration_id,
+                action="update",
+                before=before,
+                after=_definition_receipt(row),
+            )
             await session.commit()
         return await self.get_integration(tenant_id, integration_id)
 
@@ -320,7 +428,10 @@ class CustomApiIntegrationService:
         operations: list[dict[str, Any]],
         agent_ids: list[str],
         user_id: str,
+        actor_principal_kind: PrincipalKind,
     ) -> CustomApiIntegrationRecord | None:
+        if not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or expected_revision < 1:
+            raise ValueError("expected_revision must be a positive integer")
         async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
             row = (
                 await session.execute(
@@ -336,9 +447,11 @@ class CustomApiIntegrationService:
                 return None
             current_revision = cast(int, row.revision)
             if current_revision != expected_revision:
-                raise RuntimeError(
+                raise CustomApiRevisionConflict(
                     f"Integration revision conflict: expected {expected_revision}, found {current_revision}"
                 )
+            before = _definition_receipt(row)
+            before["catalog_sha256"] = await _catalog_sha256(session, integration_id)
             await self._replace_operations(
                 session=session,
                 integration_id=integration_id,
@@ -349,26 +462,89 @@ class CustomApiIntegrationService:
             )
             row.revision = current_revision + 1
             row.updated_by_user_id = user_id
+            after = _definition_receipt(row)
+            after["catalog_sha256"] = await _catalog_sha256(session, integration_id)
+            after["operations_sha256"] = hashlib.sha256(json.dumps(operations, sort_keys=True).encode()).hexdigest()
+            after["agent_ids"] = sorted(agent_ids)
+            await _audit_change(
+                session,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                actor_principal_kind=actor_principal_kind,
+                integration_id=integration_id,
+                action="operations.replace",
+                before=before,
+                after=after,
+            )
             await session.commit()
         return await self.get_integration(tenant_id, integration_id)
 
-    async def save_api_key(self, *, tenant_id: str, integration_id: str, api_key: str, user_id: str) -> bool:
-        record = await self.get_integration(tenant_id, integration_id)
-        if record is None:
-            return False
-        if record.auth_type == "none":
-            raise ValueError("This custom API integration uses no authentication")
-        await get_tenant_external_api_key_service().save_credentials(
-            tenant_id=tenant_id,
-            integration_id=custom_api_storage_integration_id(integration_id),
-            credentials={"api_key": api_key},
-            valid_field_ids={"api_key"},
-            user_id=user_id,
-        )
+    async def save_api_key(
+        self,
+        *,
+        tenant_id: str,
+        integration_id: str,
+        api_key: str,
+        user_id: str,
+        actor_principal_kind: PrincipalKind,
+    ) -> bool:
+        if not isinstance(api_key, str) or not api_key.strip() or any(char in api_key for char in "\r\n"):
+            raise ValueError("api_key must be non-empty and must not contain line breaks")
+        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+            row = await session.scalar(
+                sa.select(CustomApiIntegrationModel)
+                .where(
+                    CustomApiIntegrationModel.id == uuid.UUID(integration_id),
+                    CustomApiIntegrationModel.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return False
+            if cast(str, row.auth_type) == "none":
+                raise ValueError("This custom API integration uses no authentication")
+            await get_tenant_external_api_key_service().save_credentials(
+                tenant_id=tenant_id,
+                integration_id=custom_api_storage_integration_id(integration_id),
+                credentials={"api_key": api_key},
+                valid_field_ids={"api_key"},
+                user_id=user_id,
+                session=session,
+            )
+            await _audit_change(
+                session,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                actor_principal_kind=actor_principal_kind,
+                integration_id=integration_id,
+                action="credentials.replace",
+                before=None,
+                after={"revision": row.revision, "configured": True},
+            )
+            await session.commit()
         return True
 
-    async def delete_integration(self, *, tenant_id: str, integration_id: str, user_id: str) -> bool:
+    async def delete_integration(
+        self,
+        *,
+        tenant_id: str,
+        integration_id: str,
+        user_id: str,
+        actor_principal_kind: PrincipalKind,
+    ) -> bool:
         async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+            row = await session.scalar(
+                sa.select(CustomApiIntegrationModel)
+                .where(
+                    CustomApiIntegrationModel.id == uuid.UUID(integration_id),
+                    CustomApiIntegrationModel.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return False
+            before = _definition_receipt(row)
+            before["catalog_sha256"] = await _catalog_sha256(session, integration_id)
             managed_tool_names = (
                 await session.execute(
                     sa.text(
@@ -383,7 +559,7 @@ class CustomApiIntegrationService:
             ).scalars()
             if any(not is_tool_exposed_in_catalog(str(name)) for name in managed_tool_names):
                 raise ValueError("Unknown integration id")
-            result = await session.execute(
+            await session.execute(
                 sa.update(CustomApiIntegrationModel)
                 .where(
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
@@ -391,8 +567,6 @@ class CustomApiIntegrationService:
                 )
                 .values(is_active=False, deleted_at=sa.func.now(), updated_by_user_id=user_id)
             )
-            if result.rowcount == 0:
-                return False
             await session.execute(
                 sa.update(TenantIntegrationModel)
                 .where(
@@ -431,6 +605,21 @@ class CustomApiIntegrationService:
                     "now": utc_now_naive(),
                     "created_via": CUSTOM_API_CREATED_VIA,
                     "integration_id": integration_id,
+                },
+            )
+            await _audit_change(
+                session,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                actor_principal_kind=actor_principal_kind,
+                integration_id=integration_id,
+                action="delete",
+                before=before,
+                after={
+                    "revision": row.revision,
+                    "available": False,
+                    "deleted": True,
+                    "catalog_sha256": await _catalog_sha256(session, integration_id),
                 },
             )
             await session.commit()

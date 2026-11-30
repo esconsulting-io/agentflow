@@ -47,12 +47,14 @@ from framework.wiki import (
     search_wiki,
     upsert_wiki_page,
 )
+from framework.wiki.citation import parse_wiki_citation_locator
 from framework.wiki.history_service import (
     WikiPageVersionNotFound,
     WikiPageVersionPage,
     get_wiki_page_version,
     list_wiki_page_history_page,
     list_wiki_trash_page,
+    read_wiki_citation,
     restore_wiki_page_version,
 )
 
@@ -253,6 +255,29 @@ def _version_list_response(page: WikiPageVersionPage) -> WikiPageVersionListResp
 
 ListLimit = Annotated[WikiListLimit, Query(le=MAX_WIKI_API_LIST_LIMIT)]
 DirectoryQuery = Annotated[WikiDirectory | None, Query(description="Optional directory prefix, such as projects/acme")]
+
+
+class WikiCitationResponse(StrictWikiApiModel):
+    path: str
+    updated_at: datetime
+    content: str
+
+
+@router.get("/citation", response_model=WikiCitationResponse, responses=api_error_responses(403, 404, 422))
+async def read_wiki_citation_endpoint(
+    source: Annotated[str, Query(min_length=1, max_length=8192)],
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
+) -> WikiCitationResponse:
+    try:
+        path, updated_at, _ = parse_wiki_citation_locator(source)
+        content = await read_wiki_citation(
+            context.principal.user_id, source, partition=PersonalScopePartition(context.scope_partition_key)
+        )
+    except ValueError as error:
+        raise _invalid_request(error) from error
+    if content is None:
+        raise ApiError(404, "wiki_citation_unavailable", "The cited wiki revision is unavailable.")
+    return WikiCitationResponse(path=path, updated_at=updated_at, content=content)
 
 
 @router.get("/tree", response_model=WikiTreeListResponse, responses=api_error_responses(403, 422))

@@ -75,7 +75,6 @@ async def test_upsert_agent_rejects_non_set_clear_none_keys():
         await db.upsert_agent({"name": "MainAgent"}, clear_none_keys="true")  # type: ignore[arg-type]
 
 
-@pytest.mark.asyncio
 async def test_retire_removed_system_skills_skips_empty_active_skill_ids():
     fake_session = _FakeRetireSystemSkillsSession()
     fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))

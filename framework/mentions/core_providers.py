@@ -9,15 +9,15 @@ from framework.attachments.ingestion import get_attachment_metadata_by_ids
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_context
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
-from framework.knowledge_bases.registry import KnowledgeBase, list_knowledge_bases
 from framework.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,
     MentionSearchContext,
 )
-from framework.mentions.providers import MentionSearchProvider
+from framework.mentions.provider_contract import MentionSearchProvider
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
@@ -47,7 +47,7 @@ def _ref_metadata(definition: MentionDefinition, **metadata: Any) -> dict[str, A
     }
 
 
-def _knowledge_base_is_mentionable(principal: Any, kb: KnowledgeBase, visible_ids: set[str]) -> bool:
+def _knowledge_base_is_mentionable(principal: Any, kb: KnowledgeBaseCatalogEntry, visible_ids: set[str]) -> bool:
     """Whether ``principal`` may see ``kb`` through a mention: runtime scope, owner read access, and enablement."""
     return (
         kb.id in visible_ids

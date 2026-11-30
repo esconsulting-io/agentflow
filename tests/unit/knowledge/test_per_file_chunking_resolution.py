@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 from framework.knowledge.chunking import (
     ChunkingOverrides,
     ChunkingStrategy,
@@ -12,8 +10,6 @@ from framework.knowledge.chunking import (
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
-
-pytestmark = pytest.mark.unit
 
 MARKDOWN_TEXT = "# Guide\n\nIntro paragraph about the rollout.\n\n## Setup\n\nInstall the tool and run it once.\n"
 
@@ -36,7 +32,6 @@ async def _strategies_by_extension(kb: KnowledgeBase) -> dict[str, set[str]]:
     return strategies
 
 
-@pytest.mark.asyncio
 async def test_md_file_in_file_kb_uses_markdown_strategy(tmp_path: Path) -> None:
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)
@@ -46,7 +41,6 @@ async def test_md_file_in_file_kb_uses_markdown_strategy(tmp_path: Path) -> None
     assert strategies == {".md": {"markdown"}}
 
 
-@pytest.mark.asyncio
 async def test_mixed_extensions_resolve_strategy_per_file(tmp_path: Path) -> None:
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)
@@ -58,7 +52,6 @@ async def test_mixed_extensions_resolve_strategy_per_file(tmp_path: Path) -> Non
     assert strategies == {".md": {"markdown"}, ".txt": {"recursive"}}
 
 
-@pytest.mark.asyncio
 async def test_csv_file_resolves_to_character_strategy(tmp_path: Path) -> None:
     """.csv must reach the YAML 'csv' document type (character windows), not the text default."""
     csv_path = tmp_path / "metrics.csv"
@@ -69,7 +62,6 @@ async def test_csv_file_resolves_to_character_strategy(tmp_path: Path) -> None:
     assert strategies == {".csv": {"character"}}
 
 
-@pytest.mark.asyncio
 async def test_explicit_kb_strategy_overrides_per_file_strategy(tmp_path: Path) -> None:
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)

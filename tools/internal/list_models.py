@@ -17,9 +17,12 @@ from framework.tools.argument_locks import chat_model_choices
 def _blended_rate(model: str) -> Decimal | None:
     spec = get_model_spec(model)
     rates = spec.cost_per_1k_tokens if spec is not None else None
-    if not rates or rates.get("input") is None or rates.get("output") is None:
+    if not rates:
         return None
-    return rates["input"] + rates["output"]
+    input_rate, output_rate = rates.get("input"), rates.get("output")
+    if input_rate is None or output_rate is None:
+        return None
+    return input_rate + output_rate
 
 
 def _relative_cost(rate: Decimal | None, cheapest: Decimal | None) -> float | None:

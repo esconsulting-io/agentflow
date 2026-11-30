@@ -31,6 +31,7 @@ from framework.extensions.budget_context import (
     snapshot_budget_contributions,
 )
 from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -46,7 +47,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatch, saved_cap, competing_chat):
     snapshot = snapshot_budget_contributions()
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     try:
         async with recovery_stack(monkeypatch) as (sessions, database, _, _, authority):
             monkeypatch.setattr(funder_runtime, "_authority", authority)
@@ -125,7 +126,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
             app.include_router(budget.router)
             app.dependency_overrides[admin_scopes._require_scope_admin] = lambda: principal
             app.dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: service
-            app.dependency_overrides[budget._resolve_scoped_budget_principal] = budget_principal
+            app.dependency_overrides[budget.resolve_scoped_budget_principal] = budget_principal
             shared_context = await context()
             shared = await ensure_runtime_fence(
                 sessions, authority, context=shared_context, instant=datetime.now(timezone.utc)
@@ -237,14 +238,14 @@ async def test_admin_preparation_never_zeroes_an_unhealthy_existing_authority(mo
         )
         app = FastAPI()
         app.include_router(budget.router)
-        app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+        app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
         if failure == "missing_redis":
             await authority.redis.delete(fence.state_key)
         else:
             async with sessions() as session:
                 await session.execute(
-                    sa.text("UPDATE funder_authorities SET legacy_dirty=:dirty, status=:status"),
-                    {"dirty": failure == "dirty", "status": "rebuilding"},
+                    sa.text("UPDATE funder_authorities SET opening_revision=:revision, status=:status"),
+                    {"revision": int(failure == "dirty"), "status": "rebuilding"},
                 )
                 await session.commit()
         async with sessions() as session:

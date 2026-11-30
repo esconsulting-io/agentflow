@@ -20,9 +20,9 @@ from app.endpoints import slack_admin
 from framework.database.connection import get_async_session, parse_database_url
 from framework.database.migration_models import Agent, SlackBot, SlackUserLink, SlackUserLinkOAuthState
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.services import slack_user_link_service as service_module
 from framework.services.slack_integration_service import SlackIntegrationService
-from framework.services.slack_user_link_service import (
+from framework.slack import user_links as service_module
+from framework.slack.user_links import (
     SlackUserLinkConfigurationError,
     SlackUserLinkConflictError,
     SlackUserLinkService,
@@ -136,6 +136,17 @@ async def test_slack_user_link_state_and_identity_conflicts_are_concurrency_safe
         )
         assert sum(not isinstance(result, Exception) for result in link_results) == 1
         assert sum(isinstance(result, SlackUserLinkConflictError) for result in link_results) == 1
+
+        # Two independent valid callbacks for the exact same link both succeed.
+        retries = await asyncio.gather(
+            *(
+                service._establish_link(
+                    tenant_id="tenant-a", principal_id=principal_b, slack_team_id=team_id, slack_user_id=f"U{suffix}C"
+                )
+                for service in (service_a, service_b)
+            )
+        )
+        assert retries[0].id == retries[1].id
 
         with pytest.raises(SlackUserLinkConflictError):
             await service_a._establish_link(

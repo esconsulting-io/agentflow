@@ -8,8 +8,8 @@ from starlette.requests import Request
 from app.api_errors import ApiError
 from app.endpoints import personal_scope
 from framework.context.tool_context import clear_context, set_auth_principal
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
 
 def _principal(*, token_use: str | None = None, scope_path: tuple[dict, ...] = ()) -> AuthenticatedPrincipal:

@@ -146,7 +146,6 @@ async def _create(client: AsyncClient, **fields) -> dict:
     return created.json()
 
 
-@pytest.mark.asyncio
 async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: AsyncClient) -> None:
     _act_as(_admin())
     created = await _create(client)
@@ -182,6 +181,7 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
         missing = await client.get(f"/api/v1/mention-types/{missing_id}")
         assert missing.status_code == 404
         assert missing.json() == {
+            "request_id": missing.headers["X-Request-ID"],
             "code": "mention_type_not_found",
             "message": f"Mention type '{missing_id}' not found.",
             "details": {"mention_type_id": missing_id},
@@ -203,13 +203,16 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
         await _purge(created)
 
 
-@pytest.mark.asyncio
 async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(client: AsyncClient) -> None:
     system_id = get_builtin_mention_definitions()[0].id
     missing_type, missing_agent = str(uuid4()), str(uuid4())
     _act_as(_member())
     requests: list[tuple[str, str, dict | None]] = [
-        ("POST", "/api/v1/mention-types", {"name": "member_type", "label": "Member"}),
+        (
+            "POST",
+            "/api/v1/mention-types",
+            {"name": "member_type", "label": "Member", "provider_key": "static", "source_config": _OPTIONS},
+        ),
         ("PATCH", f"/api/v1/mention-types/{system_id}", {"available": False}),
         ("PATCH", f"/api/v1/mention-types/{missing_type}", {"available": False}),
         ("DELETE", f"/api/v1/mention-types/{missing_type}", None),
@@ -218,10 +221,12 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(client
     ]
     for method, path, body in requests:
         response = await client.request(method, path, json=body)
-        assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, path)
+        assert (response.status_code, response.json()) == (
+            403,
+            {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
+        ), (method, path)
 
 
-@pytest.mark.asyncio
 async def test_system_type_takes_only_availability_and_unavailable_types_gate_new_use(client: AsyncClient) -> None:
     system = get_builtin_mention_definitions()[0]
     agent_id, _name = await _create_agent()
@@ -258,7 +263,6 @@ async def test_system_type_takes_only_availability_and_unavailable_types_gate_ne
         await _delete_agent(agent_id)
 
 
-@pytest.mark.asyncio
 async def test_agent_assignment_edits_the_stored_selection(client: AsyncClient) -> None:
     _act_as(_admin())
     open_agent, _ = await _create_agent()
@@ -310,7 +314,6 @@ async def test_agent_assignment_edits_the_stored_selection(client: AsyncClient) 
         await _delete_agent(listed_agent)
 
 
-@pytest.mark.asyncio
 async def test_create_assigns_agent_ids_atomically_and_delete_unassigns(client: AsyncClient) -> None:
     _act_as(_admin())
     agent_id, _name = await _create_agent({"mention_type_keys": []})
@@ -337,7 +340,6 @@ async def test_create_assigns_agent_ids_atomically_and_delete_unassigns(client: 
         await _delete_agent(agent_id)
 
 
-@pytest.mark.asyncio
 async def test_saved_mentions_of_an_unavailable_type_still_resolve(client: AsyncClient) -> None:
     _act_as(_admin())
     created = await _create(client)

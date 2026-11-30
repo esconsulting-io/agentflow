@@ -1,8 +1,22 @@
 # prompts/
 
-Every line the LLM reads from a system or context prompt comes from a folder
-under this directory. AgentFlow walks the tree at startup, registers each
-block, and assembles them into the agent's system + per-turn messages.
+This directory contains optional installation static and dynamic prompt blocks. Required execution and resource
+catalog blocks live under `framework/prompts/builtins/`; the same discovery pipeline preserves base-content
+overrides before engine contracts and optional installation content. The direct, delegated and child-delegation
+instructions live in `framework/prompts/builtins/invocation/`. The runtime
+selects them using the invocation mode and assigned children, then supplies the configured turn limit.
+The skill, artifact, and knowledge-base catalog blocks keep their model-facing guidance beside `PROMPT.py` in
+`instructions.md`. The knowledge-base block also has `document_access.md` for runs with document access.
+The live agent and Prompt Builder preview use the same text and XML renderer.
+
+Invocation instructions remain runtime-owned: direct/delegated selection follows the actual invocation position,
+child guidance follows assigned children, and the tool-turn limit follows the admitted run. They are not optional
+Prompt Builder assignments. Making them ordinary selectable blocks could duplicate a mode or give a delegated
+child the direct-user protocol. Edit their packaged Markdown in source and review it with the invocation tests.
+The complete Prompt Builder preview accepts an invocation mode and calls the same system-message renderer,
+so these instructions remain inspectable alongside tenant blocks. Execution provenance records the rendered
+runtime segments. Identity XML is request data, while response shaping is edited through the agent's typed
+voice/style/verbosity settings; neither is an independent editable prompt body.
 
 ## Quickstart — adding a block in four steps
 
@@ -37,14 +51,13 @@ prompts/
   static/
     10-soul/PROMPT.md           # numbered: agent prompt-render order
     20-role/PROMPT.md
-    40-communication/PROMPT.md
+    30-constitution/PROMPT.md
     ...
-    99-ui_core/PROMPT.md
     _template/PROMPT.md         # copy-starter, skipped by discovery
   dynamic/
-    crm_context/PROMPT.py       # async builder, no numeric prefix
-    tasks_overview/PROMPT.py
-    available_artifacts/PROMPT.py
+    company_context/PROMPT.py  # async builder, no numeric prefix
+    user_memory/PROMPT.py
+    goal_guidance/PROMPT.py
     ...
     _template/PROMPT.py         # copy-starter
   README.md                     # this file
@@ -68,6 +81,7 @@ copy-starters live alongside real blocks without registering.
 | `tags` | `list[str]` | `[]` | Free-form labels (e.g. `["reminder"]` routes to user-turn reminders). |
 | `description` | `str` | docstring | One-line summary shown in `/manifest` and inspect CLI. |
 | `no_cache` | `bool` | `False` | Bypass the per-block cache entirely. Mutually exclusive with `scope_key`. |
+| `supports_evaluation` | `bool` | `False` | Allows the dynamic builder to run in an evaluation environment. |
 | `scope_key` | `() -> str` | `None` | Cache key suffix for blocks whose output varies with a request-scoped contextvar. |
 | `configurable` | `bool` | `False` | Surface in the prompt-config UI so admins can toggle per agent. |
 | `cache_scope` | `"user" \| "tenant"` | `"user"` | Whether cached output is user-specific or shared for the tenant. |
@@ -161,3 +175,20 @@ These checks run at server startup, before any tenant work begins:
   are rejected. Omit `agents` for all agents or list exact agent names.
 - **Empty `agents=[]`** — prompt blocks reject empty lists. Omit `agents` for
   all-agent targeting, or list the exact agent names that should receive the block.
+
+
+Dynamic blocks can set `snapshot="conversation_start"` on `@prompt_block`. Chat retains the first nonempty
+rendering for the conversation in server-owned metadata. Subsequent turns reuse that rendering before calling
+the builder or its external service. Assignment and placement rules still apply.
+
+## Instruction ownership
+
+Assigned skill, knowledge-base and artifact catalogs own their resource guidance. Tool descriptions own tool-specific
+calling instructions. Universal static blocks describe shared output, citation and execution behavior; references to
+optional retrieval helpers explicitly depend on their presence in the active catalog. Core prompt text avoids naming
+customer-only business tools. Extension-owned artifact specs teach their own UI vocabulary and examples.
+
+Prompt provenance and explicit invocation preview make composition differences inspectable. Render-equivalence
+checks protect intentional wording moves; a token-count reduction or a passing scripted transport fixture alone
+does not establish better model behavior. Retain general instructions until representative provider/corpus
+comparisons support further removal.

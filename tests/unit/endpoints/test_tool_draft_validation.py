@@ -7,8 +7,7 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import tools
 from framework.tools.sandbox.deno_argv import deno_executable_ready
-
-pytestmark = pytest.mark.unit
+from tests.fixtures.process_settings import configure_process_settings
 
 _VALID = {"valid": True, "errors": [], "sandbox_unavailable": False, "message": None}
 
@@ -52,7 +51,6 @@ def payload(**changes):
         ({"name": "x" * 129}, "name"),
         ({"export_name": "other"}, "export_name"),
         ({"function_code": "x" * 50_001}, "function_code"),
-        ({"description": ""}, "description"),
         ({"args_schema": {"type": "array", "properties": {}}}, "args_schema"),
         ({"group": "x" * 129}, "group"),
     ],
@@ -72,18 +70,27 @@ def test_invalid_draft_returns_control_errors_without_registration(client, chang
 @pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno parser")
 def test_validation_uses_registration_contract_without_execution(client):
     body = payload(
-        function_code="throw new Error('must not execute'); export function calculate_discount(price) { return price; }"
+        description="",
+        function_code=(
+            "throw new Error('must not execute'); export function calculate_discount(price) { return price; }"
+        ),
     )
     response = client.post("/tools/validate", json=body)
     assert response.status_code == 200
-    assert response.json() == _VALID
+    result = response.json()
+    permissions = result.pop("permissions")
+    assert result == _VALID
+    assert permissions["network_hosts"] == []
+    assert permissions["parameters"] == ["price"]
+    assert len(permissions["fingerprint"]) == 64
     request = tools.ToolCreateRequest.model_validate(body)
     resolved = tools.resolve_deno_runtime(**tools._deno_runtime_arguments(request))
     assert resolved["args_schema"] == body["args_schema"]
+    assert request.description == ""
 
 
 def test_unavailable_parser_is_recoverable(client, monkeypatch):
-    monkeypatch.setenv("AGENTFLOW_DENO_PATH", "/missing/deno")
+    configure_process_settings(monkeypatch, AGENTFLOW_DENO_PATH="/missing/deno")
     response = client.post("/tools/validate", json=payload())
     assert response.status_code == 200
     result = response.json()
@@ -104,10 +111,24 @@ def test_validate_route_is_registered_on_the_tools_router():
 
 
 def test_valid_draft_reports_valid_without_registering(client, monkeypatch):
-    monkeypatch.setattr(tools, "resolve_deno_runtime", lambda **arguments: {"args_schema": arguments["args_schema"]})
+    monkeypatch.setattr(
+        tools,
+        "resolve_deno_runtime",
+        lambda **arguments: {
+            "args_schema": arguments["args_schema"],
+            "param_names": ["price"],
+            "integration_dependencies": [],
+            "network_allowlist": [],
+        },
+    )
     response = client.post("/tools/validate", json=payload())
     assert response.status_code == 200
-    assert response.json() == _VALID
+    result = response.json()
+    permissions = result.pop("permissions")
+    assert result == _VALID
+    assert permissions["network_hosts"] == []
+    assert permissions["parameters"] == ["price"]
+    assert len(permissions["fingerprint"]) == 64
 
 
 @pytest.mark.parametrize("declaration", ["", 'import type { integration } from "@agentflow/sandbox";'])
@@ -143,7 +164,12 @@ def test_validation_accepts_runtime_import_alias_and_local_bindings_without_exec
     monkeypatch.setenv("FORCE_COLOR", "1")
     response = client.post("/tools/validate", json=payload(function_code=source))
     assert response.status_code == 200
-    assert response.json() == _VALID
+    result = response.json()
+    permissions = result.pop("permissions")
+    assert result == _VALID
+    assert permissions["network_hosts"] == []
+    assert permissions["parameters"] == ["price"]
+    assert len(permissions["fingerprint"]) == 64
 
 
 def test_validation_requires_tool_write_permission(client, monkeypatch):
@@ -151,7 +177,35 @@ def test_validation_requires_tool_write_permission(client, monkeypatch):
     response = client.post("/tools/validate", json=payload())
     assert response.status_code == 403
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "permission_denied",
         "message": "Tenant admin permission required to access tool configuration.",
         "details": None,
     }
+
+
+@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno parser")
+def test_review_lists_resolved_network_permissions_and_refuses_stale_save(client):
+    body = payload(
+        function_code="""/**
+ * @tool
+ * @name calculate_discount
+ * @description Calculate a discounted price.
+ * @param price - Price.
+ * @allowNet api.example.com
+ */
+ export function calculate_discount(price) { return price; }"""
+    )
+    response = client.post("/tools/validate", json=body)
+    assert response.status_code == 200
+    review = response.json()["permissions"]
+    assert review["network_hosts"] == ["api.example.com"]
+    assert review["approval_required"] is True
+    assert review["parameters"] == ["price"]
+    assert review["execution_timeout"] == 300
+    body["permission_review_fingerprint"] = review["fingerprint"]
+    body["function_code"] = body["function_code"].replace("api.example.com", "other.example.com")
+    rejected = client.post("/tools", json=body)
+    assert rejected.status_code == 409
+    assert rejected.json()["code"] == "tool_permission_review_stale"
+    assert tools.ToolService.create_tool.await_count == 0

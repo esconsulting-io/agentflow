@@ -42,7 +42,7 @@ Last synchronized product commit: `42391e1048bcb2132f204a54a62eb78161e5bdd0`. Re
 - `_refresh_session` commits owned transactions, including definitive reauthorization status, and leaves caller-owned transaction completion to the caller.
 - `_refresh_credential_after_lock` re-reads, exchanges, and persists through the locked session.
 - `McpService.update_credential` and `set_oauth_grant_needs_reauth` retain their reconnect-grant fences.
-- `verification/oauth_refresh/historical_refresh.py.txt` is the exact `_perform_refresh` function from `a101daf6a3d362eb48990bc33c557cc447b4339b`.
+- `verification/oauth_refresh/refresh_under_process_lock.fixture` is the exact `_perform_refresh` function from `a101daf6a3d362eb48990bc33c557cc447b4339b`.
 
 Read every TLA+ result with pstack `$statechart` when installed. Its report renders both the duplicate exchange and fresh-credential invalidation paths. Follow the installed skill's invocation instructions.
 

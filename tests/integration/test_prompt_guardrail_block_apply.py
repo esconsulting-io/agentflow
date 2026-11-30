@@ -45,7 +45,7 @@ from tests.fixtures.guardrail_conversations import (
 )
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
@@ -179,7 +179,6 @@ def _blocked_evaluation(replacement_message: str) -> GuardrailEvaluation:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("fault_table", ["conversation_runs", "conversations"])
 async def test_guardrail_replacement_and_applied_status_commit_together(
     session_tenant: str, monkeypatch: pytest.MonkeyPatch, fault_table: str
@@ -221,7 +220,6 @@ async def test_guardrail_replacement_and_applied_status_commit_together(
             await session.execute(text(f"DROP FUNCTION {fault}()"))
 
 
-@pytest.mark.asyncio
 async def test_recovered_guardrail_worker_cannot_later_replace_the_answer(
     session_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -266,7 +264,6 @@ async def test_recovered_guardrail_worker_cannot_later_replace_the_answer(
         await asyncio.gather(worker, return_exceptions=True)
 
 
-@pytest.mark.asyncio
 async def test_a_block_stops_every_answer_of_the_turn_as_blocked_and_replaces_each_once_settled(
     session_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -329,7 +326,6 @@ async def test_a_block_stops_every_answer_of_the_turn_as_blocked_and_replaces_ea
     assert shown_message["guardrails"]["status"] == GuardrailEvaluationStatus.BLOCKED
 
 
-@pytest.mark.asyncio
 async def test_a_newer_message_while_the_answer_winds_down_supersedes_the_block(
     session_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -356,7 +352,6 @@ async def test_a_newer_message_while_the_answer_winds_down_supersedes_the_block(
     assert "guardrail_block" not in row.extra_metadata
 
 
-@pytest.mark.asyncio
 async def test_a_block_another_worker_claimed_neither_stops_nor_replaces_the_answer(session_tenant: str) -> None:
     """Fails when a worker that lost the settlement claim still cancels or rewrites the answer."""
     turn = await _Turn.create(session_tenant)
@@ -387,7 +382,6 @@ async def test_a_block_another_worker_claimed_neither_stops_nor_replaces_the_ans
     assert (row.id, row.content) == (segment, "Calling now.")
 
 
-@pytest.mark.asyncio
 async def test_a_block_with_no_answer_written_inserts_the_replacement_at_the_first_free_slot(
     session_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -417,7 +411,6 @@ async def test_a_block_with_no_answer_written_inserts_the_replacement_at_the_fir
     assert (inserted.seq, inserted.content) == (occupied_seq + 5, replacement)
 
 
-@pytest.mark.asyncio
 async def test_the_locked_replacement_rechecks_the_latest_message_and_a_repeat_keeps_one_visible_answer(
     session_tenant: str,
 ) -> None:

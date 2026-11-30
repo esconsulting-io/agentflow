@@ -10,9 +10,11 @@ import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database
+from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
 from framework.services.tool_service import ToolData, ToolService, validate_stored_argument_settings
@@ -59,6 +61,11 @@ class CustomerToolkitUninstallResult:
     removed_tools: list[str]
 
 
+def _require_toolkit_tenant(principal: AuthenticatedPrincipal) -> None:
+    if principal.tenant_name != require_resolved_tenant_name():
+        raise RuntimeError("Toolkit principal does not match the active database tenant")
+
+
 def preview_customer_toolkit_source(
     source: str,
     *,
@@ -80,8 +87,7 @@ def preview_customer_toolkit_source(
 
 async def import_customer_toolkit(
     *,
-    tenant_id: str,
-    user_id: str,
+    principal: AuthenticatedPrincipal,
     agent_id: str,
     assign_to_agent: bool = True,
     source: str,
@@ -89,12 +95,13 @@ async def import_customer_toolkit(
     filename: str = "module.ts",
 ) -> CustomerToolkitImportResult:
     """Validate, archive, and import a tenant JavaScript toolkit module."""
+    _require_toolkit_tenant(principal)
     validate_module_name(module_name)
     discovered = _parse_module_source(source, filename=filename)
     _require_catalog_exposed_toolkit(discovered)
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     s3_key = await _archive_module_source(
-        tenant_id=tenant_id,
+        tenant_id=principal.tenant_name,
         module_name=module_name,
         digest=digest,
         filename=filename,
@@ -104,6 +111,7 @@ async def import_customer_toolkit(
     imported: list[ImportedToolkitTool] = []
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
+        await acquire_locks(session, [f"toolkit:{module_name}"])
         await _lock_tool_names_for_import(session, [tool.name for tool in discovered])
         existing_by_name = await _load_existing_module_tools(session, module_name)
         await acquire_locks(session, [tool_lock_key(tool.id) for tool in existing_by_name.values()])
@@ -116,7 +124,7 @@ async def import_customer_toolkit(
                 module_name=module_name,
                 digest=digest,
                 s3_key=s3_key,
-                imported_by=user_id,
+                imported_by=principal.user_id,
             )
             if existing is not None:
                 tool_data = await ToolService.update_tool(
@@ -143,7 +151,7 @@ async def import_customer_toolkit(
                 await _reject_conflicting_tool_name(session, tool_spec.name, module_name)
                 config = _configuration_for_tool(tool_spec)
                 tool_data = await ToolService.create_tool(
-                    user_id=user_id,
+                    user_id=principal.user_id,
                     name=tool_spec.name,
                     description=tool_spec.description,
                     function_code=CUSTOMER_TOOLKIT_EMPTY_FUNCTION_CODE,
@@ -190,6 +198,21 @@ async def import_customer_toolkit(
             if tool_name not in discovered_names:
                 await _archive_tool(session, existing.id)
 
+        await record_audit_event_in_session(
+            session,
+            tenant_name=principal.tenant_name,
+            actor_user_id=principal.user_id,
+            actor_principal_kind=principal.principal_kind,
+            action="toolkit.import",
+            resource_type="toolkit",
+            resource_id=module_name,
+            before={"tool_ids": sorted(tool.id for tool in existing_by_name.values() if tool.archived_at is None)},
+            after={
+                "source_sha256": digest,
+                "tool_ids": sorted(tool.tool_id for tool in imported),
+                "assigned_agent_id": agent_id if assign_to_agent else None,
+            },
+        )
     return CustomerToolkitImportResult(module_name=module_name, sha256=digest, s3_key=s3_key, tools=imported)
 
 
@@ -257,11 +280,15 @@ async def export_customer_toolkit(module_name: str) -> dict[str, Any]:
     }
 
 
-async def uninstall_customer_toolkit(module_name: str) -> CustomerToolkitUninstallResult:
+async def uninstall_customer_toolkit(
+    module_name: str, *, principal: AuthenticatedPrincipal
+) -> CustomerToolkitUninstallResult:
     """Archive all tools imported from one module."""
+    _require_toolkit_tenant(principal)
     validate_module_name(module_name)
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
+        await acquire_locks(session, [f"toolkit:{module_name}"])
         tools = await _load_module_tools(module_name, session=session)
         if not tools:
             raise CustomerToolkitError(f"Module '{module_name}' is not installed")
@@ -271,6 +298,17 @@ async def uninstall_customer_toolkit(module_name: str) -> CustomerToolkitUninsta
         for tool in tools:
             await _archive_tool(session, tool.id)
             removed.append(tool.name)
+        await record_audit_event_in_session(
+            session,
+            tenant_name=principal.tenant_name,
+            actor_user_id=principal.user_id,
+            actor_principal_kind=principal.principal_kind,
+            action="toolkit.uninstall",
+            resource_type="toolkit",
+            resource_id=module_name,
+            before={"tool_ids": sorted(tool.id for tool in tools)},
+            after=None,
+        )
     return CustomerToolkitUninstallResult(module_name=module_name, removed_tools=removed)
 
 

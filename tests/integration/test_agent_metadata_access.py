@@ -119,6 +119,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                             "code": "permission_denied",
                             "message": "Tenant admin permission required for this agent.",
                             "details": None,
+                            "request_id": "unknown",
                         }
                         if path.startswith("/api/v1/agents/")
                         else {"detail": "Tenant admin permission required for this agent."}
@@ -172,6 +173,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                 if token_use == "runtime_session":
                     assert response.status_code == 403, response.text
                     assert response.json() == {
+                        "request_id": response.headers["X-Request-ID"],
                         "code": "permission_denied",
                         "message": "Tenant admin permission required for this agent.",
                         "details": None,
@@ -184,6 +186,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
             if token_use == "runtime_session":
                 assert response.status_code == 403, response.text
                 assert response.json() == {
+                    "request_id": response.headers["X-Request-ID"],
                     "code": "permission_denied",
                     "message": "Tenant admin permission required for this agent.",
                     "details": None,
@@ -202,6 +205,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
             if token_use == "runtime_session":
                 assert unassigned.status_code == 403, unassigned.text
                 assert unassigned.json() == {
+                    "request_id": unassigned.headers["X-Request-ID"],
                     "code": "permission_denied",
                     "message": "Tenant admin permission required for this agent.",
                     "details": None,

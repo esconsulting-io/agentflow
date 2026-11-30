@@ -22,11 +22,6 @@ from framework.knowledge.chunking import (
 from framework.knowledge.sources.file import FileKnowledgeSource
 
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.critical,
-    pytest.mark.mock_only,
-]
 
 
 @pytest.fixture
@@ -153,7 +148,6 @@ class TestQualityMetrics:
 class TestFileKnowledgeSourceIntegration:
     """Integration tests with FileKnowledgeSource."""
 
-    @pytest.mark.asyncio
     async def test_file_source_with_enhanced_chunking(self, basic_config, sample_text):
         """Test FileKnowledgeSource with enhanced chunking."""
         # Create temporary file
@@ -181,7 +175,6 @@ class TestFileKnowledgeSourceIntegration:
             # Cleanup
             os.unlink(temp_file)
 
-    @pytest.mark.asyncio
     async def test_document_type_detection(self, sample_text):
         """Test automatic document type detection for different file extensions."""
         test_cases = [(".txt", "recursive"), (".md", "markdown")]

@@ -15,10 +15,10 @@ import zipfile
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app import agent_start_service as execution_endpoints
 from app.asgi import app
 from app.endpoints import (
     chat_preparation as chat_preparation_endpoints,
-    execution as execution_endpoints,
     knowledge_base_scope as knowledge_base_scope_endpoints,
 )
 from app.endpoints.knowledge_bases import (
@@ -565,7 +565,12 @@ def _assert_error_detail(response, expected_detail: str) -> None:
 
 
 def _assert_permission_denied(response, expected_message: str) -> None:
-    assert response.json() == {"code": "permission_denied", "message": expected_message, "details": None}
+    assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
+        "code": "permission_denied",
+        "message": expected_message,
+        "details": None,
+    }
 
 
 def _assert_isolation_status_or_record_known_gap(response, *, operation: str, marker: str) -> None:
@@ -622,8 +627,8 @@ def _fixture_owner(marker: str) -> ScopeRef:
 
 
 class _NoScopedOverrides:
-    async def get_override(self, **_kwargs):
-        return None
+    async def list_overrides_for_path(self, **_kwargs):
+        return []
 
 
 class _EvalBindingService:
@@ -648,6 +653,13 @@ class _EvalBindingService:
                     updated_at=None,
                 )
             )
+
+    async def list_bindings_for_path(self, *, provider: str, path: tuple[ScopeRef, ...]):
+        return [
+            binding
+            for scope in path
+            for binding in self._bindings.get((provider, scope.scope_type, scope.scope_id), [])
+        ]
 
     async def list_bindings(
         self,
@@ -1316,7 +1328,7 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
         downtown_kb_id=downtown_kb.id,
         airport_kb_id=airport_kb.id,
     )
-    delete_resources = AsyncMock()
+    delete_resources = AsyncMock(return_value=SimpleNamespace(deletion_id="11111111-1111-1111-1111-111111111111"))
     invalidate_caches = AsyncMock()
     monkeypatch.setattr(delete_endpoints, "delete_kb_resources", delete_resources)
     monkeypatch.setattr(delete_endpoints, "invalidate_tenant_runtime_caches", invalidate_caches)
@@ -1336,7 +1348,9 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
                 headers=_selected_scope_headers(scope_id="account-downtown"),
             )
             assert local_response.status_code == 204, local_response.text
-            delete_resources.assert_awaited_once_with(downtown_kb)
+            delete_resources.assert_awaited_once_with(
+                downtown_kb, requested_by_user_id=admin_user.user_id, wait_for_purge=False
+            )
             invalidate_caches.assert_awaited_once()
             delete_resources.reset_mock()
             invalidate_caches.reset_mock()

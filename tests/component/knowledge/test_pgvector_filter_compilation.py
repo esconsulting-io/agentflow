@@ -6,8 +6,6 @@ import pytest
 
 from framework.knowledge.search_models import SearchParams
 
-pytestmark = [pytest.mark.component, pytest.mark.knowledge]
-
 
 @pytest.mark.parametrize(
     "filters,message",

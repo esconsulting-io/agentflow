@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import parse_database_url
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _WITH_KEY = {"embedding_model": "openai/text-embedding-3-small", "query_processor_config": {"hyde": {"n": 2}}}
 _WITHOUT_KEY = {"embedding_model": "openai/text-embedding-3-small", "reranker_top_n": 10}

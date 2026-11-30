@@ -43,7 +43,6 @@ def _metric(call_id: str):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("count", [1, 25])
 async def test_timeline_recovers_durable_approval_outcomes_when_the_stream_never_emitted_them(monkeypatch, count):
     install_approval_artifact_store(monkeypatch)
@@ -125,7 +124,6 @@ async def test_timeline_recovers_durable_approval_outcomes_when_the_stream_never
     load.assert_awaited_once_with("approval_request", conversation_id="conv_test")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "decision_seconds", "tool_end", "root_end", "expected_ms", "root_status"),
     [
@@ -237,7 +235,6 @@ async def test_approval_duration_uses_actual_end_not_cleanup_or_run_duration(
         assert event["metadata"]["approval_wait_ms"] == expected_ms
 
 
-@pytest.mark.core
 def test_timeline_projects_async_tool_approval_event():
     parts = [
         _part("user", 0, content="Send this email"),
@@ -282,7 +279,6 @@ def test_timeline_projects_async_tool_approval_event():
     assert start_events[0].get("metadata", {}).get("non_blocking") is True
 
 
-@pytest.mark.core
 def test_timeline_rehydrates_trace_phase_rows_as_hidden_phase_events():
     started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
     completed = datetime(2026, 6, 22, 12, 0, 2, 500000, tzinfo=timezone.utc)
@@ -364,7 +360,6 @@ def test_timeline_rehydrates_trace_phase_rows_as_hidden_phase_events():
     assert phase_end["metadata"]["phase_name"] == "stream_model_response"
 
 
-@pytest.mark.core
 def test_timeline_requires_phase_name_for_trace_phase_metadata():
     started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
     completed = datetime(2026, 6, 22, 12, 0, 1, tzinfo=timezone.utc)
@@ -431,7 +426,6 @@ def test_timeline_requires_phase_name_for_trace_phase_metadata():
     assert "phase_name" not in phase_end["metadata"]
 
 
-@pytest.mark.core
 def test_timeline_root_agent_bounds_include_trace_phase_rows_before_text():
     phase_started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
     phase_completed = datetime(2026, 6, 22, 12, 0, 4, tzinfo=timezone.utc)
@@ -491,7 +485,6 @@ def test_timeline_root_agent_bounds_include_trace_phase_rows_before_text():
     assert root_end["display_config"]["duration_ms"] == 6000
 
 
-@pytest.mark.core
 def test_timeline_projects_nested_tool_approval_into_main_timeline():
     parts = [
         _part("user", 0, content="Send the customer update"),
@@ -559,7 +552,6 @@ def test_timeline_projects_nested_tool_approval_into_main_timeline():
     assert nested_tool_start.get("call_type") == "tool"
 
 
-@pytest.mark.core
 def test_timeline_projects_parent_sub_agent_messages_inside_sub_agent_container():
     parts = [
         _part("user", 0, content="Research this account"),
@@ -635,7 +627,6 @@ def test_timeline_projects_parent_sub_agent_messages_inside_sub_agent_container(
     assert injected_event["seq"] < sub_agent_reply["seq"]
 
 
-@pytest.mark.core
 def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     parts = [
         _part("user", 0, content="Do the thing"),
@@ -657,7 +648,6 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     assert end_event.get("content", {}).get("cancelled") is True
 
 
-@pytest.mark.core
 @pytest.mark.parametrize("status", ["queued", "running", "waiting_for_user"])
 def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monkeypatch, status):
     warnings: list[str] = []
@@ -687,7 +677,6 @@ def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monke
     assert warnings == []
 
 
-@pytest.mark.core
 def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypatch):
     warnings: list[str] = []
     started_at = utc_now_naive()
@@ -718,7 +707,6 @@ def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypat
     ]
 
 
-@pytest.mark.core
 def test_timeline_marks_rehydrated_root_error_assistant_message(monkeypatch):
     warnings: list[str] = []
 
@@ -756,7 +744,6 @@ def test_timeline_marks_rehydrated_root_error_assistant_message(monkeypatch):
     assert not any("Missing execution metric" in warning for warning in warnings)
 
 
-@pytest.mark.core
 def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
     phase_started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
     phase_completed = datetime(2026, 6, 22, 12, 0, 1, 500000, tzinfo=timezone.utc)
@@ -833,7 +820,6 @@ def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
     assert assistant["metadata"]["is_error"] is True
 
 
-@pytest.mark.core
 def test_timeline_projects_ui_hidden_user_part_as_event():
     parts = [
         _part(
@@ -863,7 +849,6 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
     assert assistant_message.get("role") == "assistant"
 
 
-@pytest.mark.core
 def test_timeline_projects_user_cancellation_system_event_as_event_row():
     """Smoke test: a ``system_event`` row written by ``POST /cancel/...`` with
     ``extra_metadata.trigger_type == 'user_cancellation'`` and
@@ -914,7 +899,6 @@ def test_timeline_projects_user_cancellation_system_event_as_event_row():
     assert event.get("seq") == 2
 
 
-@pytest.mark.core
 def test_timeline_uses_system_event_trigger_type_default():
     parts = [
         _part(
@@ -933,7 +917,6 @@ def test_timeline_uses_system_event_trigger_type_default():
     assert event_message.get("metadata", {}).get("trigger_type") == "system_event"
 
 
-@pytest.mark.core
 def test_timeline_treats_naive_datetimes_as_utc():
     original_tz = os.environ.get("TZ")
     try:
@@ -963,7 +946,6 @@ def test_timeline_treats_naive_datetimes_as_utc():
             time.tzset()
 
 
-@pytest.mark.core
 def test_timeline_rehydrates_root_and_nested_reasoning_separately():
     parts = [
         _part("user", 0, content="Pull the first Salesforce account"),

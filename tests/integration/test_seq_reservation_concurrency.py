@@ -22,7 +22,6 @@ async def _fresh_db_instance(requires_database):
     yield
 
 
-@pytest.mark.asyncio
 async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parallel_calls():
     workers = 32
 
@@ -49,7 +48,6 @@ async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parall
         await ConversationService.delete_conversation(conversation_id)
 
 
-@pytest.mark.asyncio
 async def test_reserve_conversation_part_seq_block_non_overlapping_ranges_under_parallel_load():
     workers = 16
     block_size = 8

@@ -1,0 +1,65 @@
+{
+  "format_version": 2,
+  "eval_environment": "tool_selection",
+  "initial_state": {},
+  "live_tools": [],
+  "interactions": [
+    {
+      "tool": "calculator",
+      "arguments": {},
+      "match_arguments": {
+        "number1": 7,
+        "number2": 3,
+        "operator": "^"
+      },
+      "result": "Result: 343",
+      "access": "read"
+    },
+    {
+      "tool": "python_stats",
+      "arguments": {},
+      "match_arguments": {
+        "dataset": "cr_0123456789ab",
+        "columns": [
+          "revenue"
+        ],
+        "include_correlations": false
+      },
+      "result": {
+        "status": "success",
+        "result": {
+          "descriptive_stats": {
+            "revenue": {
+              "count": 4,
+              "mean": 25,
+              "min": 10,
+              "max": 40
+            }
+          }
+        }
+      },
+      "access": "read"
+    },
+    {
+      "tool": "python_analysis",
+      "arguments": {},
+      "match_arguments": {
+        "dataset": "cr_0123456789ab"
+      },
+      "result": {
+        "status": "success",
+        "result": [
+          {
+            "region": "East",
+            "revenue": 30
+          },
+          {
+            "region": "West",
+            "revenue": 70
+          }
+        ]
+      },
+      "access": "read"
+    }
+  ]
+}

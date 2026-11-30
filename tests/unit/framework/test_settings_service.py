@@ -11,8 +11,7 @@ import pytest
 
 from framework.services import settings_service as settings_service_module
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsPatch, SettingsService
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from framework.utils.settings_merge import merge_settings_objects
 
 
 class _StubDB:
@@ -36,14 +35,14 @@ class _StubDB:
         validate_merged,
     ) -> Any:
         existing = validate_merged({} if self._override is None else self._override)
-        merged = validate_merged(SettingsService._deep_merge(existing, settings))
+        merged = validate_merged(merge_settings_objects(existing, settings))
         self.upserts.append((user_id, settings))
         self._override = merged
         return type("UserSettings", (), {"settings": self._override})()
 
     async def replace_user_settings(self, user_id: str, settings: dict[str, Any]) -> Any:
         self.replacements.append((user_id, settings))
-        self._override = SettingsService._deep_merge(settings, {})
+        self._override = merge_settings_objects(settings, {})
         return type("UserSettings", (), {"settings": self._override})()
 
 
@@ -87,7 +86,6 @@ def test_defaults_include_portable_client_and_memory_preferences():
     assert DEFAULT_SETTINGS["model"]["selectedChatAgentId"] is None
 
 
-@pytest.mark.asyncio
 async def test_get_settings_returns_fresh_portable_preferences(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     selected_chat_agent_id = str(uuid4())
@@ -120,7 +118,6 @@ async def test_get_settings_returns_fresh_portable_preferences(monkeypatch):
         {"model": {"selectedChatAgentId": "a" * 256}},
     ],
 )
-@pytest.mark.asyncio
 async def test_get_settings_rejects_invalid_persisted_contract(monkeypatch, override):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     service, _database = await _make_service(monkeypatch, override=override)
@@ -129,7 +126,6 @@ async def test_get_settings_rejects_invalid_persisted_contract(monkeypatch, over
         await service.get_settings("user-1")
 
 
-@pytest.mark.asyncio
 async def test_update_settings_writes_typed_patch(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
@@ -185,7 +181,6 @@ async def test_update_settings_writes_typed_patch(monkeypatch):
         ["not", "a", "settings", "object"],
     ],
 )
-@pytest.mark.asyncio
 async def test_update_settings_rejects_invalid_persisted_result(monkeypatch, invalid_override):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidate = AsyncMock()
@@ -201,7 +196,6 @@ async def test_update_settings_rejects_invalid_persisted_result(monkeypatch, inv
     invalidate.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_update_settings_dev_fallback_handles_database_errors(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
@@ -216,7 +210,6 @@ async def test_update_settings_dev_fallback_handles_database_errors(monkeypatch)
     assert current["appearance"]["chatBackgroundCss"] == "#0b1f3a"
 
 
-@pytest.mark.asyncio
 async def test_reset_settings_replaces_persisted_overrides(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
@@ -238,7 +231,6 @@ async def test_reset_settings_replaces_persisted_overrides(monkeypatch):
 
 
 @pytest.mark.parametrize("operation", ["get", "update", "reset"])
-@pytest.mark.asyncio
 async def test_settings_operations_require_tenant_context(monkeypatch, operation):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: None)
     get_database = AsyncMock()
@@ -256,7 +248,6 @@ async def test_settings_operations_require_tenant_context(monkeypatch, operation
     get_database.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_get_settings_surfaces_database_errors(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", False)
@@ -271,7 +262,6 @@ async def test_get_settings_surfaces_database_errors(monkeypatch):
         await SettingsService().get_settings("user-1")
 
 
-@pytest.mark.asyncio
 async def test_get_settings_dev_fallback_retries_database(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
@@ -289,7 +279,6 @@ async def test_get_settings_dev_fallback_retries_database(monkeypatch):
     assert broken_database.get_user_settings.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_service_resolves_database_per_tenant_call(monkeypatch):
     tenant = {"current": "tenant-a"}
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: tenant["current"])
@@ -319,7 +308,6 @@ async def _timezone_service(monkeypatch, stored: str = "") -> tuple[SettingsServ
     return await _make_service(monkeypatch, override=override)
 
 
-@pytest.mark.asyncio
 async def test_bootstrap_client_timezone_is_stored_and_read_back(monkeypatch):
     """A settings read carrying a client timezone records it, and the same
     service call an extension makes reads it back."""
@@ -339,7 +327,6 @@ async def test_bootstrap_client_timezone_is_stored_and_read_back(monkeypatch):
     assert await service.resolve_user_timezone("user-1") == "America/New_York"
 
 
-@pytest.mark.asyncio
 async def test_resolve_user_timezone_prefers_the_request_over_the_stored_value(monkeypatch):
     service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
 
@@ -349,7 +336,6 @@ async def test_resolve_user_timezone_prefers_the_request_over_the_stored_value(m
     assert await service.resolve_user_timezone("user-1") == "Europe/Berlin"
 
 
-@pytest.mark.asyncio
 async def test_resolve_user_timezone_is_none_when_nothing_is_known(monkeypatch):
     service, _ = await _timezone_service(monkeypatch)
 
@@ -359,7 +345,6 @@ async def test_resolve_user_timezone_is_none_when_nothing_is_known(monkeypatch):
         await service.resolve_user_timezone("user-1", client_timezone="   ")
 
 
-@pytest.mark.asyncio
 async def test_resolve_user_timezone_rejects_invalid_request_instead_of_falling_back(monkeypatch):
     service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
 
@@ -369,7 +354,6 @@ async def test_resolve_user_timezone_rejects_invalid_request_instead_of_falling_
     assert database.get_calls == 0
 
 
-@pytest.mark.asyncio
 async def test_resolve_user_timezone_uses_a_preloaded_document_without_a_second_read(monkeypatch):
     service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
     preloaded = await service.get_settings("user-1")
@@ -378,7 +362,6 @@ async def test_resolve_user_timezone_uses_a_preloaded_document_without_a_second_
     assert database.get_calls == 1
 
 
-@pytest.mark.asyncio
 async def test_unchanged_client_timezone_is_not_rewritten(monkeypatch):
     service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
 
@@ -393,7 +376,6 @@ async def test_unchanged_client_timezone_is_not_rewritten(monkeypatch):
     assert database.upserts == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "client_timezone",
     [None, "", "   ", "Mars/Olympus_Mons", "not a timezone", "../../etc/passwd"],
@@ -413,7 +395,6 @@ async def test_empty_or_invalid_client_timezone_never_overwrites_the_stored_one(
     assert await service.resolve_user_timezone("user-1") == "Europe/Berlin"
 
 
-@pytest.mark.asyncio
 async def test_storing_a_detected_timezone_invalidates_the_user_prompt_block_cache(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
@@ -435,7 +416,6 @@ async def test_storing_a_detected_timezone_invalidates_the_user_prompt_block_cac
     assert invalidations == [{"tenant_id": "tenant-a", "user_id": "user-1"}]
 
 
-@pytest.mark.asyncio
 async def test_capture_reads_a_document_that_always_carries_the_detected_field(monkeypatch):
     """A stored override with no personalization section still yields a complete
     document, so capture's direct field access cannot fail a bootstrap read."""

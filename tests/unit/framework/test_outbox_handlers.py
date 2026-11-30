@@ -45,8 +45,6 @@ from framework.services.outbox_handlers import (
 )
 from framework.services.outbox_service import get_registered_handlers
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 
 class _AsyncReturn:
     """Callable returning a fixed value from an awaitable — stand-in for the
@@ -570,7 +568,6 @@ async def test_record_llm_usage_binds_aware_created_at(monkeypatch) -> None:
 
     captured: dict[str, object] = {}
     monkeypatch.setattr("framework.services.outbox_handlers.get_current_tenant", lambda: "tenant")
-    monkeypatch.setattr("framework.billing.rejected_admission_usage.get_current_tenant", lambda: "tenant")
 
     class _InsertedRow:
         """Stands in for the RETURNING row of a successful insert."""
@@ -579,21 +576,8 @@ async def test_record_llm_usage_binds_aware_created_at(monkeypatch) -> None:
         def scalar_one_or_none():
             return "evt-1"
 
-    class _NoAttempt:
-        def mappings(self):
-            return self
-
-        def one_or_none(self):
-            return None
-
     class _CapturingSession:
-        async def scalar(self, _statement, _params):
-            # No retained rejection: this fixture exercises the ledger writer.
-            return {"eligible_attempt_id": None, "attempt_found": False}
-
         async def execute(self, _statement, params):
-            if "FROM provider_attempt_evidence" in str(_statement):
-                return _NoAttempt()
             captured.update(params)
             # The writer reads the RETURNING row to tell an insert from an
             # ON CONFLICT no-op; reporting the insert keeps this test on the

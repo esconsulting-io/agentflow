@@ -1,27 +1,29 @@
-"""Unit tests for ``_apply_anthropic_tool_cache`` and ``_extract_cache_tokens``.
+"""Unit tests for ``_apply_anthropic_tool_cache`` and ``extract_cache_tokens``.
 
 These guard the tool-definition cache breakpoint that stacks on top of the
 system-message breakpoint shipped in PR #204, and the provider-usage
 parsing that feeds per-turn cache-hit metrics.
 """
 
-import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from framework.llm._prompt_cache import (
     _apply_anthropic_tool_cache,
     resolve_anthropic_cache_ttls,
 )
+from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import (
     LiteLLMService,
-    _extract_cache_tokens,
 )
+from framework.llm.usage_helpers import extract_cache_tokens
 from framework.models.executable import ExecutionContext
-
-pytestmark = pytest.mark.unit
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from tests.fixtures.process_settings import configure_process_settings
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +31,7 @@ def _short_ttl(monkeypatch):
     """Pin short-TTL marker so assertions on ``{"type": "ephemeral"}`` stay
     deterministic regardless of the project-wide default flipping.
     """
-    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "5m")
+    configure_process_settings(monkeypatch, ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL="5m")
     yield
 
 
@@ -206,12 +208,12 @@ def test_tool_cache_skips_non_dict_last_entry():
 
 
 # ---------------------------------------------------------------------------
-# _extract_cache_tokens
+# extract_cache_tokens
 # ---------------------------------------------------------------------------
 
 
 def test_extract_cache_tokens_handles_none():
-    cache_usage = _extract_cache_tokens(None)
+    cache_usage = extract_cache_tokens(None)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (0, 0)
 
 
@@ -222,7 +224,7 @@ def test_extract_cache_tokens_anthropic_flat_attrs():
         cache_read_input_tokens=800,
         cache_creation_input_tokens=50,
     )
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (800, 50)
 
 
@@ -233,7 +235,7 @@ def test_extract_cache_tokens_anthropic_flat_dict():
         "cache_read_input_tokens": 900,
         "cache_creation_input_tokens": 100,
     }
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (900, 100)
 
 
@@ -243,7 +245,7 @@ def test_extract_cache_tokens_openai_nested_prompt_tokens_details():
         completion_tokens=200,
         prompt_tokens_details=SimpleNamespace(cached_tokens=400),
     )
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (400, 0)
 
 
@@ -253,7 +255,7 @@ def test_extract_cache_tokens_openai_nested_dict_shape():
         "completion_tokens": 200,
         "prompt_tokens_details": {"cached_tokens": 320},
     }
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (320, 0)
 
 
@@ -266,13 +268,13 @@ def test_extract_cache_tokens_openai_responses_input_tokens_details():
         output_tokens=200,
         input_tokens_details=SimpleNamespace(cached_tokens=410),
     )
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (410, 0)
 
 
 def test_extract_cache_tokens_no_cache_fields():
     usage = SimpleNamespace(input_tokens=100, output_tokens=50)
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (0, 0)
 
 
@@ -282,7 +284,7 @@ def test_extract_cache_tokens_invalid_types_raise():
         cache_creation_input_tokens=None,
     )
     with pytest.raises(ValueError, match="cache_read_input_tokens"):
-        _extract_cache_tokens(usage)
+        extract_cache_tokens(usage)
 
 
 def test_extract_cache_tokens_prefers_anthropic_over_openai_when_both_present():
@@ -295,7 +297,7 @@ def test_extract_cache_tokens_prefers_anthropic_over_openai_when_both_present():
         cache_creation_input_tokens=100,
         prompt_tokens_details=SimpleNamespace(cached_tokens=111),
     )
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (900, 100)
 
 
@@ -324,7 +326,7 @@ def test_extract_cache_tokens_anthropic_chat_completions_real_litellm_usage():
         speed=None,
     )
 
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert cache_usage.cache_read_tokens == 512
     assert cache_usage.cache_creation_tokens == 1024
 
@@ -347,7 +349,7 @@ def test_extract_cache_tokens_anthropic_real_litellm_usage_preserves_ttl_breakdo
         speed=None,
     )
 
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
 
     assert cache_usage.cache_creation_tokens == 1024
     assert cache_usage.cache_write_5m_tokens == 324
@@ -356,7 +358,7 @@ def test_extract_cache_tokens_anthropic_real_litellm_usage_preserves_ttl_breakdo
 
 
 def test_extract_cache_tokens_bedrock_cache_details_preserves_mixed_ttls():
-    cache_usage = _extract_cache_tokens(
+    cache_usage = extract_cache_tokens(
         {
             "cacheReadInputTokens": 512,
             "cacheWriteInputTokens": 1024,
@@ -375,7 +377,7 @@ def test_extract_cache_tokens_bedrock_cache_details_preserves_mixed_ttls():
 
 def test_extract_cache_tokens_rejects_ttl_breakdown_that_disagrees_with_aggregate():
     with pytest.raises(ValueError, match="does not equal"):
-        _extract_cache_tokens(
+        extract_cache_tokens(
             {
                 "cache_creation_input_tokens": 1025,
                 "cacheDetails": [
@@ -404,7 +406,7 @@ def test_extract_cache_tokens_anthropic_nested_creation_when_flat_attr_absent():
             cache_creation_tokens=1024,
         ),
     )
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (512, 1024)
 
 
@@ -420,7 +422,7 @@ def test_extract_cache_tokens_anthropic_responses_nested_creation():
             cache_creation_tokens=600,
         ),
     )
-    cache_usage = _extract_cache_tokens(usage)
+    cache_usage = extract_cache_tokens(usage)
     assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (300, 600)
 
 
@@ -429,108 +431,70 @@ def test_extract_cache_tokens_anthropic_responses_nested_creation():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_create_chat_completion_tags_last_tool_for_anthropic():
-    """End-to-end: non-stream create_chat_completion with Anthropic + tools
-    stamps cache_control on the last tool in the list forwarded to
-    litellm.acompletion, extracts cache-token usage, and records it on the
-    execution context via custom metrics.
-    """
-    svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "anthropic/claude-sonnet-4-5-20250929"
-    svc.request_timeout = 60
-    svc.enable_token_counting = True
-    svc.enable_cost_tracking = False
-    svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.Semaphore(1)
+async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch):
+    """The normal native HTTP path tags the final tool and retains exact cache metrics."""
+    captured = []
+
+    async def transport(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg_cache",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": "pong"}],
+                "stop_reason": "end_turn",
+                "usage": {
+                    "input_tokens": 150,
+                    "output_tokens": 40,
+                    "cache_read_input_tokens": 1000,
+                    "cache_creation_input_tokens": 50,
+                },
+            },
+        )
 
     tools = [_openai_tool("alpha"), _openai_tool("beta"), _openai_tool("gamma")]
-    messages = [
-        {"role": "system", "content": "You are helpful."},
-        {"role": "user", "content": "ping"},
-    ]
-
-    # Usage payload with Anthropic-style flat cache counters.
-    fake_usage = SimpleNamespace(
-        prompt_tokens=1200,
-        completion_tokens=40,
-        cache_read_input_tokens=1000,
-        cache_creation_input_tokens=50,
-    )
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="pong", tool_calls=None))],
-        usage=fake_usage,
-    )
-
     context = ExecutionContext(call_id="call_int_test", conversation_id="conv_int_test")
-
-    with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-5-20250929")),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(
-                return_value=SimpleNamespace(
-                    params={},
-                    billing_scope_id="billing-scope-test",
-                    credential_version_id="credential-version-test",
-                    billing_scope_kind="platform",
-                    pricing_authorization="standard_list",
-                )
-            ),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-        ),
-        patch(
-            "framework.llm.litellm_service.get_model_context_window",
-            return_value=200000,
-        ),
-    ):
-        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
-        await svc.create_chat_completion(
-            messages=messages,
-            model="anthropic/claude-sonnet-4-5-20250929",
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    monkeypatch.setattr("framework.llm.litellm_service.record_llm_request_snapshot", AsyncMock())
+    monkeypatch.setattr(
+        "framework.llm.litellm_service.resolve_tenant_model", AsyncMock(return_value=SimpleNamespace(model=model))
+    )
+    monkeypatch.setattr(
+        "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+        AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "test-key"})),
+    )
+    usage_recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", usage_recorder)
+    legacy = AsyncMock(side_effect=AssertionError("Anthropic cache request reached LiteLLM"))
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", legacy)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+        service = LiteLLMService()
+        output = await service.create_chat_completion(
+            messages=[{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "ping"}],
+            model=model,
             temperature=1.0,
             stream=False,
             tools=tools,
             context=context,
             tenant_id="tenant-x",
         )
-
-    # Verify litellm.acompletion was called with the tool list carrying
-    # cache_control on the LAST tool only.
-    call_kwargs = mock_litellm.acompletion.call_args.kwargs
-    forwarded_tools = call_kwargs.get("tools")
-    assert forwarded_tools is not None
-    assert len(forwarded_tools) == 3
-    assert "cache_control" not in forwarded_tools[0]
-    assert "cache_control" not in forwarded_tools[1]
+    legacy.assert_not_awaited()
+    assert output.choices[0].message.content == "pong"
+    assert usage_recorder.await_args.kwargs["cached_tokens"] == 1000
+    assert usage_recorder.await_args.kwargs["cache_write_tokens"] == 50
+    forwarded_tools = captured[0]["tools"]
+    assert [tool["name"] for tool in forwarded_tools] == ["alpha", "beta", "gamma"]
+    assert all("cache_control" not in tool for tool in forwarded_tools[:2])
     assert forwarded_tools[2]["cache_control"] == {"type": "ephemeral"}
-    # Original caller list is unmodified.
     assert "cache_control" not in tools[2]
-
-    # Verify cache-token metrics landed on the context's custom metrics.
     assert context.custom_metrics["primary_cache_read_tokens"] == 1000
     assert context.custom_metrics["primary_cache_creation_tokens"] == 50
     assert context.custom_metrics["primary_input_tokens"] == 1200
     assert context.custom_metrics["primary_output_tokens"] == 40
 
 
-@pytest.mark.asyncio
 async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
     """Non-stream OpenAI completion with no cache hit records zero cache-read
     tokens (cache miss is still a valid signal to graph).
@@ -538,10 +502,8 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-5.4"
     svc.request_timeout = 60
-    svc.enable_token_counting = True
-    svc.enable_cost_tracking = False
     svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.Semaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
 
     fake_usage = SimpleNamespace(
         prompt_tokens=500,
@@ -556,7 +518,7 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
     context = ExecutionContext(call_id="call_no_cache", conversation_id="conv_no_cache")
 
     with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -586,6 +548,7 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
         patch("framework.llm.litellm_service.get_model_context_window", return_value=128000),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)

@@ -6,8 +6,6 @@ import pytest
 
 from framework.llm.batch_service import BatchLLMService
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _RecordingLLMService:
     def __init__(self, responses: list[dict[str, Any]] | None = None) -> None:
@@ -19,7 +17,6 @@ class _RecordingLLMService:
         return self.responses
 
 
-@pytest.mark.asyncio
 async def test_process_batch_does_not_bill_placeholder_prompts_for_build_failures():
     llm_service = _RecordingLLMService(
         responses=[
@@ -57,7 +54,6 @@ async def test_process_batch_does_not_bill_placeholder_prompts_for_build_failure
     ]
 
 
-@pytest.mark.asyncio
 async def test_process_batch_requires_usage_event_key_alignment():
     service = BatchLLMService(_RecordingLLMService())
 
@@ -70,13 +66,12 @@ async def test_process_batch_requires_usage_event_key_alignment():
         )
 
 
-@pytest.mark.asyncio
-async def test_process_batch_returns_build_failures_without_provider_call_when_all_builds_fail():
+async def test_process_batch_returns_build_failures_without_provider_call_when_all_builds_fail(caplog):
     llm_service = _RecordingLLMService()
     service = BatchLLMService(llm_service)
 
     def build_messages(_item: str) -> list[dict[str, str]]:
-        raise ValueError("missing prompt")
+        raise ValueError("missing prompt: api_key=private-builder-key")
 
     results = await service.process_batch(
         items=["a", "b"],
@@ -85,13 +80,13 @@ async def test_process_batch_returns_build_failures_without_provider_call_when_a
     )
 
     assert llm_service.calls == []
+    assert "private-builder-key" not in caplog.text
     assert results == [
-        {"success": False, "result": None, "error": "build_messages failed: missing prompt"},
-        {"success": False, "result": None, "error": "build_messages failed: missing prompt"},
+        {"success": False, "result": None, "error": "build_messages failed: missing prompt: api_key=[REDACTED]"},
+        {"success": False, "result": None, "error": "build_messages failed: missing prompt: api_key=[REDACTED]"},
     ]
 
 
-@pytest.mark.asyncio
 async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch: pytest.MonkeyPatch):
     llm_service = _RecordingLLMService(responses=[{"success": True, "content": "result-a"}])
     service = BatchLLMService(llm_service)
@@ -129,7 +124,6 @@ async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch
         ('{"answer": "yes"}', {"answer": "yes"}),
     ],
 )
-@pytest.mark.asyncio
 async def test_process_batch_response_format_parses_supported_json_fence_shapes(
     content: str,
     expected: dict[str, str],
@@ -154,7 +148,6 @@ async def test_process_batch_response_format_parses_supported_json_fence_shapes(
         "not json at all",
     ],
 )
-@pytest.mark.asyncio
 async def test_process_batch_response_format_rejects_unsupported_json_fence_shapes(content: str) -> None:
     llm_service = _RecordingLLMService(responses=[{"success": True, "content": content}])
     service = BatchLLMService(llm_service)

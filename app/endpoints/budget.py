@@ -24,16 +24,16 @@ from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler
 
 from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.endpoints.scope_selection import resolve_scoped_budget_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import LLM_BUDGET_PER_USER
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import (
-    resolve_budget_context,
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
 )
 from framework.budget.effective_policy import resolve_effective_budget_policy
+from framework.budget.partitions import next_month_reset_utc
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
 from framework.budget.policy_store import (
     ActiveBudgetPolicy,
@@ -47,9 +47,9 @@ from framework.budget.policy_store import (
     registered_budget_policy_default,
 )
 from framework.budget.providers import tenant_budget_context
+from framework.budget.user_settings import list_user_monthly_budgets, set_user_monthly_budget
 from framework.database.connection import get_current_tenant, get_database
 from framework.extensions.budget_context import BudgetReportingEntitlement
-from framework.llm.litellm_service import next_month_reset_utc
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopeOption,
@@ -57,8 +57,6 @@ from framework.plugins.contracts import (
     ScopeRef,
 )
 from framework.plugins.principal_adapter import to_plugin_auth_principal
-from framework.plugins.registry import PluginProviderNotFoundError
-from framework.services.user_budget_service import list_user_monthly_budgets, set_user_monthly_budget
 
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
 
@@ -76,41 +74,6 @@ def budget_mutation_metadata(
         raise HTTPException(status_code=403, detail="Budget mutation tenant context does not match the principal.")
     request_id = getattr(http_request.state, "request_id", None)
     return {"request_id": request_id if isinstance(request_id, str) and request_id else None, "reason": reason.strip()}
-
-
-async def _resolve_scoped_budget_principal(
-    request: Request,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> AuthenticatedPrincipal:
-    """Bind admin budget reads and writes to the selected canonical scope."""
-
-    selection = await resolve_admin_scope_selection(request, current_user)
-    if selection is None:
-        return current_user
-    provider_id, scope_path = selection
-    plugin_principal = to_plugin_auth_principal(current_user)
-    try:
-        budget_context = await resolve_budget_context(
-            principal=plugin_principal,
-            tenant_name=current_user.tenant_name,
-            scope_path=scope_path,
-        )
-    except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Budget scope resolution is temporarily unavailable.",
-        ) from exc
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Budget scope is invalid or no longer authorized.",
-        ) from exc
-
-    return principal_with_verified_scope(
-        current_user,
-        provider_id=provider_id,
-        scope_path=scope_path,
-    ).model_copy(update={"runtime_budget_context": budget_context})
 
 
 class BudgetResponse(DecimalCompatibilityResponse):
@@ -205,7 +168,6 @@ class BudgetUpdateRequest(BaseModel):
 
     tenant_cap_usd: Decimal | None = Field(default=None, gt=0, decimal_places=8, allow_inf_nan=False)
     user_budget_enabled: bool | None = None
-    counter_rules: dict[str, BudgetCounterRule] | None = None
     expected_lock_version: int | None = Field(default=None, ge=1)
     reason: str = Field(
         default="Administrative budget update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
@@ -220,11 +182,17 @@ class BudgetPolicyTemplateResponse(BaseModel):
     document: BudgetPolicyDocument
 
 
+class WritableBudgetPolicyDocument(BudgetPolicyDocument):
+    # v1 policy digests include this empty object. Historical documents keep
+    # their original schema and can still be read for reconciliation.
+    counter_rules: dict[str, BudgetCounterRule] = Field(default_factory=dict, max_length=0)
+
+
 class BudgetPolicyTemplateUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_lock_version: int = Field(ge=1)
-    document: BudgetPolicyDocument
+    document: WritableBudgetPolicyDocument
     reason: str = Field(
         default="Administrative policy update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
     )
@@ -436,11 +404,7 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
             for key, rule in effective.document.counter_rules.items()
             if rule.counter_kind != "team" or "team" in enabled_guardrails
         },
-        available_counter_rule_types=[
-            item
-            for item in registered_counter_rule_types()
-            if item["counter_kind"] != "team" or "team" in enabled_guardrails
-        ],
+        available_counter_rule_types=list(registered_counter_rule_types()),
         primary_budget=PrimaryBudgetResponse(
             subject=BudgetSubjectResponse(
                 provider=budget_context.funder_subject.provider,
@@ -467,22 +431,20 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
     return response
 
 
-async def _user_budget_payload(
+def _user_budget_payload(
     user_id: str,
-    user_override_usd: float | None,
+    user_override_usd: Decimal | None,
     *,
-    tenant_cap_usd: float,
+    tenant_cap_usd: Decimal,
     user_default_usd: Decimal | None,
 ) -> UserBudgetResponse:
     user_cap = user_override_usd if user_override_usd is not None else user_default_usd
     if user_cap is None:
-        user_cap = LLM_BUDGET_PER_USER  # Display-only default while user budgets are disabled.
+        user_cap = Decimal(str(LLM_BUDGET_PER_USER))  # Display-only default while user budgets are disabled.
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
-    saved_override = Decimal(str(user_override_usd)) if user_override_usd is not None else None
     return UserBudgetResponse(
         user_id=user_id,
-        monthly_budget_usd=saved_override,
-        monthly_budget_usd_exact=saved_override,
+        monthly_budget_usd=user_override_usd,
         user_cap_usd=user_cap,
         tenant_cap_usd=tenant_cap_usd,
         period_resets_at=reset_iso,
@@ -491,7 +453,7 @@ async def _user_budget_payload(
 
 @router.post("/prepare", response_model=BudgetResponse)
 async def prepare_budget(
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> BudgetResponse:
     """Prepare only the selected funder for ordinary budget management.
 
@@ -529,7 +491,7 @@ async def prepare_budget(
 
 @router.get("", response_model=BudgetResponse)
 async def get_budget(
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> BudgetResponse:
     """Return the resolved tenant cap."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -540,7 +502,7 @@ async def get_budget(
 async def update_budget(
     request: BudgetUpdateRequest,
     http_request: Request,
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> BudgetResponse:
     """Upsert the per-tenant budget override.
 
@@ -569,14 +531,6 @@ async def update_budget(
         if request.user_budget_enabled is None:
             raise HTTPException(status_code=400, detail="user_budget_enabled must be true or false.")
         update_fields["user_budget_enabled"] = request.user_budget_enabled
-    if "counter_rules" in request.model_fields_set:
-        if request.counter_rules is None:
-            raise HTTPException(status_code=400, detail="counter_rules must be an object.")
-        if "team" not in enabled_guardrails and any(
-            rule.counter_kind == "team" for rule in request.counter_rules.values()
-        ):
-            raise HTTPException(status_code=400, detail="Team budgets are not supported.")
-        update_fields["counter_rules"] = request.counter_rules
     if update_fields:
         db = await get_database()
         async with db.async_session_factory() as session:
@@ -638,7 +592,7 @@ def _template_response(active: ActiveBudgetPolicy) -> BudgetPolicyTemplateRespon
 @router.get("/templates/{policy_id}", response_model=BudgetPolicyTemplateResponse)
 async def get_budget_policy_template(
     policy_id: str,
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> BudgetPolicyTemplateResponse:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     db = await get_database()
@@ -656,7 +610,7 @@ async def put_budget_policy_template(
     policy_id: str,
     request: BudgetPolicyTemplateUpdateRequest,
     http_request: Request,
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> BudgetPolicyTemplateResponse:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     audit = budget_mutation_metadata(current_user, http_request, reason=request.reason)
@@ -713,7 +667,7 @@ async def _reporting_entitlement(
 @router.get("/usage", response_model=BudgetUsageSummaryResponse)
 async def get_budget_usage(
     days: int = Query(30, ge=1, le=365),
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> BudgetUsageSummaryResponse:
     """Return entitlement-filtered analytical rollups beside the live hard-stop state."""
     await require_tenant_admin_principal(
@@ -831,7 +785,7 @@ async def get_budget_usage(
 @router.get("/users", response_model=UserBudgetListResponse)
 async def list_user_budgets(
     user_id: list[str] | None = Query(None, description="Repeatable user id filter."),
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> UserBudgetListResponse:
     """Return the resolved tenant and user caps for requested users."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -843,7 +797,7 @@ async def list_user_budgets(
 @router.post("/users/query", response_model=UserBudgetListResponse)
 async def query_user_budgets(
     request: UserBudgetQueryRequest,
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> UserBudgetListResponse:
     """Return per-user budget caps using a JSON body for large tenant user sets."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -873,11 +827,11 @@ async def _list_user_budgets_payload(
             active_template=active,
         )
         await session.commit()
-    tenant_cap = float(effective.document.monthly_cap_usd)
+    tenant_cap = effective.document.monthly_cap_usd
     users: list[UserBudgetResponse] = []
     for resolved_user_id, monthly_budget in values.items():
         users.append(
-            await _user_budget_payload(
+            _user_budget_payload(
                 resolved_user_id,
                 monthly_budget,
                 tenant_cap_usd=tenant_cap,
@@ -891,7 +845,7 @@ async def _list_user_budgets_payload(
 async def update_user_budget(
     request: UserBudgetUpdateRequest,
     http_request: Request,
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
 ) -> UserBudgetResponse:
     """Upsert a user's monthly LLM budget override."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -913,9 +867,9 @@ async def update_user_budget(
             active_template=active,
         )
         await session.commit()
-    return await _user_budget_payload(
+    return _user_budget_payload(
         user_id,
         monthly_budget,
-        tenant_cap_usd=float(effective.document.monthly_cap_usd),
+        tenant_cap_usd=effective.document.monthly_cap_usd,
         user_default_usd=effective.document.user_monthly_cap_usd,
     )

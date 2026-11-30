@@ -142,7 +142,6 @@ def _assert_conversation_summary_event(message: dict) -> None:
     assert "<conversation_summary>" in message["content"]
 
 
-@pytest.mark.asyncio
 async def test_compaction_notice_is_hidden_system_event(monkeypatch):
     captured: dict = {}
 
@@ -167,7 +166,6 @@ async def test_compaction_notice_is_hidden_system_event(monkeypatch):
     assert "summarized to manage context length" not in captured["content"]
 
 
-@pytest.mark.asyncio
 async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -247,7 +245,6 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     assert checkpoint_store[conv_id]["covered_until_seq"] == 6
 
 
-@pytest.mark.asyncio
 async def test_compact_history_traces_compaction_subphases(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -306,7 +303,6 @@ async def test_compact_history_traces_compaction_subphases(monkeypatch):
     assert {event.parent_call_id for event in recorder.events} == {parent_call_id}
 
 
-@pytest.mark.asyncio
 async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
     checkpoint_store: dict[str, dict] = {
         "conv_manual_stale": {
@@ -368,7 +364,6 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
     assert checkpoint_store["conv_manual_stale"]["covered_until_seq"] == 6
 
 
-@pytest.mark.asyncio
 async def test_checkpoint_io_is_skipped_without_seqs(monkeypatch):
     """Without any message ``_seq``, checkpoint is neither loaded nor persisted."""
 
@@ -405,7 +400,6 @@ async def test_checkpoint_io_is_skipped_without_seqs(monkeypatch):
     _assert_conversation_summary_event(pruned[1])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "service, error",
     [
@@ -434,7 +428,6 @@ async def test_failed_compaction_never_returns_incomplete_context(service, error
     assert history == original
 
 
-@pytest.mark.asyncio
 async def test_system_event_messages_in_body_get_summarized_with_chronological_flow():
     """System_event messages (durable user-role with <system_events>) stay in
     chronological order. When they fall in the summarized prefix the
@@ -479,7 +472,6 @@ async def test_system_event_messages_in_body_get_summarized_with_chronological_f
     assert "User: u1" in llm.prompts[0]
 
 
-@pytest.mark.asyncio
 async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -529,7 +521,6 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     assert pruned_second[1]["content"] != pruned_first[1]["content"]
 
 
-@pytest.mark.asyncio
 async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -578,7 +569,6 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
     assert conv_id not in checkpoint_store
 
 
-@pytest.mark.asyncio
 async def test_system_seq_boundary_persists_when_real(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -627,7 +617,6 @@ async def test_system_seq_boundary_persists_when_real(monkeypatch):
     assert checkpoint_store[conv_id]["covered_until_seq"] == 50
 
 
-@pytest.mark.asyncio
 async def test_current_oversized_checkpoint_is_reused_unchanged(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -686,7 +675,6 @@ async def test_current_oversized_checkpoint_is_reused_unchanged(monkeypatch):
     assert checkpoint_store[conv_id]["summary_text"] == "x" * 13_000
 
 
-@pytest.mark.asyncio
 async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     checkpoint_store: dict[str, dict] = {
         "conv_retry": {
@@ -772,7 +760,6 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     assert checkpoint_store["conv_retry"]["covered_until_seq"] == 6
 
 
-@pytest.mark.asyncio
 async def test_checkpoint_cas_retry_does_not_accept_incompatible_winner(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(keep_messages=2),
@@ -851,7 +838,6 @@ def test_count_messages_covered_by_seq_negative_is_zero():
     assert ConversationMemoryManager._count_messages_covered_by_seq([1, 2], [True, True], -1) == 0
 
 
-@pytest.mark.asyncio
 async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -895,7 +881,6 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     assert conv_id not in manager._conversation_locks
 
 
-@pytest.mark.asyncio
 async def test_conversation_lock_is_not_replaced_while_held() -> None:
     manager = ConversationMemoryManager(config=MemoryConfig(), llm_service=_FakeLLMService())
     held = manager._get_conversation_lock("active-conversation")
@@ -908,7 +893,6 @@ async def test_conversation_lock_is_not_replaced_while_held() -> None:
         held.release()
 
 
-@pytest.mark.asyncio
 async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch):
     """The reduce step is budgeted like the map step, not assumed to fit.
 
@@ -942,7 +926,6 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
     assert len(manager.llm_service.prompts) > 3
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["openai/gpt-5.4", "anthropic/claude-sonnet-4-5-20250929"])
 async def test_real_tokenizer_charges_a_nonzero_base_for_an_empty_message_list(model):
     """``count_outbound_context_tokens`` subtracts a per-message base charge.
@@ -971,7 +954,6 @@ def test_checkpoint_without_fingerprint_is_rewritten_not_extended():
     )
 
 
-@pytest.mark.asyncio
 async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summary(monkeypatch):
     """When ``old_msgs[0]`` is a ``<conversation_summary>`` event message, the
     summarizer is called with ``prior_summary`` set and the summary message
@@ -1030,7 +1012,6 @@ async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summ
     )
 
 
-@pytest.mark.asyncio
 async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatch):
     """When the incremental-delta path runs and ``delta_msgs[0]`` is a
     ``<conversation_summary>`` event message (its seq sits past the
@@ -1181,7 +1162,6 @@ def test_extract_summary_text_sanitizes_protocol_leak_from_summarizer_output():
     assert out == f"The user asked about email. {_ARTIFACT_PLACEHOLDER}"
 
 
-@pytest.mark.asyncio
 async def test_load_checkpoint_scrubs_stored_summary(monkeypatch):
     conv_id = "conv_scrub_on_load"
     stored = MemoryCheckpoint(
@@ -1245,7 +1225,6 @@ async def test_load_checkpoint_scrubs_stored_summary(monkeypatch):
     assert _PROTOCOL_LEAK not in repr(warnings)
 
 
-@pytest.mark.asyncio
 async def test_load_checkpoint_returns_sanitized_summary_when_repair_cas_misses(monkeypatch):
     stored = MemoryCheckpoint(
         summary_text=f"Earlier the assistant emitted {_PROTOCOL_LEAK}",
@@ -1271,7 +1250,6 @@ async def test_load_checkpoint_returns_sanitized_summary_when_repair_cas_misses(
     assert stored["summary_text"] == f"Earlier the assistant emitted {_PROTOCOL_LEAK}"
 
 
-@pytest.mark.asyncio
 async def test_load_checkpoint_repairs_scoped_stored_summary(monkeypatch):
     conv_id = "conv_scoped_scrub_on_load"
     scope_key = "child-agent"
@@ -1346,7 +1324,6 @@ def _summary_headed_history(prior_summary_text: str, *pairs: tuple[str, str]) ->
     return result
 
 
-@pytest.mark.asyncio
 async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
     """A history that already starts with a prior summary must fold that
     summary into ``prior_summary`` rather than anchoring it and stacking a
@@ -1414,7 +1391,6 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
     )
 
 
-@pytest.mark.asyncio
 async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monkeypatch):
     """A None-seq message mid-history is assigned a synthetic ordering seq that
     can numerically collide with a later real part seq. Coverage must be
@@ -1492,7 +1468,6 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
     assert captured["prior_summary"] == "covers through seq 2"
 
 
-@pytest.mark.asyncio
 async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
     """When the target boundary message has a synthetic (None) seq, the existing
     checkpoint must still be READ (so no full re-summary), even though the
@@ -1554,7 +1529,6 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
     assert len(summary_msgs) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stale_checkpoint", [False, True])
 async def test_compaction_waits_for_complete_coverage_in_the_same_turn(stale_checkpoint, monkeypatch):
     import asyncio

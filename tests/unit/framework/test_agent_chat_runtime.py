@@ -39,7 +39,6 @@ async def _events(*events: Any):
         yield event
 
 
-@pytest.mark.asyncio
 async def test_conversation_run_starts_require_canonical_user_id() -> None:
     with pytest.raises(ValueError, match="user_id must be a non-empty canonical string"):
         await agent_chat_runtime.start_conversation_run(
@@ -54,7 +53,6 @@ async def test_conversation_run_starts_require_canonical_user_id() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypatch) -> None:
     finalize_run = AsyncMock(return_value=None)
     create_marker = AsyncMock()
@@ -73,7 +71,6 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
     create_marker.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_auto_skip_pending_question_requests_keeps_marker_when_user_cannot_answer(monkeypatch) -> None:
     marker = SimpleNamespace(id="marker_123", source_type="question_request", source_id="question_123")
     list_markers = AsyncMock(return_value=[marker])
@@ -94,7 +91,6 @@ async def test_auto_skip_pending_question_requests_keeps_marker_when_user_cannot
     resolve_marker.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_auto_skip_pending_question_requests_does_not_block_chat_when_marker_lookup_fails(monkeypatch) -> None:
     list_markers = AsyncMock(side_effect=RuntimeError("marker store unavailable"))
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "list_markers", list_markers)
@@ -113,7 +109,6 @@ async def test_auto_skip_pending_question_requests_does_not_block_chat_when_mark
     )
 
 
-@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_projects_approval_request_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     create_marker = AsyncMock()
@@ -157,7 +152,6 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
     create_marker.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_keeps_escalated_approval_active(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     monkeypatch.setattr(
@@ -198,7 +192,6 @@ async def test_record_conversation_run_event_markers_keeps_escalated_approval_ac
     }
 
 
-@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_keeps_pending_approval_active(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     monkeypatch.setattr(
@@ -226,7 +219,6 @@ async def test_record_conversation_run_event_markers_keeps_pending_approval_acti
     assert kwargs["value"]["escalated"] is True
 
 
-@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_resolves_approval_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     resolve_marker = AsyncMock()
@@ -260,7 +252,6 @@ async def test_record_conversation_run_event_markers_resolves_approval_once(monk
     resolve_marker.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_rejects_request_id_alias() -> None:
     with pytest.raises(ValueError, match="content.id"):
         await agent_chat_runtime.record_conversation_run_event_markers(
@@ -276,7 +267,6 @@ async def test_record_conversation_run_event_markers_rejects_request_id_alias() 
         )
 
 
-@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_rejects_missing_seq(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     monkeypatch.setattr(
@@ -591,7 +581,6 @@ def test_derive_run_status_ignores_child_end_error_when_root_completes() -> None
     assert error_info is None
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypatch) -> None:
 
     finalized: dict[str, Any] = {}
@@ -694,7 +683,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert closed_spans == [True]
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_publishes_approval_when_marker_projection_fails(monkeypatch) -> None:
     finalized: dict[str, Any] = {}
     marker_projection = AsyncMock(side_effect=SQLAlchemyError("marker store unavailable"))
@@ -758,7 +746,6 @@ async def test_consume_agent_chat_stream_publishes_approval_when_marker_projecti
     }
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monkeypatch) -> None:
     finalized: dict[str, Any] = {}
 
@@ -813,7 +800,6 @@ async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monk
     assert finalized["error_info"]["stop_reason"] == "max_turns"
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_info(monkeypatch) -> None:
     finalized: dict[str, Any] = {}
     span = SimpleNamespace(error=0)
@@ -872,7 +858,6 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
     assert close_error_flags == [0]
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypatch) -> None:
     finalized: dict[str, Any] = {}
     span = SimpleNamespace(error=0)
@@ -922,7 +907,6 @@ async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypat
     assert close_error_flags == [1]
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_marks_finalization_failure_and_preserves_exception(monkeypatch) -> None:
     span = SimpleNamespace(error=0, tags={})
     span.set_tags = lambda tags: span.tags.update(tags)
@@ -970,7 +954,6 @@ async def test_consume_agent_chat_stream_marks_finalization_failure_and_preserve
     assert close_error_flags == [1]
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(monkeypatch) -> None:
     refreshed = asyncio.Event()
 
@@ -1009,7 +992,6 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
     refresh_run_activity.assert_awaited_with("run_123")
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(monkeypatch) -> None:
     refresh_started = asyncio.Event()
     refresh_cancelled = asyncio.Event()
@@ -1064,7 +1046,6 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
     assert refresh_cancelled.is_set()
 
 
-@pytest.mark.asyncio
 async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) -> None:
     finalized: dict[str, Any] = {}
 
@@ -1103,7 +1084,6 @@ async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) 
     assert finalized["run_id"] == "run_123"
 
 
-@pytest.mark.asyncio
 async def test_conversation_run_freshness_heartbeats_and_stops(monkeypatch) -> None:
     refresh_run_activity = AsyncMock(return_value=None)
     monkeypatch.setattr(agent_chat_runtime, "refresh_conversation_run_activity_best_effort", refresh_run_activity)
@@ -1122,7 +1102,6 @@ async def test_conversation_run_freshness_heartbeats_and_stops(monkeypatch) -> N
     assert refresh_run_activity.await_count == count_after_exit
 
 
-@pytest.mark.asyncio
 async def test_conversation_run_freshness_noop_without_run_id(monkeypatch) -> None:
     refresh_run_activity = AsyncMock(return_value=None)
     monkeypatch.setattr(agent_chat_runtime, "refresh_conversation_run_activity_best_effort", refresh_run_activity)
@@ -1134,7 +1113,6 @@ async def test_conversation_run_freshness_noop_without_run_id(monkeypatch) -> No
     refresh_run_activity.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatch) -> None:
     """A long-running tool that emits no events still refreshes progress.
 
@@ -1177,7 +1155,6 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
     assert set(progress_calls) == {"root"}
 
 
-@pytest.mark.asyncio
 async def test_detached_progress_heartbeat_quiet_after_tool_closes() -> None:
     """Once no tool is open and no events flow, the heartbeat stops stamping.
 

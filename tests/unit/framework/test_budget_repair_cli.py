@@ -51,43 +51,6 @@ def test_inventory_does_not_require_operator_mutation_fields():
     assert args.actor is None and args.reason is None
 
 
-@pytest.mark.parametrize("omitted", ["--approval-reference", "--confirm-exposure-approved", "--generation"])
-def test_historical_hold_requires_complete_explicit_approval(omitted):
-    import uuid
-
-    arguments = [
-        "hold-exposure",
-        "--tenant",
-        "tenant",
-        "--environment",
-        "test",
-        "--period",
-        "2026-10-01",
-        "--subject",
-        "a" * 64,
-        "--actor",
-        "operator",
-        "--reason",
-        "approved risk",
-        "--attempt-id",
-        str(uuid.uuid4()),
-        "--evidence-digest",
-        "b" * 64,
-        "--generation",
-        str(uuid.uuid4()),
-        "--exposure-usd",
-        "0.1",
-        "--approval-reference",
-        "finance:QA",
-        "--confirm-exposure-approved",
-    ]
-    assert cli.parse_args(arguments).exposure_usd > 0
-    index = arguments.index(omitted)
-    del arguments[index : index + (1 if omitted == "--confirm-exposure-approved" else 2)]
-    with pytest.raises(SystemExit):
-        cli.parse_args(arguments)
-
-
 def test_context_file_rejects_hidden_normalization(tmp_path):
     from framework.budget.operator_repair import load_context_file
 
@@ -185,7 +148,6 @@ def test_context_file_rejects_duplicate_identity_fields(tmp_path):
         load_context_file(path)
 
 
-@pytest.mark.asyncio
 async def test_wrong_environment_refuses_before_extension_or_database_work(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
 
@@ -204,42 +166,32 @@ async def test_wrong_environment_refuses_before_extension_or_database_work(monke
     extensions.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "extra",
-    [
-        [],
-        ["--confirm-exposure-unreserved", "--exposure-usd", "0"],
-        ["--confirm-exposure-unreserved", "--confirm-exposure-approved"],
-    ],
-    ids=["missing-confirmation", "amount-not-allowed", "conflicting-confirmation"],
-)
-def test_unreserved_exclusion_requires_its_own_confirmation_and_rejects_an_amount(extra):
-    import uuid
-
-    arguments = [
-        "exclude-exposure",
-        "--tenant",
-        "tenant",
-        "--environment",
-        "test",
-        "--period",
-        "2026-10-01",
-        "--subject",
-        "a" * 64,
-        "--actor",
-        "operator",
-        "--reason",
-        "accepted uncertainty",
-        "--attempt-id",
-        str(uuid.uuid4()),
-        "--evidence-digest",
-        "b" * 64,
-        "--generation",
-        str(uuid.uuid4()),
-        "--approval-reference",
-        "qa:approved",
-    ]
-    assert cli.parse_args(arguments + ["--confirm-exposure-unreserved"]).exposure_usd is None
+@pytest.mark.parametrize("action", ["initialize", "cutover", "blockers", "hold-exposure", "exclude-exposure"])
+def test_retired_accounting_actions_are_rejected_before_services_open(action):
     with pytest.raises(SystemExit) as error:
-        cli.parse_args(arguments + extra)
+        cli.parse_args([action, "--tenant", "tenant"])
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("option", ["--confirm-legacy-writers-quiesced", "--allow-live-legacy-writers"])
+def test_repair_rejects_retired_writer_overrides(option):
+    with pytest.raises(SystemExit) as error:
+        cli.parse_args(
+            [
+                "repair",
+                "--tenant",
+                "tenant",
+                "--environment",
+                "test",
+                "--period",
+                "2026-10-01",
+                "--subject",
+                "a" * 64,
+                "--actor",
+                "operator",
+                "--reason",
+                "incident",
+                option,
+            ]
+        )
     assert error.value.code == 2

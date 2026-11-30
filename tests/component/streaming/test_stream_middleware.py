@@ -46,10 +46,6 @@ from framework.streaming.artifact_parsers import (
 )
 
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.unit,
-]
 
 # Model deltas for `` ref="cr_123456abcdef" />\n\nDone.`` exactly as tiktoken
 # o200k_base and cl100k_base tokenize it: a cache-ref tag never arrives whole.

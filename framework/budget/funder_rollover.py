@@ -1,4 +1,4 @@
-"""Bounded month rollover for explicitly cut-over funders, never new identities."""
+"""Bounded month rollover for enrolled funders, never new identities."""
 
 import asyncio
 from dataclasses import replace
@@ -9,13 +9,13 @@ import uuid
 import sqlalchemy as sa
 
 from config import settings as config
+from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
-from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import RebuildPending
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
-from framework.budget.identity import BudgetPeriod, TenantShardIdentity
+from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key_for
 from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -29,8 +29,8 @@ async def roll_over_due_funders(
 ) -> dict[str, int]:
     """Reuse reviewed enrollment, revalidate current caps, retain prior-month state.
 
-    Only an enabled admission composition may advance an existing cutover.
-    Unknown current-month legacy exposure still blocks. Interrupted rebuilds
+    Advance only funding identities that are already enrolled.
+    Unresolved current-month accounting still blocks. Interrupted rebuilds
     belong to the reconciliation worker and resume through its existing lane.
     """
     tenant = get_current_tenant()
@@ -52,7 +52,7 @@ async def roll_over_due_funders(
         )
         if mismatch:
             raise AuthorityUnavailable(
-                "Budget authority belongs to a different runtime shard; align worker and cutover configuration"
+                "Budget authority belongs to a different runtime shard; align worker and authority configuration"
             )
         rows = (
             (
@@ -63,7 +63,7 @@ async def roll_over_due_funders(
                 WHERE tenant_name=:tenant AND period_start<:period
                 ORDER BY subject_key,period_start DESC
             ) SELECT a.* FROM latest a
-            WHERE a.track_legacy AND a.status='active' AND a.environment=:environment
+            WHERE a.status='active' AND a.environment=:environment
                 AND NOT EXISTS(SELECT 1 FROM funder_authorities current
                     WHERE current.tenant_name=a.tenant_name AND current.subject_key=a.subject_key
                         AND current.period_start=:period)
@@ -93,7 +93,6 @@ async def roll_over_due_funders(
                 async with bounded_session(sessions) as session:
                     policy = await get_active_budget_policy_in_session(session, policy_id=row["policy_template_id"])
                     cap = policy.document.monthly_cap_usd
-                    override = False
                     owner = None
                     if row["cap_scope_provider"] is not None:
                         owner = ScopeRef(
@@ -109,11 +108,38 @@ async def roll_over_due_funders(
                         definition = resolve_scoped_budget_funding(
                             scope=owner, document=(document or {}).get("budget") or {}
                         )
-                        override = definition.allowance_override_usd is not None
-                        if override:
+                        from framework.billing.canonical_json import canonical_json_digest
+
+                        subject = next(
+                            (
+                                subject
+                                for subject in definition.subjects
+                                if canonical_budget_subject_key_for(subject, context_provider=owner.provider)
+                                == row["subject_key"]
+                            ),
+                            None,
+                        )
+                        if subject is None:
+                            raise AuthorityUnavailable("Retained scope no longer funds this subject")
+                        context = BudgetContext(
+                            provider=owner.provider,
+                            funderSubject=subject,
+                            policyTemplateId=definition.policy_template_id,
+                            overridePath=(owner,),
+                            allowanceOverrideUsd=definition.allowance_override_usd,
+                            allowanceOverrideScope=owner if definition.allowance_override_usd is not None else None,
+                            allowanceSourceVersion=canonical_json_digest(document)
+                            if definition.allowance_override_usd is not None
+                            else None,
+                        )
+                        if definition.allowance_override_usd is not None:
                             cap = definition.allowance_override_usd
                     elif row["has_cap_override"]:
                         raise AuthorityUnavailable("Month rollover requires the retained cap-owning scope")
+                    else:
+                        from framework.budget.funder_enrollment import resolve_tenant_budget_context
+
+                        context = await resolve_tenant_budget_context()
                     await session.commit()
                 target = replace(
                     fence_from_row(row),
@@ -122,18 +148,16 @@ async def roll_over_due_funders(
                     policy_digest=policy.digest,
                     cap_usd=cap,
                 )
-                await cutover_funder(
+                from framework.budget.funder_enrollment import enroll_funder
+
+                await enroll_funder(
                     sessions,
                     authority,
                     target,
                     actor=RECONCILIATION_ACTOR,
                     reason="Automatic month rollover of explicitly enrolled funder",
-                    writers_quiesced=True,
+                    context=context,
                     include_unscoped=row["include_unscoped"],
-                    unscoped_provider=row["unscoped_provider"],
-                    policy_template_id=row["policy_template_id"],
-                    has_cap_override=override,
-                    cap_scope=owner,
                 )
                 outcome = "opened"
         except RebuildPending:

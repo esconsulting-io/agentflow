@@ -1,14 +1,21 @@
-"""
-Agent Framework
+"""Public agent classes. Lightweight domain imports do not initialize the execution runtime."""
 
-This module provides agent classes for building intelligent AI agents.
+from typing import TYPE_CHECKING
 
-Classes:
-- Agent: Agent class inheriting from Executable
-- SubAgent: Agent subclass exposed as a parent-callable tool
-"""
-
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
+if TYPE_CHECKING:
+    from framework.agents.agent import Agent
+    from framework.agents.sub_agent import SubAgent
 
 __all__ = ["Agent", "SubAgent"]
+
+
+def __getattr__(name: str):
+    if name == "Agent":
+        from framework.agents.agent import Agent
+
+        return Agent
+    if name == "SubAgent":
+        from framework.agents.sub_agent import SubAgent
+
+        return SubAgent
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

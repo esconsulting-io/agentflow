@@ -1,18 +1,14 @@
 from unittest.mock import AsyncMock
 
-import pytest
-
 from framework.llm.reasoning import ReasoningConfig
-from framework.services import chat_configuration_events, system_events
+from framework.services import chat_configuration_events
+from framework.services.conversation_service import ConversationService
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-
-@pytest.mark.asyncio
 async def test_chat_configuration_event_uses_canonical_timeline_only_system_event(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        system_events.ConversationService,
+        ConversationService,
         "add_system_event_part",
         add_system_event,
     )
@@ -55,11 +51,10 @@ async def test_chat_configuration_event_uses_canonical_timeline_only_system_even
     }
 
 
-@pytest.mark.asyncio
 async def test_model_and_reasoning_effort_changes_share_one_timeline_event(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        system_events.ConversationService,
+        ConversationService,
         "add_system_event_part",
         add_system_event,
     )
@@ -104,11 +99,10 @@ async def test_model_and_reasoning_effort_changes_share_one_timeline_event(monke
     assert kwargs["extra_metadata"]["show_in_history"] is False
 
 
-@pytest.mark.asyncio
 async def test_reasoning_effort_only_change_is_timeline_only_and_uses_model_icon(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        system_events.ConversationService,
+        ConversationService,
         "add_system_event_part",
         add_system_event,
     )
@@ -149,11 +143,10 @@ async def test_reasoning_effort_only_change_is_timeline_only_and_uses_model_icon
     }
 
 
-@pytest.mark.asyncio
 async def test_model_only_change_persists_omitted_reasoning_config(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        system_events.ConversationService,
+        ConversationService,
         "add_system_event_part",
         add_system_event,
     )

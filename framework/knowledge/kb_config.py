@@ -3,7 +3,7 @@
 ``KnowledgeBaseSettings`` is the one model for those settings. A ``KnowledgeBase`` is constructed with it, its
 setting attributes read and write it, and its row config is the model's JSON dump plus the processing
 ``cache_fingerprint``. A stored config is parsed exactly by ``parse_stored_config``: an unknown key, a missing key or
-a malformed value is an error, never a default.
+a malformed value is an error. Absent ``text_search_config`` retains legacy English.
 """
 
 from __future__ import annotations
@@ -16,6 +16,39 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 from framework.knowledge.chunking import ChunkingStrategy
 from framework.knowledge.constants import DEFAULT_CONTEXT_MAX_CHARS
 from framework.knowledge.enrichment.models import EnrichmentSchema
+
+# PostgreSQL's built-in dictionaries; language selection never changes semantic embeddings.
+TextSearchConfiguration = Literal[
+    "simple",
+    "arabic",
+    "armenian",
+    "basque",
+    "catalan",
+    "danish",
+    "dutch",
+    "english",
+    "finnish",
+    "french",
+    "german",
+    "greek",
+    "hindi",
+    "hungarian",
+    "indonesian",
+    "irish",
+    "italian",
+    "lithuanian",
+    "nepali",
+    "norwegian",
+    "portuguese",
+    "romanian",
+    "russian",
+    "serbian",
+    "spanish",
+    "swedish",
+    "tamil",
+    "turkish",
+    "yiddish",
+]
 
 REMOVED_SOURCE_TYPES = frozenset({"url"})
 
@@ -51,7 +84,8 @@ class RemovedKnowledgeSourceTypeError(ValueError):
 class KnowledgeBaseSettings(BaseModel):
     """A knowledge base's stored settings.
 
-    Defaults apply only when code constructs new settings; ``parse_stored_config`` requires every field.
+    Defaults apply on construction; stored configs require every original field. Absent ``text_search_config``
+    preserves the legacy English search contract.
     ``embedding_model`` has no default: it is the model the KB's chunks are embedded with, resolved for the tenant
     when the KB is created and changed only by a rebuild (``KnowledgeBase.adopt_tenant_embedding_model``).
     """
@@ -81,11 +115,28 @@ class KnowledgeBaseSettings(BaseModel):
     multi_vector_fields: list[VectorField] = Field(default_factory=list)
     default_title_alpha: float = Field(default=0.1, allow_inf_nan=False)
     default_field_alphas: dict[VectorField, float] = Field(default_factory=dict)
+    text_search_config: TextSearchConfiguration = "english"
     reranker_model: StrictStr | None = None
     reranker_top_n: int = Field(default=10, gt=0)
     # Source-specific settings keyed by source kind (``website`` crawl knobs, the ``file`` image-text policy)
     # plus the processing status and refresh/reindex flags their writers own.
     source_config: dict[StrictStr, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_indexed_field_weights(cls, value: Any) -> Any:
+        # Stored configs supply this field; creation and managed source sync may omit it.
+        if not isinstance(value, dict) or "default_field_alphas" in value:
+            return value
+        fields = value.get("multi_vector_fields")
+        if not isinstance(fields, list):
+            return value
+        weights: dict[VectorField, float] = {}
+        if "description" in fields:
+            weights["description"] = 0.05
+        if "context" in fields and value.get("contextual_model") is not None:
+            weights["context"] = 0.2
+        return {**value, "default_field_alphas": weights}
 
     @model_validator(mode="after")
     def _vector_fields_are_consistent(self) -> Self:
@@ -100,7 +151,10 @@ class KnowledgeBaseSettings(BaseModel):
 
     def config_dump(self) -> dict[str, Any]:
         """The settings as stored in the row config, without the cache fingerprint."""
-        return self.model_dump(mode="json")
+        # Absence is the supported legacy English contract, including ordinary old-reader writes.
+        return self.model_dump(
+            mode="json", exclude={"text_search_config"} if self.text_search_config == "english" else set()
+        )
 
 
 def parse_stored_config(config: object) -> tuple[KnowledgeBaseSettings, str]:
@@ -108,6 +162,7 @@ def parse_stored_config(config: object) -> tuple[KnowledgeBaseSettings, str]:
 
     Raises ``ValueError`` (a pydantic ``ValidationError`` for a malformed value) when a key is unknown or missing,
     a value is malformed, the fingerprint is not 64 lowercase hex characters, or a chunkless path is not configured.
+    The new optional keyword dictionary alone defaults to the supported legacy English behavior.
     """
     if not isinstance(config, dict):
         raise ValueError("Knowledge-base config must be an object")
@@ -115,7 +170,7 @@ def parse_stored_config(config: object) -> tuple[KnowledgeBaseSettings, str]:
     fingerprint = settings_data.pop(CACHE_FINGERPRINT_KEY, None)
     if not isinstance(fingerprint, str) or _FINGERPRINT_PATTERN.fullmatch(fingerprint) is None:
         raise ValueError("Knowledge-base config needs an exact cache_fingerprint")
-    missing = sorted(set(KnowledgeBaseSettings.model_fields) - set(settings_data))
+    missing = sorted(set(KnowledgeBaseSettings.model_fields) - {"text_search_config"} - set(settings_data))
     if missing:
         raise ValueError(f"Knowledge-base config is missing {missing}")
     settings = KnowledgeBaseSettings.model_validate(settings_data)

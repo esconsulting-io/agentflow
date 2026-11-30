@@ -24,10 +24,12 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    tuple_,
     union,
     union_all,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -53,10 +55,12 @@ from framework.database.migration_models import (
     EvaluationQuestion,
     EvaluationQuestionSet,
     EvaluationQuestionSetItem,
+    EvaluationRequestReceipt,
     EvaluationRun,
     ExecutionMetric,
 )
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from framework.evals.judge_contract import EvaluationJudgeContract
 from framework.evals.question_sets import find_packaged_question_set
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
@@ -67,6 +71,11 @@ from framework.models.enums import ExecutionType
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunReference
 from framework.services.evaluation_config_integrity import capture_configuration, require_configuration_fingerprint
+from framework.services.evaluation_dataset_sources import (
+    DatasetQuestionSource,
+    DatasetSourceChanged,
+    read_dataset_question_source,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -927,6 +936,53 @@ class EvaluationRunService:
         return hashlib.sha256(encoded).hexdigest()
 
     @staticmethod
+    async def get_request_receipt(
+        *, caller: AuthenticatedPrincipal, idempotency_key: str
+    ) -> EvaluationRequestReceipt | None:
+        async with (await get_database()).async_session_factory() as session:
+            return await session.scalar(
+                select(EvaluationRequestReceipt).where(
+                    EvaluationRequestReceipt.tenant_id == caller.tenant_name,
+                    EvaluationRequestReceipt.owner_user_id == caller.user_id,
+                    EvaluationRequestReceipt.idempotency_key == idempotency_key,
+                )
+            )
+
+    @staticmethod
+    async def cancel_request(*, caller: AuthenticatedPrincipal, idempotency_key: str) -> str | None:
+        """Commit cancellation intent before touching the job; late creates cannot publish work."""
+        async with (await get_database()).async_session_factory() as session, session.begin():
+            return await session.scalar(
+                pg_insert(EvaluationRequestReceipt)
+                .values(
+                    tenant_id=caller.tenant_name,
+                    owner_user_id=caller.user_id,
+                    idempotency_key=idempotency_key,
+                    cancel_requested=True,
+                )
+                .on_conflict_do_update(
+                    index_elements=["tenant_id", "owner_user_id", "idempotency_key"],
+                    set_={"cancel_requested": True},
+                )
+                .returning(EvaluationRequestReceipt.run_id)
+            )
+
+    @staticmethod
+    async def find_run_by_request_key(
+        *, caller: AuthenticatedPrincipal, idempotency_key: str, request_fingerprint: str | None = None
+    ) -> str | None:
+        retained = await EvaluationRunService.get_request_receipt(caller=caller, idempotency_key=idempotency_key)
+        if retained is None:
+            return None
+        if retained.run_id is None and retained.cancel_requested:
+            raise ValueError("The evaluation request was cancelled; its request key cannot be reused")
+        if request_fingerprint is not None and retained.request_fingerprint != request_fingerprint:
+            raise ValueError("Idempotency-Key was already used for a different evaluation request")
+        if retained.run_id is None:
+            raise ValueError("The accepted evaluation was removed; its request key cannot be reused")
+        return retained.run_id
+
+    @staticmethod
     async def _existing_job_config(
         *, caller: AuthenticatedPrincipal, idempotency_key: str, request_fingerprint: str
     ) -> dict[str, Any] | None:
@@ -1215,27 +1271,56 @@ class EvaluationRunService:
         source_evaluation: dict[str, Any] | None = None,
         record_agent_configuration: bool = False,
         agent_configuration: dict[str, Any] | None = None,
+        repeat_questions: int = 1,
     ) -> str:
         """Create one run and its complete question-model attempt matrix.
 
         ``max_cost_usd`` caps every provider call the run makes, candidate and
         judge, including reruns; ``None`` leaves only the monthly caps.
         """
-        if not question_set_ids or not agent_id or not candidates or not judge_agent_id or not judge.model_id:
+        from framework.services.skill_draft_preview_service import SkillPreviewReplay, preview_plan
+
+        skill_preview = preview_plan(agent_configuration)
+        if (
+            (not question_set_ids and skill_preview is None)
+            or not agent_id
+            or not candidates
+            or not judge_agent_id
+            or not judge.model_id
+        ):
             raise ValueError("Evaluation run must contain at least one question set, one agent, and one model")
+        if type(repeat_questions) is not int or not 1 <= repeat_questions <= 5:
+            raise ValueError("Evaluation trials per question must be an integer from 1 to 5")
+        if repeat_questions > 1 and (max_cost_usd is None or max_cost_usd <= 0):
+            raise ValueError("Repeated evaluation trials require a positive shared run cap")
         if len(set(question_set_ids)) != len(question_set_ids):
             raise ValueError("Evaluation run question sets must not contain duplicates")
 
+        if skill_preview is not None and (
+            skill_preview.actor_user_id != execution_principal.user_id
+            or skill_preview.source.agent_id != agent_id
+            or skill_preview.max_cost_usd != max_cost_usd
+            or len(candidates) != 2
+            or repeat_questions != 1
+            or snapshot_questions is None
+            or len(snapshot_questions) != len(skill_preview.cases)
+        ):
+            raise ValueError("Skill preview work does not match its accepted source, cases, actor and cap")
         configuration_keys = [
             json.dumps(
                 {
                     "model": c.model_id,
                     "reasoning": c.reasoning.model_dump(mode="json"),
                     "overrides": c.request_overrides,
+                    **(
+                        {"skill_preview": skill_preview.source.content_sha256}
+                        if skill_preview is not None and index == 1
+                        else {}
+                    ),
                 },
                 sort_keys=True,
             )
-            for c in candidates
+            for index, c in enumerate(candidates)
         ]
         if len(configuration_keys) != len(set(configuration_keys)):
             raise ValueError("Evaluation candidates must have distinct configurations")
@@ -1279,6 +1364,7 @@ class EvaluationRunService:
                     **({"request_overrides": judge.request_overrides} if judge.request_overrides is not None else {}),
                 },
                 "max_cost_usd": str(max_cost_usd) if max_cost_usd is not None else None,
+                **({"repeat_questions": repeat_questions} if repeat_questions != 1 else {}),
                 **(
                     {"snapshot_questions": [q.model_dump(mode="json") for q in snapshot_questions]}
                     if snapshot_questions is not None
@@ -1299,6 +1385,11 @@ class EvaluationRunService:
                                 "purpose",
                                 "source_run_id",
                                 "source_candidate_position",
+                                "promotion_session_id",
+                                "promotion_receipt_id",
+                                "promotion_request_id",
+                                "promotion_judge_contract_sha256",
+                                "skill_preview",
                             }
                         }
                     }
@@ -1307,6 +1398,11 @@ class EvaluationRunService:
                 ),
             }
         )
+        retained_run_id = await EvaluationRunService.find_run_by_request_key(
+            caller=execution_principal, idempotency_key=idempotency_key, request_fingerprint=fingerprint
+        )
+        if retained_run_id is not None:
+            return retained_run_id
         existing = await EvaluationRunService._existing_job_config(
             caller=execution_principal,
             idempotency_key=job_key,
@@ -1347,6 +1443,10 @@ class EvaluationRunService:
 
         try:
             async with (await get_database()).async_session_factory() as session, session.begin():
+                if skill_preview is not None:
+                    from framework.services.skill_draft_preview_service import accept_preview
+
+                    await accept_preview(session, run_id=run_id, plan=skill_preview)
                 question_sets = (
                     list(
                         await session.scalars(
@@ -1407,6 +1507,7 @@ class EvaluationRunService:
                                 scenario_id=item.scenario_id,
                                 eval_environment=item.eval_environment,
                                 tool_mocks=item.tool_mocks,
+                                tool_effects_mode=item.tool_effects_mode,
                             )
                             for item in question_set.questions
                         ]
@@ -1423,10 +1524,28 @@ class EvaluationRunService:
                                 scenario_id=item.scenario_id,
                                 eval_environment=environment,
                                 tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
+                                tool_effects_mode=item.tool_effects_mode,
                             )
                         )
                 if not question_rows:
                     raise ValueError("Selected question sets contain no questions")
+                if repeat_questions > 1:
+                    if len(question_rows) * repeat_questions * len(candidates) > 1000:
+                        raise ValueError("Repeated evaluations support at most 1000 question/model samples")
+                    question_rows = [
+                        EvaluationQuestion(
+                            id=EvaluationRunService._new_id("question"),
+                            run_id=run_id,
+                            position=position * repeat_questions + trial,
+                            turns=question.turns,
+                            scenario_id=question.scenario_id,
+                            eval_environment=question.eval_environment,
+                            tool_mocks=question.tool_mocks,
+                            tool_effects_mode=question.tool_effects_mode,
+                        )
+                        for position, question in enumerate(question_rows)
+                        for trial in range(repeat_questions)
+                    ]
                 validation_sources: set[str] = set()
                 if agent_configuration is not None and agent_configuration.get("purpose") == "validation":
                     validation_sources.update(
@@ -1499,7 +1618,14 @@ class EvaluationRunService:
                     idempotency_key=job_key,
                     request_fingerprint=fingerprint,
                 )
+        except SkillPreviewReplay as replay:
+            return replay.run_id
         except IntegrityError as exc:
+            retained_run_id = await EvaluationRunService.find_run_by_request_key(
+                caller=execution_principal, idempotency_key=idempotency_key, request_fingerprint=fingerprint
+            )
+            if retained_run_id is not None:
+                return retained_run_id
             existing = await EvaluationRunService._existing_job_config(
                 caller=execution_principal,
                 idempotency_key=job_key,
@@ -1550,6 +1676,7 @@ class EvaluationRunService:
                             scenario_id=item.scenario_id,
                             eval_environment=item.eval_environment,
                             tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
+                            tool_effects_mode=item.tool_effects_mode,
                         )
                         for position, item in enumerate(question_set.questions)
                     ],
@@ -1583,6 +1710,20 @@ class EvaluationRunService:
             return list(result), total
 
     @staticmethod
+    async def page_question_sets(
+        *, limit: int, after: tuple[datetime, str] | None = None
+    ) -> list[EvaluationQuestionSet]:
+        database = await get_database()
+        statement = select(EvaluationQuestionSet).options(selectinload(EvaluationQuestionSet.questions))
+        if after is not None:
+            statement = statement.where(tuple_(EvaluationQuestionSet.created_at, EvaluationQuestionSet.id) < after)
+        statement = statement.order_by(EvaluationQuestionSet.created_at.desc(), EvaluationQuestionSet.id.desc()).limit(
+            limit
+        )
+        async with database.async_session_factory() as session:
+            return list(await session.scalars(statement))
+
+    @staticmethod
     async def replace_question_set(
         *, question_set_id: str, question_set: EvaluationQuestionSetInput, expected_updated_at: datetime | None = None
     ) -> EvaluationQuestionSet | None:
@@ -1603,6 +1744,48 @@ class EvaluationRunService:
             revision = cast(datetime, existing.updated_at)
             if expected_updated_at is not None and revision != expected_updated_at:
                 raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
+
+            def policy_key(item: EvaluationQuestionInput | EvaluationQuestionSetItem) -> tuple[str, str]:
+                if item.scenario_id is not None:
+                    return "scenario", item.scenario_id
+                if isinstance(item, EvaluationQuestionInput):
+                    turns = _turn_rows(item.turns)
+                    mocks = [mock.model_dump(mode="json") for mock in item.tool_mocks]
+                else:
+                    turns = item.turns
+                    mocks = item.tool_mocks
+                return "content", EvaluationRunService._fingerprint(
+                    {
+                        "turns": turns,
+                        "eval_environment": item.eval_environment,
+                        "tool_mocks": mocks,
+                    }
+                )
+
+            # Old clients omit the new field. Preserve policy by stable scenario
+            # identity, or exact unchanged anonymous content, never by position.
+            saved_policies: dict[tuple[str, str], set[Literal["live", "isolated"] | None]] = {}
+            for item in existing.questions:
+                saved_policies.setdefault(policy_key(item), set()).add(item.tool_effects_mode)
+            incoming_keys = {policy_key(item) for item in question_set.questions}
+            lost_isolated = any(
+                "isolated" in modes and identity not in incoming_keys for identity, modes in saved_policies.items()
+            )
+            replacement_modes: list[Literal["live", "isolated"] | None] = []
+            for item in question_set.questions:
+                if item.tool_effects_mode is not None:
+                    replacement_modes.append(item.tool_effects_mode)
+                    continue
+                known = saved_policies.get(policy_key(item))
+                if known is not None and len(known) == 1:
+                    replacement_modes.append(next(iter(known)))
+                elif (known and "isolated" in known) or (known is None and lost_isolated):
+                    raise EvaluationQuestionSetConflictError(
+                        "An isolated question lost its identity. Keep its scenario_id, choose an explicit tool effects "
+                        "mode, or save removal separately before adding a different question."
+                    )
+                else:
+                    replacement_modes.append(None)
             existing.name = question_set.name
             existing.eval_environment = question_set.eval_environment
             existing.updated_at = _next_question_set_revision(revision)
@@ -1616,8 +1799,9 @@ class EvaluationRunService:
                     scenario_id=item.scenario_id,
                     eval_environment=item.eval_environment,
                     tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
+                    tool_effects_mode=mode,
                 )
-                for position, item in enumerate(question_set.questions)
+                for position, (item, mode) in enumerate(zip(question_set.questions, replacement_modes, strict=True))
             )
             return existing
 
@@ -1629,10 +1813,38 @@ class EvaluationRunService:
         question: EvaluationQuestionInput,
         expected_updated_at: datetime,
         create: bool,
+        source: DatasetQuestionSource | None = None,
+        source_user_id: str | None = None,
     ) -> EvaluationQuestionSet | None:
         """Write one item under the same parent lock used by whole-set replacement."""
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
+            requested_mode = question.tool_effects_mode
+            if source is not None:
+                if source_user_id is None:
+                    raise ValueError("Dataset source copies require the authenticated actor")
+                prepared = await read_dataset_question_source(
+                    session,
+                    kind=source.kind,
+                    conversation_id=source.conversation_id,
+                    part_id=source.part_id,
+                    user_id=source_user_id,
+                    expected_sha256=source.sha256,
+                    lock=True,
+                )
+                if question.scenario_id != prepared.scenario_id and not (
+                    question.scenario_id is not None and question.scenario_id.startswith(prepared.scenario_id + "-")
+                ):
+                    raise DatasetSourceChanged("The copied question does not match its source identity.")
+                mocks = prepared.tool_behavior.tool_mocks if prepared.tool_behavior is not None else []
+                if question.tool_mocks != mocks:
+                    raise DatasetSourceChanged("The copied question must preserve its source's recorded tool mocks.")
+                source_mode = prepared.tool_behavior.mode if prepared.tool_behavior is not None else None
+                if requested_mode is not None and requested_mode != source_mode:
+                    raise DatasetSourceChanged(
+                        "The copied question must preserve its source's recorded tool effects mode."
+                    )
+                requested_mode = source_mode
             existing = await session.scalar(
                 select(EvaluationQuestionSet)
                 .where(EvaluationQuestionSet.id == question_set_id)
@@ -1657,6 +1869,10 @@ class EvaluationRunService:
                 position = max((row.position for row in existing.questions), default=-1) + 1
                 item = EvaluationQuestionSetItem(id=item_id, position=position)
                 existing.questions.append(item)
+            if source is not None or requested_mode is not None or create:
+                item.tool_effects_mode = requested_mode
+            if item.tool_effects_mode == "isolated" and question.scenario_id is None:
+                raise EvaluationQuestionSetConflictError("Keep a stable scenario_id for an isolated question.")
             item.turns = _turn_rows(question.turns)
             item.scenario_id = question.scenario_id
             item.eval_environment = question.eval_environment
@@ -1776,7 +1992,13 @@ class EvaluationRunService:
             await EvaluationRunService._refresh_run_status(session, run)
 
     @staticmethod
-    async def start_judge_attempt(*, run_id: str, ownership: BatchJobOwnership, judge_attempt_id: str) -> bool:
+    async def start_judge_attempt(
+        *,
+        run_id: str,
+        ownership: BatchJobOwnership,
+        judge_attempt_id: str,
+        judge_contract: EvaluationJudgeContract | None = None,
+    ) -> bool:
         now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
@@ -1810,6 +2032,7 @@ class EvaluationRunService:
                     await EvaluationRunService._refresh_run_status(session, run)
                 return False
             judge.status = "running"
+            judge.judge_contract = judge_contract.model_dump(mode="json") if judge_contract is not None else None
             judge.error = None
             judge.error_category = None
             judge.updated_at = now
@@ -2812,10 +3035,23 @@ class EvaluationRunService:
         }
 
     @staticmethod
-    async def list_runs(*, limit: int, offset: int) -> tuple[list[EvaluationRunListItem], int]:
+    async def list_runs(
+        *, limit: int, offset: int = 0, after: tuple[datetime, str] | None = None, include_total: bool = True
+    ) -> tuple[list[EvaluationRunListItem], int]:
         database = await get_database()
         async with database.async_session_factory() as session:
-            total = int(await session.scalar(select(func.count()).select_from(EvaluationRun)) or 0)
+            public_runs = text("(evaluation_runs.agent_configuration ->> 'skill_preview') IS NULL")
+            total = (
+                int(await session.scalar(select(func.count()).select_from(EvaluationRun).where(public_runs)) or 0)
+                if include_total
+                else 0
+            )
+            page_filter = public_runs
+            if after is not None:
+                page_filter = and_(
+                    public_runs,
+                    tuple_(EvaluationRun.created_at, EvaluationRun.id) < tuple_(after[0], after[1]),
+                )
             run_page = (
                 select(
                     EvaluationRun.id,
@@ -2829,6 +3065,7 @@ class EvaluationRunService:
                     EvaluationRun.judge_reasoning,
                     EvaluationRun.source_evaluation,
                 )
+                .where(page_filter)
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .limit(limit)
                 .offset(offset)

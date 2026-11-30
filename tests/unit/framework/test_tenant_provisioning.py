@@ -20,6 +20,7 @@ the behaviour of bootstrap itself (covered by other unit tests).
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -39,6 +40,7 @@ from framework.services.s3_service import (
     S3Service,
     get_tenant_s3_bucket_name,
 )
+from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
 @pytest.fixture(autouse=True)
@@ -57,12 +59,21 @@ def _clear_tenant_contextvar(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def model_defaults(monkeypatch: pytest.MonkeyPatch):
     """Keep real model persistence at its PostgreSQL integration-test boundary."""
+    monkeypatch.setattr(
+        "framework.database.tenant_provisioning.register_migrated_tenant", lambda _tenant, **_kwargs: None
+    )
+
+    @asynccontextmanager
+    async def maintenance(_self, _tenant):
+        yield SimpleNamespace(execute=AsyncMock())
+
+    monkeypatch.setattr(TenantProvisioner, "_provisioning_session", maintenance)
+    monkeypatch.setattr(tenant_provisioning_module, "catalog_settings", AsyncMock(return_value=[]))
     initialize = AsyncMock()
     monkeypatch.setattr(TenantProvisioner, "initialize_model_defaults", initialize)
     return initialize
 
 
-@pytest.mark.asyncio
 async def test_create_database_uses_composable_identifier(monkeypatch: pytest.MonkeyPatch) -> None:
     provisioner = TenantProvisioner()
     execute = AsyncMock()
@@ -78,7 +89,6 @@ async def test_create_database_uses_composable_identifier(monkeypatch: pytest.Mo
     close.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_create_database_identifier_escapes_even_if_validation_regresses(monkeypatch: pytest.MonkeyPatch) -> None:
     malicious_name = 'acme"; DROP DATABASE postgres; --'
     provisioner = TenantProvisioner()
@@ -93,7 +103,6 @@ async def test_create_database_identifier_escapes_even_if_validation_regresses(m
     assert execute.await_args.args[0].as_string() == 'CREATE DATABASE "acme""; DROP DATABASE postgres; --"'
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tenant", ['acme"; DROP DATABASE postgres; --', "../acme", "acme.prod"])
 async def test_create_database_rejects_invalid_tenant_name_before_connecting(
     tenant: str, monkeypatch: pytest.MonkeyPatch
@@ -108,7 +117,6 @@ async def test_create_database_rejects_invalid_tenant_name_before_connecting(
     connect.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_invokes_bootstrap_tenant():
     """Happy path: provisioning reaches the explicit bootstrap call."""
     provisioner = TenantProvisioner()
@@ -135,7 +143,6 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
     assert get_current_tenant() is None, "contextvar must be restored to its pre-call value"
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_canonicalizes_tenant_before_each_step():
     provisioner = TenantProvisioner()
     create_database = AsyncMock(return_value=True)
@@ -158,7 +165,6 @@ async def test_provision_tenant_canonicalizes_tenant_before_each_step():
     seed_default_data.assert_awaited_once_with("acme-corp")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "boom",
     [
@@ -189,7 +195,6 @@ async def test_provision_tenant_propagates_bootstrap_failure(boom):
     assert get_current_tenant() is None
 
 
-@pytest.mark.asyncio
 async def test_seed_default_data_uses_tenant_context_without_mutating_env(monkeypatch):
     provisioner = TenantProvisioner()
     fake_db = SimpleNamespace()
@@ -211,7 +216,6 @@ async def test_seed_default_data_uses_tenant_context_without_mutating_env(monkey
     assert os.environ["TENANT"] == "incumbent"
 
 
-@pytest.mark.asyncio
 async def test_deprovision_force_parameterizes_connection_termination(monkeypatch):
     provisioner = TenantProvisioner()
     execute_calls: list[tuple[object, ...]] = []
@@ -244,7 +248,6 @@ async def test_deprovision_force_parameterizes_connection_termination(monkeypatc
     assert result.s3_bucket_deleted is True
 
 
-@pytest.mark.asyncio
 async def test_deprovision_tenant_deletes_s3_before_database(monkeypatch):
     provisioner = TenantProvisioner()
     calls: list[str] = []
@@ -271,7 +274,6 @@ async def test_deprovision_tenant_deletes_s3_before_database(monkeypatch):
     assert result.resources_deleted is True
 
 
-@pytest.mark.asyncio
 async def test_deprovision_tenant_keeps_database_when_s3_deletion_fails(monkeypatch):
     provisioner = TenantProvisioner()
     connect = AsyncMock()
@@ -291,7 +293,6 @@ async def test_deprovision_tenant_keeps_database_when_s3_deletion_fails(monkeypa
     connect.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_deprovision_tenant_retries_database_after_bucket_was_deleted(monkeypatch):
     provisioner = TenantProvisioner()
     drop_attempts = 0
@@ -331,7 +332,6 @@ async def test_deprovision_tenant_retries_database_after_bucket_was_deleted(monk
     assert result.s3_bucket_deleted is False
 
 
-@pytest.mark.asyncio
 async def test_deprovision_tenant_removes_orphan_bucket_when_database_is_absent(monkeypatch):
     provisioner = TenantProvisioner()
     connect = AsyncMock()
@@ -361,6 +361,7 @@ def test_connection_strings_percent_encode_special_characters_in_password(monkey
     (separator before password). ``URL.create`` handles encoding.
     """
     raw_password = "p@ss/w:rd#01"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("POSTGRES_HOST", "db.internal")
     monkeypatch.setenv("POSTGRES_PORT", "6543")
     monkeypatch.setenv("POSTGRES_USER", "admin")
@@ -439,6 +440,7 @@ def test_run_migrations_uses_sync_driver_in_database_url(monkeypatch):
     subprocess uses ``postgresql://`` (no ``+asyncpg``) without a fragile
     string ``replace`` on the asyncpg DSN.
     """
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("POSTGRES_HOST", "db.internal")
     monkeypatch.setenv("POSTGRES_PORT", "5432")
     monkeypatch.setenv("POSTGRES_USER", "admin")
@@ -457,8 +459,8 @@ def test_run_migrations_uses_sync_driver_in_database_url(monkeypatch):
     assert parsed.password == "secret/ish"
 
 
-@pytest.mark.asyncio
 async def test_run_migrations_delegates_to_shared_migration_plan_cli(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("POSTGRES_HOST", "db.internal")
     monkeypatch.setenv("POSTGRES_PORT", "5432")
     monkeypatch.setenv("POSTGRES_USER", "admin")
@@ -491,7 +493,6 @@ async def test_run_migrations_delegates_to_shared_migration_plan_cli(monkeypatch
     assert make_url(child_env["DATABASE_URL"]).database == "acme"
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():
     """The contextvar must be restored even when bootstrap raises.
 
@@ -518,8 +519,7 @@ async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():
     assert get_current_tenant() == "incumbent", "contextvar must be restored to the incumbent tenant"
 
 
-@pytest.mark.asyncio
-async def test_provision_tenant_provisions_s3_before_database():
+async def test_provision_tenant_records_database_before_storage_side_effects():
     provisioner = TenantProvisioner()
     calls: list[str] = []
 
@@ -539,12 +539,11 @@ async def test_provision_tenant_provisions_s3_before_database():
     ):
         result = await provisioner.provision_tenant("acme")
 
-    assert calls == ["s3", "database"]
+    assert calls == ["database", "s3"]
     assert result["s3_bucket"] == "contoso-dev-acme-pipeline"
     assert result["s3_bucket_created"] is True
 
 
-@pytest.mark.asyncio
 async def test_provision_tenant_can_skip_s3_bucket_provisioning():
     provisioner = TenantProvisioner()
     provision_s3_bucket = AsyncMock()
@@ -668,10 +667,9 @@ class _FakeTenantBucketS3Client:
         return {}
 
 
-@pytest.mark.asyncio
 async def test_s3_bucket_provisioning_creates_and_hardens_bucket(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     client = _FakeS3Client(head_error_code="404")
     service = S3Service("acme")
@@ -719,10 +717,9 @@ async def test_s3_bucket_provisioning_creates_and_hardens_bucket(monkeypatch):
     ]
 
 
-@pytest.mark.asyncio
 async def test_storage_preflight_hardens_a_bucket_that_it_creates(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="prod")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     client = _FakeS3Client(head_error_code="404")
     service = S3Service("acme")
     service.s3_client = client
@@ -737,10 +734,9 @@ async def test_storage_preflight_hardens_a_bucket_that_it_creates(monkeypatch):
     ]
 
 
-@pytest.mark.asyncio
 async def test_storage_preflight_fills_missing_hardening_on_existing_bucket(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="prod")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     client = _FakeS3Client(encryption_missing=True)
     service = S3Service("acme")
     service.s3_client = client
@@ -755,12 +751,11 @@ async def test_storage_preflight_fills_missing_hardening_on_existing_bucket(monk
     ]
 
 
-@pytest.mark.asyncio
 async def test_local_s3_endpoint_tolerates_unsupported_hardening_apis(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    monkeypatch.setenv("S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT", "true")
-    monkeypatch.setenv("S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS", "minio")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
+    configure_process_settings(monkeypatch, S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT="true")
+    configure_process_settings(monkeypatch, S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS="minio")
     client = _FakeS3Client(unsupported_hardening=True)
     service = S3Service("acme", endpoint_url="http://minio:9000")
     service.s3_client = client
@@ -774,10 +769,9 @@ async def test_local_s3_endpoint_tolerates_unsupported_hardening_apis(monkeypatc
     ]
 
 
-@pytest.mark.asyncio
 async def test_production_s3_endpoint_fails_closed_when_hardening_is_unsupported(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="prod")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     client = _FakeS3Client(unsupported_hardening=True)
     service = S3Service("acme", endpoint_url="https://s3.internal")
     service.s3_client = client
@@ -788,10 +782,9 @@ async def test_production_s3_endpoint_fails_closed_when_hardening_is_unsupported
     assert [name for name, _kwargs in client.calls] == ["head_bucket", "get_bucket_encryption"]
 
 
-@pytest.mark.asyncio
 async def test_custom_s3_endpoint_fails_closed_when_environment_is_unset(monkeypatch):
-    monkeypatch.delenv("ENVIRONMENT", raising=False)
-    monkeypatch.setenv("S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT", "true")
+    reset_process_settings(monkeypatch, "ENVIRONMENT")
+    configure_process_settings(monkeypatch, S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT="true")
     client = _FakeS3Client(unsupported_hardening=True)
     service = S3Service("acme", endpoint_url="http://minio:9000")
     service.s3_client = client
@@ -802,10 +795,9 @@ async def test_custom_s3_endpoint_fails_closed_when_environment_is_unset(monkeyp
     assert [name for name, _kwargs in client.calls] == ["head_bucket", "get_bucket_encryption"]
 
 
-@pytest.mark.asyncio
 async def test_s3_bucket_provisioning_reuses_existing_bucket(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="prod")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     client = _FakeS3Client()
     service = S3Service("acme")
     service.s3_client = client
@@ -826,10 +818,9 @@ def test_s3_client_kwargs_include_session_token(monkeypatch):
     assert S3Service("acme")._client_kwargs()["aws_session_token"] == "temporary-session-token"
 
 
-@pytest.mark.asyncio
 async def test_s3_bucket_provisioning_omits_location_constraint_for_us_east_1(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     client = _FakeS3Client(head_error_code="404")
     service = S3Service("acme")
@@ -841,10 +832,9 @@ async def test_s3_bucket_provisioning_omits_location_constraint_for_us_east_1(mo
     assert create_bucket_call == {"Bucket": "agentflow-dev-acme-pipeline"}
 
 
-@pytest.mark.asyncio
 async def test_s3_bucket_deletion_removes_versions_delete_markers_and_current_objects(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     versions = [{"Key": f"versioned/{index}", "VersionId": f"v{index}"} for index in range(1001)]
     client = _FakeTenantBucketS3Client(
         version_pages=[
@@ -870,10 +860,9 @@ async def test_s3_bucket_deletion_removes_versions_delete_markers_and_current_ob
     assert client.delete_bucket_calls == [{"Bucket": "agentflow-dev-acme-pipeline"}]
 
 
-@pytest.mark.asyncio
 async def test_s3_bucket_deletion_is_idempotent_when_bucket_is_absent(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     client = _FakeTenantBucketS3Client(head_error_code="NoSuchBucket")
     service = S3Service("acme")
     service.s3_client = client
@@ -883,10 +872,9 @@ async def test_s3_bucket_deletion_is_idempotent_when_bucket_is_absent(monkeypatc
     assert client.delete_bucket_calls == []
 
 
-@pytest.mark.asyncio
 async def test_s3_bucket_deletion_fails_closed_on_partial_batch_error(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     client = _FakeTenantBucketS3Client(
         version_pages=[{"Versions": [{"Key": "versioned/key", "VersionId": "v1"}]}],
         delete_responses=[{"Errors": [{"Key": "versioned/key", "Code": "AccessDenied"}]}],
@@ -901,9 +889,48 @@ async def test_s3_bucket_deletion_fails_closed_on_partial_batch_error(monkeypatc
 
 
 def test_tenant_s3_bucket_name_normalizes_database_valid_underscore_tenants(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     digest = hashlib.sha256(b"acme_corp").hexdigest()[:8]
 
     assert get_tenant_s3_bucket_name("acme_corp") == f"agentflow-dev-acme-corp-{digest}-pipeline"
     assert get_tenant_s3_bucket_name("acme-corp") == "agentflow-dev-acme-corp-pipeline"
+
+
+async def test_cancelled_migration_stops_and_drains_its_actual_child_before_releasing_owner(monkeypatch):
+    import asyncio
+    import sys
+
+    provisioner = TenantProvisioner()
+    started = asyncio.Event()
+    original_spawn = asyncio.create_subprocess_exec
+    child = None
+
+    async def spawn_fixture(*_args, **_kwargs):
+        nonlocal child
+        child = await original_spawn(
+            sys.executable,
+            "-c",
+            "import time; print('ready',flush=True); time.sleep(60)",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        assert await child.stdout.readline() == b"ready\n"
+        started.set()
+        return child
+
+    monkeypatch.setattr(tenant_provisioning_module.asyncio, "create_subprocess_exec", spawn_fixture)
+    task = asyncio.create_task(provisioner.run_migrations("acme"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=10)
+        assert child.returncode is not None
+    finally:
+        if child is not None and child.returncode is None:
+            child.kill()
+            await child.communicate()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

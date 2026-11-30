@@ -16,10 +16,10 @@ from framework.integrations.custom_api_connection import custom_api_auth, resolv
 from framework.integrations.custom_api_models import (
     CustomApiToolConfiguration,
 )
-from framework.knowledge.sources.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
+from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 

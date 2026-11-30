@@ -91,7 +91,10 @@ async def test_document_pages_visibility_ties_and_cursor_validation(processing_t
         assert first.status_code == 200, first.text
         assert [doc["document_id"] for doc in first.json()] == document_ids[2:102]
         assert all(doc["chunk_count"] == 2 and doc["size_bytes"] == 12 for doc in first.json())
+        canonical = f"/api/v1/knowledge-bases/{kb_id}/documents"
+        page = await client.get(canonical)
         cursor = first.headers["x-next-cursor"]
+        assert page.json() == {"items": first.json(), "next_cursor": cursor}
         assert base64.urlsafe_b64decode(cursor).decode() == document_ids[101]
         # Deleting the last document from page one does not invalidate the cursor.
         async with db.async_session_factory() as session, session.begin():
@@ -104,6 +107,8 @@ async def test_document_pages_visibility_ties_and_cursor_validation(processing_t
         assert second.status_code == 200, second.text
         assert [doc["document_id"] for doc in second.json()] == document_ids[102:]
         assert "x-next-cursor" not in second.headers
+        tail = await client.get(canonical, params={"cursor": cursor})
+        assert tail.json() == {"items": second.json(), "next_cursor": None}
         for params in [
             {"limit": 0},
             {"limit": 501},

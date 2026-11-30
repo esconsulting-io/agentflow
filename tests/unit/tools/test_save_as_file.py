@@ -19,14 +19,15 @@ import html5lib
 from openpyxl import load_workbook
 import pytest
 
-from framework.attachments import ingestion as ingestion_module
+from framework.artifacts.attachment_formats import artifact_default_export_format
+from framework.attachments import artifact_export, ingestion as ingestion_module
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.attachments import save_as_file as save_as_file_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _STATIC_CANVAS_CSP = (
     "default-src 'none'; base-uri 'none'; object-src 'none'; frame-src about:; form-action 'none'; "
@@ -193,6 +194,7 @@ def _make_artifact(
 def _patch_tool_context(monkeypatch: pytest.MonkeyPatch, *, tenant: str = "tenant-a") -> None:
     monkeypatch.setattr(save_as_file_module, "get_tenant_id", lambda: tenant)
     monkeypatch.setattr(save_as_file_module, "get_agent_id", lambda: "agent-a")
+    monkeypatch.setattr(artifact_export, "get_agent_id", lambda: "agent-a")
     monkeypatch.setattr(
         ArtifactService,
         "create_artifact",
@@ -407,7 +409,7 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
     with (
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
-            save_as_file_module,
+            artifact_export,
             "get_attachment_metadata",
             new=AsyncMock(
                 return_value={
@@ -420,7 +422,7 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
                 }
             ),
         ),
-        patch.object(save_as_file_module, "ingest_bytes", new=AsyncMock()) as ingest_bytes,
+        patch.object(artifact_export, "ingest_bytes", new=AsyncMock()) as ingest_bytes,
     ):
         result = await _save(
             ref="art_podcast_episode_test",
@@ -453,7 +455,7 @@ async def test_podcast_episode_mp3_rejects_stale_attachment(monkeypatch: pytest.
     with (
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
-            save_as_file_module,
+            artifact_export,
             "get_attachment_metadata",
             new=AsyncMock(return_value={"file_id": "file-podcast", "conversation_id": "conv-other"}),
         ),
@@ -481,7 +483,7 @@ async def test_podcast_episode_mp3_rejects_non_mp3_attachment(monkeypatch: pytes
     with (
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
-            save_as_file_module,
+            artifact_export,
             "get_attachment_metadata",
             new=AsyncMock(
                 return_value={
@@ -518,7 +520,7 @@ async def test_podcast_episode_mp3_rejects_mismatched_content_type(monkeypatch: 
     with (
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
-            save_as_file_module,
+            artifact_export,
             "get_attachment_metadata",
             new=AsyncMock(
                 return_value={
@@ -552,7 +554,10 @@ async def test_cached_query_result_csv_round_trip(
         "fields": ["name", "arr", "tags"],
         "total": 2,
     }
-    with patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)):
+    with patch(
+        "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+        new=AsyncMock(return_value=cache_payload),
+    ):
         result = await _save(
             ref="cr_111111111111",
             format="csv",
@@ -583,7 +588,10 @@ async def test_cached_query_result_xlsx_round_trip(
         "fields": ["id", "name"],
         "total": 2,
     }
-    with patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)):
+    with patch(
+        "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+        new=AsyncMock(return_value=cache_payload),
+    ):
         result = await _save(
             ref="cr_111111111111",
             format="xlsx",
@@ -736,7 +744,7 @@ async def test_unknown_cache_id_raises_no_upload(
     _patch_tool_context(monkeypatch)
     with (
         patch(
-            "tools.internal.cached_result.cached_tool_result_for_export",
+            "framework.tools.builtins.cached_result.cached_tool_result_for_export",
             new=AsyncMock(
                 side_effect=ToolError(
                     "Cached result 'cr_222222222222' was not found",
@@ -764,7 +772,7 @@ async def test_non_tabular_cache_raises(
     _patch_tool_context(monkeypatch)
     with (
         patch(
-            "tools.internal.cached_result.cached_tool_result_for_export",
+            "framework.tools.builtins.cached_result.cached_tool_result_for_export",
             new=AsyncMock(return_value={"summary": "nope"}),
         ),
         pytest.raises(ToolError, match="no 'records' array"),
@@ -781,11 +789,14 @@ async def test_tabular_cache_export_rejects_excessive_rows(
 ) -> None:
     _patch_tool_context(monkeypatch)
     cache_payload = {
-        "records": [{"id": i} for i in range(save_as_file_module._MAX_TABULAR_EXPORT_ROWS + 1)],
+        "records": [{"id": i} for i in range(artifact_export._MAX_TABULAR_EXPORT_ROWS + 1)],
         "fields": ["id"],
     }
     with (
-        patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)),
+        patch(
+            "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+            new=AsyncMock(return_value=cache_payload),
+        ),
         pytest.raises(ToolError, match="maximum is 50,000"),
     ):
         await _save(
@@ -908,7 +919,7 @@ async def test_build_report_pdf_returns_pdf_bytes_with_content_type() -> None:
     contract without touching the S3 + DB ingest pipeline so a regression in
     the PDF renderer fails clearly here rather than as a flaky round-trip.
     """
-    bytes_, filename, content_type = await save_as_file_module._build_report_pdf(
+    bytes_, filename, content_type = await artifact_export._build_report_pdf(
         {"title": "Direct Build", "content": "# Hello\n\nWorld."},
         tenant="tenant-a",
     )
@@ -921,7 +932,7 @@ async def test_build_report_pdf_rejects_empty_content() -> None:
     """Empty markdown bodies must fail loud — silently producing an empty PDF
     would mask a corrupted artifact, breaking the fail-loud contract."""
     with pytest.raises(ToolError, match="no content to materialize"):
-        await save_as_file_module._build_report_pdf(
+        await artifact_export._build_report_pdf(
             {"title": "Empty", "content": "   "},
             tenant="tenant-a",
         )
@@ -942,7 +953,7 @@ async def test_materialize_artifact_attachment_magazine_round_trip(
     artifact = _make_artifact("magazine", {"html": html, "title": "Auto Magazine"})
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.materialize_artifact_attachment(
+        result = await artifact_export.materialize_artifact_attachment(
             artifact_id="art_magazine_test",
             fmt="html",
             conversation_id="conv-test",
@@ -967,7 +978,7 @@ async def test_materialize_artifact_attachment_report_docx(
     artifact = _make_artifact("report", {"title": "Auto Report", "content": "# Hi"})
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.materialize_artifact_attachment(
+        result = await artifact_export.materialize_artifact_attachment(
             artifact_id="art_report_test",
             fmt="docx",
             conversation_id="conv-test",
@@ -988,7 +999,7 @@ async def test_materialize_artifact_attachment_rejects_non_art_ref(
 ) -> None:
     _patch_tool_context(monkeypatch)
     with pytest.raises(ToolError, match="requires an art_xxx ref"):
-        await save_as_file_module.materialize_artifact_attachment(
+        await artifact_export.materialize_artifact_attachment(
             artifact_id="cr_something",
             fmt="csv",
             conversation_id="conv-test",
@@ -1009,7 +1020,7 @@ async def test_materialize_artifact_attachment_rejects_non_art_ref(
     ],
 )
 async def test_infer_default_format(artifact_type: str, expected: str | None) -> None:
-    assert save_as_file_module.infer_default_format(artifact_type) == expected
+    assert artifact_default_export_format(artifact_type) == expected
 
 
 async def test_infer_default_format_agrees_with_artifact_formats() -> None:
@@ -1044,13 +1055,13 @@ async def test_materialize_artifact_attachment_is_idempotent_via_content_hash(
     artifact = _make_artifact("magazine", {"html": "<html><body>Same bytes</body></html>", "title": "Spring"})
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        first = await save_as_file_module.materialize_artifact_attachment(
+        first = await artifact_export.materialize_artifact_attachment(
             artifact_id="art_magazine_test",
             fmt="html",
             conversation_id="conv-test",
             tenant="tenant-a",
         )
-        second = await save_as_file_module.materialize_artifact_attachment(
+        second = await artifact_export.materialize_artifact_attachment(
             artifact_id="art_magazine_test",
             fmt="html",
             conversation_id="conv-test",
@@ -1151,7 +1162,10 @@ async def test_csv_export_neutralizes_formula_injection(
         "fields": ["name", "note"],
         "total": 3,
     }
-    with patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)):
+    with patch(
+        "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+        new=AsyncMock(return_value=cache_payload),
+    ):
         result = await _save(
             ref="cr_444444444444",
             format="csv",

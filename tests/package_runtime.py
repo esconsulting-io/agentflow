@@ -15,6 +15,7 @@ from alembic.script import ScriptDirectory
 import config
 import framework
 from framework.bootstrap.startup import get_application
+from framework.evals.dispatcher import _load_environment
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.migrations import build_migration_plan
 from framework.skills.defaults import load_skill_defaults
@@ -43,7 +44,12 @@ async def verify(*, source: bool) -> None:
     assert {"references/frontend-design.md", "references/frontend-design-license.md"} <= set(
         skills["html-canvas"].files
     ), "The html-canvas skill must ship its vendored frontend-design guidance and license"
-    assert eval_environment_registry.names() == ("demo", "generic")
+    assert eval_environment_registry.names() == ("demo", "generic", "tool_selection")
+    for name in eval_environment_registry.names():
+        assert _load_environment(name).eval_environment == name
+        for dataset in eval_environment_registry.require(name).datasets:
+            scenarios = json.loads(dataset.scenario_file.read_text())
+            assert isinstance(scenarios, list) and scenarios, f"The installed {dataset.id} must contain scenarios"
 
     with tempfile.TemporaryDirectory() as directory:
         materialize_sandbox_bundle(bundle_dir=directory, source="export function ping() { return 'ok'; }")

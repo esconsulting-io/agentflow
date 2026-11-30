@@ -21,8 +21,6 @@ from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.metadata_extractor import DocumentMetadata
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
-pytestmark = pytest.mark.unit
-
 
 def test_character_strategy_uses_fixed_character_windows() -> None:
     chunker = DocumentSplitter.create_chunker(
@@ -70,23 +68,80 @@ def test_token_strategy_uses_chonkie_windows_and_native_offsets() -> None:
     assert positions[1] < chunks[0].metadata["chunk_end_position"]
 
 
-def test_json_strategy_parses_json_objects_before_splitting() -> None:
-    chunker = DocumentSplitter.create_chunker(
-        ChunkingConfig(
-            strategy=ChunkingStrategy.JSON,
-            chunk_size=200,
-            overlap=0.1,
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "strategy,filename,content",
+    [
+        (
+            ChunkingStrategy.JSON,
+            "data.json",
+            '{"items":[{"name":"alpha","description":"first"},{"name":"βeta","description":"second"}]}',
+        ),
+        (
+            ChunkingStrategy.HTML,
+            "manual.txt",
+            "<h1>Manual</h1>\r\n<p>Complete setup.</p>\r\n<h2>Limits</h2>\r\n<p>Preserve every limit.</p>",
+        ),
+    ],
+)
+async def test_structured_file_chunking_preserves_chunks_in_owned_worker(
+    tmp_path, monkeypatch, strategy, filename, content
+):
+    from framework.knowledge.chunking import ChunkingOverrides, resolve_chunking_config
+    from framework.knowledge.sources.file import FileKnowledgeSource
+    from framework.knowledge.utils import get_document_type_from_extension
+
+    path = tmp_path / filename
+    path.write_text(content, encoding="utf-8")
+    overrides = ChunkingOverrides(strategy=strategy, chunk_size=200, overlap=0.1)
+    config = resolve_chunking_config(get_document_type_from_extension(str(path)), overrides)
+    chunker = DocumentSplitter.create_chunker(config)
+    expected = chunker.chunk_text(content.replace("\r\n", "\n"), {"source_file": str(path)})
+    raw_expected = chunker.chunk_text(content, {"source_file": str(path)})
+
+    def refuse_host_parsing(*_args, **_kwargs):
+        pytest.fail("Untrusted structural parsing ran in the host process")
+
+    monkeypatch.setattr(type(chunker), "chunk_text", refuse_host_parsing)
+    source = FileKnowledgeSource([str(path)], overrides)
+    actual = [document async for document in source.load()]
+    assert [(document.id, document.content) for document in actual] == [
+        (document.id, document.content) for document in expected
+    ]
+    for document, reference in zip(actual, expected, strict=True):
+        for key, value in reference.metadata.items():
+            assert document.metadata[key] == value
+        assert document.metadata["token_count"] == reference.token_count
+        assert document.metadata["character_count"] == reference.character_count
+        assert document.metadata["prev_chunk_id"] == (
+            expected[reference.chunk_index - 1].id if reference.chunk_index else None
         )
+        assert document.metadata["next_chunk_id"] == (
+            expected[reference.chunk_index + 1].id if reference.chunk_index + 1 < len(expected) else None
+        )
+
+    if strategy is ChunkingStrategy.HTML:
+        # File ingestion normalizes newlines; direct async callers retain their
+        # original source coordinates, including CRLF byte sequences.
+        raw = await chunker.chunk_text_with_metadata(content, {"source_file": str(path)})
+        assert [chunk.metadata.get("chunk_position") for chunk in raw] == [
+            chunk.metadata.get("chunk_position") for chunk in raw_expected
+        ]
+        assert [chunk.content for chunk in raw] == [chunk.content for chunk in raw_expected]
+
+
+@pytest.mark.asyncio
+async def test_isolated_json_chunking_preserves_invalid_document_error():
+    from framework.knowledge.exceptions import ChunkingError
+
+    chunker = DocumentSplitter.create_chunker(ChunkingConfig(strategy=ChunkingStrategy.JSON))
+    with pytest.raises(ChunkingError) as error:
+        await chunker.chunk_text_with_metadata("not JSON", {"source_file": "fixture.json"})
+    assert error.value.chunking_strategy == "json"
+    assert str(error.value) == (
+        "'fixture.json' is not valid JSON, so the JSON chunking strategy cannot split it: "
+        "Expecting value: line 1 column 1 (char 0)"
     )
-    text = '{"items":[{"name":"alpha","description":"first"},{"name":"beta","description":"second"}]}'
-
-    chunks = chunker.chunk_text(text, {"source_file": "data.json"})
-
-    assert chunks
-    assert all(chunk.metadata["chunk_strategy"] == "json" for chunk in chunks)
-    assert all(isinstance(chunk.content, str) for chunk in chunks)
-    assert [chunk.metadata["chunk_index"] for chunk in chunks] == list(range(len(chunks)))
-    assert all(chunk.metadata["total_chunks"] == len(chunks) for chunk in chunks)
 
 
 def test_character_strategy_windows_count_the_configured_unit() -> None:

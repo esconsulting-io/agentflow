@@ -20,7 +20,9 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.endpoints import chat_preparation, execution as execution_endpoint, shared as shared_endpoint
+from app import agent_start_service as execution_endpoint
+from app.api_errors import ApiError, api_error_handler
+from app.endpoints import chat_preparation, execution as execution_routes, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
 from framework.execution import root_turn
@@ -30,6 +32,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
 from framework.services.prompt_config_service import PromptConfigService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.query_budget import measure_queries
 from tests.integration.conftest import assign_calculator
 from tests.integration.tools.background_children import (
     MODEL,
@@ -49,8 +52,9 @@ QUESTION = "What is 6 times 7?"
 
 def _app(principal: Any) -> FastAPI:
     app = FastAPI()
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
-    app.dependency_overrides[execution_endpoint.get_current_principal] = lambda: principal
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(execution_routes.router, prefix="/api/v1")
+    app.dependency_overrides[execution_routes.get_current_principal] = lambda: principal
     return app
 
 
@@ -185,6 +189,19 @@ async def test_refusals_write_nothing(chat, monkeypatch):
     detail = uncertain.json()["detail"]
     assert detail["error_code"] == "turn_recovery_required"
     assert detail["reason"] == "uncertain_tool_action" and detail["retryable"] is False
+
+    # An explicit once declaration remains uncertain too; only a captured no-effects declaration is replay-safe.
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_parts SET extra_metadata=jsonb_build_object('tool_replay_policy','once') "
+                "WHERE conversation_id=:conversation AND part_type='tool_request'"
+            ),
+            {"conversation": conversation_id},
+        )
+    once = await client.post(path, json=_body(conversation_id, message_id, retry_failed_turn=True))
+    assert once.status_code == 409, once.text
+    assert once.json()["detail"]["reason"] == "uncertain_tool_action"
 
     assert [run.id for run in await _runs(conversation_id, message_id)] == [failed.id]
     (user,) = [
@@ -338,6 +355,15 @@ def _user_texts(call: ProviderCall) -> list[str]:
 
 async def test_retry_answers_the_original_question_after_its_completed_tool(children, agent_registry, monkeypatch):
     attempt = {"retry": False}
+    prepared_ranges = []
+    prepare_run = execution_endpoint._prepare_agent_chat_run
+
+    async def capture_preparation(**kwargs):
+        prepared = await prepare_run(**kwargs)
+        prepared_ranges.append((prepared.initial_seq, prepared.seq_block_end, prepared.user_seq))
+        return prepared
+
+    monkeypatch.setattr(execution_endpoint, "_prepare_agent_chat_run", capture_preparation)
 
     def script(call: ProviderCall) -> list[str | ToolUse] | ProviderError:
         if call.agent != "MainAgent" or "calculator" not in call.tool_names:
@@ -349,6 +375,17 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
         return ["6 times 7 is 42."]
 
     harness: BackgroundChildren = await children(script)
+    from framework.agents.agent import Agent
+
+    run_ranges = []
+    run_agent = Agent.run
+
+    def capture_run(agent, *args, **kwargs):
+        if kwargs.get("conversation_id") == harness.conversation_id and kwargs.get("parent_call_id") is None:
+            run_ranges.append((kwargs.get("initial_seq"), kwargs.get("seq_block_end")))
+        return run_agent(agent, *args, **kwargs)
+
+    monkeypatch.setattr(Agent, "run", capture_run)
     principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
     agent_id = harness.agent_ids["MainAgent"]
     await assign_calculator(agent_id)
@@ -379,9 +416,17 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
                 agent_id, tools=True, operation="retry_policy_change"
             )
-            retried = await client.post(path, json={**body, "retry_failed_turn": True})
+            retried = await client.post(
+                f"/api/v1/conversations/{harness.conversation_id}/turns/{message_id}/retry",
+                json={"stream": False, "verbose": True},
+            )
             assert retried.status_code == 200, retried.text
             assert retried.json()["run_status"] == "completed", retried.text
+            fresh, retry = prepared_ranges
+            assert run_ranges == [(start, end) for start, end, _user in prepared_ranges]
+            assert fresh[1] == fresh[0] - 1 + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            assert retry[1] == retry[0] + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            assert fresh[2] == retry[2] and retry[0] >= fresh[1]
         finally:
             async with get_async_session() as session, session.begin():
                 await session.execute(
@@ -402,7 +447,9 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
         persisted_before_replay = await ConversationService.get_conversation_parts(harness.conversation_id)
         runs_before_replay = await _runs(harness.conversation_id, message_id)
         provider_count = len(harness.provider.calls)
-        completed = await client.post(path, json={**body, "retry_failed_turn": True})
+        completed = await client.post(
+            f"/api/v1/conversations/{harness.conversation_id}/turns/{message_id}/retry", json={"stream": False}
+        )
         assert completed.status_code == 409, completed.text
         assert completed.json()["detail"]["reason"] == "turn_not_failed"
         completed_stream = await client.post(path, json={**body, "retry_failed_turn": True, "stream": True})
@@ -459,6 +506,74 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
     assert [part.content for part in answer][-1] == "6 times 7 is 42."
 
 
+async def test_retry_recovers_a_completed_read_whose_result_was_not_durable(children, agent_registry, monkeypatch):
+    from framework.agents import tool_executor
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    phase = {"retry": False, "calls": 0}
+
+    def script(call: ProviderCall) -> list[str | ToolUse] | ProviderError:
+        if call.agent != "MainAgent" or "calculator" not in call.tool_names:
+            return ["Title"]
+        if phase["retry"]:
+            phase["calls"] += 1
+            return (
+                [ToolUse("calculator", {"number1": 6, "number2": 7, "operator": "*"})]
+                if phase["calls"] == 1
+                else ["6 times 7 is 42."]
+            )
+        return [ToolUse("calculator", {"number1": 6, "number2": 7, "operator": "*"})]
+
+    harness = await children(script)
+    principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
+    agent_id = harness.agent_ids["MainAgent"]
+    await assign_calculator(agent_id)
+    original_enqueue = tool_executor.enqueue_outbox
+    interrupted_results = []
+
+    async def unavailable_completion(handler, payload, **kwargs):
+        if handler == HANDLER_COMPLETE_EXECUTION_PART:
+            interrupted_results.append(payload["output_data"])
+            raise OSError("Result journal unavailable before commit")
+        return await original_enqueue(handler, payload, **kwargs)
+
+    monkeypatch.setattr(tool_executor, "enqueue_outbox", unavailable_completion)
+    message_id = f"up_{uuid.uuid4().hex[:12]}"
+    body = _body(harness.conversation_id, message_id, model=MODEL)
+    path = f"/api/v1/agents/{agent_id}/chat"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(principal)), base_url="http://t") as client:
+        await client.post(path, json=body)
+        [failed] = await _runs(harness.conversation_id, message_id)
+        assert failed.status == "failed"
+        assert [result["result"] for result in interrupted_results] == ["Result: 42"]
+        parts = await ConversationService.get_conversation_parts(harness.conversation_id)
+        [request] = [part for part in parts if part.part_type == "tool_request"]
+        assert request.extra_metadata["tool_replay_policy"] == "none"
+        assert not [part for part in parts if part.part_type == "tool_response"]
+        monkeypatch.setattr(tool_executor, "enqueue_outbox", original_enqueue)
+        phase["retry"] = True
+        retried = await client.post(path, json={**body, "retry_failed_turn": True})
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["run_status"] == "completed", retried.text
+        runs = await _runs(harness.conversation_id, message_id)
+        assert [(run.id, run.status) for run in runs] == [(failed.id, "failed"), (runs[1].id, "completed")]
+        parts = await ConversationService.get_conversation_parts(harness.conversation_id)
+        assert len([part for part in parts if part.part_type == "user"]) == 1
+        [result] = [part for part in parts if part.part_type == "tool_response" and part.status == "completed"]
+        assert result.output_data["result"] == "Result: 42"
+        assert not [part for part in parts if part.part_type == "tool_request" and part.status in {"queued", "running"}]
+        assert phase["calls"] == 2
+        async with get_async_session() as session:
+            retained = (
+                await session.execute(
+                    sa.text("SELECT replaced_at,input_data,root_call_id FROM conversation_parts WHERE id=:id"),
+                    {"id": request.id},
+                )
+            ).one()
+        assert retained.replaced_at is not None
+        assert retained.input_data == request.input_data and retained.root_call_id == failed.root_call_id
+
+
 async def test_retry_does_not_replay_the_failed_attempts_artifact_validation_result(children, agent_registry):
     """Fails when a retried turn is shown the validation result for a response the retry discarded."""
     attempt = {"retry": False}
@@ -483,9 +598,17 @@ async def test_retry_does_not_replay_the_failed_attempts_artifact_validation_res
         (failed,) = await _runs(harness.conversation_id, message_id)
         assert failed.status == "failed", failed_response.text
         failed_calls = [call for call in harness.provider.calls if call.agent == "MainAgent"]
-        # The attempt that then failed had been given the validation result and the rejected artifact verbatim.
-        assert "html: Unsupported HTML tag <script>" in failed_calls[-1].all_text()
-        assert rejected in failed_calls[-1].all_text()
+        # Validation feedback is escaped server text. The original markup is independently quoted for repair.
+        from xml.etree import ElementTree
+
+        feedback = (
+            failed_calls[-1].all_text().split("<artifact_validation>", 1)[1].split("</artifact_validation>", 1)[0]
+        )
+        feedback_text = ElementTree.fromstring(f"<feedback>{feedback}</feedback>").text
+        assert feedback_text is not None
+        assert "html: Unsupported HTML tag <script>" in feedback_text
+        assert rejected not in feedback_text
+        assert rejected in failed_calls[-1].all_text().split("</artifact_validation>", 1)[1]
 
         calls_before = len(harness.provider.calls)
         attempt["retry"] = True
@@ -625,12 +748,20 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
         prompt_configs = PromptConfigService()
         config = await prompt_configs.get_tenant_prompt_config(agent_id=agent_id)
         assert config is not None
+        catalog = {row.name: row for row in await db.list_prompt_blocks(agent_name=agent.name, owner_agent_id=agent_id)}
+        insert_at = next(
+            (
+                i
+                for i, name in enumerate(config.block_ids)
+                if (catalog[name].type, catalog[name].message) != ("static", "system")
+            ),
+            len(config.block_ids),
+        )
         await prompt_configs.publish_tenant_prompt_config(
             agent_id=agent_id,
             agent_name=agent.name,
             role=agent.role,
-            block_ids=[*config.block_ids, block.name],
-            custom_instructions=None,
+            block_ids=[*config.block_ids[:insert_at], block.name, *config.block_ids[insert_at:]],
             actor_user_id=OWNER,
             expected_revision=config.revision,
             block_mutations=[],
@@ -658,9 +789,17 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
             settings = await _load_user_settings(OWNER)
             settings["personalization"]["aboutUser"] = "A changed execution persona"
             await db.replace_user_settings(OWNER, settings)
-        changed = await client.post(
-            f"/api/v1/agents/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
-        )
+        with measure_queries(db.engine.sync_engine) as queries:
+            changed = await client.post(
+                f"/api/v1/agents/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
+            )
+        # The original receipt remains authoritative. Refingerprinting every prompt
+        # body across delegated agents on retry cannot affect admission or the new receipt.
+        assert not [
+            sql
+            for sql in queries.statements
+            if "prompt_blocks.body" in sql and "UNION ALL" in sql and "prompt_configs" in sql
+        ]
         # The intentional guardrail-store failure is downstream of actual retry admission.
         # This proves admission under current configuration, not a successful provider response.
         assert changed.status_code == 500, changed.text

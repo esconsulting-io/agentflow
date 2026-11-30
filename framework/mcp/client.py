@@ -6,11 +6,14 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import hashlib
+import json
 from typing import Any, Literal
 
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.session import ProgressFnT
 from mcp.types import (
     CallToolRequest,
     CallToolRequestParams,
@@ -18,11 +21,12 @@ from mcp.types import (
     ClientRequest,
     InitializeResult,
     PaginatedRequestParams,
+    ServerNotification,
     Tool as McpToolDefinition,
+    ToolListChangedNotification,
 )
 from pydantic import AnyUrl, BaseModel, ValidationError
 
-from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.mcp.credentials import validate_mcp_header_map
 from framework.mcp.models import (
     catalog_digest,
@@ -31,8 +35,10 @@ from framework.mcp.models import (
     validate_mcp_name_segment,
     validate_streamable_http_endpoint,
 )
+from framework.mcp.session_pool import McpSessionScope, current_session_pool
 from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text, redact_value
+from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 
 
 class McpClientError(RuntimeError):
@@ -49,6 +55,22 @@ class McpClientError(RuntimeError):
         self.status_code = status_code
 
 
+class McpToolResultError(McpClientError):
+    """The server completed tools/call and declared an application-level failure."""
+
+
+class McpRequestTimeoutError(McpClientError):
+    """A request timed out; diagnostics deliberately contain no request content."""
+
+    def __init__(self) -> None:
+        super().__init__("MCP server request timed out")
+
+
+class _CatalogSession(ClientSession):
+    catalog_changed: asyncio.Event
+    catalog_invalidated: asyncio.Event
+
+
 @dataclass(frozen=True)
 class DiscoveredMcpTool:
     remote_tool_name: str
@@ -57,6 +79,7 @@ class DiscoveredMcpTool:
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None
     digest: str
+    annotations: dict[str, Any] | None = None
 
     def catalog_entry(self) -> dict[str, Any]:
         return {
@@ -66,6 +89,7 @@ class DiscoveredMcpTool:
             "remote_tool_name": self.remote_tool_name,
             "title": self.title,
             "tool_digest": self.digest,
+            "annotations": self.annotations,
         }
 
 
@@ -151,10 +175,19 @@ def _extract_http_status(exc: BaseException) -> int | None:
     return None
 
 
+def _is_timeout(exc: BaseException) -> bool:
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_is_timeout(child) for child in exc.exceptions)
+    return isinstance(exc, (TimeoutError, httpx.TimeoutException))
+
+
 def _client_error(message: str, exc: BaseException) -> McpClientError:
+    status_code = _extract_http_status(exc)
+    if status_code is None and _is_timeout(exc):
+        return McpRequestTimeoutError()
     return McpClientError(
         redact_text(f"{message}: {_exception_detail(exc)}"),
-        status_code=_extract_http_status(exc),
+        status_code=status_code,
     )
 
 
@@ -223,6 +256,7 @@ def _parse_discovered_tool(tool: McpToolDefinition) -> DiscoveredMcpTool:
         description=description,
         input_schema=input_schema,
         output_schema=output_schema,
+        annotations=_model_to_jsonable(tool.annotations) if tool.annotations else None,
         digest=tool_digest(
             remote_tool_name=remote_tool_name,
             description=description,
@@ -235,7 +269,16 @@ def _parse_discovered_tool(tool: McpToolDefinition) -> DiscoveredMcpTool:
 class StreamableHttpMcpClient:
     """Small wrapper around the MCP SDK's Streamable HTTP client."""
 
-    def __init__(self, *, timeout_seconds: float = 30.0, read_timeout_seconds: float = 300.0) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float = 30.0,
+        read_timeout_seconds: float = 300.0,
+        session_scope: McpSessionScope | None = None,
+        credential_id: str = "",
+    ) -> None:
+        self.session_scope = session_scope
+        self.credential_id = credential_id
         self.timeout_seconds = timeout_seconds
         self.read_timeout_seconds = read_timeout_seconds
 
@@ -250,22 +293,72 @@ class StreamableHttpMcpClient:
             headers=headers,
             timeout=httpx.Timeout(self.timeout_seconds, read=self.read_timeout_seconds),
         )
+        changed = asyncio.Event()
+
+        async def receive(message: object) -> None:
+            if isinstance(message, ServerNotification) and isinstance(message.root, ToolListChangedNotification):
+                changed.set()
+
+        async def invalidate() -> None:
+            await changed.wait()
+            if self.session_scope is not None:
+                from framework.database.connection import tenant_context
+                from framework.mcp.service import McpService
+
+                async with tenant_context(self.session_scope.tenant):
+                    await McpService.invalidate_notified_catalog(
+                        server_id=self.session_scope.server,
+                        credential_id=self.credential_id,
+                        endpoint=endpoint,
+                    )
+
+            session.catalog_invalidated.set()
+
         async with (
             http_client,
             streamable_http_client(
                 endpoint,
                 http_client=http_client,
             ) as (read, write, _get_session_id),
-            ClientSession(read, write) as session,
         ):
-            yield session, await session.initialize()
+            session = _CatalogSession(read, write, message_handler=receive)
+            session.catalog_changed = changed
+            session.catalog_invalidated = asyncio.Event()
+            async with session, asyncio.TaskGroup() as tasks:
+                invalidator = tasks.create_task(invalidate())
+                try:
+                    yield session, await session.initialize()
+                finally:
+                    if changed.is_set():
+                        await invalidator
+                    else:
+                        invalidator.cancel()
+
+    @asynccontextmanager
+    async def _session(
+        self, endpoint: str, *, headers: dict[str, str] | None
+    ) -> AsyncIterator[tuple[ClientSession, InitializeResult]]:
+        def connect():
+            return self._initialized_session(endpoint, headers=headers)
+
+        if self.session_scope is None:
+            async with connect() as session:
+                yield session
+            return
+        digest = hashlib.sha256(json.dumps(headers or {}, sort_keys=True).encode()).hexdigest()
+        binding = (endpoint, self.credential_id, digest)
+        async with current_session_pool().acquire(self.session_scope, binding, connect) as session:
+            if isinstance(session[0], _CatalogSession) and session[0].catalog_changed.is_set():
+                await session[0].catalog_invalidated.wait()
+                raise McpClientError("MCP tool catalog changed; rediscover the server before calling its tools")
+            yield session
 
     async def discover(self, endpoint_url: str, *, headers: dict[str, str] | None = None) -> McpDiscoveryResult:
         endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
         try:
             async with (
                 asyncio.timeout(self.read_timeout_seconds),
-                self._initialized_session(endpoint, headers=headers) as (session, initialized),
+                self._session(endpoint, headers=headers) as (session, initialized),
             ):
                 listed = await session.list_tools()
                 listed_tools = list(listed.tools)
@@ -307,13 +400,14 @@ class StreamableHttpMcpClient:
         remote_tool_name: str,
         arguments: dict[str, Any],
         headers: dict[str, str] | None = None,
+        progress_callback: ProgressFnT | None = None,
     ) -> dict[str, Any]:
         endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
         remote_tool_name = validate_mcp_name_segment(remote_tool_name, field_name="remote_tool_name")
         if not isinstance(arguments, dict):
             raise TypeError("MCP tools/call arguments must be an object")
         try:
-            async with self._initialized_session(endpoint, headers=headers) as (session, _initialized):
+            async with self._session(endpoint, headers=headers) as (session, _initialized):
                 # Runtime validates the captured catalog schema. Low-level dispatch avoids
                 # SDK implicit schema discovery and duplicate output validation.
                 result = await session.send_request(
@@ -321,6 +415,7 @@ class StreamableHttpMcpClient:
                         CallToolRequest(params=CallToolRequestParams(name=remote_tool_name, arguments=arguments))
                     ),
                     CallToolResult,
+                    progress_callback=progress_callback,
                 )
         except Exception as exc:
             safe_args = redact_value(arguments)
@@ -330,8 +425,8 @@ class StreamableHttpMcpClient:
         if not isinstance(payload, dict):
             raise McpClientError(f"MCP tools/call for {remote_tool_name!r} returned a non-object result")
         if payload.get("isError") is True:
-            safe_payload = redact_value(payload)
-            raise McpClientError(redact_text(f"MCP tool {remote_tool_name!r} returned isError=true: {safe_payload}"))
+            text = "\n".join(item["text"] for item in payload.get("content", []) if item.get("type") == "text")
+            raise McpToolResultError(redact_text(text) if text else "MCP server reported a tool failure")
         return payload
 
     async def list_resources(
@@ -349,7 +444,7 @@ class StreamableHttpMcpClient:
         endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
         method = "resources/list" if kind == "resources" else "resources/templates/list"
         try:
-            async with self._initialized_session(endpoint, headers=headers) as (session, initialized):
+            async with self._session(endpoint, headers=headers) as (session, initialized):
                 if initialized.capabilities.resources is None:
                     return McpResourcePage(kind=kind, supported=False, items=[], next_cursor=None)
                 if kind == "resources":
@@ -377,7 +472,7 @@ class StreamableHttpMcpClient:
         parsed_uri = validate_mcp_resource_uri(uri)
         endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
         try:
-            async with self._initialized_session(endpoint, headers=headers) as (session, initialized):
+            async with self._session(endpoint, headers=headers) as (session, initialized):
                 supported = initialized.capabilities.resources is not None
                 result = await session.read_resource(parsed_uri) if supported else None
         except Exception as exc:

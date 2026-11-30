@@ -4,6 +4,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import templates as templates_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework import content_paths
 from framework.knowledge import refresh as refresh_service
 from framework.knowledge.kb_templates import default_kb_template_root, scan_kb_template_root
 from framework.knowledge.sources.website import WebsiteIngestionError
@@ -123,7 +124,6 @@ source:
     assert template.applies_to_tenant("other") is False
 
 
-@pytest.mark.asyncio
 async def test_templates_endpoint_filters_template_only_recipes_by_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
     class Template:
         def __init__(self, key: str, tenants: set[str]):
@@ -346,9 +346,43 @@ source:
     )
 
     monkeypatch.setattr(kb_templates, "default_kb_template_root", lambda: default_root)
-    monkeypatch.setattr(kb_templates, "extension_content_roots", lambda _kind: [customer_root])
+    monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [customer_root])
 
     with pytest.raises(ValueError, match="schema_version must be 1"):
+        kb_templates.load_kb_templates()
+
+
+def test_kb_template_composition_keeps_first_definition_and_adds_extension_entries(monkeypatch, tmp_path):
+    from framework.content_sources import ContentCollisionError
+    from framework.knowledge import kb_templates
+
+    roots = {layer: tmp_path / layer / "knowledge_bases" for layer in ("base", "framework", "extension")}
+    for layer, name in (
+        ("base", "shared"),
+        ("framework", "shared"),
+        ("extension", "shared"),
+        ("extension", "additional"),
+    ):
+        directory = roots[layer] / name
+        directory.mkdir(parents=True)
+        (directory / "KB.yaml").write_text(
+            f"schema_version: 1\nkind: knowledge_base_template\ntemplate_only: true\nname: {layer} {name}\n"
+            f"description: {layer} body\nsource:\n  type: website\n  url: https://example.com\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [roots["base"]])
+    extensions = [roots["extension"]]
+    monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: extensions)
+    monkeypatch.setattr(kb_templates, "default_kb_template_root", lambda: roots["framework"])
+    assert {template.key: template.description for template in kb_templates.load_kb_templates()} == {
+        "shared": "base body",
+        "additional": "extension body",
+    }
+    another = tmp_path / "another" / "additional"
+    another.mkdir(parents=True)
+    (another / "KB.yaml").write_text((roots["extension"] / "additional" / "KB.yaml").read_text(), encoding="utf-8")
+    extensions.append(another.parent)
+    with pytest.raises(ContentCollisionError, match="Duplicate extension KB template 'additional'"):
         kb_templates.load_kb_templates()
 
 
@@ -391,7 +425,6 @@ class _FakeWebsiteKB:
         return self.indexed_document_ids
 
 
-@pytest.mark.asyncio
 async def test_website_refresh_completes_after_nonempty_build() -> None:
     kb = _FakeWebsiteKB({"kept", "new"})
 
@@ -400,7 +433,6 @@ async def test_website_refresh_completes_after_nonempty_build() -> None:
     assert response == {"documents_indexed": 2, "chunks_indexed": 5}
 
 
-@pytest.mark.asyncio
 async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty() -> None:
     kb = _FakeWebsiteKB(set())
 
@@ -408,7 +440,6 @@ async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty() 
         await refresh_service._refresh_website(kb, force_rebuild=True)
 
 
-@pytest.mark.asyncio
 async def test_website_refresh_preserves_existing_index_after_ingestion_failure() -> None:
     kb = _FakeWebsiteKB({"kept"})
 
@@ -424,7 +455,6 @@ async def test_website_refresh_preserves_existing_index_after_ingestion_failure(
         await refresh_service._refresh_website(kb, force_rebuild=True)
 
 
-@pytest.mark.asyncio
 async def test_website_refresh_skips_initial_crawl_when_uninitialized() -> None:
     kb = _FakeWebsiteKB({"kept", "new"}, initialized=False)
 

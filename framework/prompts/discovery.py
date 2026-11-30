@@ -26,12 +26,14 @@ from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, cast
 
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
+from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
+    Category,
     PromptBlockRegistration,
     prompt_block_name_context,
     prompt_block_registry,
@@ -61,6 +63,7 @@ def discover_prompts(
     *,
     skip_existing: bool = False,
     raise_on_failure: bool = False,
+    source_layer: ContentLayer = "framework",
 ) -> PromptDiscoveryResult:
     """Scan ``<root>/static/`` and ``<root>/dynamic/`` for prompt block folders."""
     result = PromptDiscoveryResult()
@@ -98,6 +101,7 @@ def discover_prompts(
                     order=prefix_order,
                     expected_file=expected_file,
                     existing_names=existing_names,
+                    source=ContentSource(source_layer, folder),
                 )
             except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
                 result.errors[str(folder)] = str(exc)
@@ -121,10 +125,14 @@ def _register_folder(
     order: int | None,
     expected_file: str,
     existing_names: frozenset[str],
+    source: ContentSource,
 ) -> str:
     md = folder / _PROMPT_MD
     py = folder / _PROMPT_PY
     if name in existing_names:
+        existing = prompt_block_registry.get_block(name)
+        if existing is not None:
+            validate_extension_collision("prompt", name, existing._content_source, source)
         logger.warning(f"Skipping prompt block {name!r} from {folder}; first registration wins")
         return "skipped"
 
@@ -140,6 +148,9 @@ def _register_folder(
                 f"Static content uses .md; dynamic content goes under prompts/{_DYNAMIC_SUBDIR}/."
             )
         _register_static_from_md(md, name=name, order=order)
+        registration = prompt_block_registry.get_block(name)
+        assert registration is not None
+        registration._content_source = source
         return "static"
 
     if md.exists():
@@ -153,6 +164,9 @@ def _register_folder(
             f"Dynamic content uses .py; static content goes under prompts/{_STATIC_SUBDIR}/."
         )
     _import_prompt_module(py, name=name)
+    registration = prompt_block_registry.get_block(name)
+    assert registration is not None
+    registration._content_source = source
     return "dynamic"
 
 
@@ -175,7 +189,7 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
             body,
             agents=frontmatter.get("agents"),
             roles=frontmatter.get("roles"),
-            category=category,
+            category=cast(Category, category),
             order=final_order,
             description=description,
             default_enabled=default_enabled,
@@ -272,13 +286,19 @@ def _frontmatter_order(metadata: dict[str, Any], path: Path, *, default: int | N
     return value
 
 
+def builtin_prompt_root() -> Path:
+    """Required execution and resource-catalog contracts packaged with the engine."""
+    return Path(__file__).parent / "builtins"
+
+
 def default_prompt_root() -> Path:
-    """Framework-shipped prompts live at ``<repo_root>/prompts``."""
+    """Optional installation prompts shipped at ``<repo_root>/prompts``."""
     return Path(__file__).resolve().parents[2] / "prompts"
 
 
 __all__ = [
     "PromptDiscoveryResult",
+    "builtin_prompt_root",
     "default_prompt_root",
     "discover_prompts",
 ]

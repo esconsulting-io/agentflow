@@ -15,9 +15,10 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.policy import validate_attachment_file_id
-from framework.context.tool_context import get_is_tenant_admin, get_tenant_id, get_user_id
+from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
+from framework.identity.authorization import principal_is_tenant_admin
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.s3_service import get_s3_service
 
@@ -40,13 +41,25 @@ def _attachment_not_found_error(file_id: str, *, tool_name: str) -> ToolError:
     )
 
 
+def has_attachment_admin_access() -> bool:
+    """Share signed tenant-admin authority with API/Lab, inside the bound tenant only."""
+    principal = get_auth_principal()
+    tenant = get_tenant_id()
+    return (
+        tenant is not None
+        and principal is not None
+        and principal.tenant_name == tenant
+        and principal_is_tenant_admin(principal)
+    )
+
+
 async def readable_attachment_ids(metadata_by_file_id: Mapping[str, Mapping[str, Any]]) -> set[str]:
     """The attachments the request-scoped caller may read: one access query for the whole batch.
 
     A tenant admin reads every attachment. Anyone else reads an attachment linked to a conversation they can see,
     or an unlinked attachment they uploaded.
     """
-    if get_is_tenant_admin():
+    if has_attachment_admin_access():
         return set(metadata_by_file_id)
     user_id = get_user_id()
     if not user_id:

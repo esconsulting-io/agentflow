@@ -28,6 +28,15 @@ from framework.services.outbox_handlers import HANDLER_GOAL_PROGRESS_AFTER_ARTIF
 from framework.services.outbox_service import enqueue_outbox
 
 RequireArtifact = Callable[[str], Awaitable[ArtifactData]]
+
+
+async def require_artifact(artifact_id: str) -> ArtifactData:
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    return artifact
+
+
 logger = get_logger()
 
 

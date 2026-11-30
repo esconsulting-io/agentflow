@@ -8,7 +8,6 @@ system-event persistence seam. Event bodies are XML-escaped: action summaries ca
 from __future__ import annotations
 
 from typing import Any
-from xml.sax.saxutils import escape as xml_escape
 
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
@@ -53,7 +52,7 @@ def build_artifact_summary_event_payload(
     event = build_system_event(
         kind=SystemEventKind.ARTIFACT_SUMMARY,
         trigger_display=f"{label} rendered",
-        body=xml_escape(summary),
+        body=summary,
         attrs={"id": artifact_id, "type": artifact_type, "status": status},
     )
     return {
@@ -76,7 +75,7 @@ def build_artifact_action_event_payload(
     event = build_system_event(
         kind=SystemEventKind.ARTIFACT_ACTION,
         trigger_display=f"{label}: {action_name.replace('_', ' ')}",
-        body=xml_escape(summary),
+        body=summary,
         attrs={"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
         metadata={
             "artifact_id": artifact_id,

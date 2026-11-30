@@ -1,9 +1,9 @@
 """Shared database row mappers for agent catalog records."""
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
-from config.settings import MAIN_AGENT_NAME
+from framework.agents.identity import is_main_agent
 from framework.database.migration_models import Agent as AgentModel
 from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
@@ -31,9 +31,10 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
     tenant_configurable_llm = (
         tenant_configurable_llm_from_metadata(metadata)
         and bool(db_agent.is_system_agent)
-        and db_agent.name != MAIN_AGENT_NAME
+        and not is_main_agent(db_agent)
     )
     return AgentConfig(
+        revision=cast(int, db_agent.revision),
         id=db_agent.id,
         name=db_agent.name,
         label=metadata.get("label"),

@@ -128,6 +128,7 @@ async def test_get_returns_empty_singleton(admin_client):
         resp = await client.get("/api/v1/brand-profile")
     assert resp.status_code == 200, resp.text
     body = resp.json()
+    assert body["autofill_available"] is True
     assert body["company_name"] is None
     assert body["overview"] is None
     assert body["colors"] == []
@@ -193,6 +194,37 @@ async def test_put_partial_update_persists_and_renders(admin_client):
     assert "Acme builds delightful" not in rendered_files["references/company-context.md"]
     assert "references/visual-identity.md" in rendered_files
     assert "#81FBA5" in rendered_files["references/visual-identity.md"]
+
+
+async def test_scoped_brand_is_visible_to_the_session_and_excluded_from_the_saved_skill(admin_client, monkeypatch):
+    from types import SimpleNamespace
+
+    from framework.services import brand_profile_service
+
+    scope = SimpleNamespace(
+        runtime_provider="external",
+        runtime_scope_path=({"scopeType": "account", "scopeId": "studio"},),
+        runtime_effective_config={
+            "branding": {"company_links": [{"label": "Studio only", "url": "https://studio.example/"}]}
+        },
+    )
+    monkeypatch.setattr(brand_profile_service, "get_auth_principal", lambda: scope)
+    async with admin_client as client:
+        response = await client.put(
+            "/api/v1/brand-profile", json={"company_links": [{"label": "Tenant", "url": "https://tenant.example/"}]}
+        )
+    assert response.status_code == 200
+    assert response.json()["company_links"][0]["url"] == "https://studio.example/"
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        reference = await session.scalar(
+            sa.text("""
+            SELECT f.content FROM skill_files f JOIN skills s ON s.id=f.skill_id
+            WHERE s.name='brand' AND s.is_active AND f.path='references/company-context.md'
+        """)
+        )
+    assert "https://tenant.example/" in reference
+    assert "studio.example" not in reference
 
 
 async def test_reset_clears_profile(admin_client):
@@ -457,3 +489,161 @@ async def test_regenerate_overwrites_profile(admin_client):
             {"id": PROFILE_SINGLETON},
         )
     assert row.scalar() == "Acme", "Regenerate must persist the LLM suggestion"
+
+
+@pytest.mark.parametrize("bare", [False, True])
+async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without_enrollment(
+    admin_client, monkeypatch, bare
+):
+    """Optional contribution removal hides its catalog row, retaining durable user decisions and bytes."""
+    import uuid
+
+    from config import settings
+    from framework import content_paths
+    from framework.bootstrap.tenant_bootstrap import _upsert_resource_defaults
+    from framework.extensions import registry as registries
+    from framework.first_party import BRAND_MODULE, default_content_roots
+    from framework.skills.defaults import skill_id_for
+    from framework.skills.skill import list_skills
+
+    db = await get_database()
+    brand_id = skill_id_for("brand")
+    agent_ids = [str(uuid.uuid4()) for _ in range(3)]
+    async with admin_client as client:
+        response = await client.put("/api/v1/brand-profile", json={"company_name": "Retained Brand"})
+        assert response.status_code == 200, response.text
+        async with db.async_session_factory() as session:
+            for index, agent_id in enumerate(agent_ids):
+                await session.execute(
+                    sa.text("INSERT INTO agents(id,name,is_system_agent,is_active) VALUES(:id,:name,false,true)"),
+                    {"id": agent_id, "name": f"BrandIntent{index}"},
+                )
+            for agent_id, active in zip(agent_ids[:2], (True, False), strict=True):
+                await session.execute(
+                    sa.text(
+                        "INSERT INTO agent_skills(agent_id,skill_id,is_active,assignment_source) "
+                        "VALUES(:agent,CAST(:skill AS uuid),:active,'user')"
+                    ),
+                    {"agent": agent_id, "skill": brand_id, "active": active},
+                )
+            await session.execute(
+                sa.text(
+                    "UPDATE tenant_config SET website_url='https://saved.example', "
+                    "logo_url='https://saved.example/logo.svg' "
+                    "WHERE id=CAST(:id AS uuid)"
+                ),
+                {"id": CONFIG_SINGLETON},
+            )
+            original_body = (
+                await session.execute(sa.text("SELECT body FROM skills WHERE id=CAST(:id AS uuid)"), {"id": brand_id})
+            ).scalar_one()
+            original_files = (
+                await session.execute(
+                    sa.text("SELECT path,content FROM skill_files WHERE skill_id=CAST(:id AS uuid) ORDER BY path"),
+                    {"id": brand_id},
+                )
+            ).all()
+            await session.commit()
+        try:
+            monkeypatch.setattr(content_paths, "AGENTFLOW_DEFAULT_CONTENT_ENABLED", not bare)
+            monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
+            monkeypatch.setattr(registries, "extension_registry", registries.ExtensionRegistry())
+            monkeypatch.setattr(settings, "AGENTFLOW_EXTENSION_MODULES", ())
+            default_content_roots.cache_clear()
+            await _upsert_resource_defaults(db)
+            assert "brand" not in {skill.name for skill in await list_skills(db=db, agent_id=str(agent_ids[0]))}
+            response = await client.put("/api/v1/brand-profile", json={"company_name": "Manual while disabled"})
+            assert response.status_code == 200, response.text
+            assert response.json()["autofill_available"] is False
+            assert (await client.get("/api/v1/brand-profile")).json()["autofill_available"] is False
+            response = await client.put("/api/v1/tenant/brand-assets", json={"logo_url": None})
+            assert response.status_code == 200, response.text
+            assert response.json()["website_url"] == "https://saved.example"
+            assert response.json()["logo_url"] is None
+            response = await client.post("/api/v1/brand-profile/regenerate")
+            assert response.status_code == 503, response.text
+            assert response.json()["code"] == "brand_unavailable"
+            async with db.async_session_factory() as session:
+                assert (
+                    await session.execute(
+                        sa.text("SELECT body FROM skills WHERE id=CAST(:id AS uuid)"), {"id": brand_id}
+                    )
+                ).scalar_one() == original_body
+                assert (
+                    await session.execute(
+                        sa.text("SELECT path,content FROM skill_files WHERE skill_id=CAST(:id AS uuid) ORDER BY path"),
+                        {"id": brand_id},
+                    )
+                ).all() == original_files
+                assert (
+                    await session.execute(
+                        sa.text(
+                            "SELECT is_active,assignment_source FROM agent_skills "
+                            "WHERE skill_id=CAST(:id AS uuid) AND agent_id=ANY(:ids) ORDER BY is_active DESC"
+                        ),
+                        {"id": brand_id, "ids": agent_ids},
+                    )
+                ).all() == [(True, "user"), (False, "user")]
+            monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", (BRAND_MODULE,))
+            default_content_roots.cache_clear()
+            await _upsert_resource_defaults(db)
+            assert "brand" in {skill.name for skill in await list_skills(db=db, agent_id=str(agent_ids[0]))}
+            assert "brand" not in {skill.name for skill in await list_skills(db=db, agent_id=str(agent_ids[1]))}
+            assert "brand" not in {skill.name for skill in await list_skills(db=db, agent_id=str(agent_ids[2]))}
+            restored = (await client.get("/api/v1/brand-profile")).json()
+            assert restored["company_name"] == "Manual while disabled"
+            assert restored["autofill_available"] is True
+        finally:
+            monkeypatch.undo()
+            default_content_roots.cache_clear()
+            async with db.async_session_factory() as session:
+                await session.execute(sa.text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": agent_ids})
+                await session.commit()
+
+
+async def test_independent_static_brand_survives_disabled_pack_and_template_refuses_before_write(
+    admin_client, monkeypatch, tmp_path
+):
+    from config import settings
+    from framework import content_paths
+    from framework.bootstrap.tenant_bootstrap import _upsert_resource_defaults
+    from framework.extensions import registry
+    from framework.first_party import default_content_roots
+    from framework.first_party.brand import BrandUnavailableError
+    from framework.services.brand_profile_service import is_managed_brand_skill
+    from framework.skills.defaults import clear_skill_defaults_cache
+
+    root = tmp_path / "skills" / "brand"
+    root.mkdir(parents=True)
+    document = "---\ndescription: Independent customer brand\n---\nCustomer-owned static brand content.\n"
+    (root / "SKILL.md").write_text(document)
+    monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
+    monkeypatch.setattr(settings, "AGENTFLOW_EXTENSION_MODULES", ())
+    monkeypatch.setattr(registry, "extension_registry", registry.ExtensionRegistry())
+    monkeypatch.setattr(content_paths, "AGENTFLOW_BASE_CONTENT_PATHS", (str(tmp_path),))
+    content_paths._base_content_dirs.cache_clear()
+    default_content_roots.cache_clear()
+    db = await get_database()
+    try:
+        await _upsert_resource_defaults(db)
+        assert not is_managed_brand_skill("brand", is_system_skill=True)
+        async with admin_client as client:
+            response = await client.put("/api/v1/brand-profile", json={"company_name": "Independent facts"})
+            assert response.status_code == 200, response.text
+        async with db.async_session_factory() as session:
+            saved = (await session.execute(sa.text("SELECT body,updated_at FROM skills WHERE name='brand'"))).one()
+            assert saved.body == "Customer-owned static brand content."
+        (root / "SKILL.md").unlink()
+        (root / "SKILL.md.j2").write_text(document)
+        clear_skill_defaults_cache()
+        with pytest.raises(BrandUnavailableError, match="Templated skills require"):
+            await _upsert_resource_defaults(db)
+        async with db.async_session_factory() as session:
+            assert (
+                await session.execute(sa.text("SELECT body,updated_at FROM skills WHERE name='brand'"))
+            ).one() == saved
+    finally:
+        monkeypatch.undo()
+        content_paths._base_content_dirs.cache_clear()
+        default_content_roots.cache_clear()
+        clear_skill_defaults_cache()

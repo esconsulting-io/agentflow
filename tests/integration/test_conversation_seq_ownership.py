@@ -48,7 +48,7 @@ from tests.integration.tools.background_children import (
     block_text,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 _BLOCK_SIZE = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
 _SETTLE_TIMEOUT_SECONDS = 120.0
@@ -369,7 +369,6 @@ async def test_parallel_children_receive_messages_in_owned_blocks(seq_harness, f
     harness.assert_clean(framework_logs)
 
 
-@pytest.mark.asyncio
 async def test_children_dispatched_in_separate_turns_keep_disjoint_blocks(seq_harness, framework_logs):
     """One root run dispatches a child per model turn; each receives a conversation reply and no two share a block.
 
@@ -432,7 +431,6 @@ async def test_children_dispatched_in_separate_turns_keep_disjoint_blocks(seq_ha
     harness.assert_clean(framework_logs)
 
 
-@pytest.mark.asyncio
 async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_harness, framework_logs):
     """An asynchronous parent message is read at the child's turn boundary.
 
@@ -495,7 +493,6 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
     harness.assert_clean(framework_logs)
 
 
-@pytest.mark.asyncio
 async def test_a_duplicate_part_seq_fails_loudly(seq_harness, framework_logs):
     """A writer that reuses a taken seq gets the integrity error and a collision event, never a new seq."""
     harness = await seq_harness(lambda _call: ["unused"])

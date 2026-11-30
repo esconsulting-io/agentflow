@@ -46,7 +46,6 @@ from framework.security.redaction import redact_text
 
 _ENCRYPTION_KEY = secrets.token_hex(32)
 _SESSION_SECRET = secrets.token_urlsafe(48)
-_INTERNAL_TOKEN = secrets.token_urlsafe(32)
 
 STARTUP_TIMEOUT_SECONDS = 180
 DELIVERY_TIMEOUT_SECONDS = 240
@@ -705,7 +704,6 @@ def owned_environment(tenants: tuple[str, ...], *, qa: bool) -> dict[str, str]:
         "LOCAL_DEVELOPMENT": "true",
         "DEV_AUTH_BYPASS": "true",
         "DEV_TENANT_NAME": tenants[0],
-        "INTERNAL_API_TOKEN": _INTERNAL_TOKEN,
         "DATABASE_URL": "postgresql+asyncpg://postgres:postgres@postgres:5432/postgres",
         "POSTGRES_HOST": "postgres",
         "POSTGRES_PORT": "5432",
@@ -731,7 +729,8 @@ def owned_environment(tenants: tuple[str, ...], *, qa: bool) -> dict[str, str]:
         "AGENTFLOW_RUNTIME_SESSION_SECRET": _SESSION_SECRET,
         "AGENTFLOW_RUNTIME_SESSION_ISSUER": "budget-lab",
         "AGENTFLOW_RUNTIME_SESSION_AUDIENCE": "budget-lab",
-        "AGENTFLOW_EXTENSION_MODULES": "tests.fixtures.budget_load.qa_funder_extension" if qa else "",
+        "AGENTFLOW_EXTENSION_MODULES": "tests.fixtures.internal_proxy"
+        + (",tests.fixtures.budget_load.qa_funder_extension" if qa else ""),
         "AGENTFLOW_RUNTIME_AUTH_PROVIDER": "qa-funder" if qa else "default",
         "AGENTFLOW_RUNTIME_SESSION_SCOPES": "agentflow:conversations agentflow:agent:chat agentflow:admin",
     }
@@ -818,7 +817,9 @@ async def withdrawn(lab: Lab, children: list[OwnedProcess]) -> dict[str, Any]:
         if child.log_path.name not in {"runtime-web.log", "runtime-worker.log"}:
             continue
         await child.stop()
-        child.environment["AGENTFLOW_EXTENSION_MODULES"] = "tests.fixtures.budget_load.qa_funder_withdrawn_extension"
+        child.environment["AGENTFLOW_EXTENSION_MODULES"] = (
+            "tests.fixtures.internal_proxy,tests.fixtures.budget_load.qa_funder_withdrawn_extension"
+        )
         child.start()
         port = 18622 if child.log_path.name == "runtime-web.log" else 18624
         await wait_ready(child, port)

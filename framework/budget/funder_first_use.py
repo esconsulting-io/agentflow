@@ -2,7 +2,7 @@
 
 The durable row is the distinction between a new pool and lost Redis state.
 Existing evidence requires recovery, never zero initialization. A pool-local
-insertion barrier closes the absence-check race with concurrent/old writers.
+insertion barrier closes the absence-check race with concurrent evidence creation.
 """
 
 import asyncio
@@ -122,7 +122,7 @@ async def ensure_runtime_fence(
                             lease_token=NULL, reconciled_at=now()
                         WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period
                             AND generation=:generation AND epoch=0 AND status='rebuilding'
-                            AND NOT legacy_dirty AND legacy_revision=0
+                            AND opening_revision=0
                             AND policy_digest=:policy AND cap_usd=:cap
                         RETURNING subject_key
                     """),
@@ -250,8 +250,8 @@ async def _create_empty_pool(
         fence = FunderFence(
             identity.shard, identity.subject_key, identity.period_start, identity.generation, policy.digest, cap
         )
-        # Shared writer barriers are database triggers, so older app replicas
-        # also participate. These locks cover this pool only, not tenant tables.
+        # The database insertion barriers serialize this pool's absence check
+        # with concurrent evidence creation, without locking tenant tables.
         await session.execute(sa.text("SELECT lock_funder_first_use(:tenant,:subject,:period,true)"), params)
         if include_unscoped:
             await session.execute(sa.text("SELECT lock_funder_first_use(:tenant,NULL,:period,true)"), params)
@@ -277,10 +277,10 @@ async def _create_empty_pool(
         await session.execute(
             sa.text("""
             INSERT INTO funder_authorities(subject_key,period_start,tenant_name,environment,shard_key,
-                generation,policy_digest,cap_usd,status,track_legacy,include_unscoped,
+                generation,policy_digest,cap_usd,status,include_unscoped,
                 policy_template_id,has_cap_override,cap_scope_provider,cap_scope_type,cap_scope_id,
                 unscoped_provider,lease_until)
-            VALUES(:subject,:period,:tenant,:environment,:shard,:generation,:policy,:cap,'rebuilding',true,:unscoped,
+            VALUES(:subject,:period,:tenant,:environment,:shard,:generation,:policy,:cap,'rebuilding',:unscoped,
                 :template,:override,:scope_provider,:scope_type,:scope_id,:unscoped_provider,
                 clock_timestamp()+interval '15 seconds')
         """),

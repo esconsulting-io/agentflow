@@ -6,8 +6,6 @@ import pytest
 
 from scripts.eval import report
 
-pytestmark = pytest.mark.unit
-
 
 def _write_scored_tsv(path, *, passed: str = "false", quality: str = "0.50", safety: str = "0.90") -> None:
     path.write_text(

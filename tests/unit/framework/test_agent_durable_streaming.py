@@ -30,10 +30,11 @@ from framework.services.artifact_service import ArtifactPresentationContractErro
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
 from framework.streaming.event_collection import collect_events_to_json
+from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_prompt_block_sources")]
+pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 @pytest.fixture(autouse=True)
@@ -110,15 +111,7 @@ def _tool_call_delta(
     )
 
 
-class _NoopResponseChain:
-    def prepare_metadata(self) -> dict:
-        return {}
-
-    async def record(self, _metadata: dict) -> None:
-        return None
-
-
-def _run_state_for_finish_reason() -> _RunState:
+def _run_state_for_finish_reason(*, max_response_guardrail_retries: int = 2) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(
             memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()
@@ -132,6 +125,7 @@ def _run_state_for_finish_reason() -> _RunState:
         turn_state=TurnState(),
         llmobs_handle=None,
         execution_start=0.0,
+        max_response_guardrail_retries=max_response_guardrail_retries,
     )
 
 
@@ -222,7 +216,7 @@ async def _run_finish_reason_turn(monkeypatch, llm_service, *, persist_trace_pha
     async def _fake_complete_or_record_turn_text(**kwargs):
         captured_metadata.update(kwargs.get("extra_metadata") or {})
 
-    monkeypatch.setattr(agent, "_record_agent_reasoning_segment_safe", AsyncMock())
+    monkeypatch.setattr(agent, "_record_agent_reasoning_segment", AsyncMock())
     monkeypatch.setattr(agent, "_complete_or_record_turn_text", _fake_complete_or_record_turn_text)
     monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr(
@@ -404,6 +398,86 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
         and event["metadata"].get("phase_name") == "stream_model_response"
     )
     assert preparing_index < stream_end_index
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
+async def test_truncated_chat_tool_input_never_becomes_an_executable_payload(finish_reason):
+    from framework.llm.providers.errors import LLMProtocolError
+
+    agent = Agent(
+        name="TruncatedToolAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(
+            [
+                _tool_call_chunk(
+                    call_id="call_truncated", name="write_action", arguments='{"value":1}', finish_reason=finish_reason
+                ),
+            ]
+        ),
+        llm_config={"model": "openai/gpt-5.4"},
+    )
+    context = ExecutionContext(
+        call_id="root_truncated",
+        root_call_id="root_truncated",
+        conversation_history=[{"role": "user", "content": "Write a value."}],
+    )
+    events = []
+    with pytest.raises(LLMProtocolError, match="before function calls were accepted"):
+        async for event, payload in agent.chat(
+            **model_turn_inputs(
+                agent,
+                context=context,
+                messages=context.conversation_history,
+                tools=[],
+            )
+        ):
+            assert payload is None
+            if event is not None:
+                events.append(event)
+    aborted = [
+        event for event in events if isinstance(event.content, dict) and event.content.get("phase") == "input_aborted"
+    ]
+    assert [event.call_id for event in aborted] == ["call_truncated"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_tool_input_closes_preview_without_a_dispatch_payload():
+    async def create_response(**kwargs):
+        async def chunks():
+            yield _tool_call_chunk(call_id="cancelled_input", name="write_action", arguments='{"value":')
+            raise asyncio.CancelledError()
+
+        return chunks()
+
+    agent = Agent(
+        name="CancelledInputAgent",
+        llm_service=SimpleNamespace(create_response=create_response),
+        llm_config={"model": "openai/gpt-5.4"},
+    )
+    context = ExecutionContext(
+        call_id="root_cancelled",
+        root_call_id="root_cancelled",
+        conversation_history=[{"role": "user", "content": "Write a value."}],
+    )
+    events = []
+    with pytest.raises(asyncio.CancelledError):
+        async for event, payload in agent.chat(
+            **model_turn_inputs(
+                agent,
+                context=context,
+                messages=context.conversation_history,
+                tools=[],
+            )
+        ):
+            assert payload is None
+            if event is not None:
+                events.append(event)
+    [aborted] = [
+        event for event in events if isinstance(event.content, dict) and event.content.get("phase") == "input_aborted"
+    ]
+    assert aborted.call_id == "cancelled_input"
+    assert aborted.metadata.additional_data["terminal_outcome"] == "user_stopped"
+    assert aborted.metadata.additional_data["execution_status"] == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -694,7 +768,7 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
 
     events = []
     result = None
-    async for event, maybe_result in agent._process_chat_turn(context):
+    async for event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         if event is not None:
             events.append(event)
         if maybe_result is not None:
@@ -783,7 +857,7 @@ async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch)
     monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _checkpoint)
 
-    async for _event, _maybe_result in agent._process_chat_turn(context):
+    async for _event, _maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         pass
 
     # The last entry is the forced terminal flush that lands trailing text
@@ -830,7 +904,7 @@ async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishe
     monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
-    stream = agent._process_chat_turn(context)
+    stream = agent._process_chat_turn(**model_turn_inputs(agent, context=context))
     try:
         first_event, first_result = await asyncio.wait_for(stream.__anext__(), timeout=0.5)
 
@@ -900,7 +974,7 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
 
     events = []
     result = None
-    async for event, maybe_result in agent._process_chat_turn(context):
+    async for event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         if event is not None:
             events.append(event)
         if maybe_result is not None:
@@ -952,7 +1026,7 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     events = []
-    async for event, _maybe_result in agent._process_chat_turn(context):
+    async for event, _maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         if event is not None:
             events.append(event)
     phase_starts = [
@@ -1006,7 +1080,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
 
     events = []
     result = None
-    async for event, maybe_result in agent._process_chat_turn(context):
+    async for event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         if event is not None:
             # The old dict-sentinel Event protocol is structurally impossible now:
             # the terminal signal travels as a payload, never as a DELTA dict.
@@ -1118,7 +1192,7 @@ async def test_dict_sentinel_terminal_event_never_reaches_consumer(monkeypatch):
 
     consumer_events: list[Event] = []
     result = None
-    async for event, maybe_result in agent._process_chat_turn(context):
+    async for event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         if event is not None:
             assert not _is_dict_sentinel_event(event), "old dict-sentinel Event reached the _process_chat_turn consumer"
             consumer_events.append(event)
@@ -1222,7 +1296,12 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
     )
     monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _PassthroughArtifactMiddleware)
 
-    yielded = [pair async for pair in agent.chat(messages=[{"role": "user", "content": "draft"}], context=context)]
+    yielded = [
+        pair
+        async for pair in agent.chat(
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "draft"}], context=context)
+        )
+    ]
 
     events = [event for event, payload in yielded if event is not None]
     payloads = [payload for event, payload in yielded if payload is not None]
@@ -1266,8 +1345,7 @@ async def test_chat_propagates_artifact_presentation_contract_errors(monkeypatch
     emitted_text: list[str] = []
     with pytest.raises(ArtifactPresentationContractError, match="not reusable"):
         async for event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "show the artifact"}],
-            context=context,
+            **model_turn_inputs(agent, messages=[{"role": "user", "content": "show the artifact"}], context=context)
         ):
             if event is not None and event.type == EventType.DELTA and isinstance(event.content, str):
                 emitted_text.append(event.content)
@@ -1296,7 +1374,7 @@ async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatc
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(TimeoutError):
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
     enqueue.assert_awaited_once()
@@ -1332,7 +1410,7 @@ async def test_process_chat_turn_terminal_durable_checkpoint_errors_propagate(mo
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(RuntimeError, match="durable checkpoint failed"):
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
     assert checkpoint.await_count == 2
@@ -1381,7 +1459,7 @@ async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapp
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(RuntimeError, match="RateLimitError: rate limit hit"):
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
     failed_calls = [call for call in checkpoint.await_args_list if call.kwargs.get("stream_state") == "failed_partial"]
@@ -1416,7 +1494,7 @@ async def test_process_chat_turn_does_not_create_empty_partial_for_error_before_
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(TimeoutError):
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
     begin.assert_not_awaited()
@@ -1469,7 +1547,7 @@ async def test_process_chat_turn_terminal_checkpoint_per_exception_type(
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(type(raise_exc)):
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
     enqueue.assert_awaited_once()
@@ -1509,7 +1587,7 @@ async def test_process_chat_turn_terminal_checkpoint_on_aclose_stream_closed(mon
     monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
-    gen = agent._process_chat_turn(context)
+    gen = agent._process_chat_turn(**model_turn_inputs(agent, context=context))
     # Pull the first visible delta (creates the durable streaming row), then
     # close the generator before completion → GeneratorExit at the yield.
     async for _event, _result in gen:
@@ -1548,7 +1626,7 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
 
     results = []
     for _ in range(2):
-        async for _event, maybe_result in agent._process_chat_turn(context):
+        async for _event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             if maybe_result is not None:
                 results.append(maybe_result)
 
@@ -1846,7 +1924,7 @@ async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     result: ChatTurnResult | None = None
-    async for _event, maybe_result in agent._process_chat_turn(context):
+    async for _event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         if maybe_result is not None:
             result = maybe_result
 
@@ -1883,7 +1961,7 @@ async def test_streamed_reasoning_overridden_by_terminal_payload_summary(monkeyp
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     result: ChatTurnResult | None = None
-    async for _event, maybe_result in agent._process_chat_turn(context):
+    async for _event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         if maybe_result is not None:
             result = maybe_result
 
@@ -2023,9 +2101,12 @@ async def test_streaming_artifact_finalization_failure_continues_with_trailing_p
 
     terminal_payloads: list[ChatTurnPayload] = []
     async for _event, payload in agent.chat(
-        messages=[{"role": "user", "content": "draft a report"}],
-        context=context,
-        allowed_artifact_types=frozenset({"report"}),
+        **model_turn_inputs(
+            agent,
+            messages=[{"role": "user", "content": "draft a report"}],
+            context=context,
+            allowed_artifact_types=frozenset({"report"}),
+        )
     ):
         if payload is not None:
             terminal_payloads.append(payload)
@@ -2141,9 +2222,12 @@ async def test_c4_stream_interrupt_mid_artifact_marks_terminal_status_and_aclose
     events = []
     with pytest.raises(type(exc)):
         async for event, payload in agent.chat(
-            messages=[{"role": "user", "content": "make a magazine"}],
-            context=context,
-            allowed_artifact_types=frozenset({"magazine"}),
+            **model_turn_inputs(
+                agent,
+                messages=[{"role": "user", "content": "make a magazine"}],
+                context=context,
+                allowed_artifact_types=frozenset({"magazine"}),
+            )
         ):
             assert payload is None  # cancel mid-stream never reaches the terminal payload
             events.append(event)
@@ -2193,7 +2277,9 @@ async def test_c4_process_chat_turn_checkpoints_terminal_artifact_marker_on_inte
 
     emitted_text_parts = []
     with pytest.raises(StreamIdleTimeout):
-        async for event, _result in agent._process_chat_turn(context, allowed_artifact_types=frozenset({"magazine"})):
+        async for event, _result in agent._process_chat_turn(
+            **model_turn_inputs(agent, context=context, allowed_artifact_types=frozenset({"magazine"}))
+        ):
             if event is not None and event.type == EventType.DELTA and isinstance(event.content, str):
                 emitted_text_parts.append(event.content)
 
@@ -2237,7 +2323,7 @@ async def test_c4_rescue_failure_preserves_original_stream_exception(monkeypatch
     )
 
     with pytest.raises(StreamIdleTimeout) as exc_info:
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
     assert exc_info.value is exc
@@ -2276,7 +2362,7 @@ async def test_c4_rescue_cancellation_preserves_original_stream_exception(monkey
     )
 
     with pytest.raises(StreamIdleTimeout) as exc_info:
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
     assert exc_info.value is exc
@@ -2312,7 +2398,7 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
     )
 
     with pytest.raises(GeneratorExit):
-        async for _event, _result in agent._process_chat_turn(context):
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
             pass
 
 
@@ -2402,9 +2488,12 @@ async def test_streaming_validation_failure_ends_partial_state_and_feeds_back_on
     items = [
         item
         async for item in agent.chat(
-            messages=[{"role": "user", "content": "Draft a report."}],
-            context=context,
-            allowed_artifact_types=frozenset({"report"}),
+            **model_turn_inputs(
+                agent,
+                messages=[{"role": "user", "content": "Draft a report."}],
+                context=context,
+                allowed_artifact_types=frozenset({"report"}),
+            )
         )
     ]
     payload = next(payload for _event, payload in items if payload is not None)
@@ -2419,3 +2508,41 @@ async def test_streaming_validation_failure_ends_partial_state_and_feeds_back_on
         for event, _payload in items
         if event is not None and isinstance(event.content, dict)
     )
+
+
+async def test_resumed_nondefault_guardrail_budget_stops_at_its_persisted_limit(monkeypatch):
+    from framework.guardrails.execution import GuardrailEvaluation
+
+    previous = _run_state_for_finish_reason(max_response_guardrail_retries=1)
+    previous.turn_state.turn = 1
+    previous.turn_state.response_guardrail_attempts = 1
+    checkpoint = previous.capture_turn_budget_checkpoint()
+    resumed = _run_state_for_finish_reason()
+    resumed.restore_turn_budget_checkpoint(checkpoint)
+    assert resumed.capture_turn_budget_checkpoint() == checkpoint
+    agent = Agent(name="ResumedGuardrailLimit")
+    context = ExecutionContext(call_id="resumed-guardrail")
+    block = Event.end(call_id=context.call_id, result="The answer is blocked.")
+    monkeypatch.setattr(agent, "_discard_candidate_response", AsyncMock())
+    monkeypatch.setattr(agent, "_publish_guardrail_block", AsyncMock(return_value=block))
+    monkeypatch.setattr(
+        agent, "_evaluate_blocking_response_guardrails", AsyncMock(return_value=GuardrailEvaluation(passed=False))
+    )
+    result = ChatTurnResult(
+        content="Rejected answer", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None
+    )
+    assessments = [
+        assessment
+        async for _event, assessment in agent._assess_final_candidate(
+            context=context,
+            run_state=resumed,
+            turn_result=result,
+            response_format=None,
+            response_guardrails=(),
+            response_guardrail_attempts=1,
+        )
+        if assessment is not None
+    ]
+    [assessment] = assessments
+    assert assessment.terminal_event is block and assessment.feedback is None
+    assert assessment.response_guardrail_attempts == 1

@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
-from sqlalchemy import delete, event, update
+from sqlalchemy import delete, event, select, update
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agents
@@ -14,6 +14,8 @@ from app.middleware.auth0_middleware import get_current_principal, get_current_u
 from config.settings import settings
 from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.configuration_errors import AgentNotAssignableError
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import current_auth_principal, set_auth_principal
 from framework.database.connection import get_database
@@ -189,8 +191,8 @@ async def test_agent_projection_omits_hidden_parents_and_child_counts(
 
 
 @pytest.mark.usefixtures("processing_tool_catalog")
-async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relationship_reader):
-    _db, ids, public, _private, _names = relationship_catalog
+async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relationship_reader, monkeypatch):
+    db, ids, public, _private, names = relationship_catalog
     client, _admin, scoped_admin = relationship_reader
     inactive = await client.get(f"/api/v1/agents/{ids['inactive_parent']}/sub-agents")
     assert inactive.status_code == 404, inactive.text
@@ -208,6 +210,39 @@ async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relat
         assert removed.status_code == 204, removed.text
         again = await client.delete(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
         assert again.status_code == 204, again.text
+        listing = await client.get(f"/api/v1/agents/{ids['other']}/sub-agents")
+        assert listing.json() == []
+
+        @agent(name=names[ids["orphan"]], icon="cpu_chip")
+        class IndependentRoot(RuntimeAgent):
+            """A code-owned root can be invoked directly but cannot run as a tool."""
+
+        monkeypatch.setitem(AgentFactory._implementations, names[ids["orphan"]], IndependentRoot)
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(update(Agent).where(Agent.id == ids["orphan"]).values(is_system_agent=True))
+        refused = await client.put(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["code"] == "agent_not_assignable"
+        with pytest.raises(AgentNotAssignableError, match="cannot be assigned as a sub-agent"):
+            await AgentConfigurationService.assign_sub_agent(ids["other"], ids["orphan"])
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    select(AgentSubagents.is_active).where(
+                        AgentSubagents.parent_id == ids["other"], AgentSubagents.child_id == ids["orphan"]
+                    )
+                )
+                is False
+            )
+        # A previous writer could accept this unloadable edge; its removal must remain available.
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                update(AgentSubagents)
+                .where(AgentSubagents.parent_id == ids["other"], AgentSubagents.child_id == ids["orphan"])
+                .values(is_active=True)
+            )
+        cleaned = await client.delete(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
+        assert cleaned.status_code == 204, cleaned.text
         listing = await client.get(f"/api/v1/agents/{ids['other']}/sub-agents")
         assert listing.json() == []
     missing = await client.get(f"/api/v1/agents/{uuid4()}/sub-agents")

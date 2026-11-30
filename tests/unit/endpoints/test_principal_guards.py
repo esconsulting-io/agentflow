@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import principal_guards
 from app.endpoints.principal_guards import (
     AGENT_IDENTITY_WRITE_SCOPE,
     BRANDING_WRITE_SCOPE,
@@ -19,7 +18,9 @@ from app.endpoints.principal_guards import (
     require_tenant_scope_or_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.identity.principal import PrincipalRef
+from config.settings import settings as app_settings
+from framework.identity.authorization import principal_can_administer_agent_resources
+from framework.identity.principal import PrincipalRef, local_dev_principal_ref
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -61,7 +62,6 @@ def _system_principal() -> AuthenticatedPrincipal:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_user_with_signed_admin_permission_is_accepted():
     await require_tenant_admin_principal(
         _principal(scopes=["agentflow:admin"]),
@@ -69,37 +69,29 @@ async def test_user_with_signed_admin_permission_is_accepted():
     )
 
 
-@pytest.mark.asyncio
 async def test_user_without_signed_admin_permission_is_rejected():
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
     assert exc_info.value.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_dev_bypass_user_treated_as_admin(monkeypatch):
     """``DEV_AUTH_BYPASS`` users get admin without a signed token."""
-    monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr("config.settings.settings.DEV_AUTH_BYPASS", True)
     await require_tenant_admin_principal(
-        _principal(auth0_user_id="dev|local-dev-user"),
+        authenticated_principal_fixture(identity=local_dev_principal_ref(), tenant_name="test-tenant"),
         detail="Tenant admin required.",
     )
 
 
-@pytest.mark.asyncio
-async def test_dev_bypass_user_id_rejected_without_dev_auth_bypass(monkeypatch):
-    """``dev|local-dev-user`` ID alone doesn't grant admin in production.
-
-    Bugbot called this out as a prod escalation risk: an Auth0 user whose
-    ``sub`` is coincidentally ``dev|local-dev-user`` (e.g. via a custom DB
-    connection) would otherwise inherit tenant-admin.
-    Gate the short-circuit on ``DEV_AUTH_BYPASS`` so it only fires in
-    explicitly-flagged dev / test environments.
-    """
-    monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", False)
+@pytest.mark.parametrize("dev_bypass", [False, True])
+async def test_foreign_subject_cannot_claim_local_dev_authority(monkeypatch, dev_bypass):
+    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", dev_bypass)
+    foreign = _principal(auth0_user_id="dev|local-dev-user")
+    assert not principal_can_administer_agent_resources(foreign)
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(
-            _principal(auth0_user_id="dev|local-dev-user"),
+            foreign,
             detail="Tenant admin required.",
         )
     assert exc_info.value.status_code == 403
@@ -110,7 +102,6 @@ async def test_dev_bypass_user_id_rejected_without_dev_auth_bypass(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_machine_with_admin_scope_accepted():
     await require_tenant_admin_principal(
         _principal(principal_type="machine", scopes=["agentflow:admin"]),
@@ -118,7 +109,6 @@ async def test_machine_with_admin_scope_accepted():
     )
 
 
-@pytest.mark.asyncio
 async def test_machine_without_admin_scope_rejected():
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(
@@ -128,14 +118,12 @@ async def test_machine_without_admin_scope_rejected():
     assert exc_info.value.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_system_principal_is_never_tenant_admin():
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(_system_principal(), detail="Tenant admin required.")
     assert exc_info.value.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_machine_with_namespace_wildcard_accepted():
     """``agentflow:*`` covers ``agentflow:admin`` via hierarchical match."""
     await require_tenant_admin_principal(
@@ -149,7 +137,6 @@ async def test_machine_with_namespace_wildcard_accepted():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("principal_type", ["user", "machine"])
 async def test_tenant_setting_guard_accepts_narrow_scoped_user_and_machine(principal_type: str):
     await require_tenant_scope_or_admin_principal(
@@ -162,7 +149,6 @@ async def test_tenant_setting_guard_accepts_narrow_scoped_user_and_machine(princ
     )
 
 
-@pytest.mark.asyncio
 async def test_tenant_setting_guard_preserves_signed_admin_scope_fallback():
     await require_tenant_scope_or_admin_principal(
         _principal(scopes=["agentflow:admin"]),
@@ -171,7 +157,6 @@ async def test_tenant_setting_guard_preserves_signed_admin_scope_fallback():
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["agentflow:branding:*", "agentflow:*"])
 async def test_tenant_setting_guard_inherits_hierarchical_wildcards(scope: str):
     await require_tenant_scope_or_admin_principal(
@@ -181,7 +166,6 @@ async def test_tenant_setting_guard_inherits_hierarchical_wildcards(scope: str):
     )
 
 
-@pytest.mark.asyncio
 async def test_tenant_setting_guard_rejects_ordinary_user():
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_scope_or_admin_principal(
@@ -194,7 +178,6 @@ async def test_tenant_setting_guard_rejects_ordinary_user():
     assert exc_info.value.detail == "Branding permission required."
 
 
-@pytest.mark.asyncio
 async def test_tenant_setting_guard_rejects_unknown_principal_even_with_wildcard():
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_scope_or_admin_principal(
@@ -212,7 +195,6 @@ async def test_tenant_setting_guard_rejects_unknown_principal_even_with_wildcard
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_is_tenant_admin_principal_accepts_admin_user():
     assert await is_tenant_admin_principal(
         _principal(scopes=["agentflow:admin"]),
@@ -220,7 +202,6 @@ async def test_is_tenant_admin_principal_accepts_admin_user():
     )
 
 
-@pytest.mark.asyncio
 async def test_is_tenant_admin_principal_accepts_admin_machine():
     assert await is_tenant_admin_principal(
         _principal(principal_type="machine", scopes=["agentflow:admin"]),
@@ -228,7 +209,6 @@ async def test_is_tenant_admin_principal_accepts_admin_machine():
     )
 
 
-@pytest.mark.asyncio
 async def test_is_tenant_admin_user_principal_rejects_machines():
     """Machine tokens, even with admin scope, aren't ``user`` principals."""
     assert not await is_tenant_admin_user_principal(
@@ -255,21 +235,21 @@ def test_require_scoped_machine_principal_rejects_user_principal():
 
 
 def test_require_scoped_machine_principal_allows_local_dev_bypass(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
 
     require_scoped_machine_principal(
-        _principal(auth0_user_id="dev|local-dev-user", scopes=[]),
+        authenticated_principal_fixture(identity=local_dev_principal_ref(), tenant_name="test-tenant"),
         required_scope="agentflow:goals:continuations:request",
         detail="Machine required.",
     )
 
 
 def test_require_machine_principal_still_rejects_local_dev_bypass(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
 
     with pytest.raises(HTTPException) as exc_info:
         require_machine_principal(
-            _principal(auth0_user_id="dev|local-dev-user", scopes=[]),
+            authenticated_principal_fixture(identity=local_dev_principal_ref(), tenant_name="test-tenant"),
             detail="Machine required.",
         )
 
@@ -312,7 +292,7 @@ def test_principal_has_scope_accepts_hierarchical_wildcards():
 
 
 def test_is_dev_bypass_principal_accepts_agentflow_dev_provider(monkeypatch):
-    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("user-alex-001"),
         email="alex.morgan@example.com",
@@ -334,7 +314,7 @@ def test_is_dev_bypass_principal_accepts_agentflow_dev_provider(monkeypatch):
 
 
 def test_is_dev_bypass_principal_rejects_agentflow_dev_from_foreign_issuer(monkeypatch):
-    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("user-alex-001"),
         email="alex.morgan@example.com",

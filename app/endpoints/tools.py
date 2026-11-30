@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
+import json
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -35,7 +37,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentId, agent_assignment_router
-from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import (
     REQUEST_ID_LIST_MAX_ITEMS,
@@ -53,17 +54,19 @@ from app.endpoints.shared import (
 )
 from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.agents.access import can_access_admin_agents
+from config.settings import DEFAULT_TOOL_TIMEOUT
 from framework.agents.display_name import resolve_tool_display_name
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
+from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.integrations.availability import (
     ToolIntegrationAvailabilitySnapshot,
     build_tool_integration_availability_snapshot,
     toolkit_integration_dependencies,
 )
+from framework.integrations.custom_api_references import CustomApiReferenceError, validate_custom_api_references
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
@@ -77,12 +80,23 @@ from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.approval_manager import get_approval_manager
+from framework.services.approval_statistics import ApprovalStatisticsUnavailable
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
+from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.services.catalog_draft_service import (
+    CatalogDraftError,
+    assign_saved_catalog_draft,
+    lock_catalog_draft,
+    mark_catalog_draft_created,
+    require_catalog_draft,
+)
+from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.tool_service import (
     ToolCatalogRow,
     ToolData,
+    ToolRevisionConflict,
     ToolService,
     tool_runtime_from_data,
     validate_stored_argument_settings,
@@ -95,6 +109,7 @@ from framework.tools.argument_locks import (
     lockable_arguments,
     resolve_workspace_models,
 )
+from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
@@ -104,6 +119,7 @@ from framework.tools.catalog import (
     is_default_for_new_agent,
     required_for_resource_labels,
 )
+from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, TOOL_DEFINITION_FIELDS, ToolDefinitionDocument
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependency,
     integration_dependencies_to_dicts,
@@ -184,6 +200,8 @@ class ToolAssignment(BaseModel):
 
 
 class _ToolFields(CatalogResourceBase):
+    runtime_issue: Literal["tool_unloadable"] | None = None
+
     """Fields every tool model carries."""
 
     kind: ToolSource = Field(description="Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.")
@@ -299,8 +317,8 @@ class _ToolDefinitionValidators(BaseModel):
         return _normalize_request_integration_dependencies(value, field_name="integration_dependencies")
 
 
-class ToolCreateRequest(_ToolDefinitionValidators):
-    """A custom tool (JavaScript/TypeScript for the Deno sandbox) plus the agents to assign it to."""
+class ToolDocument(_ToolDefinitionValidators):
+    """Portable Deno source and declared execution requirements."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -313,7 +331,6 @@ class ToolCreateRequest(_ToolDefinitionValidators):
     tags: list[str] = Field(default_factory=list)
     group: str | None = Field(default=None, max_length=128)
     icon: str | None = Field(default=None, max_length=128)
-    icon_type: str | None = Field(default=None, max_length=64, description=_IGNORED_ICON_TYPE_DESCRIPTION)
     icon_color: str | None = Field(default=None, max_length=64)
     icon_variant: str | None = Field(default=None, max_length=64)
     animation_type: str | None = Field(default=None, max_length=64)
@@ -334,9 +351,6 @@ class ToolCreateRequest(_ToolDefinitionValidators):
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
     llm_usage: dict[str, Any] | None = None
     client_dependencies: list[str] = Field(default_factory=list)
-    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
-        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
-    )
 
     @field_validator("client_dependencies")
     @classmethod
@@ -344,30 +358,17 @@ class ToolCreateRequest(_ToolDefinitionValidators):
         return _validate_optional_id_list(v, info.field_name) or []
 
 
-_DEFINITION_FIELDS = (
-    "description",
-    "function_code",
-    "parameters",
-    "tags",
-    "group",
-    "icon",
-    "icon_color",
-    "icon_variant",
-    "animation_type",
-    "args_schema",
-    "param_descriptions",
-    "sandbox_mode",
-    "export_name",
-    "param_names",
-    "network_allowlist",
-    "integration_dependencies",
-    "execution_timeout",
-    "evictable",
-    "auth",
-    "supports_async",
-    "llm_usage",
-    "client_dependencies",
-)
+class ToolCreateRequest(ToolDocument):
+    """A portable definition plus its destination review and assignments."""
+
+    icon_type: str | None = Field(default=None, max_length=64, description=_IGNORED_ICON_TYPE_DESCRIPTION)
+    permission_review_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
+        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
+    )
+
+
+_DEFINITION_FIELDS = TOOL_DEFINITION_FIELDS
 _DENO_RUNTIME_FIELDS = (
     "sandbox_mode",
     "export_name",
@@ -466,6 +467,17 @@ class ToolValidationIssue(BaseModel):
     message: str
 
 
+class ToolPermissionReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fingerprint: str
+    network_hosts: list[str]
+    integrations: list[IntegrationDependencyRequest]
+    parameters: list[str]
+    execution_timeout: float
+    approval_required: bool
+
+
 class ToolValidation(BaseModel):
     """Whether a custom tool draft would be accepted by ``POST /tools``; nothing is run or saved."""
 
@@ -473,6 +485,7 @@ class ToolValidation(BaseModel):
     errors: list[ToolValidationIssue]
     sandbox_unavailable: bool = Field(description="The sandbox that checks the code could not be reached.")
     message: str | None
+    permissions: ToolPermissionReview | None = None
 
 
 class ToolApprovalStats(BaseModel):
@@ -494,29 +507,29 @@ class ToolApprovalStats(BaseModel):
 # =============================================================================
 
 
-async def _is_tool_admin(current_user: AuthenticatedPrincipal) -> bool:
-    return can_access_admin_agents(current_user) and await is_tenant_admin_principal(
-        current_user, detail=_TOOL_ADMIN_MESSAGE
-    )
-
-
 def _permission_denied(message: str = _TOOL_ADMIN_MESSAGE) -> ApiError:
     return ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", message)
 
 
 async def _require_tool_admin(current_user: AuthenticatedPrincipal) -> None:
-    if not await _is_tool_admin(current_user):
+    if not principal_can_administer_agent_resources(current_user):
         raise _permission_denied()
 
 
 async def _require_tool_write(current_user: AuthenticatedPrincipal) -> None:
     """Tenant-admin write gate for tool definitions, workspace availability, and agent assignments."""
-    if not (await _is_tool_admin(current_user) and has_tool_scope_for_machine(current_user, "tools:write")):
+    if not (
+        principal_can_administer_agent_resources(current_user)
+        and has_tool_scope_for_machine(current_user, "tools:write")
+    ):
         raise _permission_denied()
 
 
 async def _require_tool_approval_write(current_user: AuthenticatedPrincipal) -> None:
-    if not (await _is_tool_admin(current_user) and has_tool_scope_for_machine(current_user, "tools:approve-config")):
+    if not (
+        principal_can_administer_agent_resources(current_user)
+        and has_tool_scope_for_machine(current_user, "tools:approve-config")
+    ):
         raise _permission_denied()
 
 
@@ -530,8 +543,23 @@ def _tool_required(exc: RequiredToolError) -> ApiError:
     return ApiError(status.HTTP_409_CONFLICT, "tool_required", str(exc))
 
 
-def _tool_invalid(message: str) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "tool_invalid", redact_text(message, max_chars=500))
+def _tool_validation_issues(exc: ValidationError) -> list[ToolValidationIssue]:
+    return [
+        ToolValidationIssue(
+            field=".".join(str(part) for part in error["loc"]),
+            message=redact_text(error["msg"], max_chars=500),
+        )
+        for error in exc.errors(include_input=False, include_url=False)
+    ]
+
+
+def _tool_invalid(message: str, *, field: str | None = None) -> ApiError:
+    return ApiError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "tool_invalid",
+        redact_text(message, max_chars=500),
+        {"field": field} if field is not None else None,
+    )
 
 
 def _is_custom_api_tool(tool: ToolData | ToolCatalogRow) -> bool:
@@ -659,6 +687,7 @@ def _tool_fields(
         "source": "system" if row.source == SYSTEM_TOOL_SOURCE else "custom",
         "kind": row.source,
         "available": row.available,
+        "runtime_issue": row.runtime_issue,
         "editable": editable and _is_editable_kind(row),
         "default_for_new_agent": is_default_for_new_agent(row.name),
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
@@ -704,7 +733,7 @@ async def _can_edit_custom_tools(current_user: AuthenticatedPrincipal, rows: Seq
     """Whether the caller may edit custom tools, asked only when some row is an editable custom tool."""
     return (
         any(_is_editable_kind(row) for row in rows)
-        and await _is_tool_admin(current_user)
+        and principal_can_administer_agent_resources(current_user)
         and has_tool_scope_for_machine(current_user, "tools:write")
     )
 
@@ -731,7 +760,7 @@ async def _load_summaries(
             await db.get_agent_refs_by_tool([row.id for row in rows], session=scoped), principal=current_user
         )
         graph = await read_skill_dependency_graph(scoped)
-        shows_locks = await _is_tool_admin(current_user)
+        shows_locks = principal_can_administer_agent_resources(current_user)
         workspace_models = await _workspace_models(current_user, session=scoped) if shows_locks else None
         server_names = await _mcp_server_names(rows, session=scoped)
     editable = await _can_edit_custom_tools(current_user, rows)
@@ -926,12 +955,14 @@ def _integration_dependencies_payload(deps: list[dict[str, Any]] | None) -> list
     if not deps:
         return []
     if not _uses_toolkit_integration_dependencies(deps):
-        raise _tool_invalid(_js_integration_dependencies_shape_error(deps))
+        raise _tool_invalid(_js_integration_dependencies_shape_error(deps), field="integration_dependencies")
     try:
         validated = [IntegrationDependencyRequest.model_validate(entry) for entry in deps]
     except ValidationError as exc:
         detail = "; ".join(f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors())
-        raise _tool_invalid(f"Invalid integration_dependencies for JavaScript tools: {detail}") from exc
+        raise _tool_invalid(
+            f"Invalid integration_dependencies for JavaScript tools: {detail}", field="integration_dependencies"
+        ) from exc
     return [{"integration_id": entry.integration_id, "mode": entry.mode} for entry in validated]
 
 
@@ -948,6 +979,7 @@ def resolve_deno_runtime(
     integration_dependencies: list[dict[str, Any]] | None,
     network_allowlist: list[str] | None,
     supports_async: bool,
+    single_export: bool = False,
 ) -> dict[str, Any]:
     """Discover and validate a Deno tool's export, schema, and sandbox settings without running it."""
     from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
@@ -966,11 +998,12 @@ def resolve_deno_runtime(
             integration_dependencies=_integration_dependencies_payload(integration_dependencies),
             network_allowlist=network_allowlist or [],
             supports_async=supports_async,
+            single_export=single_export,
         )
     except DenoValidationUnavailable as exc:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, "tool_sandbox_unavailable", str(exc)) from exc
     except DenoToolRegistrationError as exc:
-        raise _tool_invalid(str(exc)) from exc
+        raise _tool_invalid(str(exc), field=exc.field) from exc
     return {
         "sandbox_mode": resolved.sandbox_mode,
         "export_name": resolved.export_name,
@@ -1084,57 +1117,74 @@ async def list_catalog_tools(
 )
 async def validate_tool_draft(draft: dict[str, JsonValue], current_user: CurrentUser) -> ToolValidation:
     """Validate a ``POST /tools`` body and its code's export and schema; invalid drafts return ``valid=false``."""
-    from framework.tools.draft import ToolDraftContent
-
     await _require_tool_write(current_user)
     try:
         request = ToolCreateRequest.model_validate(draft)
-        ToolDraftContent.model_validate({key: value for key, value in draft.items() if key in _DRAFT_CONTENT_FIELDS})
     except ValidationError as exc:
         return ToolValidation(
             valid=False,
-            errors=[
-                ToolValidationIssue(
-                    field=".".join(str(part) for part in error["loc"]), message=redact_text(error["msg"])
-                )
-                for error in exc.errors()
-            ],
+            errors=_tool_validation_issues(exc),
             sandbox_unavailable=False,
             message=None,
         )
     try:
-        await asyncio.to_thread(resolve_deno_runtime, **_deno_runtime_arguments(request))
-    except ApiError as exc:
-        if exc.body.code == "tool_sandbox_unavailable":
-            return ToolValidation(valid=False, errors=[], sandbox_unavailable=True, message=exc.body.message)
-        if exc.body.code != "tool_invalid":
+        resolved = await asyncio.to_thread(resolve_deno_runtime, **_deno_runtime_arguments(request))
+        await validate_custom_api_references(resolved["integration_dependencies"])
+    except (CustomApiReferenceError, ApiError) as exc:
+        error = (
+            _tool_invalid(str(exc), field="integration_dependencies")
+            if isinstance(exc, CustomApiReferenceError)
+            else exc
+        )
+        if error.body.code == "tool_sandbox_unavailable":
+            return ToolValidation(valid=False, errors=[], sandbox_unavailable=True, message=error.body.message)
+        if error.body.code != "tool_invalid":
             raise
-        field = "args_schema" if "args_schema" in exc.body.message else "function_code"
+        field = (error.body.details or {}).get("field")
+        if not isinstance(field, str):
+            raise
         return ToolValidation(
             valid=False,
-            errors=[ToolValidationIssue(field=field, message=exc.body.message)],
+            errors=[ToolValidationIssue(field=field, message=error.body.message)],
             sandbox_unavailable=False,
             message=None,
         )
-    return ToolValidation(valid=True, errors=[], sandbox_unavailable=False, message=None)
+    return ToolValidation(
+        valid=True,
+        errors=[],
+        sandbox_unavailable=False,
+        message=None,
+        permissions=_permission_review(request, resolved),
+    )
 
 
-_DRAFT_CONTENT_FIELDS = frozenset(
-    {
-        "name",
-        "description",
-        "function_code",
-        "args_schema",
-        "tags",
-        "group",
-        "approval_required",
-        "sandbox_mode",
-        "export_name",
-    }
-)
+def _permission_review(request: ToolCreateRequest, resolved: dict[str, Any]) -> ToolPermissionReview:
+    definition = request.model_dump(mode="json", exclude={"permission_review_fingerprint", "agent_ids"})
+    approval_required = request.approval_required
+    if "approval_required" not in request.model_fields_set and resolved["network_allowlist"]:
+        approval_required = True
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            {"definition": definition, "resolved": resolved, "approval_required": approval_required},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    return ToolPermissionReview(
+        fingerprint=fingerprint,
+        network_hosts=resolved["network_allowlist"],
+        integrations=resolved["integration_dependencies"],
+        parameters=resolved["param_names"],
+        execution_timeout=request.execution_timeout if request.execution_timeout is not None else DEFAULT_TOOL_TIMEOUT,
+        approval_required=approval_required,
+    )
 
 
 def _deno_runtime_arguments(request: ToolCreateRequest) -> dict[str, Any]:
+    try:
+        validate_tool_execution_policy(tool_name=request.name, auth=request.auth, supports_async=request.supports_async)
+    except ValueError as exc:
+        raise _tool_invalid(str(exc), field="auth") from exc
     return {
         "name": request.name,
         "description": request.description,
@@ -1147,6 +1197,7 @@ def _deno_runtime_arguments(request: ToolCreateRequest) -> dict[str, Any]:
         "integration_dependencies": request.integration_dependencies,
         "network_allowlist": request.network_allowlist,
         "supports_async": request.supports_async,
+        "single_export": True,
     }
 
 
@@ -1162,6 +1213,32 @@ async def get_tool_detail(tool_id: ToolIdPath, current_user: CurrentUser) -> Too
     return await _tool_detail(await _require_tool(tool_id), current_user)
 
 
+@router.get(
+    "/tools/{tool_id}/export",
+    summary="Export a custom tool definition",
+    response_model=ToolDocument,
+    responses=api_error_responses(403, 404, 409),
+)
+async def export_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDocument:
+    """Export authored source under the tool-author permission, without destination grants or review receipts."""
+    await _require_tool_write(current_user)
+    tool = await _require_tool(tool_id)
+    if not _is_editable_kind(tool):
+        raise ApiError(409, "tool_not_portable", "Only authored custom tools can be exported.")
+    config = tool.configuration
+    if config.get(LOCKED_ARGUMENTS_KEY) or config.get(BOUND_ARGUMENTS_KEY):
+        raise ApiError(409, "tool_not_portable", "Tool argument bindings cannot be transferred to another catalog.")
+    return ToolDocument.model_validate(
+        {
+            **{key: value for key, value in config.items() if key in ToolDocument.model_fields},
+            "name": tool.name,
+            "description": tool.description,
+            "function_code": tool.function_code,
+            "approval_required": config.get("require_approval", False),
+        }
+    )
+
+
 @router.post(
     "/tools",
     summary="Create a custom tool",
@@ -1170,11 +1247,75 @@ async def get_tool_detail(tool_id: ToolIdPath, current_user: CurrentUser) -> Too
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> ToolDetail:
+    return await _create_tool(request, current_user)
+
+
+class ToolFromDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft_id: str = Field(min_length=1, max_length=255)
+    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
+        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
+    )
+    permission_review_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post(
+    "/tools/from-draft",
+    response_model=ToolDetail,
+    status_code=201,
+    responses=api_error_responses(403, 404, 409, 422, 503),
+)
+async def create_tool_from_draft(request: ToolFromDraftRequest, current_user: CurrentUser) -> ToolDetail:
+    await _require_tool_write(current_user)
+    try:
+        draft = await require_catalog_draft(request.draft_id, "tool", current_user.user_id)
+        saved_id = await assign_saved_catalog_draft(
+            request.draft_id, "tool", draft.content, request.agent_ids, current_user
+        )
+        if saved_id is not None:
+            await invalidate_tenant_runtime_caches(tools=True, operation="tool draft assignment")
+            return await _tool_detail(await _require_tool(UUID(saved_id)), current_user)
+        if request.permission_review_fingerprint is None:
+            raise ApiError(409, "tool_permission_review_required", "Review the tool permissions before saving.")
+        definition = ToolCreateRequest.model_validate(
+            {
+                **draft.content,
+                "agent_ids": request.agent_ids,
+                "permission_review_fingerprint": request.permission_review_fingerprint,
+            }
+        )
+        return await _create_tool(definition, current_user, draft_id=request.draft_id, draft_content=draft.content)
+    except AgentsNotFoundError as exc:
+        raise ApiError(
+            404, "agent_not_found", "Selected agent does not exist.", {"agent_ids": list(exc.agent_ids)}
+        ) from exc
+    except CatalogDraftError as exc:
+        raise ApiError(409, "catalog_draft_conflict", str(exc)) from exc
+    except ValidationError as exc:
+        issue = _tool_validation_issues(exc)[0]
+        raise _tool_invalid(issue.message, field=issue.field) from exc
+
+
+async def _create_tool(
+    request: ToolCreateRequest,
+    current_user: CurrentUser,
+    *,
+    draft_id: str | None = None,
+    draft_content: dict[str, Any] | None = None,
+) -> ToolDetail:
     """Create a custom tool and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
     await _require_tool_write(current_user)
     if not is_tool_exposed_in_catalog(request.name):
         raise ApiError(status.HTTP_409_CONFLICT, "tool_name_taken", f"Tool name '{request.name}' is reserved.")
     runtime_fields = await asyncio.to_thread(resolve_deno_runtime, **_deno_runtime_arguments(request))
+    permissions = _permission_review(request, runtime_fields)
+    if (
+        request.permission_review_fingerprint is not None
+        and request.permission_review_fingerprint != permissions.fingerprint
+    ):
+        raise ApiError(
+            409, "tool_permission_review_stale", "The tool changed after review. Review its permissions again."
+        )
     create_kwargs: dict[str, Any] = {
         "user_id": current_user.user_id,
         "name": request.name,
@@ -1194,7 +1335,7 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
         "execution_timeout": request.execution_timeout,
         "llm_usage": request.llm_usage,
         "client_dependencies": request.client_dependencies,
-        "require_approval": request.approval_required,
+        "require_approval": permissions.approval_required,
         "evictable": request.evictable,
         "auth": request.auth,
         **runtime_fields,
@@ -1202,11 +1343,18 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
+            draft = None
+            if draft_id is not None:
+                if draft_content is None:
+                    raise ValueError("A draft finalization requires its persisted content")
+                draft = await lock_catalog_draft(session, draft_id, "tool", draft_content)
+                if draft.state.get("created"):
+                    return await _tool_detail(await _require_tool(UUID(draft.state["tool_id"])), current_user)
             missing_agents = await _missing_agent_ids(session, request.agent_ids)
             if missing_agents:
                 raise AgentsNotFoundError(tuple(missing_agents))
             existing = await ToolService.get_tool_by_name(request.name, session=session, include_archived=True)
-            if existing is not None and (existing.archived_at is None or existing.source == SYSTEM_TOOL_SOURCE):
+            if existing is not None and (existing.archived_at is None or not _is_editable_kind(existing)):
                 raise ApiError(
                     status.HTTP_409_CONFLICT, "tool_name_taken", f"A tool named '{request.name}' already exists."
                 )
@@ -1215,6 +1363,18 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
             else:
                 created = await ToolService.create_tool(session=session, **create_kwargs)
             await db.assign_tool_to_agents(request.agent_ids, created.id, session=session)
+            if draft is not None:
+                await mark_catalog_draft_created(session, draft, "tool", created.id, assigned=bool(request.agent_ids))
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="tool.create",
+                kind="tool",
+                resource_id=created.id,
+                before=None,
+                after={**request.model_dump(mode="json"), "revision": int(created.metadata.get("version") or 1)},
+                origin_draft=draft,
+            )
             await session.commit()
         except AgentsNotFoundError as exc:
             raise ApiError(
@@ -1223,10 +1383,17 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
                 f"Agents not found: {', '.join(exc.agent_ids)}.",
                 {"agent_ids": list(exc.agent_ids)},
             ) from exc
-        except (TypeError, ValueError) as exc:
-            raise _tool_invalid(str(exc)) from exc
+        except CustomApiReferenceError as exc:
+            raise _tool_invalid(str(exc), field="integration_dependencies") from exc
+        except ToolRevisionConflict as exc:
+            raise ApiError(
+                409, "tool_registration_conflict", "The tool registration changed; reload the catalog and retry."
+            ) from exc
         except IntegrityError as exc:
-            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+            if sqlstate(exc) != PG_UNIQUE_VIOLATION or constraint_name(exc) not in {
+                "uq_tools_name",
+                "idx_tools_name_unique",
+            }:
                 raise
             raise ApiError(
                 status.HTTP_409_CONFLICT, "tool_name_taken", f"A tool named '{request.name}' already exists."
@@ -1256,6 +1423,18 @@ async def _missing_agent_ids(session: AsyncSession, agent_ids: list[str]) -> lis
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDetail:
+    """Atomically update workspace availability, approval and argument settings, and authored custom definitions."""
+    return await _update_tool(request, tool_id, current_user)
+
+
+async def _update_tool(
+    request: ToolUpdateRequest,
+    tool_id: UUID,
+    current_user: AuthenticatedPrincipal,
+    *,
+    restored_from_revision: int | None = None,
+    restored_definition: ToolDefinitionDocument | None = None,
+) -> ToolDetail:
     """Atomically update a tool's workspace availability, approval default, fixed and system-value arguments, and
     (custom tools) definition."""
     if request.changes_definition or request.available is not None or request.changes_argument_settings:
@@ -1273,12 +1452,40 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
     current_revision = int((tool.metadata or {}).get("version") or 1)
     if request.expected_revision is not None and request.expected_revision != current_revision:
         raise _revision_conflict(current_revision)
+    definition_tool = tool
+    if restored_definition is not None:
+        definition_tool = replace(
+            tool,
+            configuration={
+                **{
+                    key: value
+                    for key, value in tool.configuration.items()
+                    if key not in TOOL_CONFIGURATION_DEFINITION_FIELDS
+                },
+                **restored_definition.configuration,
+            },
+        )
     description, function_code, configuration_patch = (
-        await asyncio.to_thread(_definition_patch, tool, request) if request.changes_definition else (None, None, {})
+        await asyncio.to_thread(_definition_patch, definition_tool, request)
+        if request.changes_definition
+        else (None, None, {})
     )
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
+            await acquire_locks(session, [tool_lock_key(tool.name)])
+            locked = await ToolService.get_tool(tool.id, session=session, for_update=True)
+            if locked is None or locked.archived_at is not None:
+                raise _tool_not_found(tool_id)
+            locked_revision = int(locked.metadata.get("version") or 1)
+            if (
+                locked_revision != current_revision
+                or locked.name != tool.name
+                or locked.source != tool.source
+                or locked.metadata.get("created_via") != tool.metadata.get("created_via")
+            ):
+                raise _revision_conflict(locked_revision)
+            tool = locked
             if request.changes_definition:
                 updated = await ToolService.update_tool(
                     tool.id,
@@ -1287,6 +1494,8 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
                     configuration_patch=configuration_patch,
                     expected_version=current_revision,
                     session=session,
+                    actor_user_id=current_user.user_id,
+                    replace_definition=restored_definition is not None,
                 )
                 if updated is None:
                     raise _tool_not_found(tool_id)
@@ -1320,13 +1529,45 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
                 and await ToolService.set_tool_available(tool.id, request.available, session=session) is None
             ):
                 raise _tool_not_found(tool_id)
-            await session.commit()
+            final_tool = await ToolService.get_tool(tool.id, session=session)
+            if final_tool is None:
+                raise _tool_not_found(tool_id)
         except RequiredToolError as exc:
             raise _tool_required(exc) from exc
-        except RuntimeError as exc:
-            raise _revision_conflict(current_revision) from exc
-        except (TypeError, ValueError) as exc:
+        except ToolRevisionConflict as exc:
+            latest = await ToolService.get_tool(tool.id, session=session)
+            raise _revision_conflict(
+                int(latest.metadata.get("version") or 1) if latest is not None else current_revision
+            ) from exc
+        except CustomApiReferenceError as exc:
+            raise _tool_invalid(str(exc), field="integration_dependencies") from exc
+        except ValueError as exc:
             raise _tool_invalid(str(exc)) from exc
+        await record_catalog_mutation(
+            session,
+            current_user,
+            action="tool.restore" if restored_from_revision is not None else "tool.update",
+            kind="tool",
+            resource_id=tool.id,
+            restored_from_revision=restored_from_revision,
+            before={
+                "name": tool.name,
+                "description": tool.description,
+                "configuration": tool.configuration,
+                "function_code": tool.function_code,
+                "available": tool.available,
+                "revision": current_revision,
+            },
+            after={
+                "name": final_tool.name,
+                "description": final_tool.description,
+                "configuration": final_tool.configuration,
+                "function_code": final_tool.function_code,
+                "available": final_tool.available,
+                "revision": int(final_tool.metadata.get("version") or 1),
+            },
+        )
+        await session.commit()
     await invalidate_tenant_runtime_caches(tools=True, operation="tool update")
     return await _tool_detail(await _require_tool(tool_id), current_user)
 
@@ -1348,28 +1589,35 @@ def _revision_conflict(current_revision: int) -> ApiError:
     responses=api_error_responses(403, 404, 409),
 )
 async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Response:
-    """Delete an unassigned custom tool. Its creator or a tenant admin may delete it."""
-    if not has_tool_scope_for_machine(current_user, "tools:write"):
-        raise _permission_denied()
+    """Tenant admins can delete unassigned custom tools."""
+    await _require_tool_write(current_user)
     tool = await _require_tool(tool_id)
-    if not (tool.created_by_user_id is not None and tool.created_by_user_id == current_user.user_id) and not (
-        await _is_tool_admin(current_user)
-    ):
-        raise _permission_denied("Only a custom tool's creator or a tenant admin may delete it.")
     if not _is_editable_kind(tool):
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "tool_not_deletable",
             f"Tool '{tool.name}' is a {tool.source} tool and is removed by its owner, not deleted here.",
         )
-    if not await ToolService.archive_tool(tool.id):
-        assigned = await ToolService.count_active_assignments(tool.id)
-        raise ApiError(
-            status.HTTP_409_CONFLICT,
-            "tool_assigned",
-            f"Tool '{tool.name}' is assigned to {assigned} agent(s); unassign it from every agent before deleting.",
-            {"agent_count": assigned},
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        if not await ToolService.archive_tool(tool.id, session=session):
+            assigned = await ToolService.count_active_assignments(tool.id)
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "tool_assigned",
+                f"Tool '{tool.name}' is assigned to {assigned} agent(s); unassign it from every agent before deleting.",
+                {"agent_count": assigned},
+            )
+        await record_catalog_mutation(
+            session,
+            current_user,
+            action="tool.delete",
+            kind="tool",
+            resource_id=tool.id,
+            before={"name": tool.name, "configuration": tool.configuration, "function_code": tool.function_code},
+            after=None,
         )
+        await session.commit()
     await invalidate_tenant_runtime_caches(tools=True, operation="tool deletion")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -1378,12 +1626,15 @@ async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Respons
     "/tools/{tool_id}/stats",
     summary="Get a tool's approval statistics",
     response_model=ToolApprovalStats,
-    responses=api_error_responses(403, 404),
+    responses=api_error_responses(403, 404, 503),
 )
 async def get_tool_approval_stats(tool_id: ToolIdPath, current_user: CurrentUser) -> ToolApprovalStats:
     await _require_tool_admin(current_user)
     tool = await _require_tool(tool_id)
-    stats = await get_approval_manager().get_approval_statistics(tool.id)
+    try:
+        stats = await get_approval_manager().get_approval_statistics(tool.id)
+    except ApprovalStatisticsUnavailable as exc:
+        raise ApiError(503, "approval_statistics_unavailable", str(exc)) from exc
     if stats is None:
         # No run of the tool has reached the approval step.
         stats = ApprovalStats(tool_id=tool.id, tool_name=tool.name)
@@ -1496,7 +1747,19 @@ async def _assign_tool(
         )
     db = await get_database()
     try:
-        await db.assign_tool_to_agent(agent.id, tool.id, None if body is None else _assignment_overrides(body))
+        async with db.async_session_factory() as session:
+            overrides = None if body is None else _assignment_overrides(body)
+            await db.assign_tool_to_agent(agent.id, tool.id, overrides, session=session)
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="tool.assign",
+                kind="tool",
+                resource_id=tool.id,
+                before=None,
+                after={"name": tool.name, "agent_ids": [agent.id], "overrides": overrides},
+            )
+            await session.commit()
     except ValueError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "tool_assignment_conflict", str(exc)) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="tool assignment")
@@ -1508,7 +1771,18 @@ async def _unassign_tool(agent: AgentRef, tool_id: UUID, current_user: Authentic
     tool = await _require_tool(tool_id)
     db = await get_database()
     try:
-        await db.unassign_tool_from_agent(agent.id, tool.id)
+        async with db.async_session_factory() as session:
+            await db.unassign_tool_from_agent(agent.id, tool.id, session=session)
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="tool.unassign",
+                kind="tool",
+                resource_id=tool.id,
+                before={"name": tool.name, "agent_ids": [agent.id]},
+                after=None,
+            )
+            await session.commit()
     except RequiredToolError as exc:
         raise _tool_required(exc) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="tool unassignment")

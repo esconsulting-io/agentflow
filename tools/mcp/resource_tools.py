@@ -23,6 +23,7 @@ from framework.services.agent_tool_assignment_service import AgentToolAuthorityE
 from framework.services.execution_guard import execution_guard
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
+from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.tools.runtime_context import ToolRuntimeContext
 
 MAX_SERVER_NAME_CHARS = 128
@@ -104,6 +105,7 @@ def _page_payload(server: str, page: McpResourcePage, *, query: str | None) -> d
             if any(needle in str(item[key]).casefold() for key in QUERY_MATCH_FIELDS if key in item)
         ]
     return {
+        "content_trust": UNTRUSTED_EXTERNAL,
         "server": server,
         "kind": page.kind,
         "resources_supported": page.supported,
@@ -243,6 +245,7 @@ async def read_mcp_resource(
             call_id=runtime.execution.call_id,
         ) from exc
     return {
+        "content_trust": UNTRUSTED_EXTERNAL,
         "server": server,
         "uri": uri,
         "contents": [_content_for_model(content) for content in payload["contents"]],

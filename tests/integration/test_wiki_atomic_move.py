@@ -13,7 +13,7 @@ from framework.database._wiki_mixin import UNPARTITIONED_WIKI_SCOPE_PARTITION_KE
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import WikiPage
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 
 pytestmark = [
     pytest.mark.integration,

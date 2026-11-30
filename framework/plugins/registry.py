@@ -193,6 +193,14 @@ SCOPED_RESOURCE_STRATEGIES: Mapping[str, ResourceDecisionStrategy] = MappingProx
 )
 
 
+_TERMINAL_SCOPED_RESOURCE_REMOVALS = frozenset({"knowledge_base"})
+
+
+def scoped_resource_remove_is_terminal(resource_type: str) -> bool:
+    """A resource's inherited removal cannot be undone by a descendant binding."""
+    return resource_type in _TERMINAL_SCOPED_RESOURCE_REMOVALS
+
+
 def scoped_resource_strategy(resource_type: str) -> ResourceDecisionStrategy | None:
     """Return the policy strategy for an exact resource type, or ``None`` when it has none."""
     return SCOPED_RESOURCE_STRATEGIES.get(resource_type)

@@ -200,7 +200,7 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
     monkeypatch.setattr(attachments, "get_attachment_content", content)
     monkeypatch.setattr(document_viewer, "get_attachment_content", content)
     detail = await attachments.get_attachment_details(id=agent_id, file_id=row.id, current_user=user)
-    assert detail["metadata"]["file_id"] == row.id and detail["content"]["text_preview"] == "Fixture text"
+    assert detail.metadata.file_id == row.id and detail.content.text_preview == "Fixture text"
     view = await document_viewer.get_attachment_document_view(agent_id=agent_id, file_id=row.id, current_user=user)
     assert view.content == "Fixture text"
     from framework.services import s3_service
@@ -214,6 +214,10 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: ContentStore())
     response = await attachments.download_attachment(id=agent_id, file_id=row.id, current_user=user)
     assert response.body == b"Fixture text"
+    universal = await attachments.download_universal_attachment(
+        file_id=row.id, artifact_id=None, message_id=None, current_user=user
+    )
+    assert universal.body == response.body and universal.headers == response.headers
     assert db.engine.sync_engine.pool.checkedout() == 0
 
 
@@ -382,3 +386,92 @@ async def test_chat_attachment_batch_cancellation_returns_lease_and_allows_next_
         "file_id"
     ] == row.id
     assert db.engine.sync_engine.pool.checkedout() == 0
+
+
+async def test_attachment_filename_queries_treat_like_characters_as_literal(attachment_catalog):
+    db, agent_id, _conversation_id, suffix, user = attachment_catalog
+    names = ("literal_.txt", "literalX.txt", "percent%.txt", "percentX.txt", "slash\\name.txt", "slashXname.txt")
+    async with db.async_session_factory() as session:
+        for name in names:
+            row = attachment_row(agent_id, suffix, user.user_id)
+            row.filename = name
+            session.add(row)
+        await session.commit()
+    from fastapi import FastAPI
+    import httpx
+
+    from app.middleware.auth0_middleware import get_current_user
+
+    application = FastAPI()
+    application.include_router(attachments.universal_router, prefix="/api/v1")
+    application.dependency_overrides[get_current_user] = lambda: user
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
+        for query, expected in (("LITERAL_", "literal_.txt"), ("%", "percent%.txt"), ("\\", "slash\\name.txt")):
+            response = await client.get("/api/v1/attachments", params={"query": query, "file_type": ".txt"})
+            assert response.status_code == 200, response.text
+            assert response.json()["total_count"] == 1
+            assert [row["original_name"] for row in response.json()["attachments"]] == [expected]
+
+
+async def test_universal_attachment_bytes_and_content_follow_live_message_reference(attachment_catalog, monkeypatch):
+    from datetime import datetime, timezone
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.middleware.auth0_middleware import get_current_user
+    from framework.database.base import ATTACHMENT_REFERENCE_IDS_METADATA_KEY
+    from framework.database.migration_models import ConversationPart
+    from framework.services import s3_service
+
+    db, agent_id, conversation_id, suffix, user = attachment_catalog
+    row = attachment_row(agent_id, suffix, "another-uploader")
+    message_id = str(uuid4())
+    async with db.async_session_factory() as session, session.begin():
+        session.add(row)
+        session.add(
+            ConversationPart(
+                id=message_id,
+                conversation_id=conversation_id,
+                seq=1,
+                part_type="user",
+                content="Copied attachment",
+                extra_metadata={ATTACHMENT_REFERENCE_IDS_METADATA_KEY: [row.id]},
+                enrichment_data={"attachments": [{"file_id": row.id}]},
+            )
+        )
+    storage_reads = []
+
+    class Storage:
+        async def download_file(self, key, *, return_content):
+            assert db.engine.sync_engine.pool.checkedout() == 0
+            storage_reads.append(key)
+            return b"Scoped attachment bytes"
+
+    async def content(file_id, *, tenant, metadata, source_text=False):
+        assert file_id == row.id and tenant == user.tenant_name
+        return {"metadata": metadata, "content": {"text": "Scoped attachment text", "summary": "Fixture"}}
+
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: Storage())
+    monkeypatch.setattr(document_viewer, "get_attachment_content", content)
+    app = FastAPI()
+    app.include_router(attachments.universal_router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: user
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = f"/api/v1/attachments/{row.id}"
+        refused = await client.get(url + "/download")
+        assert refused.status_code == 404 and storage_reads == []
+        downloaded = await client.get(url + "/download", params={"message_id": message_id})
+        assert downloaded.status_code == 200 and downloaded.content == b"Scoped attachment bytes"
+        viewed = await client.get(url + "/content", params={"message_id": message_id})
+        assert viewed.status_code == 200 and viewed.json()["content"] == "Scoped attachment text"
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                update(ConversationPart)
+                .where(ConversationPart.id == message_id)
+                .values(replaced_at=datetime.now(timezone.utc).replace(tzinfo=None))
+            )
+        for action in ("download", "content"):
+            denied = await client.get(url + "/" + action, params={"message_id": message_id})
+            assert denied.status_code == 404
+        assert storage_reads == [f"fixture/{suffix}.txt"]

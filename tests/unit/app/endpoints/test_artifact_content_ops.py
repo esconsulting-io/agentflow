@@ -7,12 +7,10 @@ import pytest
 
 from app.endpoints import artifacts as artifacts_module
 from app.endpoints.artifacts import ArtifactContentUpdate, PlanStepOp, _apply_plan_ops
+from framework.artifacts.plans import PlanStepNotFoundError, UserPlanOpError
 from framework.exceptions import OptimisticLockError
 from framework.models.agent_models import PlanOperation
 from framework.services.artifact_service import ArtifactService
-from tools.internal.plan_update import PlanStepNotFoundError, UserPlanOpError
-
-pytestmark = [pytest.mark.unit]
 
 _USER = SimpleNamespace(user_id="user_1")
 

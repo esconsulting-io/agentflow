@@ -15,8 +15,6 @@ import pytest
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType, Executable, ExecutionContext
 
-pytestmark = pytest.mark.unit
-
 
 class _MultiDeltaExecutable(Executable):
     """Streams two string deltas so ``_aggregate_deltas`` takes the

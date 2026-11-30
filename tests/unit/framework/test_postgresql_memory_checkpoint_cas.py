@@ -1,11 +1,7 @@
 from typing import Any
 
-import pytest
-
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
-
-pytestmark = pytest.mark.unit
 
 
 class _Result:
@@ -45,7 +41,6 @@ def _db_with_session(session: _Session) -> PostgreSQLDatabase:
     return db
 
 
-@pytest.mark.asyncio
 async def test_root_checkpoint_cas_none_expects_missing_checkpoint() -> None:
     session = _Session()
     db = _db_with_session(session)
@@ -67,7 +62,6 @@ async def test_root_checkpoint_cas_none_expects_missing_checkpoint() -> None:
     assert "CAST(:expected_updated_at AS text) IS NOT NULL" in normalized_sql
 
 
-@pytest.mark.asyncio
 async def test_scoped_checkpoint_cas_none_expects_missing_scoped_checkpoint() -> None:
     session = _Session()
     db = _db_with_session(session)

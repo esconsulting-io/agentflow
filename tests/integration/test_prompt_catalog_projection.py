@@ -12,7 +12,6 @@ from framework.database.postgresql import PostgreSQLDatabase
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-@pytest.mark.asyncio
 async def test_prompt_catalog_projects_metadata_without_losing_detail_or_revision_snapshot(
     requires_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

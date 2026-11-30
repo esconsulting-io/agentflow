@@ -445,7 +445,7 @@ class TestDrainOutbox:
                     {"request_payload": {"operation": row["metadata"]["operation"], **row["metadata"]["config"]}},
                     row["metadata"],
                 ),
-                tenant_id=os.environ["TENANT"],
+                tenant_id=get_current_tenant(),
                 user_id=payload["user_id"],
             )
             assert current_runtime_scope_partition() is None
@@ -570,18 +570,30 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
             root_call_id=writer.call_id,
             seq=0,
         )
-        payload = {
-            "part_id": request.id,
-            "output_data": {"partial": "Completed evidence"},
-            "status": "failed",
-            "error_info": {"type": "fixture_failure", "message": "Child failed"},
-            "descendant_cancellation": {
-                "conversation_id": writer.conversation_id,
-                "parent_call_id": call_id,
-                "user_id": writer.user_id,
-            },
-        }
-        return await enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, payload, apply_inline=False), request.id
+        from app.endpoints.direct_runs import _complete_direct_tool_execution_part
+        from framework.utils.datetime_utils import utc_now_naive
+        from tests.fixtures.principals import set_full_context_fixture
+
+        set_full_context_fixture(None, get_current_tenant(), writer.user_id)
+        await _complete_direct_tool_execution_part(
+            conversation_id=writer.conversation_id,
+            call_id=call_id,
+            result={"partial": "Completed evidence"},
+            status="failed",
+            error_info={"type": "fixture_failure", "message": "Child failed"},
+            completed_at=utc_now_naive(),
+            is_sub_agent=True,
+        )
+        async with (await get_database()).async_session_factory() as session:
+            row_id = await session.scalar(
+                sa.text(
+                    "SELECT id FROM persistence_outbox WHERE handler=:handler "
+                    "AND payload->'intent'->>'part_id'=:part_id"
+                ),
+                {"handler": HANDLER_COMPLETE_EXECUTION_PART, "part_id": request.id},
+            )
+        assert row_id is not None
+        return str(row_id), request.id
     handler = HANDLER_RECORD_AGENT_TEXT_SEGMENT if kind == "text" else HANDLER_RECORD_AGENT_REASONING_SEGMENT
     payload = {
         "conversation_id": writer.conversation_id,

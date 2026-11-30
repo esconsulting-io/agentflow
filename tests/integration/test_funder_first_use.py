@@ -17,16 +17,17 @@ from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
 from framework.budget.identity import canonical_budget_subject_key
 from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
+from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_durable_attempt_evidence import record, scope
-from tests.integration.test_funder_cutover import historical_event
+from tests.integration.test_funder_enrollment import enrollment_stack
 from tests.integration.test_funder_recovery import recovery_stack
-from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-@pytest.mark.parametrize("state", ["dirty", "expired", "no_lease", "worker_owned", "initializing"])
+@pytest.mark.parametrize("state", ["opening_changed", "expired", "no_lease", "worker_owned", "initializing"])
 async def test_epoch_zero_recovery_does_not_enter_first_use(monkeypatch, state):
     from framework.budget import funder_first_use
 
@@ -38,12 +39,12 @@ async def test_epoch_zero_recovery_does_not_enter_first_use(monkeypatch, state):
         try:
             async with sessions() as session:
                 await session.execute(
-                    sa.text("""UPDATE funder_authorities SET status='rebuilding', legacy_dirty=:dirty,
+                    sa.text("""UPDATE funder_authorities SET status='rebuilding', opening_revision=:revision,
                         lease_until=CASE WHEN :no_lease THEN NULL
                             WHEN :expired THEN now()-interval '1 second' ELSE now()+interval '1 minute' END,
                         lease_token=:token WHERE subject_key=:subject AND epoch=0"""),
                     {
-                        "dirty": state == "dirty",
+                        "revision": int(state == "opening_changed"),
                         "no_lease": state == "no_lease",
                         "expired": state == "expired",
                         "token": uuid.uuid4() if state == "worker_owned" else None,
@@ -59,7 +60,7 @@ async def test_epoch_zero_recovery_does_not_enter_first_use(monkeypatch, state):
                 logger = Mock()
                 monkeypatch.setattr(authority.redis, "lock", lock)
                 monkeypatch.setattr(funder_first_use, "get_logger", lambda: logger)
-                with pytest.raises(AuthorityUnavailable, match="awaiting cutover or recovery") as error:
+                with pytest.raises(AuthorityUnavailable, match="awaiting enrollment or recovery") as error:
                     await funder_first_use.ensure_runtime_fence(sessions, authority, context=context, instant=instant)
                 assert type(error.value) is AuthorityUnavailable
                 lock.assert_not_called()
@@ -139,7 +140,6 @@ async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
-    from tests.integration.test_funder_cutover import cutover_stack
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     template_id = "race-" + uuid.uuid4().hex
@@ -156,7 +156,7 @@ async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
     subject = canonical_budget_subject_key(context)
     try:
         register_budget_policy_template_default(template_id, default_document)
-        async with cutover_stack(monkeypatch) as (sessions, database, _, _, _):
+        async with enrollment_stack(monkeypatch) as (sessions, database, _, _, _):
             async with database.begin() as conn:
 
                 def upgrade_audit(sync):
@@ -304,7 +304,7 @@ async def test_interrupted_initialization_is_recovered_by_worker(monkeypatch):
                 .one()
             )
             assert row["status"] == "rebuilding"
-            assert not row["legacy_dirty"]
+            assert row["opening_revision"] == 0
             assert row["epoch"] == 0
             fence = fence_from_row(row)
             # Do not let the unrelated fixture pool obscure this selection test.
@@ -344,7 +344,7 @@ async def dispatch(context):
         tenant_id="budget-disposable",
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid.uuid4().hex,
-        price_snapshot=_price_snapshot(),
+        price_snapshot=captured_chat_price_snapshot(),
         charge_plan=replace(
             _local_charge_plan("openai/gpt-5.4-mini"),
             billing_scope_id="local-development",
@@ -361,7 +361,7 @@ async def test_redis_initialization_failure_blocks_unbound_chat(monkeypatch):
     from framework.budget import funder_first_use
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         original_eval = authority.redis.eval
@@ -383,7 +383,7 @@ async def test_redis_initialization_failure_blocks_unbound_chat(monkeypatch):
 
 async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, database, _, _, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         contexts = [scope(uuid.uuid4().hex) for _ in range(4)]
@@ -448,24 +448,9 @@ async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(
 
 async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
-    async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
+    async with enrollment_stack(monkeypatch, opening_amounts=("0.25",)) as (sessions, _, context, _, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
-        context = scope(uuid.uuid4().hex, independent=True)
-        from datetime import datetime, timezone
-
-        from framework.budget.funder_authority import FunderFence
-        from framework.budget.identity import TenantShardIdentity
-
-        historical = FunderFence(
-            TenantShardIdentity.from_tenant_database(environment="test", tenant_database="budget-disposable"),
-            canonical_budget_subject_key(context),
-            datetime.now(timezone.utc).date().replace(day=1),
-            uuid.uuid4(),
-            "a" * 64,
-            Decimal("1000"),
-        )
-        await historical_event(sessions, historical, Decimal("0.25"))
         with pytest.raises(llm.BudgetEnforcementUnavailable, match="Existing accounting requires recovery"):
             await dispatch(context)
         async with sessions() as session:
@@ -485,7 +470,7 @@ async def test_explicit_worker_tenant_scopes_admission_and_rejects_conflicting_c
     from framework.database import connection
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         previous = connection.get_current_tenant()

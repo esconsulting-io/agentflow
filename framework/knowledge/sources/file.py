@@ -5,13 +5,18 @@ from collections import defaultdict
 from collections.abc import AsyncGenerator, Mapping
 import contextlib
 from dataclasses import dataclass
+from datetime import datetime
 import os
 from pathlib import Path
-import shutil
 import tempfile
 from typing import TYPE_CHECKING, Any
 import zipfile
 
+from framework.document_parsing.native_parser import (
+    extract_native_source_zip,
+    run_native_parser,
+    run_native_parser_bytes,
+)
 from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
 from framework.knowledge.chunking import (
     ChunkingOverrides,
@@ -20,16 +25,15 @@ from framework.knowledge.chunking import (
     resolve_chunking_config,
 )
 from framework.knowledge.exceptions import ChunkingError, IndexingError
-from framework.knowledge.metadata_extractor import metadata_extractor
+from framework.knowledge.metadata_extractor import extract_document_metadata
 from framework.knowledge.sources.image_text import ImageTextConfig, ImageTextExtractionError
 from framework.knowledge.sources.slide_errors import SlidePreparationError
-from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, safe_extract_zip, save_temp_file
+from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, save_temp_file
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.utils.timeout_utils import run_with_timeout
 
 if TYPE_CHECKING:
     from framework.knowledge.source_files import SourceFileInput
@@ -84,11 +88,7 @@ async def extract_file_document(
         content, metadata = await read_powerpoint(file_path)
         return content, metadata, document_type
 
-    content = await run_with_timeout(
-        Path(file_path).read_text,
-        encoding="utf-8",
-        wrap_errors=False,
-    )
+    content = await run_native_parser("knowledge_text", file_path, preserve_newlines=False)
     return content, {}, document_type
 
 
@@ -96,7 +96,7 @@ async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
     """Extract KB-ingestion text from source bytes, owning temporary-file cleanup."""
     suffix = Path(source_name).suffix.lower()
     if suffix not in STRUCTURED_FILE_SUFFIXES:
-        return content.decode("utf-8")
+        return await run_native_parser_bytes("knowledge_text", content, preserve_newlines=True)
 
     temp_path = await save_temp_file(content, suffix=suffix, prefix="kb_source_")
     try:
@@ -113,6 +113,11 @@ class _SourceFile:
 
     source_file: str
     local_path: str
+
+
+def _source_path_status(path: str) -> tuple[bool, bool]:
+    exists = os.path.isfile(path)
+    return exists, exists and path.lower().endswith(".zip") and zipfile.is_zipfile(path)
 
 
 class FileKnowledgeSource(BaseKnowledgeSource):
@@ -133,19 +138,22 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         image_text: ImageTextConfig | None = None,
         tenant_id: str | None = None,
         image_text_kb_id: str | None = None,
+        kb_created_at: datetime | None = None,
     ):
         self.paths = paths
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_overrides = chunking_overrides
-        self._temp_dirs = []  # Track temp directories for cleanup
+        # Retain extraction owners until the source files have been consumed and published.
+        self._temp_dirs: list[tempfile.TemporaryDirectory] = []
         self.file_sources = file_sources
         self.extraction_errors: dict[str, str] = {}
         self.image_text = image_text
         self.tenant_id = tenant_id
         self.image_text_kb_id = image_text_kb_id
+        self.kb_created_at = kb_created_at
 
-    def _extract_zip_files(self, paths: list[str]) -> list[_SourceFile]:
+    async def _extract_zip_files(self, paths: list[str]) -> list[_SourceFile]:
         """Expand files while preserving stable identities for archive members."""
         expanded_files: list[_SourceFile] = []
 
@@ -153,16 +161,19 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             source_identity = self.file_sources[path].source_file if self.file_sources is not None else path
             if self.file_sources is not None and path.lower().endswith(".zip"):
                 raise ValueError("Managed archive members must be admitted separately before processing")
-            if not os.path.isfile(path):
+            exists, is_archive = await asyncio.to_thread(_source_path_status, path)
+            if not exists:
                 expanded_files.append(_SourceFile(source_file=source_identity, local_path=path))
                 continue
 
-            if path.lower().endswith(".zip") and zipfile.is_zipfile(path):
-                temp_dir = tempfile.mkdtemp(prefix="kb_zip_")
-                self._temp_dirs.append(temp_dir)
-                temp_root = Path(temp_dir).resolve()
-
-                for file_path in safe_extract_zip(path, temp_dir, allowed_extensions=SUPPORTED_FILE_TYPES):
+            if is_archive:
+                directory, extracted_paths = await extract_native_source_zip(
+                    path, allowed_extensions=SUPPORTED_FILE_TYPES
+                )
+                self._temp_dirs.append(directory)
+                temp_root = Path(directory.name).resolve()
+                for extracted_path in extracted_paths:
+                    file_path = Path(extracted_path)
                     if file_path.name.startswith(".") or "__MACOSX" in file_path.parts:
                         continue
                     archive_member = file_path.relative_to(temp_root).as_posix()
@@ -177,24 +188,14 @@ class FileKnowledgeSource(BaseKnowledgeSource):
 
         return expanded_files
 
-    def __del__(self):
-        """Cleanup temporary directories created for zip extraction."""
-        for temp_dir in self._temp_dirs:
-            with contextlib.suppress(Exception):
-                shutil.rmtree(temp_dir)
-
     async def load(self) -> AsyncGenerator[Document, None]:
         """Load and chunk files, yielding Documents with batch enrichment."""
         self._reset_source_documents()
         self.extraction_errors.clear()
         operational_errors: tuple[type[Exception], ...] = ()
         if self.image_text is not None:
-            from framework.llm.litellm_service import (
-                BudgetEnforcementUnavailable,
-                BudgetLimitReached,
-                LLMRateLimitExceeded,
-                RunBudgetReached,
-            )
+            from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+            from framework.llm.litellm_service import LLMRateLimitExceeded
 
             operational_errors = (
                 BudgetEnforcementUnavailable,
@@ -202,9 +203,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 LLMRateLimitExceeded,
                 RunBudgetReached,
             )
-        # The worker thread holds a reference to self, so __del__ cannot remove its
-        # temp directories before extraction exits even if this await is cancelled.
-        expanded_files = await asyncio.to_thread(self._extract_zip_files, self.paths)
+        expanded_files = await self._extract_zip_files(self.paths)
 
         files_to_process = []
 
@@ -233,7 +232,11 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     original = self.file_sources[file_path]
                     verify_local_source_file(file_path, original)
                     image_text_cache = ImageTextCache(
-                        tenant_id=self.tenant_id, kb_id=self.image_text_kb_id, source=original, config=self.image_text
+                        tenant_id=self.tenant_id,
+                        kb_id=self.image_text_kb_id,
+                        source=original,
+                        config=self.image_text,
+                        expected_kb_created_at=self.kb_created_at,
                     )
                 content, extraction_metadata, document_type = await extract_file_document(
                     file_path,
@@ -364,7 +367,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             chunking_config = chunking_config.model_copy(update={"strategy": ChunkingStrategy.MARKDOWN})
         chunker = DocumentSplitter.create_chunker(chunking_config)
         content = file_data["content"]
-        document_metadata = await metadata_extractor.extract_metadata(local_path, content)
+        document_metadata = await extract_document_metadata(local_path, content)
         segments = [(None, 0, len(content))] if file_data["page_spans"] is None else file_data["page_spans"]
         image_metadata = file_data["metadata"].get("image_text")
         receipts_by_page = defaultdict(list)

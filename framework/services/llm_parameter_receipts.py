@@ -1,0 +1,279 @@
+"""Content-free, per-provider-call parameters retained with the owning conversation."""
+
+import hashlib
+import json
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+
+from framework.database.connection import get_database, tenant_context
+from framework.llm.response_formats import validate_response_format
+from framework.logging.enhanced_logger import get_logger
+from framework.models.saved_agent_definition import SavedAgentDefinition
+
+
+class LLMRequestParameters(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    model_id: str = Field(min_length=1, max_length=255)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, gt=0)
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    frequency_penalty: float | None = Field(default=None, ge=-2, le=2)
+    presence_penalty: float | None = Field(default=None, ge=-2, le=2)
+    response_format_type: Literal["text", "json_object", "json_schema"] | None = None
+    response_format_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+def response_format_digest(value: dict[str, Any]) -> str:
+    validated = validate_response_format(value)
+    return hashlib.sha256(json.dumps(validated, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def dispatched_generation_parameters(
+    params: dict[str, Any], *, model: str, max_tokens: int | None, response_format: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Retain the effective wire settings under the common Lab and replay field names."""
+    return {
+        "model": model,
+        "max_tokens": max_tokens,
+        "response_format": response_format,
+        **{name: params.get(name) for name in ("temperature", "top_p", "frequency_penalty", "presence_penalty")},
+    }
+
+
+def parameters_from_request(params: dict[str, Any]) -> LLMRequestParameters:
+    response_format = params.get("response_format")
+    return LLMRequestParameters.model_validate(
+        {
+            "model_id": params["model"],
+            **{
+                key: params.get(key)
+                for key in ("temperature", "max_tokens", "top_p", "frequency_penalty", "presence_penalty")
+            },
+            "response_format_type": response_format["type"] if response_format is not None else None,
+            "response_format_sha256": response_format_digest(response_format) if response_format is not None else None,
+        }
+    )
+
+
+async def record_parameters(*, tenant_id: str, context: Any, usage_event_key: str, params: dict[str, Any]) -> None:
+    conversation_id = getattr(context, "conversation_id", None)
+    call_id = getattr(context, "call_id", None)
+    if not conversation_id or not call_id:
+        return
+    values = parameters_from_request(params).model_dump()
+    definition = getattr(context, "saved_agent_definition", None)
+    if definition is not None and not isinstance(definition, SavedAgentDefinition):
+        raise TypeError("Saved agent definition must be a server-owned identity")
+    values.update(
+        saved_agent_id=definition.agent_id if definition is not None else None,
+        saved_agent_revision=definition.revision if definition is not None else None,
+    )
+    async with tenant_context(tenant_id):
+        db = await get_database()
+        async with db.async_session_factory() as session, session.begin():
+            inserted = await session.scalar(
+                text("""
+                    INSERT INTO llm_parameter_receipts (
+                        usage_event_key, conversation_id, call_id, model_id, temperature, max_tokens,
+                        top_p, frequency_penalty, presence_penalty, response_format_type, response_format_sha256,
+                        saved_agent_id, saved_agent_revision
+                    ) VALUES (
+                        :usage_event_key, :conversation_id, :call_id, :model_id, :temperature, :max_tokens,
+                        :top_p, :frequency_penalty, :presence_penalty, :response_format_type, :response_format_sha256,
+                        :saved_agent_id, :saved_agent_revision
+                    ) ON CONFLICT (usage_event_key) DO NOTHING RETURNING usage_event_key
+                """),
+                {**values, "usage_event_key": usage_event_key, "conversation_id": conversation_id, "call_id": call_id},
+            )
+            if inserted is None:
+                existing = (
+                    (
+                        await session.execute(
+                            text("SELECT * FROM llm_parameter_receipts WHERE usage_event_key=:key"),
+                            {"key": usage_event_key},
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                if (
+                    existing["conversation_id"] != conversation_id
+                    or existing["call_id"] != call_id
+                    or any(existing[key] != value for key, value in values.items())
+                ):
+                    raise ValueError("The provider call already has different retained parameters")
+
+
+async def retain_parameters(
+    *, tenant_id: str | None, context: Any, usage_event_key: str, params: dict[str, Any]
+) -> None:
+    if tenant_id is None:
+        return
+    try:
+        await record_parameters(tenant_id=tenant_id, context=context, usage_event_key=usage_event_key, params=params)
+    except Exception as exc:  # noqa: BLE001 - missing provenance must not change an ordinary chat outcome.
+        get_logger().warning(
+            "Could not retain LLM parameter provenance",
+            data={"usage_event_key": usage_event_key, "error_type": type(exc).__name__},
+        )
+
+
+async def get_final_saved_agent_definition(conversation_id: str, call_id: str) -> SavedAgentDefinition | None:
+    """Use only the unique final successful request for this exact execution, never its children or current agent."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    text("""
+                        SELECT u.created_at,p.saved_agent_id,p.saved_agent_revision
+                        FROM llm_usage_events u
+                        LEFT JOIN llm_parameter_receipts p ON p.usage_event_key=u.usage_event_key
+                          AND p.conversation_id=u.conversation_id AND p.call_id=u.call_id
+                          AND p.saved_agent_id=u.agent_id
+                        WHERE u.conversation_id=:conversation_id AND u.call_id=:call_id AND u.success IS TRUE
+                        ORDER BY u.created_at DESC LIMIT 2
+                    """),
+                    {"conversation_id": conversation_id, "call_id": call_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    if not rows or (len(rows) == 2 and rows[0]["created_at"] == rows[1]["created_at"]):
+        return None
+    latest = rows[0]
+    if latest["saved_agent_id"] is None:
+        return None
+    return SavedAgentDefinition(agent_id=latest["saved_agent_id"], revision=latest["saved_agent_revision"])
+
+
+async def get_parameters(conversation_id: str, call_id: str | None = None) -> list[LLMRequestParameters | None]:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    text("""
+                SELECT p.model_id,p.temperature,p.max_tokens,p.top_p,p.frequency_penalty,p.presence_penalty,
+                       p.response_format_type,p.response_format_sha256
+                FROM llm_usage_events u
+                LEFT JOIN llm_parameter_receipts p ON u.usage_event_key=p.usage_event_key
+                WHERE u.success AND u.conversation_id=:conversation_id
+                  AND (CAST(:call_id AS text) IS NULL OR u.call_id=:call_id)
+                ORDER BY u.created_at,u.id
+            """),
+                    {"conversation_id": conversation_id, "call_id": call_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return [None if row["model_id"] is None else LLMRequestParameters.model_validate(dict(row)) for row in rows]
+
+
+async def backfill_parameter_page(*, after: str | None, page_size: int = 200, apply: bool = False) -> dict[str, Any]:
+    """Inspect one indexed page, release source locks, then commit its verified scalar projection."""
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1000:
+        raise ValueError("page_size must be between 1 and 1000")
+    db = await get_database()
+    cursor_filter = "WHERE usage_event_key > :after" if after is not None else ""
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(text("SET LOCAL lock_timeout='5s'"))
+        await session.execute(text("SET LOCAL statement_timeout='10s'"))
+        rows = (
+            (
+                await session.execute(
+                    text(f"""
+            WITH page AS MATERIALIZED (
+                SELECT usage_event_key,call_id,created_at,jsonb_build_object(
+                    'model',params->'model','temperature',params->'temperature','max_tokens',params->'max_tokens',
+                    'top_p',params->'top_p','frequency_penalty',params->'frequency_penalty',
+                    'presence_penalty',params->'presence_penalty','response_format',params->'response_format'
+                ) AS params FROM llm_request_snapshots
+                {cursor_filter} ORDER BY usage_event_key LIMIT :page_size
+            )
+            SELECT p.*,u.conversation_id,u.call_id AS usage_call_id,
+                   EXISTS(SELECT 1 FROM conversations c WHERE c.id=u.conversation_id) AS retained
+            FROM page p LEFT JOIN LATERAL (
+                SELECT conversation_id,call_id FROM llm_usage_events
+                WHERE usage_event_key=p.usage_event_key LIMIT 1
+            ) u ON true ORDER BY p.usage_event_key
+        """),
+                    {"after": after, "page_size": page_size},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    # Hash/validate potentially large historical schemas without holding a database connection or lock.
+    values = []
+    for row in rows:
+        if not row["retained"] or row["call_id"] is None or row["call_id"] != row["usage_call_id"]:
+            continue
+        try:
+            parameters = parameters_from_request(row["params"])
+        except (ValueError, TypeError, KeyError):
+            continue
+        values.append(
+            {
+                **parameters.model_dump(),
+                "usage_event_key": row["usage_event_key"],
+                "conversation_id": row["conversation_id"],
+                "call_id": row["call_id"],
+                "created_at": row["created_at"].isoformat(),
+            }
+        )
+    if values:
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(text("SET LOCAL lock_timeout='5s'"))
+            await session.execute(text("SET LOCAL statement_timeout='10s'"))
+            if apply:
+                await session.execute(
+                    text("""
+                    INSERT INTO llm_parameter_receipts (
+                        usage_event_key,conversation_id,call_id,model_id,created_at,temperature,max_tokens,top_p,
+                        frequency_penalty,presence_penalty,response_format_type,response_format_sha256
+                    ) SELECT * FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(
+                        usage_event_key text,conversation_id varchar(255),call_id text,model_id varchar(255),
+                        created_at timestamptz,temperature double precision,max_tokens integer,top_p double precision,
+                        frequency_penalty double precision,presence_penalty double precision,
+                        response_format_type varchar(16),response_format_sha256 char(64)
+                    ) ON CONFLICT(usage_event_key) DO NOTHING
+                """),
+                    {"rows": json.dumps(values)},
+                )
+            retained = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT * FROM llm_parameter_receipts WHERE usage_event_key=ANY(CAST(:keys AS text[]))
+            """),
+                        {"keys": [row["usage_event_key"] for row in values]},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            by_key = {row["usage_event_key"]: row for row in retained}
+            if any(
+                (apply or value["usage_event_key"] in by_key)
+                and any(
+                    by_key[value["usage_event_key"]][key] != field
+                    for key, field in value.items()
+                    if key != "created_at"
+                )
+                for value in values
+            ):
+                raise ValueError("Existing retained parameters differ from their historical snapshot")
+    return {
+        "scanned": len(rows),
+        "eligible": len(values),
+        "skipped": len(rows) - len(values),
+        "applied": apply,
+        "next_after": rows[-1]["usage_event_key"] if rows else after,
+        "complete": len(rows) < page_size,
+    }

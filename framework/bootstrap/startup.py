@@ -21,7 +21,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import (
     AGENTFLOW_ALLOW_NO_DATABASE,
     AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
-    LITELLM_TIMEOUT,
     MAIN_AGENT_NAME,
 )
 from framework.agents.agent_factory import AgentFactory
@@ -35,14 +34,12 @@ from framework.database.connection import close_database, get_database, tenant_c
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
 from framework.llm.batch_service import BatchLLMService
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.service_tier import validate_service_tier_environment
+from framework.llm.litellm_service import get_llm_service
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import load_mention_definitions
 from framework.prompts.blocks import discover_extension_prompts
 from framework.registry import tool_registry
 from framework.services import ServiceRegistry
-from framework.toolkits.discovery import import_toolkit_modules
 from framework.tools.discovery import import_tool_modules
 
 logger = get_logger()
@@ -132,9 +129,7 @@ class Application:
         # Extension descriptors must be registered before importing agent
         # implementations. Agent imports initialize prompt and artifact
         # discovery, which resolves descriptor-owned content roots.
-        from agents import register_agent_implementations
-
-        register_agent_implementations()
+        AgentFactory.ensure_implementations_registered()
 
         registered = AgentFactory.list_implementations()
         logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
@@ -329,10 +324,7 @@ class Application:
 
     def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""
-        validate_service_tier_environment()
-        self.llm_service = LiteLLMService(request_timeout=LITELLM_TIMEOUT)
-
-        ServiceRegistry.register("llm_service", self.llm_service)
+        self.llm_service = get_llm_service()
         logger.debug("LiteLLM service registered")
 
         # Register batch service with the LLM service
@@ -341,16 +333,13 @@ class Application:
         logger.debug("BatchLLMService registered")
 
     def _load_code_definitions(self) -> None:
-        """Import code-defined tool, toolkit, mention and entity-resolver modules. Tenant-agnostic.
+        """Import code-defined tool, mention and entity-resolver modules. Tenant-agnostic.
 
         Their decorators register into the process-wide registries. Tenant tool
         assignments and user-created tools load lazily via TenantToolState.
         """
-        discovery = import_tool_modules("tools")
+        discovery = import_tool_modules()
         logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
-
-        toolkit_discovery = import_toolkit_modules()
-        logger.info(f"Loaded {toolkit_discovery.loaded_count} ToolKit modules")
 
         mention_discovery = load_mention_definitions()
         if mention_discovery.loaded_count:

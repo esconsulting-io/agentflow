@@ -15,6 +15,9 @@ from framework.budget.funder_authority import AuthorityUnavailable, ReservationD
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter, RunReservationDenied
 from framework.budget.user_redis import UserCounter, UserRedisCounter
+from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
+from tests.integration.test_durable_attempt_evidence import mark_historical_dispatch
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -47,10 +50,9 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
         conservative=conservative,
         ceiling_usd=ceiling,
     )
-    return await arm_provider_dispatch_attempt(
+    attempt = await arm_provider_dispatch_attempt(
         tenant_id="budget-disposable",
         usage_event_key=uuid.uuid4().hex,
-        dispatchable=dispatchable,
         dispatch_evidence={
             "funding": AttemptFundingEvidence(
                 tenant_id="budget-disposable",
@@ -71,6 +73,9 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
             "price_snapshot": snapshot.to_payload(),
         },
     )
+    if dispatchable:
+        await mark_historical_dispatch(attempt)
+    return attempt
 
 
 async def test_admission_grants_dispatch_once_and_never_holds_sql_across_redis(monkeypatch):
@@ -369,15 +374,14 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     from config import settings as config
     from framework.budget import funder_runtime
     from framework.context.tool_context import current_auth_principal
-    from framework.llm import litellm_service as llm
     from framework.observability.usage_context import LLMUsageContext
     from framework.services.agent_chat_error_classifier import classify_agent_chat_error
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-    from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
+    from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
     async with recovery_stack(monkeypatch, user_cap=Decimal("0.60")) as (sessions, _, context, fence, authority):
-        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+        monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         user_id = canonical_test_user_id(f"run-cap-{uuid.uuid4().hex}")
@@ -402,7 +406,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
                     tenant_id="budget-disposable",
                     model="openai/gpt-5.4-mini",
                     usage_event_key=uuid.uuid4().hex,
-                    price_snapshot=_price_snapshot(),
+                    price_snapshot=captured_chat_price_snapshot(),
                     charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                     request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
                     context=LLMUsageContext(budget_context=context),

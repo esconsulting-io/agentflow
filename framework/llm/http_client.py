@@ -1,31 +1,9 @@
-"""HTTP/2 + connection pooling + provider prewarming for LiteLLM.
+"""Shared HTTP client, provider connection prewarming and shutdown.
 
-Purpose
--------
-
-Every request LiteLLM makes to an HTTP-backed LLM provider (OpenAI, Anthropic,
-xAI, Gemini, etc.) goes through an ``httpx.AsyncClient``. By default, LiteLLM
-lets httpx pick the protocol (typically HTTP/1.1) and uses its own
-client-per-request lifecycle. Two latency wins are available:
-
-1. **HTTP/2 multiplexing.** HTTP/2 lets multiple concurrent LLM calls
-   share a single TCP connection to the same provider host, eliminating
-   per-request TCP+TLS handshake overhead for all but the first call.
-   Combined with LiteLLM's ``_llm_semaphore`` (cap of 30 concurrent
-   outbound calls), this can save 50-150ms of handshake time per
-   request on burst traffic.
-
-2. **Connection prewarming at lifespan startup.** Even with HTTP/2,
-   the *first* request per worker still pays the initial TCP+TLS
-   handshake (50-300ms depending on network). Prewarming issues a
-   cheap HEAD against each provider base URL at ASGI startup so the
-   pool has warm connections before the first real user request.
-
-Both are gated on ``h2`` being installed (LiteLLM pulls it in via its
-own deps, but we check defensively so this module is safe to import in
-any environment). Both are wired in via ``install_shared_http_client``
-at ``LiteLLMService.__init__`` and ``prewarm_provider_connections`` in
-the ASGI lifespan hook.
+The shared client reuses connections across model calls and negotiates HTTP/2
+when available. Native chat adapters use it directly. LiteLLM chat completions
+and Responses each have a separate integration with the same pool. The ASGI
+lifespan may prewarm configured provider origins before the first model call.
 
 Two LiteLLM call paths, one pool
 --------------------------------
@@ -53,6 +31,7 @@ import asyncio
 from collections.abc import Iterator
 import contextlib
 from contextvars import ContextVar
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 import importlib.util
 import time
 from typing import Any, TypedDict
@@ -191,31 +170,15 @@ def _build_async_client(*, http2: bool) -> Any:
         ),
         timeout=httpx.Timeout(_DEFAULT_TIMEOUT, connect=_DEFAULT_CONNECT_TIMEOUT),
         follow_redirects=True,
+        # Connections are process-owned. Authentication belongs to each request.
+        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         event_hooks={"request": [_record_request_dispatch], "response": [_record_response_headers]},
     )
 
 
-def install_shared_http_client(litellm_module: Any) -> Any | None:
-    """Install a shared HTTP/2-enabled ``httpx.AsyncClient`` on LiteLLM.
-
-    LiteLLM exposes ``aclient_session`` (and ``client_session`` for
-    sync) as module-level globals that callers can set to a
-    preconfigured client. When set, all LiteLLM requests route through
-    our client, inheriting its HTTP/2 support and connection pooling.
-
-    Idempotent for live clients: subsequent calls return the
-    already-installed client. If the previous shared client has been
-    closed (the OpenAI client library's ``AsyncOpenAI.close()`` calls
-    ``await self._client.aclose()`` on whatever ``http_client`` it was
-    constructed with — including ours), the next install rebuilds a
-    fresh httpx and clears LiteLLM's cached OpenAI clients so they
-    don't keep handing out instances pointed at the dead httpx.
-    """
-    global _shared_client, _installed_litellm_module
-    if hasattr(litellm_module, "AmazonConverseConfig"):
-        from framework.billing.bedrock_exact_usage_adapter import install_bedrock_exact_usage_adapter
-
-        install_bedrock_exact_usage_adapter()
+def get_shared_http_client() -> Any:
+    """Acquire the native HTTP pool and repair SDK bindings only when previously installed."""
+    global _shared_client
     # Real ``httpx.AsyncClient`` exposes ``is_closed`` (False while live,
     # True after ``aclose()``). Default to False so anything without the
     # attribute (test fakes, exotic shims) is treated as live and the
@@ -223,13 +186,13 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
     if _shared_client is not None and not getattr(_shared_client, "is_closed", False):
         return _shared_client
 
-    if _shared_client is not None:
+    if _shared_client is not None and _installed_litellm_module is not None:
         # Previous client was closed under us. Drop LiteLLM's cached
         # ``AsyncOpenAI`` instances so the next call constructs a new
         # one against the fresh httpx; otherwise the cached instance
         # keeps returning ``RuntimeError: Cannot send a request, as
         # the client has been closed.``
-        cache = getattr(litellm_module, "in_memory_llm_clients_cache", None)
+        cache = getattr(_installed_litellm_module, "in_memory_llm_clients_cache", None)
         cache_dict = getattr(cache, "cache_dict", None) if cache else None
         if isinstance(cache_dict, dict):
             cache_dict.clear()
@@ -238,23 +201,35 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
 
     http2_enabled = _http2_available()
     if not http2_enabled:
-        logger.warning("LiteLLM shared HTTP client falling back to HTTP/1.1 because 'h2' is not installed")
+        logger.warning("Shared provider HTTP client falling back to HTTP/1.1 because 'h2' is not installed")
 
     try:
         _shared_client = _build_async_client(http2=http2_enabled)
     except ImportError:
-        logger.warning("LiteLLM shared HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed")
+        logger.warning("Shared provider HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed")
         _shared_client = _build_async_client(http2=False)
         http2_enabled = False
 
-    litellm_module.aclient_session = _shared_client
-    _installed_litellm_module = litellm_module
+    if _installed_litellm_module is not None:
+        _installed_litellm_module.aclient_session = _shared_client
 
     logger.info(
-        f"LiteLLM shared HTTP client installed (http2={http2_enabled}, keepalive={_DEFAULT_KEEPALIVE}, "
+        f"Shared provider HTTP client initialized (http2={http2_enabled}, keepalive={_DEFAULT_KEEPALIVE}, "
         f"max_conn={_DEFAULT_MAX_CONNECTIONS})",
     )
     return _shared_client
+
+
+def install_shared_http_client(litellm_module: Any = None) -> Any:
+    """Bind the current pool to the LiteLLM transport, including after native-first startup."""
+    global _installed_litellm_module
+    if litellm_module is None:
+        import litellm as litellm_module
+
+    client = get_shared_http_client()
+    litellm_module.aclient_session = client
+    _installed_litellm_module = litellm_module
+    return client
 
 
 def install_shared_responses_client(litellm_module: Any) -> Any | None:

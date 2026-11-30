@@ -9,8 +9,6 @@ import pytest
 
 from migrations.shared_alpha import reconciled_steps
 
-pytestmark = [pytest.mark.unit]
-
 
 @pytest.mark.parametrize("target", ["base", "0384_drop_retired_tool_skill_requirements"])
 def test_shared_downgrade_is_preflighted_before_any_step(target: str) -> None:

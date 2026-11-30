@@ -1,4 +1,3 @@
-# pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
@@ -12,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database._mixin_contract import SessionHost
 from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
@@ -22,6 +22,7 @@ from framework.database.base import (
     validate_conversation_grant_values,
 )
 from framework.database.migration_models import (
+    ArtifactInstance,
     Conversation,
     ConversationGrant,
     ConversationMarker,
@@ -34,7 +35,7 @@ from framework.utils.db_session import session_scope
 logger = get_logger()
 
 
-class _GrantsMixin:
+class _GrantsMixin(SessionHost):
     @staticmethod
     def _levels_satisfying(required_access_level: str) -> list[str]:
         if required_access_level not in CONVERSATION_GRANT_ACCESS_ORDER:
@@ -45,7 +46,7 @@ class _GrantsMixin:
     @staticmethod
     def _conversation_grant_exists(*, user_id: str, required_access_level: str) -> Any:
         allowed_levels = _GrantsMixin._levels_satisfying(required_access_level)
-        return exists().where(
+        grant = exists().where(
             ConversationGrant.conversation_id == Conversation.id,
             ConversationGrant.revoked_at.is_(None),
             ConversationGrant.access_level.in_(allowed_levels),
@@ -55,6 +56,35 @@ class _GrantsMixin:
                     ConversationGrant.grantee_type == "tenant",
                     ConversationGrant.grantee_id == CONVERSATION_TENANT_GRANTEE_ID,
                 ),
+            ),
+        )
+
+        source = ArtifactInstance.__table__.alias("skill_preview_source")
+        parent = Conversation.__table__.alias("skill_preview_parent")
+        editor = ConversationGrant.__table__.alias("skill_preview_editor")
+        source_access = exists(
+            select(1)
+            .select_from(
+                source.join(parent, parent.c.id == source.c.conversation_id).join(
+                    editor, editor.c.conversation_id == parent.c.id
+                )
+            )
+            .where(
+                source.c.id == Conversation.origin_metadata["skill_preview_draft_id"].astext,
+                source.c.artifact_type == "draft_skill",
+                parent.c.id == Conversation.origin_metadata["skill_preview_draft_conversation_id"].astext,
+                parent.c.scope_partition_key.is_not_distinct_from(Conversation.scope_partition_key),
+                editor.c.grantee_type == "user",
+                editor.c.grantee_id == user_id,
+                editor.c.revoked_at.is_(None),
+                editor.c.access_level.in_(("owner", "editor")),
+            )
+        )
+        return and_(
+            grant,
+            or_(
+                Conversation.origin_metadata["skill_preview_draft_id"].astext.is_(None),
+                source_access,
             ),
         )
 
@@ -144,8 +174,9 @@ class _GrantsMixin:
                 db_grant = await session.get(ConversationGrant, grant_id)
                 if db_grant is None or db_grant.conversation_id != conversation_id or db_grant.revoked_at is not None:
                     return False
-                db_grant.revoked_at = utc_now_naive()
-                db_grant.updated_at = db_grant.revoked_at
+                now = utc_now_naive()
+                db_grant.revoked_at = now
+                db_grant.updated_at = now
                 await session.commit()
                 return True
         except SQLAlchemyError as e:

@@ -6,16 +6,12 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from framework.artifacts.catalog import (
     Artifact,
     derive_status,
     get_artifact,
     list_artifacts,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
 def _artifact_row(
@@ -34,6 +30,7 @@ def _artifact_row(
     return SimpleNamespace(
         _mapping={
             "id": artifact_id,
+            "revision": 1,
             "name": name,
             "description": f"{label} description",
             "label": label,
@@ -47,8 +44,6 @@ def _artifact_row(
             "supports_streaming": supports_streaming,
             "display_mode": display_mode,
             "summarizer_name": summarizer_name,
-            "render_spec": None,
-            "example_content": None,
             "mdx_source": None,
             "example_data": None,
             "available": True,
@@ -179,7 +174,6 @@ class TestListArtifacts:
         assert artifacts[0].example_data == {"name": "Alex Riviera"}
         assert row._mapping["body"] == original_body
 
-    @pytest.mark.asyncio
     async def test_with_agent_id_uses_agent_join_and_scope_intersection(self) -> None:
         session = _FakeSession(
             _FakeResult(
@@ -199,7 +193,6 @@ class TestListArtifacts:
         assert "j.is_active = true" in session.executed[0].statement
         assert "a.available = true" in session.executed[0].statement
 
-    @pytest.mark.asyncio
     async def test_without_agent_id_queries_active_catalog(self) -> None:
         from framework.context.tool_context import get_auth_principal, set_auth_principal
         from tests.fixtures.principals import authenticated_principal_fixture
@@ -236,7 +229,6 @@ class TestListArtifacts:
         assert artifacts[1].owner_scope is None
         assert len(session.executed) == 2
 
-    @pytest.mark.asyncio
     async def test_scope_empty_list_returns_empty_result(self) -> None:
         session = _FakeSession(
             _FakeResult(rows=[_artifact_row(artifact_id="id-report", name="report", label="Report")])
@@ -249,7 +241,6 @@ class TestListArtifacts:
 
 
 class TestGetArtifact:
-    @pytest.mark.asyncio
     async def test_returns_artifact_when_found_by_name_or_id(self) -> None:
         row = _artifact_row(
             artifact_id="id-report",
@@ -278,7 +269,6 @@ class TestGetArtifact:
         assert session.executed[0].params == {"v": "report"}
         assert "(name = :v OR id::text = :v)" in session.executed[0].statement
 
-    @pytest.mark.asyncio
     async def test_can_read_unavailable_artifact_for_admin_lookups(self) -> None:
         row = _artifact_row(artifact_id="id-report", name="report", label="Report")
         session = _FakeSession(_FakeResult(first_row=row))
@@ -295,7 +285,6 @@ class TestGetArtifact:
         assert "available = true" not in session.executed[0].statement
         assert session.executed[0].params == {"v": "report"}
 
-    @pytest.mark.asyncio
     async def test_returns_none_when_not_found(self) -> None:
         session = _FakeSession(_FakeResult(first_row=None))
         db = _FakeDb(session)

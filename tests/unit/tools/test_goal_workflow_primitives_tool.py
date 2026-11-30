@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from pydantic import ValidationError
 import pytest
 
+from framework.database import clock as database_clock
 from framework.exceptions import ToolError, ToolValidationError
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
@@ -16,8 +17,6 @@ from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runti
 from tools.goals import primitives
 from tools.goals.primitives import WaitBranchInput, delay, wait_for_any, wait_until
 from tools.workflows import events as workflow_events
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _now() -> datetime:
@@ -106,13 +105,13 @@ def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
 
 @pytest.fixture(autouse=True)
 def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = object()
+    provider = Mock()
     monkeypatch.setattr(workflow_events, "require_workflow_event_provider", lambda: provider)
     monkeypatch.setattr(workflow_events, "_catalog_cache", None)
     monkeypatch.setattr(workflow_events, "_catalog_lock", asyncio.Lock())
     monkeypatch.setattr(
-        workflow_events,
-        "fetch_workflow_event_catalog",
+        provider,
+        "fetch_event_catalog",
         AsyncMock(
             return_value={
                 "journeyEventCatalog": {
@@ -210,6 +209,7 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_active_continuations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(primitives.GoalService, "list_continuations", AsyncMock(return_value=[]))
 
 
@@ -403,7 +403,7 @@ async def test_delay_tool_requests_generated_delay_primitive(monkeypatch: pytest
     assert payload.workflow_id is None
     assert payload.summary == "Pause until tomorrow morning"
     assert payload.wait_kind == "delay"
-    assert payload.expected_fire_at is not None
+    assert payload.expected_fire_at == _now() + timedelta(days=1)
     assert payload.health_check_at is not None
     assert payload.health_check_at == payload.expected_fire_at + timedelta(seconds=300)
     assert payload.idempotency_key.startswith("goal_runtime:delay:")
@@ -608,7 +608,7 @@ async def test_wait_until_event_rejects_malformed_filter_entry(monkeypatch: pyte
     fetch_catalog = AsyncMock()
     request_primitive = AsyncMock()
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    monkeypatch.setattr(workflow_events, "fetch_workflow_event_catalog", fetch_catalog)
+    monkeypatch.setattr(workflow_events.require_workflow_event_provider(), "fetch_event_catalog", fetch_catalog)
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     with pytest.raises(ToolError, match=r"event_filter\.filters\[1\] must be a JSON object"):
@@ -660,7 +660,7 @@ async def test_wait_until_event_rejects_ambiguous_filter_groups(
     fetch_catalog = AsyncMock()
     request_primitive = AsyncMock()
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    monkeypatch.setattr(workflow_events, "fetch_workflow_event_catalog", fetch_catalog)
+    monkeypatch.setattr(workflow_events.require_workflow_event_provider(), "fetch_event_catalog", fetch_catalog)
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     with pytest.raises(ToolError, match=expected_error):
@@ -756,7 +756,7 @@ async def test_wait_until_event_passes_allowed_typed_operator_unchanged(monkeypa
 
 async def test_wait_until_date_requires_future_rfc3339_datetime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    request_primitive = AsyncMock()
+    request_primitive = AsyncMock(return_value=_result())
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     with pytest.raises(ToolError, match="target_date must be an RFC3339 datetime with timezone"):
@@ -768,6 +768,24 @@ async def test_wait_until_date_requires_future_rfc3339_datetime(monkeypatch: pyt
         )
 
     request_primitive.assert_not_awaited()
+
+    with pytest.raises(ToolError, match="target_date must be in the future"):
+        await wait_until(
+            purpose="Reject an elapsed date", wait_type="date", target_date="2020-01-01T12:00:00Z", **_runtime_kwargs()
+        )
+    request_primitive.assert_not_awaited()
+
+    class FastApplicationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = _now().replace(tzinfo=timezone.utc) + timedelta(days=1)
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    monkeypatch.setattr(primitives, "datetime", FastApplicationClock)
+    target = "2026-06-26T09:00:00-04:00"
+    await wait_until(purpose="Honor the database future", wait_type="date", target_date=target, **_runtime_kwargs())
+    assert request_primitive.await_args.args[0].expected_fire_at == _now() + timedelta(hours=1)
+    assert request_primitive.await_args.kwargs["config"]["targetDate"] == target
 
 
 async def test_wait_for_any_rejects_raw_routing_keys_in_branch_schema() -> None:

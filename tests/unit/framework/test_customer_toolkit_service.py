@@ -7,14 +7,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.database.connection import tenant_context
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, IntegrationToolDependency
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.sandbox.deno_argv import deno_executable_ready
-
-pytestmark = pytest.mark.unit
 
 requires_deno = pytest.mark.skipif(
     not deno_executable_ready(),
@@ -77,6 +76,12 @@ class _ToolkitDbSessionMixin:
         return True
 
 
+@pytest.fixture(autouse=True)
+async def toolkit_tenant():
+    async with tenant_context("toolkit-test"):
+        yield
+
+
 @requires_deno
 def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     preview = module.preview_customer_toolkit_source(_SAMPLE_SOURCE, module_name="acme-tools")
@@ -112,8 +117,9 @@ async def test_toolkit_import_rejects_policy_hidden_name_before_archiving_or_per
 
         with pytest.raises(module.CustomerToolkitError, match="unavailable"):
             await module.import_customer_toolkit(
-                tenant_id="tenant-a",
-                user_id="user-a",
+                principal=SimpleNamespace(
+                    tenant_name=module.require_resolved_tenant_name(), user_id="user-a", principal_kind="human"
+                ),
                 agent_id="agent-a",
                 source="export function hidden_tool() {}",
                 module_name="hidden-tools",
@@ -179,8 +185,9 @@ async def test_import_customer_toolkit_persists_deno_tools(
     monkeypatch.setattr(module, "get_database", fake_get_database)
 
     result = await module.import_customer_toolkit(
-        tenant_id="tenant-a",
-        user_id="user-1",
+        principal=SimpleNamespace(
+            tenant_name=module.require_resolved_tenant_name(), user_id="user-1", principal_kind="human"
+        ),
         agent_id="agent-1",
         source=_SAMPLE_SOURCE,
         module_name="acme-tools",
@@ -303,8 +310,9 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     monkeypatch.setattr(module, "get_database", fake_get_database)
 
     result = await module.import_customer_toolkit(
-        tenant_id="tenant-a",
-        user_id="user-1",
+        principal=SimpleNamespace(
+            tenant_name=module.require_resolved_tenant_name(), user_id="user-1", principal_kind="human"
+        ),
         agent_id="agent-1",
         source=_SAMPLE_SOURCE,
         module_name="acme-tools",
@@ -390,7 +398,12 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
 
     monkeypatch.setattr(module, "get_database", fake_get_database)
 
-    result = await module.uninstall_customer_toolkit("acme-tools")
+    result = await module.uninstall_customer_toolkit(
+        "acme-tools",
+        principal=SimpleNamespace(
+            tenant_name=module.require_resolved_tenant_name(), user_id="user-1", principal_kind="human"
+        ),
+    )
 
     assert result.module_name == "acme-tools"
     assert result.removed_tools == ["customer_echo"]

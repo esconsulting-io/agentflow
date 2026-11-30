@@ -4,15 +4,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.llm import litellm_service
+from framework.billing import usage_recording
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", ["BudgetLimitReached", "BudgetEnforcementUnavailable"])
 async def test_undispatched_budget_denial_does_not_enqueue_usage(monkeypatch, error_type):
     enqueue = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue)
-    recorded = await litellm_service.record_llm_usage_event(
+    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", enqueue)
+    recorded = await usage_recording.record_llm_usage_event(
         tenant_id="tenant-a",
         context=None,
         model="openai/gpt-5.4-mini",
@@ -28,15 +27,14 @@ async def test_undispatched_budget_denial_does_not_enqueue_usage(monkeypatch, er
     enqueue.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("provider_started", [False, True])
 async def test_predispatch_database_failure_does_not_enqueue_provider_usage(monkeypatch, provider_started):
     enqueue = AsyncMock(return_value=True)
     unknown = AsyncMock()
-    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue)
-    monkeypatch.setattr(litellm_service, "record_provider_dispatch_unknown", unknown)
+    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", enqueue)
+    monkeypatch.setattr(usage_recording, "record_provider_dispatch_unknown", unknown)
     attempt = object() if provider_started else None
-    await litellm_service.record_provider_attempt_failure(
+    await usage_recording.record_provider_attempt_failure(
         tenant_id="tenant-a",
         context=None,
         model="openai/gpt-5.4-mini",

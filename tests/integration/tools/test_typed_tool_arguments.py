@@ -371,7 +371,6 @@ async def test_a_failing_tool_surfaces_its_own_error(tenant: Tenant) -> None:
         func=_lookup_record,
         auth="internal",
         supports_async=False,
-        strict_runtime_contract=True,
     )
     runtime = tenant.runtime(conversation_id, cancellation_token=asyncio.Event())
 

@@ -46,6 +46,7 @@ def comparison(monkeypatch):
         id="source-run",
         status="completed",
         source_evaluation=None,
+        agent_configuration=None,
         question_set_ids=["working-set"],
         judge_model_id="openai/gpt-5.4-mini",
         judge_reasoning=deepcopy(reasoning),
@@ -81,7 +82,17 @@ def test_direct_adoption_binds_selected_model_resources_and_saved_source(compari
     before = deepcopy(comparison.snapshot)
     response = comparison.client.post("/api/v1/evals/runs/source-run/configurations/1/adopt", json={"name": "Improved"})
     assert response.status_code == 201
-    assert response.json() == {"agent_id": "new-agent", "name": "Improved", "description": "Original description"}
+    assert response.json() == {
+        "agent_id": "new-agent",
+        "name": "Improved",
+        "description": "Original description",
+        "initial_configuration_fingerprint": None,
+        "validation_run_id": None,
+        "validation_candidate_position": None,
+        "validation_question_count": None,
+        "validation_trials_per_question": None,
+        "source_change": None,
+    }
     call = comparison.create_agent.call_args.kwargs
     assert call["source_agent_id"] == "source-agent"
     assert call["source_config_fingerprint"] == "a" * 64

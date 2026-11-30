@@ -43,8 +43,6 @@ from framework.mcp.service import McpService
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
-pytestmark = pytest.mark.unit
-
 REDIRECT_URI = "https://app.example.com/mcp/oauth/callback"
 ALLOWED_ORIGINS = "https://app.example.com"
 ENDPOINT_URL = "https://mcpdemo.tools/mcp"
@@ -258,42 +256,50 @@ def _client_from_handler(handler: Any) -> httpx.AsyncClient:
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0340")
 def test_validate_redirect_uri_requires_configured_allowlist() -> None:
     with pytest.raises(McpOauthFlowError, match="not configured"):
         validate_redirect_uri(REDIRECT_URI, allowed_origins_raw="")
 
 
+@pytest.mark.protected_behavior("security-0338")
 def test_validate_redirect_uri_rejects_origin_not_in_allowlist() -> None:
     with pytest.raises(McpOauthFlowError, match="not in the configured allowlist"):
         validate_redirect_uri("https://evil.example.com/cb", allowed_origins_raw=ALLOWED_ORIGINS)
 
 
+@pytest.mark.protected_behavior("security-0337")
 def test_validate_redirect_uri_rejects_non_localhost_http() -> None:
     with pytest.raises(McpOauthFlowError, match="https"):
         validate_redirect_uri("http://app.example.com/cb", allowed_origins_raw="http://app.example.com")
 
 
+@pytest.mark.protected_behavior("security-0336")
 def test_validate_redirect_uri_allows_localhost_http() -> None:
     result = validate_redirect_uri("http://localhost:5173/cb", allowed_origins_raw="http://localhost:5173")
     assert result == "http://localhost:5173/cb"
 
 
+@pytest.mark.protected_behavior("security-0334")
 def test_validate_redirect_uri_accepts_https_member() -> None:
     assert validate_redirect_uri(REDIRECT_URI, allowed_origins_raw=ALLOWED_ORIGINS) == REDIRECT_URI
 
 
+@pytest.mark.protected_behavior("security-0335")
 def test_validate_redirect_uri_accepts_single_label_https_wildcard() -> None:
     redirect_uri = "https://piedpiper.apps.example.com/settings/integrations/mcp/callback"
 
     assert validate_redirect_uri(redirect_uri, allowed_origins_raw="https://*.apps.example.com") == redirect_uri
 
 
+@pytest.mark.protected_behavior("security-0312")
 def test_direct_callback_state_round_trips_verified_tenant() -> None:
     state = build_direct_callback_state(tenant_id="agentflow")
 
     assert tenant_from_direct_callback_state(state) == "agentflow"
 
 
+@pytest.mark.protected_behavior("security-0311")
 def test_direct_callback_state_rejects_tampering() -> None:
     state = build_direct_callback_state(tenant_id="agentflow")
     tenant, nonce, signature = state.split(".")
@@ -301,6 +307,7 @@ def test_direct_callback_state_rejects_tampering() -> None:
     assert tenant_from_direct_callback_state(f"other.{nonce}.{signature}") is None
 
 
+@pytest.mark.protected_behavior("security-0339")
 @pytest.mark.parametrize(
     "redirect_uri",
     [
@@ -322,6 +329,7 @@ def test_validate_redirect_uri_rejects_origins_outside_single_label_https_wildca
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0317")
 async def test_discovery_uses_oauth_issuer_override() -> None:
     server = _server(oauth_issuer=AUTH_ISSUER, oauth_client_id="client-123")
     seen: list[str] = []
@@ -341,6 +349,7 @@ async def test_discovery_uses_oauth_issuer_override() -> None:
     assert all("mcpdemo.tools" not in url for url in seen)
 
 
+@pytest.mark.protected_behavior("security-0318")
 async def test_discovery_via_www_authenticate_resource_metadata() -> None:
     server = _server()
 
@@ -374,6 +383,7 @@ async def test_discovery_via_www_authenticate_resource_metadata() -> None:
     assert discovered.registration_endpoint == f"{AUTH_ISSUER}/register"
 
 
+@pytest.mark.protected_behavior("security-0315")
 async def test_discovery_falls_back_to_well_known_resource_metadata() -> None:
     server = _server()
 
@@ -394,6 +404,7 @@ async def test_discovery_falls_back_to_well_known_resource_metadata() -> None:
     assert discovered.token_endpoint == f"{AUTH_ISSUER}/token"
 
 
+@pytest.mark.protected_behavior("security-0314")
 async def test_discovery_errors_when_no_authorization_server_advertised() -> None:
     server = _server()
 
@@ -407,6 +418,7 @@ async def test_discovery_errors_when_no_authorization_server_advertised() -> Non
             await discover_authorization_server(server, client=client)
 
 
+@pytest.mark.protected_behavior("security-0313")
 async def test_discovery_errors_when_metadata_missing_endpoints() -> None:
     server = _server(oauth_issuer=AUTH_ISSUER, oauth_client_id="client-123")
 
@@ -421,13 +433,14 @@ async def test_discovery_errors_when_metadata_missing_endpoints() -> None:
             await discover_authorization_server(server, client=client)
 
 
+@pytest.mark.protected_behavior("security-0316")
 async def test_discovery_ssrf_guard_blocks_private_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server(oauth_issuer="https://internal.local", oauth_client_id="client-123")
     calls: list[str] = []
 
     async def _blocking_guard(url: str) -> str:
         calls.append(url)
-        from framework.knowledge.sources.url_safety import UnsafeUrlError
+        from framework.security.url_safety import UnsafeUrlError
 
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
@@ -460,6 +473,7 @@ def _discovered(**overrides: Any) -> oauth_flow._DiscoveredAuthorizationServer:
     return oauth_flow._DiscoveredAuthorizationServer(**payload)
 
 
+@pytest.mark.protected_behavior("security-0331")
 async def test_resolve_client_prefers_pre_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server(oauth_issuer=AUTH_ISSUER, oauth_client_id="client-abc", has_oauth_client_secret=True)
 
@@ -484,6 +498,7 @@ async def test_resolve_client_prefers_pre_registered(monkeypatch: pytest.MonkeyP
     assert resolved.client_info.token_endpoint_auth_method == "client_secret_basic"
 
 
+@pytest.mark.protected_behavior("security-0329")
 @pytest.mark.parametrize(
     "grants,requested",
     [(None, ["authorization_code", "refresh_token"]), (("authorization_code",), ["authorization_code"])],
@@ -521,6 +536,7 @@ async def test_resolve_client_dynamic_registration(grants, requested) -> None:
     assert resolved.client_info.client_id == "dyn-1"
 
 
+@pytest.mark.protected_behavior("security-0330")
 async def test_resolve_client_errors_without_client_or_registration() -> None:
     server = _server()
 
@@ -542,6 +558,7 @@ async def test_resolve_client_errors_without_client_or_registration() -> None:
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0332")
 @pytest.mark.parametrize("configured_resource", [None, "https://api.example.com"])
 async def test_start_authorization_persists_state_and_builds_url(configured_resource: str | None) -> None:
     server = _server(
@@ -593,6 +610,7 @@ async def test_start_authorization_persists_state_and_builds_url(configured_reso
     assert "scope=read+write" in result.authorization_url
 
 
+@pytest.mark.protected_behavior("security-0326")
 def test_oauth_state_signing_derives_a_domain_separated_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MCP_OAUTH_STATE_SIGNING_SECRET", raising=False)
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -604,6 +622,7 @@ def test_oauth_state_signing_derives_a_domain_separated_key(monkeypatch: pytest.
     assert agentflow_key != other_key
 
 
+@pytest.mark.protected_behavior("security-0333")
 async def test_start_authorization_rejects_tenant_owned_oauth_before_discovery() -> None:
     with pytest.raises(McpOauthFlowError, match="bound to a user principal"):
         await start_authorization(
@@ -693,6 +712,7 @@ def _capture_upsert(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return captured
 
 
+@pytest.mark.protected_behavior("security-0320")
 @pytest.mark.parametrize(
     "grants,refreshable",
     [(None, True), (["authorization_code"], False), (["authorization_code", "refresh_token"], True)],
@@ -765,6 +785,7 @@ async def test_exchange_happy_path_persists_credential(
     assert store["state-xyz"].consumed_at is not None
 
 
+@pytest.mark.protected_behavior("security-0325")
 async def test_exchange_user_scope_forces_interactive_only(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -792,6 +813,7 @@ async def test_exchange_user_scope_forces_interactive_only(monkeypatch: pytest.M
     assert captured["refreshable"] is False  # no refresh_token returned
 
 
+@pytest.mark.protected_behavior("security-0319")
 async def test_exchange_consume_once(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -826,6 +848,7 @@ async def test_exchange_consume_once(monkeypatch: pytest.MonkeyPatch) -> None:
             )
 
 
+@pytest.mark.protected_behavior("security-0322")
 async def test_exchange_rejects_expired_state(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -850,6 +873,7 @@ async def test_exchange_rejects_expired_state(monkeypatch: pytest.MonkeyPatch) -
             )
 
 
+@pytest.mark.protected_behavior("security-0323")
 async def test_exchange_rejects_redirect_uri_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -874,6 +898,7 @@ async def test_exchange_rejects_redirect_uri_mismatch(monkeypatch: pytest.Monkey
             )
 
 
+@pytest.mark.protected_behavior("security-0321")
 async def test_exchange_rejects_different_user(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -898,6 +923,7 @@ async def test_exchange_rejects_different_user(monkeypatch: pytest.MonkeyPatch) 
             )
 
 
+@pytest.mark.protected_behavior("security-0324")
 async def test_exchange_token_endpoint_error_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -927,6 +953,7 @@ async def test_exchange_token_endpoint_error_is_redacted(monkeypatch: pytest.Mon
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.protected_behavior("security-0328")
 async def test_peek_oauth_state_returns_binding() -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -941,6 +968,7 @@ async def test_peek_oauth_state_returns_binding() -> None:
     assert binding.redirect_uri == REDIRECT_URI
 
 
+@pytest.mark.protected_behavior("security-0327")
 async def test_peek_oauth_state_none_for_consumed() -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
@@ -975,6 +1003,7 @@ class TestTokenEndpointClientAuthentication:
         oauth_flow.apply_client_authentication(client_info=client_info, data=data, headers=headers)
         return data, headers
 
+    @pytest.mark.protected_behavior("security-0308")
     def test_basic_auth_does_not_also_send_client_id_in_the_body(self) -> None:
         data, headers = self._apply("client_secret_basic")
 
@@ -982,6 +1011,7 @@ class TestTokenEndpointClientAuthentication:
         assert "client_id" not in data
         assert "client_secret" not in data
 
+    @pytest.mark.protected_behavior("security-0309")
     def test_client_secret_post_keeps_client_id_and_adds_the_secret(self) -> None:
         data, headers = self._apply("client_secret_post")
 
@@ -989,6 +1019,7 @@ class TestTokenEndpointClientAuthentication:
         assert data["client_id"] == "client-1"
         assert data["client_secret"] == "s3cret"
 
+    @pytest.mark.protected_behavior("security-0310")
     def test_public_client_keeps_client_id_as_its_only_identifier(self) -> None:
         data, headers = self._apply("none", client_secret=None)
 
@@ -1000,6 +1031,7 @@ class TestTokenEndpointClientAuthentication:
 class TestProviderOauthErrorSurfacing:
     """A bare status code is not diagnosable; surface the RFC 6749 error body."""
 
+    @pytest.mark.protected_behavior("security-0306")
     def test_reports_the_provider_error_code_and_description(self) -> None:
         response = httpx.Response(
             400,
@@ -1013,11 +1045,13 @@ class TestProviderOauthErrorSurfacing:
             "invalid_request: Client must not use multiple authentication methods"
         )
 
+    @pytest.mark.protected_behavior("security-0305")
     def test_reports_the_error_code_alone_when_no_description(self) -> None:
         assert oauth_flow._provider_oauth_error(httpx.Response(400, json={"error": "invalid_grant"})) == (
             "invalid_grant"
         )
 
+    @pytest.mark.protected_behavior("security-0307")
     def test_tolerates_a_non_oauth_error_body(self) -> None:
         assert oauth_flow._provider_oauth_error(httpx.Response(500, text="<html>oops</html>")) == (
             "no OAuth error body"

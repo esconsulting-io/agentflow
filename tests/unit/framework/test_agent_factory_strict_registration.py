@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -13,8 +18,6 @@ from framework.services.agent_tool_assignment_service import ActiveAgentToolAssi
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +67,6 @@ async def test_create_from_db_raises_on_missing_system_agent_implementation():
 def test_register_agent_implementations_uses_decorator_names():
     from agents import register_agent_implementations
     from agents.main_agent import MainAgent
-    from agents.model_council_agent import ModelCouncilAgent
 
     original_implementations = AgentFactory.list_implementations()
     try:
@@ -73,33 +75,87 @@ def test_register_agent_implementations_uses_decorator_names():
 
         implementations = AgentFactory.list_implementations()
         assert implementations["MainAgent"] is MainAgent
-        assert implementations["ModelCouncilAgent"] is ModelCouncilAgent
+        assert "ModelCouncilAgent" not in implementations
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
 
 
-def test_worker_bootstrap_loads_customer_modules_before_tenant_convergence():
-    original_implementations = AgentFactory.list_implementations()
+@pytest.mark.parametrize("package_mode", ["default", "extension-only", "missing"])
+def test_worker_bootstrap_loads_customer_modules_before_tenant_convergence(tmp_path, package_mode):
+    """A cold worker composes extensions before declared packages without requiring bundled content."""
+    (tmp_path / "worker_extension.py").write_text(
+        "from framework.agents.agent import Agent\n"
+        "from framework.agents.agent_factory import AgentFactory\n"
+        "from framework.extensions import AgentFlowExtension\n"
+        "from framework.extensions.contributions import register_agent_tool_defaults\n"
+        "events = []\n"
+        "class WorkerExtensionAgent(Agent): pass\n"
+        "def register():\n"
+        "    events.append(tuple(AgentFactory.list_implementations()))\n"
+        "    AgentFactory.register_implementation('WorkerExtensionAgent', WorkerExtensionAgent)\n"
+        "    register_agent_tool_defaults('WorkerExtensionAgent', {'worker_tool'})\n"
+        "extension = AgentFlowExtension(id='worker-probe', version='1.0.0', register=register)\n"
+    )
+    environment = {
+        **os.environ,
+        "AGENTFLOW_EXTENSION_MODULES": "worker_extension",
+        "AGENTFLOW_FIRST_PARTY_MODULES": "",
+        "PYTHONPATH": os.pathsep.join([str(tmp_path), str(Path(__file__).resolve().parents[3])]),
+    }
+    environment.pop("DATABASE_URL", None)
+    environment.pop("AGENTFLOW_AGENT_PACKAGES", None)
+    if package_mode != "default":
+        environment["AGENTFLOW_AGENT_PACKAGES"] = "" if package_mode == "extension-only" else "missing_worker_agents"
+    result = subprocess.run(
+        [sys.executable, "-c", _COLD_WORKER_PROBE, package_mode],
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[-1]) == {"mode": package_mode, "extension_callbacks": 1}
 
-    def register_core_agent() -> None:
-        AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
 
+_COLD_WORKER_PROBE = r"""
+import importlib.abc
+import json
+import sys
+mode = sys.argv[1]
+if mode == 'extension-only':
+    class NoBundledContent(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname.split('.')[0] in {'agents', 'tools', 'artifacts', 'prompts', 'migrations'}:
+                raise AssertionError(f'Forbidden bundled content import: {fullname}')
+    sys.meta_path.insert(0, NoBundledContent())
+from framework.agents.agent_factory import AgentFactory
+if mode == 'missing':
     try:
-        AgentFactory.clear_registrations()
-        with (
-            patch("agents.register_agent_implementations", side_effect=register_core_agent),
-            patch("framework.extensions.loader.load_configured_extensions") as load_configured_extensions,
-        ):
-            AgentFactory.ensure_implementations_registered()
-
-        load_configured_extensions.assert_called_once_with()
-        assert AgentFactory.list_implementations()["FactoryGateAgent"] is FactoryGateAgent
-    finally:
-        AgentFactory.clear_registrations()
-        for name, impl in original_implementations.items():
-            AgentFactory.register_implementation(name, impl)
+        AgentFactory.ensure_implementations_registered()
+    except ModuleNotFoundError as error:
+        assert error.name == 'missing_worker_agents'
+    else:
+        raise AssertionError('Missing configured agent package was silently ignored')
+else:
+    AgentFactory.ensure_implementations_registered()
+    AgentFactory.ensure_implementations_registered()
+import worker_extension
+assert worker_extension.events == [()]
+assert AgentFactory.list_implementations()['WorkerExtensionAgent'] is worker_extension.WorkerExtensionAgent
+if mode == 'default':
+    assert AgentFactory.is_admin_only('ArtifactAuthorAgent')
+    assert AgentFactory.is_registered('MainAgent')
+elif mode == 'extension-only':
+    assert list(AgentFactory.list_implementations()) == ['WorkerExtensionAgent']
+    from framework.extensions.contributions import extension_contribution_registry
+    assert extension_contribution_registry.agent_tool_defaults() == {'WorkerExtensionAgent': frozenset({'worker_tool'})}
+    extension_contribution_registry.validate_agent_tool_defaults(
+        registered_agent_names=AgentFactory.list_implementations(), registered_tool_names={'worker_tool'}
+    )
+print(json.dumps({'mode': mode, 'extension_callbacks': len(worker_extension.events)}))
+"""
 
 
 def test_register_agent_implementations_orders_root_agents_first_then_alphabetical():

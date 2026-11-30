@@ -187,7 +187,7 @@ class SandboxWorker:
             result = host_bridge.handle(str(method), params)
             self._resolved_secrets.update(host_bridge.resolved_secrets)
             self._write_message({"type": "host_response", "host_id": host_id, "ok": True, "result": result})
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - return host-call failures through the isolated worker protocol
             self._resolved_secrets.update(host_bridge.resolved_secrets)
             self._write_message(
                 {
@@ -331,7 +331,7 @@ class SandboxWorkerPool:
             try:
                 with self._lock:
                     self._evict_idle_workers()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - log one eviction failure and keep the maintenance loop alive
                 logger.warning(f"Sandbox worker idle eviction sweep failed: {exc}")
 
     def _materialize_bundle(self, *, source: str, source_hash: str) -> str:

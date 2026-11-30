@@ -379,6 +379,17 @@ async def test_database_connection_failure_is_unavailable_and_preserves_owner(
         try:
             with monkeypatch.context() as patch:
                 patch.setenv("DATABASE_URL", failed_url.render_as_string(hide_password=False))
+                # CI may also export legacy endpoint aliases; keep the intentional
+                # connection failure coherent so configuration validation still runs.
+                for key, value in (
+                    ("POSTGRES_HOST", failed_url.host),
+                    ("POSTGRES_USER", failed_url.username),
+                    ("POSTGRES_PASSWORD", failed_url.password),
+                    ("POSTGRES_PORT", str(failed_url.port or 5432)),
+                ):
+                    if key in os.environ:
+                        assert value is not None
+                        patch.setenv(key, value)
                 patch.setenv("TENANT", processing_tenant)
                 # Keep the real driver and transport; bound its connection timeout for the fault injection.
                 patch.setattr(

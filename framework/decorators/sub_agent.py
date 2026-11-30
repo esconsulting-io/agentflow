@@ -1,12 +1,11 @@
 """The ``@sub_agent`` decorator: declare a ``SubAgent`` class's configuration and delegation contract."""
 
-from collections.abc import Callable
-from typing import Any, TypeVar
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel
 
-from framework.agents.sub_agent import SubAgent, SubAgentDefinition
-from framework.artifacts.defaults import normalize_progress_phrases
+from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
 from framework.content_layout import validate_agent_names
 from framework.decorators.agent import build_agent_config
 from framework.decorators.exceptions import InvalidDefinitionError
@@ -14,7 +13,10 @@ from framework.decorators.tool import ApprovalConfigInput, _process_approval_con
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 from framework.registry import tool_registry
 
-SubAgentClass = TypeVar("SubAgentClass", bound=type[SubAgent])
+if TYPE_CHECKING:
+    from framework.agents.sub_agent import SubAgent
+
+SubAgentClass = TypeVar("SubAgentClass", bound="type[SubAgent]")
 
 
 def sub_agent(
@@ -34,7 +36,7 @@ def sub_agent(
     tenant_configurable_llm: bool = False,
     require_approval: ApprovalConfigInput = False,
     evictable: bool = True,
-    progress_updates: tuple[Any, ...] | list[Any] = (),
+    progress_updates: Sequence[ProgressPhraseInput] = (),
 ) -> Callable[[SubAgentClass], SubAgentClass]:
     """Declare a ``SubAgent`` class's code-owned configuration and delegation contract.
 
@@ -85,6 +87,8 @@ def sub_agent(
     """
 
     def decorator(cls: SubAgentClass) -> SubAgentClass:
+        from framework.agents.sub_agent import SubAgent, SubAgentDefinition
+
         agent_name = name or cls.__name__
 
         if not issubclass(cls, SubAgent):

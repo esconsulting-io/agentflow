@@ -6,8 +6,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from framework.evals.datasets import EvalDataset
 from scripts.eval import utils as eval_utils
-from scripts.eval.models import EvalDataset
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
     assess_cache_hydration,
@@ -33,8 +33,6 @@ from scripts.eval.utils import (
     split_eval_turn_suffix,
     trace_log_key,
 )
-
-pytestmark = [pytest.mark.unit]
 
 
 def test_assess_cache_hydration_uses_explicit_summary_completeness():

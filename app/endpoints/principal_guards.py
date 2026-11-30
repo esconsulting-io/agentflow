@@ -3,7 +3,13 @@
 from fastapi import HTTPException, status
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from config.settings import settings
+from framework.identity.authorization import (
+    TENANT_ADMIN_SCOPE,
+    is_dev_bypass_principal,
+    principal_has_scope,
+    principal_is_tenant_admin,
+    scope_values_include_scope as scope_values_include_scope,
+)
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
 MACHINE_CONVERSATIONS_ALL_SCOPE = "agentflow:conversations:all"
@@ -17,60 +23,13 @@ MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
 MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE = "agentflow:goals:continuations:request"
 MACHINE_RECOMMENDATIONS_GENERATE_SCOPE = "agentflow:recommendations:generate"
 MACHINE_SCHEDULED_JOBS_SCOPE = "agentflow:scheduled-jobs"
-MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
+MACHINE_TENANT_ADMIN_SCOPE = TENANT_ADMIN_SCOPE
 BRANDING_WRITE_SCOPE = "agentflow:branding:write"
 AGENT_IDENTITY_WRITE_SCOPE = "agentflow:agent-identity:write"
-
-# Local-dev convenience: the bypass user from ``_get_dev_user`` has no Auth0
-# token. Treat it as admin so
-# admin-gated routes work in dev / integration tests without spinning up
-# the full Auth0 stack. **Only honored when DEV_AUTH_BYPASS is
-# explicitly enabled** — otherwise an Auth0-issued token whose ``sub`` is
-# coincidentally ``dev|local-dev-user`` (e.g. via a custom database
-# connection) would inherit tenant-admin in production.
-_DEV_BYPASS_USER_ID = "dev|local-dev-user"
-_DEV_BYPASS_PROVIDER = "agentflow-dev"
-_DEV_BYPASS_ISSUER = "agentflow://local-development"
-
-
-def scope_values_include_scope(scopes: tuple[str, ...] | list[str], required_scope: str) -> bool:
-    """Return true when scope values include an exact or hierarchical wildcard.
-
-    ``agentflow:*`` remains supported for existing machine tokens, while
-    narrower grants such as ``agentflow:conversations:*`` can authorize one
-    API family without implicitly unlocking every AgentFlow capability.
-    """
-    scope_set = set(scopes)
-    if required_scope in scope_set:
-        return True
-    if f"{required_scope}:*" in scope_set:
-        return True
-
-    parts = required_scope.split(":")
-    for index in reversed(range(1, len(parts))):
-        wildcard_scope = ":".join(parts[:index] + ["*"])
-        if wildcard_scope in scope_set:
-            return True
-    return False
-
-
-def principal_has_scope(current_principal: AuthenticatedPrincipal, required_scope: str) -> bool:
-    """Return true when a principal has an exact or hierarchical wildcard scope."""
-    return scope_values_include_scope(current_principal.token_scopes or (), required_scope)
 
 
 def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope: str) -> bool:
     return principal_has_scope(current_principal, required_scope)
-
-
-def is_dev_bypass_principal(current_principal: AuthenticatedPrincipal) -> bool:
-    if not settings.DEV_AUTH_BYPASS:
-        return False
-    identity = current_principal.identity
-    if identity.subject == _DEV_BYPASS_USER_ID:
-        return True
-    # ``x-agentflow-user-id`` (or ``snc-userid``) can replace the subject while the local-dev issuer stays put.
-    return identity.provider == _DEV_BYPASS_PROVIDER and identity.issuer == _DEV_BYPASS_ISSUER
 
 
 def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
@@ -146,12 +105,6 @@ def require_user_principal(current_principal: AuthenticatedPrincipal, *, detail:
         )
 
 
-def _user_has_tenant_admin_scope(current_principal: AuthenticatedPrincipal) -> bool:
-    return current_principal.principal_kind == "human" and principal_has_scope(
-        current_principal, MACHINE_TENANT_ADMIN_SCOPE
-    )
-
-
 async def require_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the caller may administer tenant-level settings.
 
@@ -164,17 +117,7 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     as admin so integration tests don't need a signed Auth0 token for every
     admin-gated endpoint.
     """
-    principal_kind = current_principal.principal_kind
-
-    if principal_kind == "service":
-        if _machine_has_scope(current_principal, MACHINE_TENANT_ADMIN_SCOPE):
-            return
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-
-    if principal_kind != "human":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-
-    if _user_has_tenant_admin_scope(current_principal) or is_dev_bypass_principal(current_principal):
+    if principal_is_tenant_admin(current_principal):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 

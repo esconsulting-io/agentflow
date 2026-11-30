@@ -11,7 +11,6 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_runtime_data,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 COLUMNS = [{"id": "todo", "title": "To do"}, {"id": "done", "title": "Done"}]
 SOURCE = (
     '@surface board catalog=basic\n@root\n<Kanban id="board" label="Delivery" '

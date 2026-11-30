@@ -58,7 +58,9 @@ releases the old worker. It checks exact vector/provenance preservation and the 
   TLS hostname and certificate validation. Environment proxies cannot replace destination resolution.
 - Live cancellation registrations are retired by their execution lifetime, with renewed distributed mirrors;
   elapsed age alone does not establish that an execution stopped.
-- Explicit memory save/forget suppression is consumed once across workers through Redis; uncertain write
+- An explicit save leaves the complete pending review window eligible. The PostgreSQL scheduler regression verifies
+  that the saved fact exists once, unrelated facts are written and the cursor reaches the reviewed sequence.
+- Explicit forget suppression is consumed once across workers through Redis; uncertain write
   acknowledgements do not create a second local suppression token.
 
 No schema or dependency migration is required. Old checkpoints remain usable. Rollback means reverting the code;

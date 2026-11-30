@@ -4,6 +4,7 @@ from collections.abc import Collection
 from typing import Literal, cast
 
 RetrievalMode = Literal["automatic", "tool_calls", "both"]
+DEFAULT_RETRIEVAL_MODE: RetrievalMode = "tool_calls"
 RETRIEVAL_MODES = ("automatic", "tool_calls", "both")
 # view_file also reads ordinary attachments; its source resolver owns KB authorization.
 KB_RETRIEVAL_TOOL_NAMES = frozenset({"retrieval", "read_kb_document"})

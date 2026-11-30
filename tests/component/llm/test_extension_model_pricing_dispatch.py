@@ -4,19 +4,17 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
-import pytest
-
+from framework.billing import dispatch_admission
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.dispatch_admission import (
+    arm_provider_dispatch_accounting as real_arm_provider_dispatch_accounting,
+)
+from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.budget.context import BudgetContext, BudgetSubject
-from framework.llm.litellm_service import (
-    ProviderChargePlan,
-    arm_provider_dispatch_accounting as real_arm_provider_dispatch_accounting,
-)
+from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
-
-pytestmark = [pytest.mark.component, pytest.mark.fast]
 
 _MODEL = "bedrock/us.anthropic.claude-sonnet-4-6"
 
@@ -64,7 +62,6 @@ def _charge_plan() -> ProviderChargePlan:
 
 
 async def test_paid_provider_entry_follows_durable_snapshot_and_dispatchable_mark(monkeypatch) -> None:
-    from framework.llm import litellm_service
 
     events: list[str] = []
 
@@ -91,8 +88,8 @@ async def test_paid_provider_entry_follows_durable_snapshot_and_dispatchable_mar
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: object())
     monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=object()))
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
-    monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
-    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", persist_pre_dispatch)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_kwargs: 100)
+    monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_attempt", persist_pre_dispatch)
 
     attempt = await real_arm_provider_dispatch_accounting(
         tenant_id="tenant-fabrikam",

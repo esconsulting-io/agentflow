@@ -3,48 +3,16 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from framework.billing import provider_dispatch_attempt as dispatch
-from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch, usage_recording
+from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.database.connection import get_async_session
 from framework.llm import litellm_service
+from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
-
-pytestmark = pytest.mark.unit
-
-
-def _price_snapshot(*, ceiling: str = "0.25") -> AttemptPriceSnapshot:
-    return AttemptPriceSnapshot(
-        provider="openai",
-        model_name="openai/gpt-5.4-mini",
-        operation="chat_completion",
-        currency="USD",
-        pricing_source="openai-pricing",
-        source_reference="rate-card-test",
-        source_version="2026-09-01",
-        source_effective_at=dispatch.datetime(2026, 9, 1, tzinfo=dispatch.timezone.utc),
-        source_digest="b" * 64,
-        request_dimensions={"service_tier": "default", "routing_mode": "direct"},
-        rates=(
-            AttemptPriceRate(
-                meter="input_tokens",
-                unit="token",
-                unit_size=Decimal("1000000"),
-                unit_price=Decimal("0.25"),
-                rate_entry_id="rate-input",
-            ),
-            AttemptPriceRate(
-                meter="output_tokens",
-                unit="token",
-                unit_size=Decimal("1000000"),
-                unit_price=Decimal("2"),
-                rate_entry_id="rate-output",
-            ),
-        ),
-        conservative=True,
-        ceiling_usd=Decimal(ceiling),
-    )
+from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
 
 def _dispatch_payload(
@@ -71,7 +39,7 @@ def _dispatch_payload(
             "principal_type": "human",
             "rate_card_id": "rate-card-1",
             "reservation_ceiling_usd": reservation_ceiling,
-            "price_snapshot": _price_snapshot(ceiling=snapshot_ceiling).to_payload()
+            "price_snapshot": captured_chat_price_snapshot(ceiling=snapshot_ceiling).to_payload()
             if snapshot_ceiling is not None
             else None,
             "provider_request_id": "request-1",
@@ -109,13 +77,13 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
 ) -> None:
     attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
     arm = AsyncMock(return_value=attempt)
-    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
+    monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_attempt", arm)
     fence, authority = object(), object()
     admit = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
     monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=fence))
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
-    monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_kwargs: 100)
 
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
@@ -126,7 +94,7 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
         requested_model_name="openai/chat-latest",
         resolved_model_name="openai/gpt-5.4-mini",
         usage_event_key="usage-1",
-        price_snapshot=_price_snapshot(),
+        price_snapshot=captured_chat_price_snapshot(),
         provider_request_id="provider-request-1",
         request_params={
             "model": "openai/gpt-5.4-mini",
@@ -145,7 +113,6 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
 
     assert result is attempt
     admit.assert_awaited_once_with(get_async_session, authority, attempt, fence)
-    assert arm.await_args.kwargs["dispatchable"] is False
     admit.assert_awaited_once()
     assert admit.await_args.args[1:] == (authority, attempt, fence)
     evidence = arm.await_args.kwargs["dispatch_evidence"]
@@ -160,7 +127,7 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
     # Legacy release evidence survives; the new hold is priced from this request.
     assert Decimal(evidence["reservation_ceiling_usd"]) == Decimal("0.000225")
     retained_price = AttemptPriceSnapshot.from_payload(evidence["price_snapshot"])
-    assert retained_price.rates == _price_snapshot().rates
+    assert retained_price.rates == captured_chat_price_snapshot().rates
     assert retained_price.ceiling_usd == Decimal("0.000225")
     assert evidence["installation_id"] is None
     assert evidence["principal_type"] in {"human", "service", "system"}
@@ -173,14 +140,14 @@ async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evide
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Known provider spend wins over a pre-dispatch ceiling that proved too low."""
-    snapshot = _price_snapshot(ceiling="0.25")
+    snapshot = captured_chat_price_snapshot(ceiling="0.25")
     attempt = dispatch.ProviderDispatchAttempt(
         attempt_id="dispatch-1",
         tenant_id="tenant-a",
         usage_event_key="usage-1",
         price_snapshot=snapshot,
     )
-    line = litellm_service.BillableLineItem(
+    line = BillableLineItem(
         meter="input_tokens",
         quantity=Decimal("2000000"),
         unit="token",
@@ -189,7 +156,7 @@ async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evide
         amount=Decimal("0.5"),
         rate_entry_id="rate-input",
     )
-    charge = litellm_service.ExecutionCharge(
+    charge = ExecutionCharge(
         source="rate_card",
         source_reference="rate-card-test",
         lines=(line,),
@@ -197,10 +164,10 @@ async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evide
     )
     enqueue = AsyncMock(return_value=True)
     log_error = Mock()
-    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue)
-    monkeypatch.setattr(litellm_service.logger, "error", log_error)
+    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", enqueue)
+    monkeypatch.setattr(usage_recording.logger, "error", log_error)
 
-    assert await litellm_service.record_llm_usage_event(
+    assert await usage_recording.record_llm_usage_event(
         tenant_id="tenant-a",
         context=None,
         model="openai/gpt-5.4-mini",

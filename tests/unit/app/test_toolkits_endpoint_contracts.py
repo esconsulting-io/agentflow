@@ -12,8 +12,6 @@ from framework.services.customer_toolkit_service import (
     ImportedToolkitTool,
 )
 
-pytestmark = pytest.mark.unit
-
 _SAMPLE_SOURCE = """
 /**
  * @tool
@@ -78,9 +76,8 @@ def test_toolkit_import_request_carries_one_agent() -> None:
     assert request.agent_id == "agent-main"
 
 
-@pytest.mark.asyncio
 async def test_require_toolkit_admin_rejects_when_feature_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CUSTOMER_TOOLKITS_ENABLED", "false")
+    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", False)
 
     with pytest.raises(Exception) as exc_info:
         await _require_toolkit_admin(current_user=None)  # type: ignore[arg-type]
@@ -89,7 +86,6 @@ async def test_require_toolkit_admin_rejects_when_feature_disabled(monkeypatch: 
     assert "disabled" in str(exc_info.value.detail)
 
 
-@pytest.mark.asyncio
 async def test_validate_toolkit_maps_source_errors_to_422(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_require_toolkit_admin(_current_user):
         return None
@@ -110,7 +106,6 @@ async def test_validate_toolkit_maps_source_errors_to_422(monkeypatch: pytest.Mo
     assert "bad source" in str(exc_info.value.detail)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("assign_to_agent", [True, False])
 async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPatch, assign_to_agent: bool) -> None:
     async def fake_require_toolkit_admin(_current_user):
@@ -163,7 +158,6 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
     assert response["tools"][0]["export_name"] == "customer_echo"
 
 
-@pytest.mark.asyncio
 async def test_import_toolkit_survives_invalidation_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     """A committed import must not surface a 500 because a post-commit cache
     invalidation failed — the client would retry an already-succeeded import."""

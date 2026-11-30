@@ -5,7 +5,18 @@ import re
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
+
+from framework.content_sources import ContentSource
 
 MENTION_KEY_PATTERN = r"^[a-z0-9_]+$"
 MentionTrigger = Literal["@", "#", "/"]
@@ -160,6 +171,7 @@ class MentionDefinition(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+    _content_source: ContentSource | None = PrivateAttr(default=None)
 
     id: str
     key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)

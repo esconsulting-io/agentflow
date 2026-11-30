@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import pytest
-
 from tests.fixtures.prompt_blocks import prompt_block_row
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def test_prompt_block_data_accepts_previous_snapshot_payload() -> None:

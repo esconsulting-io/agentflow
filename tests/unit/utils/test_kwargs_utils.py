@@ -15,7 +15,6 @@ from framework.utils.kwargs_utils import (
 )
 
 # Mark all tests in this module
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 class MockRequest(BaseModel):

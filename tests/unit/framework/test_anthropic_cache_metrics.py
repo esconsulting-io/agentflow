@@ -19,8 +19,6 @@ import pytest
 
 from framework.llm._prompt_cache import _emit_anthropic_cache_metric, _supports_anthropic_prompt_cache
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture()
 def _mock_metrics_client():
@@ -40,7 +38,11 @@ def _cache_token_calls(client: MagicMock) -> list:
     return [c for c in client.increment.call_args_list if c.args and c.args[0] == "anthropic_prompt_cache.tokens"]
 
 
-def test_pure_hit_emits_hit_event_and_read_tokens(_mock_metrics_client):
+@pytest.mark.parametrize(
+    ("model", "family"),
+    [("anthropic/claude-sonnet-4-5-20250929", "sonnet"), ("anthropic/claude-fable-5-2", "fable")],
+)
+def test_pure_hit_emits_hit_event_and_read_tokens(_mock_metrics_client, model, family):
     """A response with cache_read > 0 and cache_creation == 0 is a pure hit.
 
     This is the success signal the dashboard charts: the prompt prefix
@@ -49,7 +51,7 @@ def test_pure_hit_emits_hit_event_and_read_tokens(_mock_metrics_client):
     a value-bearing ``kind:read_tokens`` counter equal to the read total.
     """
     _emit_anthropic_cache_metric(
-        "anthropic/claude-sonnet-4-5-20250929",
+        model,
         cache_read_tokens=1200,
         cache_creation_tokens=0,
     )
@@ -58,7 +60,7 @@ def test_pure_hit_emits_hit_event_and_read_tokens(_mock_metrics_client):
     assert len(events) == 1
     tags = events[0].kwargs.get("tags", [])
     assert "event:hit" in tags
-    assert "model:sonnet" in tags
+    assert f"model:{family}" in tags
 
     tokens = _cache_token_calls(_mock_metrics_client)
     # Only read_tokens emits — creation_tokens is zero and suppressed.
@@ -66,7 +68,7 @@ def test_pure_hit_emits_hit_event_and_read_tokens(_mock_metrics_client):
     assert tokens[0].kwargs.get("value") == 1200
     token_tags = tokens[0].kwargs.get("tags", [])
     assert "kind:read_tokens" in token_tags
-    assert "model:sonnet" in token_tags
+    assert f"model:{family}" in token_tags
 
 
 def test_pure_miss_emits_miss_event_and_creation_tokens(_mock_metrics_client):

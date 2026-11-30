@@ -5,7 +5,7 @@ import json
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ConversationGrant, ConversationPart
@@ -13,7 +13,7 @@ from framework.database.migration_models import Conversation, ConversationGrant,
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_conversation_stream_delivers_nested_event_content_unchanged(processing_tenant):
+async def test_conversation_stream_delivers_nested_event_content_unchanged(processing_tenant, monkeypatch, tmp_path):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -21,7 +21,7 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db = await get_database()
-    conversation_id, root_call_id, tool_call_id = [uuid4().hex for _ in range(3)]
+    conversation_id, root_call_id, tool_call_id, text_id = [uuid4().hex for _ in range(4)]
     principal = authenticated_principal_fixture(user_id=f"stream-{uuid4()}", tenant_name=processing_tenant)
     nested_input = {
         "questions": [
@@ -66,19 +66,42 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
                     started_at=now,
                 ),
                 ConversationPart(
-                    id=uuid4().hex,
+                    id=text_id,
                     conversation_id=conversation_id,
                     part_type="agent_text",
                     seq=2,
                     call_id=root_call_id,
                     root_call_id=root_call_id,
                     content="Pick one.",
-                    status="completed",
+                    status="streaming",
+                    extra_metadata={"stream_state": "streaming"},
                     started_at=now,
                 ),
             ]
         )
         await session.commit()
+    # Drive one real persisted completion after the first public frame. Keep the
+    # actual source/projection/delta and HTTP/SSE encoder in this test's path.
+    stream_events = conversations._conversation_stream_events
+
+    async def finish_after_snapshot(*args, **kwargs):
+        async for event in stream_events(*args, **kwargs):
+            yield event
+            if event["type"] == "conversation_snapshot":
+                async with db.async_session_factory() as session:
+                    await session.execute(
+                        update(ConversationPart)
+                        .where(ConversationPart.id == text_id)
+                        .values(
+                            status="completed",
+                            feedback="thumbs_up",
+                            feedback_updated_at=now,
+                            extra_metadata={"stream_state": "completed"},
+                        )
+                    )
+                    await session.commit()
+
+    monkeypatch.setattr(conversations, "_conversation_stream_events", finish_after_snapshot)
     app = FastAPI()
     app.include_router(conversations.router)
     app.dependency_overrides[conversations.get_current_principal] = lambda: principal
@@ -94,7 +117,48 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
             await session.commit()
 
     assert timeline.status_code == 200
-    assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
+    assert [event["type"] for event in events] == [
+        "conversation_snapshot",
+        "conversation_update",
+        "conversation_stream_complete",
+    ]
+    from jsonschema import Draft202012Validator
+
+    from app.openapi_schema import document_sse_models
+    from app.schemas.conversation_stream import ConversationStreamEvent
+
+    schema = document_sse_models(app.openapi())
+    media = schema["paths"]["/conversations/{conversation_id}/stream"]["get"]["responses"]["200"]["content"]
+    assert set(media) == {"text/event-stream"}
+    assert media["text/event-stream"]["x-sse-data-schema"] == {"$ref": "#/components/schemas/ConversationStreamEvent"}
+    # Validate actual encoded wire, including every recursive component ref.
+    validator = Draft202012Validator(
+        {"$ref": "#/components/schemas/ConversationStreamEvent", "components": schema["components"]}
+    )
+    for event in events:
+        validator.validate(event)
+        assert ConversationStreamEvent.model_validate(event).model_dump(exclude_unset=True) == event
+    from pydantic import ValidationError
+
+    invalid = {**events[0], "seq": "private-transcript-sentinel"}
+    with pytest.raises(ValidationError) as refused:
+        ConversationStreamEvent.model_validate(invalid)
+    assert "private-transcript-sentinel" not in str(refused.value)
+    patch = events[1]["content"]["delta"]["changed_parts"]
+    assert patch == [
+        {
+            "id": text_id,
+            "part_type": "agent_text",
+            "seq": 2,
+            "status": "completed",
+            "feedback": "thumbs_up",
+            "feedback_updated_at": now.isoformat(),
+        }
+    ]
+    assert events[0]["seq"] == events[1]["seq"] == 2
+    assert events[0]["event_id"] != events[1]["event_id"]
+    assert events[2]["event_id"] == events[1]["event_id"] + ":complete"
+    (tmp_path / "frames.json").write_text(json.dumps(events))
     messages = events[0]["content"]["messages"]
     tool_start = next(
         event

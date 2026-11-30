@@ -8,6 +8,7 @@ import pytest
 
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
@@ -22,8 +23,6 @@ from framework.services.goal_continuation_runner import (
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _now() -> datetime:
@@ -247,8 +246,10 @@ def _stub_run_lifecycle(monkeypatch: pytest.MonkeyPatch, module: object) -> Asyn
     return create_run
 
 
+@pytest.mark.parametrize("deferred", [False, True])
 async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
     monkeypatch: pytest.MonkeyPatch,
+    deferred: bool,
 ) -> None:
     from framework.services import goal_continuation_runner
 
@@ -272,10 +273,21 @@ async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
     )
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
+    if deferred:
+        trigger_follow_up.side_effect = BackgroundTurnDeferred("foreground admitted")
+        record_checkpoint = AsyncMock()
+        monkeypatch.setattr(goal_continuation_runner.GoalService, "record_checkpoint", record_checkpoint)
+        with pytest.raises(BackgroundTurnDeferred):
+            await run_goal_wake_follow_up(record)
+        record_checkpoint.assert_not_awaited()
+        return
+
     result = await run_goal_wake_follow_up(record)
 
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs
+    assert follow_up_kwargs["background"] is True
+    assert follow_up_kwargs["run_on_incomplete_duplicate_seed"] is True
     assert follow_up_kwargs["conversation_id"] == "conv_1"
     assert follow_up_kwargs["seed_part_id"] == goal_wake_follow_up_part_id(record)
     assert follow_up_kwargs["trigger_type"] == "goal_wake"
@@ -283,7 +295,7 @@ async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
     assert follow_up_kwargs["call_id_prefix"] == "goal_wake"
     assert follow_up_kwargs["root_call_id"] == goal_wake_follow_up_call_id(record)
     assert follow_up_kwargs["conversation_run_id"] == "run_1"
-    assert follow_up_kwargs["run_on_duplicate_seed"] is True
+    assert follow_up_kwargs["run_on_incomplete_duplicate_seed"] is True
     assert follow_up_kwargs["extra_metadata"] == {
         "goal_id": "goal_1",
         "continuation_id": "gcont_1",
@@ -553,7 +565,7 @@ async def test_run_goal_wake_follow_up_allows_duplicate_seed_reconciliation(
     result = await run_goal_wake_follow_up(record)
 
     trigger_follow_up.assert_awaited_once()
-    assert trigger_follow_up.await_args.kwargs["run_on_duplicate_seed"] is True
+    assert trigger_follow_up.await_args.kwargs["run_on_incomplete_duplicate_seed"] is True
     complete_continuation.assert_awaited_once()
     enforce_contract.assert_awaited_once_with("goal_1", goal_wake_follow_up_call_id(record))
     assert result is record.snapshot

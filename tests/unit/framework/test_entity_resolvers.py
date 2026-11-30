@@ -79,7 +79,6 @@ def test_extension_entity_resolver_discovery_is_idempotent(tmp_path):
     assert "custom" in entity_resolvers._resolvers
 
 
-@pytest.mark.asyncio
 async def test_dynamic_mentions_with_distinct_metadata_are_not_collapsed():
     """Same dynamic id but different metadata must resolve as distinct refs."""
     received: list[list[dict]] = []
@@ -100,7 +99,6 @@ async def test_dynamic_mentions_with_distinct_metadata_are_not_collapsed():
     assert len(received[0]) == 2, "distinct-metadata dynamic mentions must not be deduped away"
 
 
-@pytest.mark.asyncio
 async def test_dynamic_mentions_with_identical_metadata_are_deduped():
     received: list[list[dict]] = []
 
@@ -120,7 +118,6 @@ async def test_dynamic_mentions_with_identical_metadata_are_deduped():
     assert len(received[0]) == 1, "identical dynamic mentions must still dedupe"
 
 
-@pytest.mark.asyncio
 async def test_slack_entity_resolution_preserves_global_25_ref_cap():
     received: list[list[dict]] = []
 
@@ -156,7 +153,6 @@ async def test_slack_entity_resolution_preserves_global_25_ref_cap():
     ]
 
 
-@pytest.mark.asyncio
 async def test_unavailable_builtin_mentions_are_not_resolved():
     called = False
 
@@ -174,7 +170,6 @@ async def test_unavailable_builtin_mentions_are_not_resolved():
     assert called is False
 
 
-@pytest.mark.asyncio
 async def test_ref_a_resolver_does_not_claim_is_reported_as_not_found():
     """A deleted entity resolves to nothing; the model must be told which ref it was."""
 
@@ -200,7 +195,6 @@ async def test_ref_a_resolver_does_not_claim_is_reported_as_not_found():
     ]
 
 
-@pytest.mark.asyncio
 async def test_malformed_resolver_entity_reports_the_system_refs_as_errors():
     """A resolver entity missing a rendered field is a resolver failure, never a partially rendered mention."""
 
@@ -219,7 +213,6 @@ async def test_malformed_resolver_entity_reports_the_system_refs_as_errors():
     ]
 
 
-@pytest.mark.asyncio
 async def test_system_without_a_resolver_is_reported_not_dropped():
     """A system with no registered resolver is reported, not dropped."""
     resolved = await entity_resolvers.resolve_entities(
@@ -235,7 +228,6 @@ async def test_system_without_a_resolver_is_reported_not_dropped():
     ]
 
 
-@pytest.mark.asyncio
 async def test_resolver_failure_reports_every_ref_it_was_given():
     @entity_resolvers.entity_resolver("crm")
     async def resolve(refs):
@@ -254,7 +246,6 @@ async def test_resolver_failure_reports_every_ref_it_was_given():
     assert {entry.id for entry in resolved.unavailable} == {"a1", "c1"}
 
 
-@pytest.mark.asyncio
 async def test_unavailable_mention_is_reported_rather_than_skipped_silently():
     resolved = await entity_resolvers.resolve_entities(
         [{"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": "kb-1"}],

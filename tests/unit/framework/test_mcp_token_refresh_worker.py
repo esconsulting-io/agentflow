@@ -19,8 +19,6 @@ from framework.mcp.service import McpService
 from framework.mcp.token_refresh import McpReauthRequiredError, McpTokenRefreshError
 from framework.workers import mcp_token_refresh_worker
 
-pytestmark = pytest.mark.unit
-
 
 def _server(server_id: str, **overrides: Any) -> McpServerRecord:
     payload: dict[str, Any] = {

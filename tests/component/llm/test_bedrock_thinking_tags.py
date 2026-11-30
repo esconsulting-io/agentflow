@@ -1,10 +1,16 @@
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
+from framework.llm import model_registry
 from framework.llm.litellm_service import LiteLLMService
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+
+# Recorded text deltas exercise public/reasoning projection and carry no provider usage receipt.
+pytestmark = pytest.mark.usefixtures("stream_pricing_stub")
 
 
 async def _collect_wrapped_chunks(
@@ -18,13 +24,11 @@ async def _collect_wrapped_chunks(
             yield chunk
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
-    service.enable_token_counting = False
 
     visible_text = ""
     reasoning_text = ""
     with (
-        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for chunk in service._wrap_stream_with_metrics(
@@ -64,50 +68,78 @@ def _chunk(content: str | None = None, *, reasoning_content: str | None = None) 
     )
 
 
-async def _run_non_stream_completion_message(message: SimpleNamespace) -> SimpleNamespace:
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=message)],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=8),
+async def _run_non_stream_completion_message(message: SimpleNamespace):
+    model = "bedrock/amazon.nova-pro-v1:0"
+    # Core ships adaptive Claude. Exercise a non-thinking tenant model with explicit fixture prices.
+    spec = model_registry.ModelSpec(
+        name="Non-thinking Bedrock fixture",
+        released_at="2024-12-03",
+        provider="bedrock",
+        context_window=128000,
+        max_tokens=8192,
+        cost_per_1k_tokens={
+            "input": Decimal("0.01"),
+            "output": Decimal("0.02"),
+            "cached": Decimal("0.001"),
+            "cache_write": None,
+        },
     )
-    service = LiteLLMService()
-    service.enable_cost_tracking = False
-    service.enable_token_counting = False
+    calls = []
 
-    with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="bedrock/us.amazon.nova-pro-v1:0")),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-        ),
-        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.llm.litellm_service.start_span"),
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-    ):
-        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
-        result = await service.create_chat_completion(
-            messages=[{"role": "user", "content": "What classes can I book?"}],
-            model="bedrock/us.amazon.nova-pro-v1:0",
-            temperature=0.7,
-            stream=False,
-            max_tokens=4096,
-            tenant_id="tenant_test",
+    async def complete(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "output": {"message": {"role": "assistant", "content": [{"text": message.content}]}},
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 10, "outputTokens": 8, "totalTokens": 18},
+            },
         )
 
+    service = LiteLLMService()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(complete)) as client:
+        with (
+            patch.dict(model_registry._CANONICAL_REGISTRY, {model: spec}),
+            patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
+            patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=None),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            ),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(
+                    return_value=ResolvedLiteLLMCredentials(
+                        params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"}
+                    )
+                ),
+            ),
+            patch(
+                "framework.llm.litellm_service.admit_llm_request",
+                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+            ),
+            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.annotate_llmobs_span"),
+            patch("framework.llm.litellm_service.annotation_context"),
+            patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+            patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+            patch("framework.llm.litellm_service.start_span"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.observability.metrics.MetricsClient.get"),
+        ):
+            result = await service.create_chat_completion(
+                messages=[{"role": "user", "content": "What classes can I book?"}],
+                model=model,
+                temperature=0.7,
+                stream=False,
+                max_tokens=4096,
+                tenant_id="tenant_test",
+            )
+    assert len(calls) == 1
+    assert calls[0].url.path.endswith("/converse")
     return result
 
 
@@ -175,7 +207,7 @@ async def test_bedrock_trailing_pending_public_text_uses_last_chunk_for_protocol
     validation_events: list[object | None] = []
 
     def capture_public_text_delta(text: str, **kwargs) -> None:
-        if text == "<think":
+        if text.endswith("<think"):
             validation_events.append(kwargs.get("event"))
 
     with patch("framework.llm.litellm_service._assert_public_text_delta", side_effect=capture_public_text_delta):
@@ -203,11 +235,9 @@ async def test_bedrock_streaming_reasoning_tags_are_annotated_to_llmobs() -> Non
             captured_output.append(output_data)
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
-    service.enable_token_counting = False
 
     with (
-        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.llm.litellm_service.annotate_llmobs_span", side_effect=capture_llmobs_output),
         patch("framework.observability.llmobs.llmobs_capture_content_enabled", return_value=True),
@@ -296,7 +326,7 @@ async def test_bedrock_non_stream_completion_splits_thinking_tags_from_public_te
     ]
     assert len(split_logs) == 1
     assert split_logs[0].kwargs["data"] == {
-        "model": "bedrock/us.amazon.nova-pro-v1:0",
+        "model": "bedrock/amazon.nova-pro-v1:0",
         "operation": "chat_completion",
     }
 
@@ -312,7 +342,7 @@ async def test_bedrock_non_stream_completion_strips_empty_thinking_tags_from_pub
     result_message = result.choices[0].message
 
     assert result_message.content == "Here are the classes you can book."
-    assert not hasattr(result_message, "reasoning_content")
+    assert result_message.reasoning_content is None
 
 
 @pytest.mark.asyncio
@@ -361,12 +391,10 @@ async def test_bedrock_partial_tag_buffering_does_not_emit_empty_chunks() -> Non
         yield _chunk("er gadgets are fun.")
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
-    service.enable_token_counting = False
 
     visible_text = ""
     with (
-        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for chunk in service._wrap_stream_with_metrics(

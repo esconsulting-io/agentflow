@@ -39,8 +39,6 @@ from framework.artifacts.specs import (
 )
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _backend_routes(*action_names: str) -> dict[str, ArtifactBackendActionRoute]:
     return {

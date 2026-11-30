@@ -1,7 +1,5 @@
 from datetime import datetime, timezone
 
-import pytest
-
 from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
 from framework.knowledge.kb_persistence import build_kb_config_dict
@@ -9,8 +7,6 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_agent_associations import AgentRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
-
-pytestmark = pytest.mark.unit
 
 NOW = datetime(2026, 7, 18, tzinfo=timezone.utc)
 

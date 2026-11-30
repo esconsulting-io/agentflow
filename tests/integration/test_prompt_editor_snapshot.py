@@ -256,3 +256,178 @@ async def test_editor_applies_verified_selected_scope_before_projecting_blocks(
             assert rejected.json() == {"detail": "Selected HQ is not authorized"}
     finally:
         current_auth_principal.reset(token)
+
+
+async def test_agent_settings_tool_publishes_revision_visible_to_prompt_editor(processing_tenant, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from framework.exceptions import ToolError
+    from framework.models.enums import ExecutionType
+    from framework.tools.runtime_context import build_tool_runtime_context
+    from tools.settings import edit_settings as settings
+
+    db = await get_database()
+    ids, _ = await _seed_family(db)
+    agent = ids[0]
+    admin = _admin(processing_tenant)
+    block = "settings_" + agent[:8]
+    async with db.async_session_factory() as session:
+        session.add(PromptBlock(name=block, owner_agent_id=agent, body="Use the requested project format"))
+        await session.commit()
+    registry = SimpleNamespace(get_agent_by_id=AsyncMock(return_value=SimpleNamespace(role=ExecutionType.AGENT)))
+    monkeypatch.setattr(settings.shared_registry, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(settings, "get_is_tenant_admin", lambda: True)
+    runtime = build_tool_runtime_context(
+        tenant_id=processing_tenant, user_id=admin.user_id, agent_id=agent, call_id="edit-prompts"
+    )
+    editor = await prompts.get_agent_prompt_blocks(agent, admin)
+    args = {
+        "scope": "agent",
+        "changes": [settings.EditSettingChange.model_validate({"path": "prompts.blockIds", "value": [block]})],
+        "expected_revision": editor.revision,
+        "runtime": runtime,
+    }
+    result = await settings.edit_settings(**args)
+    reloaded = await prompts.get_agent_prompt_blocks(agent, admin)
+    assert result.revision == reloaded.revision == editor.revision + 1
+    assert reloaded.prompt_block_ids == [block]
+    with pytest.raises(ToolError, match="current revision"):
+        await settings.edit_settings(**args)
+
+
+async def test_block_publish_preserves_unmigrated_instructions(processing_tenant):
+    db = await get_database()
+    ids, _ = await _seed_family(db)
+    async with db.async_session_factory() as session:
+        await session.execute(
+            update(PromptConfig)
+            .where(PromptConfig.agent_id == ids[0])
+            .values(custom_instructions="Saved before cutover")
+        )
+        await session.commit()
+
+    original = await db.get_prompt_config(ids[0], None)
+    with pytest.raises(ValueError, match="legacy instructions"):
+        await db.publish_tenant_prompt_config(
+            agent_id=ids[0],
+            agent_name="Existing agent",
+            block_ids=[],
+            actor_user_id=_admin(processing_tenant).user_id,
+            expected_revision=original.revision,
+            block_mutations=[],
+            db_backed_block_ids=[],
+        )
+    retained = await db.get_prompt_config(ids[0], None)
+    assert (retained.custom_instructions, retained.revision) == ("Saved before cutover", original.revision)
+
+
+async def test_prompt_composition_publish_rolls_back_config_definition_history_and_audit(processing_tenant):
+    import json
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+
+    from framework.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
+
+    db = await get_database()
+    ids, _names = await _seed_family(db)
+    agent_id = ids[0]
+    block_name = "audited_" + agent_id[:8]
+    before_body = "Private instruction before publication " + uuid4().hex
+    after_body = "Private instruction after publication " + uuid4().hex
+    async with db.async_session_factory() as session, session.begin():
+        block = PromptBlock(name=block_name, owner_agent_id=agent_id, body=before_body)
+        session.add(block)
+        await session.execute(
+            update(PromptConfig).where(PromptConfig.agent_id == agent_id).values(block_ids=[block_name])
+        )
+    admin = _admin(processing_tenant)
+    editor = await prompts.get_agent_prompt_blocks(agent_id, admin)
+    payload = {
+        "prompt_block_ids": [block_name],
+        "expected_revision": editor.revision,
+        "expected_catalog_revision": editor.catalog_revision,
+        "block_mutations": [{"action": "update", "block_id": block_name, "expected_revision": 1, "body": after_body}],
+    }
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(prompts.router, prefix="/api/v1")
+    app.dependency_overrides[prompts.get_current_user] = lambda: admin
+    path = f"/api/v1/agents/{agent_id}/prompt-blocks"
+
+    def reject_audit(_connection, _cursor, sql, *_args):
+        if "INSERT INTO admin_audit_events" in sql:
+            raise RuntimeError("isolated publish audit unavailable")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        event.listen(db.engine.sync_engine, "before_cursor_execute", reject_audit)
+        try:
+            with pytest.raises(RuntimeError, match="isolated publish audit unavailable"):
+                await client.put(path, json=payload)
+        finally:
+            event.remove(db.engine.sync_engine, "before_cursor_execute", reject_audit)
+        retained = await db.get_prompt_block(block_name, owner_agent_id=agent_id)
+        config = await db.get_prompt_config(agent_id, None)
+        assert (retained.body, retained.revision, config.revision, config.block_ids) == (
+            before_body,
+            1,
+            editor.revision,
+            [block_name],
+        )
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalars(
+                    select(PromptBlockDefinitionVersion).where(PromptBlockDefinitionVersion.prompt_block_id == block.id)
+                )
+            ).all() == []
+            assert (
+                await session.scalars(select(AdminAuditEvent).where(AdminAuditEvent.resource_id == agent_id))
+            ).all() == []
+        published = await client.put(path, json=payload)
+        assert published.status_code == 200, published.text
+        saved = published.json()
+        unchanged = await client.put(
+            path,
+            json={
+                "prompt_block_ids": [block_name],
+                "block_mutations": [],
+                "expected_revision": saved["revision"],
+                "expected_catalog_revision": saved["catalog_revision"],
+            },
+        )
+        assert unchanged.status_code == 200, unchanged.text
+        assert unchanged.json()["revision"] == saved["revision"]
+    async with db.async_session_factory() as session:
+        archived = list(
+            await session.scalars(
+                select(PromptBlockDefinitionVersion).where(PromptBlockDefinitionVersion.prompt_block_id == block.id)
+            )
+        )
+        assert [(row.revision, row.document["definition"]["body"]) for row in archived] == [(1, before_body)]
+        audits = list(await session.scalars(select(AdminAuditEvent).where(AdminAuditEvent.resource_id == agent_id)))
+        assert len(audits) == 1
+        audit = audits[0]
+        assert (audit.action, audit.tenant_name, audit.actor_user_id) == (
+            "agent.prompt_configuration.publish",
+            admin.tenant_name,
+            admin.user_id,
+        )
+        assert (audit.before["revision"], audit.after["revision"]) == (editor.revision, editor.revision + 1)
+        assert audit.before["definition_sha256"] != audit.after["definition_sha256"]
+        assert audit.after["block_ids"] == [block_name] and audit.after["mutated_block_ids"] == [block_name]
+        assert before_body not in json.dumps([audit.before, audit.after])
+        assert after_body not in json.dumps([audit.before, audit.after])
+    with pytest.raises(ValueError, match="audit actor does not match"):
+        await db.publish_tenant_prompt_config(
+            agent_id=agent_id,
+            agent_name=_names[0],
+            block_ids=[block_name],
+            actor_user_id=admin.user_id,
+            expected_revision=editor.revision + 1,
+            block_mutations=[],
+            db_backed_block_ids=[block_name],
+            audit_principal=admin.model_copy(update={"tenant_name": "another-tenant"}),
+        )
+    assert (await db.get_prompt_config(agent_id, None)).revision == editor.revision + 1

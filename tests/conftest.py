@@ -6,21 +6,17 @@ while eliminating duplicate setup code across the test suite.
 """
 
 import asyncio
-import contextlib
+from contextlib import AsyncExitStack, asynccontextmanager
 import gc
-import importlib.machinery
-import importlib.util
 import logging
 import os
 from pathlib import Path
 import sys
-import types
-import types as _types_mod
 from urllib.parse import urlsplit, urlunsplit
 import uuid
-import warnings
 
 import pytest
+import pytest_asyncio
 
 
 @pytest.fixture
@@ -59,80 +55,8 @@ _ARTIFACT_DEFAULTS_BASELINE = None
 # on this env var being truthy in production. Individual tests covering
 # the production-gated behaviour monkey-patch
 # ``settings.DEV_AUTH_BYPASS`` back to False locally.
+os.environ.setdefault("LOCAL_DEVELOPMENT", "true")
 os.environ.setdefault("DEV_AUTH_BYPASS", "true")
-
-# Fix __spec__ issue for packages that have problems with Python 3.13
-try:
-    # List of packages that might have __spec__ issues
-    problematic_packages = ["bs4", "faiss", "faiss-cpu"]
-
-    for pkg_name in problematic_packages:
-        try:
-            pkg = importlib.import_module(pkg_name)
-            if not hasattr(pkg, "__spec__") or pkg.__spec__ is None:
-                spec = importlib.util.find_spec(pkg_name)
-                if spec is not None:
-                    pkg.__spec__ = spec
-        except ImportError:
-            # Package not installed, skip
-            continue
-        except (AttributeError, RuntimeError):
-            # Any other error, skip
-            continue
-except (ImportError, AttributeError, RuntimeError):
-    pass
-
-
-# Only stub aiohttp when import fails, and ensure a proper module-like object
-try:
-    import aiohttp  # noqa: F401
-except ImportError:
-    import types as _types
-
-    _aiohttp_stub = _types.ModuleType("aiohttp")
-    sys.modules["aiohttp"] = _aiohttp_stub
-
-
-def _stub_module(name: str, **attrs) -> types.ModuleType:
-    mod = types.ModuleType(name)
-    mod.__spec__ = importlib.machinery.ModuleSpec(name, None)
-    for k, v in attrs.items():
-        setattr(mod, k, v)
-    return mod
-
-
-sys.modules.setdefault("bs4", _stub_module("bs4", BeautifulSoup=object))
-# Only stub docx if not actually available
-try:
-    import docx as _docx_check  # noqa: F401
-except ImportError:
-    sys.modules.setdefault("docx", _stub_module("docx"))
-sys.modules.setdefault("faiss", _stub_module("faiss"))
-# ChromaDB removed - using pgvector exclusively
-
-# Suppress noisy DeprecationWarnings from SWIG types seen in CI
-warnings.filterwarnings(
-    "ignore",
-    message="builtin type SwigPyPacked has no __module__ attribute",
-    category=DeprecationWarning,
-)
-warnings.filterwarnings(
-    "ignore",
-    message="builtin type SwigPyObject has no __module__ attribute",
-    category=DeprecationWarning,
-)
-warnings.filterwarnings(
-    "ignore",
-    message="builtin type swigvarlink has no __module__ attribute",
-    category=DeprecationWarning,
-)
-warnings.filterwarnings(
-    "ignore",
-    message=r"urllib3 \(.*\) or chardet \(.*\)/charset_normalizer \(.*\) doesn't match a supported version!",
-    module=r"snowflake\.connector\.vendored\.requests",
-)
-
-# Pydantic warning filter removed - issue has been fixed by renaming conflicting parameter
 
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -141,85 +65,59 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 
-from framework.batch import wake_throttle as _wake_throttle  # noqa: E402 — must follow sys.path setup above
-from framework.database import connection as _db_connection  # noqa: E402 — must follow sys.path setup above
-from framework.execution import (  # noqa: E402 — must follow sys.path setup above
-    detached_run_state as _detached_run_state,
-    request_lock as _request_dedup,
-)
-from framework.utils import redis_pool as _redis_pool  # noqa: E402 — must follow sys.path setup above
-
-
-# Lazy import to avoid loading framework during pytest collection
-def _get_service_registry():
-    try:
-        from framework.services import ServiceRegistry
-
-        return ServiceRegistry
-    except ImportError:
-        return None
-
-
-def _get_test_utils():
-    try:
-        from tests.utils.unified_test_utils import (
-            TestAssertions,
-            TestServiceFactory,
-        )
-
-        return TestAssertions, TestServiceFactory
-    except ImportError:
-        return None, None
-
-
-# Only import if not causing issues
-try:
-    ServiceRegistry = _get_service_registry()
-    TestAssertions, TestServiceFactory = _get_test_utils()
-except (ImportError, RuntimeError, ValueError):
-    # If imports fail, create dummy objects
-    ServiceRegistry = None
-    TestAssertions = None
-    TestServiceFactory = None
+def _reset_loaded_runtime_state() -> None:
+    """A module first imported by a test starts clean; reset it if it exists by teardown."""
+    context = sys.modules.get("framework.context.tool_context")
+    if context is not None:
+        context.clear_context()
+    for name, reset in (
+        ("framework.utils.redis_pool", "reset_shared_redis"),
+        ("framework.execution.request_lock", "_reset_for_testing"),
+        ("framework.execution.detached_run_state", "_reset_for_testing"),
+    ):
+        module = sys.modules.get(name)
+        if module is not None:
+            getattr(module, reset)()
+    wake_throttle = sys.modules.get("framework.batch.wake_throttle")
+    if wake_throttle is not None:
+        wake_throttle._interim_wake_semaphore = None
 
 
 def _prepare_clean_test_environment() -> None:
-    from framework.context.tool_context import clear_context
-
-    clear_context()
-    _redis_pool.reset_shared_redis()
-    _request_dedup._reset_for_testing()
-    _detached_run_state._reset_for_testing()
-    _wake_throttle._reset_for_testing()
+    _reset_loaded_runtime_state()
 
 
 def _finish_clean_test_environment() -> None:
-    from framework.context.tool_context import clear_context
-
-    clear_context()
-    if TestServiceFactory is not None:
-        TestServiceFactory.cleanup_test_environment()
-    _redis_pool.reset_shared_redis()
-    _request_dedup._reset_for_testing()
-    _detached_run_state._reset_for_testing()
-    _wake_throttle._reset_for_testing()
+    _reset_loaded_runtime_state()
+    registry = sys.modules.get("framework.services.service_registry")
+    if registry is not None:
+        registry.ServiceRegistry.clear()
 
 
 async def _close_loop_bound_test_clients() -> None:
     """Close async clients on the event loop that used them."""
-    await _redis_pool.close_shared_redis()
-    litellm_service = sys.modules.get("framework.llm.litellm_service")
-    if litellm_service is not None:
-        close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
-        if close_llm_counter_redis is not None:
-            await close_llm_counter_redis()
-        await litellm_service.close_litellm_request_cache()
+    async with AsyncExitStack() as clients:
+        for module_name, close in (
+            ("framework.llm.http_client", "close_shared_http_client"),
+            ("framework.llm.litellm_service", "close_llm_counter_redis"),
+            ("framework.utils.redis_pool", "close_shared_redis"),
+        ):
+            module = sys.modules.get(module_name)
+            if module is not None:
+                clients.push_async_callback(getattr(module, close))
+
+
+async def _close_initialized_test_database() -> None:
+    database = sys.modules.get("framework.database.connection")
+    # Fixtures may detach their final tenant while the registry reaper still owns this loop.
+    if database is not None:
+        await database.close_database()
 
 
 if os.getenv("DATABASE_URL"):
 
-    @pytest.fixture(scope="function", autouse=True)
-    async def clean_test_environment(monkeypatch):
+    @asynccontextmanager
+    async def _clean_loop_environment(monkeypatch):
         """Isolate process-external clients and dispose loop-bound resources."""
         from config import settings as config_settings
 
@@ -234,11 +132,27 @@ if os.getenv("DATABASE_URL"):
             monkeypatch.setattr(litellm_service, "REDIS_URL", None)
         await _close_loop_bound_test_clients()
         _prepare_clean_test_environment()
-        yield
-        await _close_loop_bound_test_clients()
-        _finish_clean_test_environment()
-        if _db_connection.get_initialized_tenants():
-            await _db_connection.close_database()
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(_close_initialized_test_database)
+            cleanup.callback(_finish_clean_test_environment)
+            cleanup.push_async_callback(_close_loop_bound_test_clients)
+            yield
+
+    @pytest_asyncio.fixture(loop_scope="function")
+    async def _function_environment(monkeypatch):
+        async with _clean_loop_environment(monkeypatch):
+            yield
+
+    @pytest_asyncio.fixture(loop_scope="module")
+    async def _module_environment(monkeypatch):
+        async with _clean_loop_environment(monkeypatch):
+            yield
+
+    @pytest.fixture(autouse=True)
+    def clean_test_environment(request):
+        marker = request.node.get_closest_marker("asyncio")
+        use_module_loop = marker is not None and marker.kwargs.get("loop_scope") == "module"
+        request.getfixturevalue("_module_environment" if use_module_loop else "_function_environment")
 
 else:
 
@@ -255,7 +169,9 @@ else:
         _prepare_clean_test_environment()
         yield
         _finish_clean_test_environment()
-        _db_connection._reset_tenant_registry_for_testing()
+        database = sys.modules.get("framework.database.connection")
+        if database is not None:
+            database._reset_tenant_registry_for_testing()
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:
@@ -282,7 +198,7 @@ async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool 
         set_current_tenant(previous_tenant)
 
 
-@pytest.fixture(scope="function", autouse=True)
+@pytest.fixture(scope="function", autouse=bool(os.getenv("DATABASE_URL")))
 async def cleanup_created_knowledge_bases(monkeypatch):
     """Delete tenant KB rows created by a test, even when the test forgets teardown.
 
@@ -290,16 +206,13 @@ async def cleanup_created_knowledge_bases(monkeypatch):
     ``initialize()``, which persists a row through ``save_to_database()``.
     Tracking inserts at that boundary catches those direct call sites without
     requiring every test to remember its own fixture-specific cleanup.
-    Existing KBs that are merely updated are not tracked.
+    Tracking requires the session database to distinguish inserted rows from updates.
+    Tests without one have no persisted KB rows to clean up.
     """
-    try:
-        from framework.database.connection import get_current_tenant, set_current_tenant
-        from framework.knowledge import kb_registry
-        from framework.knowledge.kb_lifecycle import delete_kb_resources
-        from framework.knowledge.knowledge_base import KnowledgeBase
-    except ImportError:
-        yield
-        return
+    from framework.database.connection import get_current_tenant, set_current_tenant
+    from framework.knowledge import kb_registry
+    from framework.knowledge.kb_lifecycle import delete_kb_resources
+    from framework.knowledge.knowledge_base import KnowledgeBase
 
     created_kbs: dict[str, str | None] = {}
     original_save_to_database = KnowledgeBase.save_to_database
@@ -348,11 +261,15 @@ def _clear_tenant_litellm_credential_cache():
     resolver would never be called and the assertion would fail only for some
     collection orders.
     """
-    from framework.services.tenant_llm_service import _credential_cache
 
-    _credential_cache.clear()
+    def clear_if_loaded():
+        module = sys.modules.get("framework.services.tenant_llm_service")
+        if module is not None:
+            module._credential_cache.clear()
+
+    clear_if_loaded()
     yield
-    _credential_cache.clear()
+    clear_if_loaded()
 
 
 @pytest.fixture
@@ -380,11 +297,15 @@ def register_model_specs():
 @pytest.fixture(scope="function", autouse=True)
 def _clear_skill_defaults_cache():
     """Rescan skill content per test: tests patch content roots and scanners."""
-    from framework.skills.defaults import clear_skill_defaults_cache
 
-    clear_skill_defaults_cache()
+    def clear_if_loaded():
+        module = sys.modules.get("framework.skills.defaults")
+        if module is not None:
+            module.clear_skill_defaults_cache()
+
+    clear_if_loaded()
     yield
-    clear_skill_defaults_cache()
+    clear_if_loaded()
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -407,14 +328,15 @@ def _restore_artifact_defaults():
     import copy
 
     from framework.artifacts.defaults import _DEFAULTS
-    from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
 
     yield
 
     if _ARTIFACT_DEFAULTS_BASELINE is not None:
         _DEFAULTS.clear()
         _DEFAULTS.update(copy.deepcopy(_ARTIFACT_DEFAULTS_BASELINE))
-        invalidate_artifact_type_caches()
+        parsers = sys.modules.get("framework.streaming.artifact_parsers")
+        if parsers is not None:
+            parsers.invalidate_artifact_type_caches()
 
 
 @pytest.fixture(scope="function")
@@ -424,9 +346,9 @@ def isolated_service_registry():
 
     Use this when you need to ensure no services are registered initially.
     """
-    # Registry is already clean from autouse fixture
-    yield ServiceRegistry
-    # Cleanup handled by autouse fixture
+    from framework.services import ServiceRegistry
+
+    return ServiceRegistry
 
 
 @pytest.fixture(scope="function")
@@ -436,15 +358,17 @@ def full_test_environment():
 
     Use this for integration tests that need multiple services.
     """
-    services = TestServiceFactory.setup_clean_test_environment() if TestServiceFactory else None
-    yield services
-    # Cleanup handled by autouse fixture
+    from tests.utils.unified_test_utils import TestServiceFactory
+
+    return TestServiceFactory.setup_clean_test_environment()
 
 
 @pytest.fixture(scope="function")
 def test_assertions():
     """Provides access to standardized test assertions."""
-    return TestAssertions if TestAssertions else None
+    from tests.utils.unified_test_utils import TestAssertions
+
+    return TestAssertions
 
 
 # Pytest configuration
@@ -473,16 +397,6 @@ def pytest_configure(config):
     load_artifact_defaults()
     _ARTIFACT_DEFAULTS_BASELINE = copy.deepcopy(_DEFAULTS)
 
-    # Add custom markers
-    config.addinivalue_line("markers", "integration: marks tests as integration tests")
-    config.addinivalue_line("markers", "slow: marks tests as slow running")
-    config.addinivalue_line("markers", "requires_llm: marks tests that need real LLM service")
-    config.addinivalue_line("markers", "unit: marks tests as unit tests")
-    config.addinivalue_line("markers", "performance: marks tests as performance tests")
-    # Register custom marks used in repo to avoid PytestUnknownMarkWarning
-    config.addinivalue_line("markers", "sub_agents: custom mark for sub-agent tests")
-    config.addinivalue_line("markers", "streaming: custom mark for streaming tests")
-
     # Budget fixtures share one tenant name ("budget-disposable"), so their Redis
     # user counters share keys and one test's cleanup deletes another's. Postgres
     # state is per-test already; give each xdist worker its own Redis database.
@@ -494,45 +408,16 @@ def pytest_configure(config):
         os.environ["BUDGET_TEST_REDIS_URL"] = urlunsplit(parsed._replace(path=f"/{database}"))
 
 
-def pytest_runtest_setup(item):
-    """Setup for each test run."""
-    # Print test start indicator for verbose output
-    if item.config.getoption("verbose"):
-        print(f"\n🧪 Starting test: {item.name}")
-
-
-def pytest_runtest_teardown(item, nextitem):  # noqa: ARG001
-    """Teardown for each test run."""
-    # Ensure complete cleanup between tests
-    if TestServiceFactory is not None:
-        TestServiceFactory.cleanup_test_environment()
-
-
 def pytest_unconfigure(config):  # noqa: ARG001
     from tests.fixtures.session_database import drop_session_database
 
     drop_session_database()
 
 
-# Test session management
-def pytest_sessionstart(session):  # noqa: ARG001
-    """Called after the Session object has been created."""
-    print("\n🚀 Starting AgentFlow Test Suite")
-    print("=" * 60)
-
-
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
     """Called after whole test run finished."""
 
-    with contextlib.suppress(Exception):
-        asyncio.run(_close_loop_bound_test_clients())
-
-    print("\n" + "=" * 60)
-    if exitstatus == 0:
-        print("✅ All tests passed!")
-    else:
-        print("❌ Some tests failed.")
-    print("🏁 Test suite completed")
+    asyncio.run(_close_loop_bound_test_clients())
 
 
 @pytest.fixture(scope="function")
@@ -647,10 +532,6 @@ def pytest_collection_modifyitems(config, items):  # noqa: ARG001
         if ("tests", "integration") in zip(path_parts, path_parts[1:], strict=False):
             item.add_marker(pytest.mark.integration)
 
-        # Auto-mark component tests based on directory so marker filtering is reliable.
-        if "tests" in path_parts and "component" in path_parts:
-            item.add_marker(pytest.mark.component)
-
 
 def pytest_collection_finish(session):  # noqa: ARG001
     """Exclude the collection-time heap from every later full GC.
@@ -665,24 +546,6 @@ def pytest_collection_finish(session):  # noqa: ARG001
     """
     gc.collect()
     gc.freeze()
-
-
-# Avoid overriding real aiohttp if installed; only stub when missing
-try:
-    import aiohttp as _aiohttp_real  # noqa: F401
-except ImportError:
-
-    class _StubClientSession:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def request(self, *_args, **_kwargs):
-            raise RuntimeError("aiohttp is not installed in test environment")
-
-    aiohttp_stub = sys.modules.setdefault("aiohttp", _types_mod.ModuleType("aiohttp"))
-    aiohttp_stub.ClientSession = _StubClientSession
-
-# ChromaDB removed - using pgvector exclusively
 
 
 @pytest.fixture(scope="function")
@@ -718,3 +581,46 @@ def admitted_budget_context(monkeypatch):
 
     with budget_context_scope(tenant_budget_context("test-tenant")):
         yield
+
+
+@pytest.fixture
+def stream_pricing_stub(monkeypatch):
+    """Isolate money for stream token/trace tests; billing tests must use captured plans/receipts."""
+    from unittest.mock import AsyncMock
+
+    from framework.llm import litellm_service
+
+    def price(**kwargs):
+        return (
+            {
+                "input_cost_usd": 0,
+                "output_cost_usd": 0,
+                "cached_cost_usd": 0,
+                "cache_write_cost_usd": 0,
+                "total_cost_usd": 0,
+                "pricing_version": "stream-protocol-fixture",
+                "pricing_basis": {},
+                "execution_charge": None,
+            },
+            kwargs["requested_model"],
+            None,
+        )
+
+    monkeypatch.setattr(litellm_service, "priced_execution_breakdown", price)
+    from framework.billing import usage_recording
+
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock(return_value=True))
+
+
+@pytest.fixture
+def litellm_chat_transport(monkeypatch):
+    """Select the LiteLLM transport explicitly for generic orchestration tests.
+
+    Native provider wire tests do not request this fixture and exercise the production selector.
+    """
+    from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
+
+    def select_transport(_model):
+        return LiteLLMChatAdapter()
+
+    monkeypatch.setattr("framework.llm.litellm_service.chat_adapter_for_model", select_transport)

@@ -184,6 +184,7 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
     if not _pg_available():
         pytest.skip("DATABASE_URL not configured")
 
+    from framework.database.connection import close_database
     from framework.database.tenant_provisioning import TenantProvisioner
 
     tenant_a = _unique_tenant_name("a")
@@ -204,13 +205,9 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
             await provisioner.initialize_model_defaults(name)
             await provisioner.seed_default_data(name)
 
-        # Provisioning touched ``get_database()`` during the seed step, which
-        # cached SQLAlchemy engines bound to *this* session's event loop.
-        # Function-scoped tests run on a different loop, so the cached
-        # engines would raise "attached to a different loop" on first use.
-        # Drop them here — subsequent tests will create fresh engines on
-        # whichever loop they run under.
-        await _drop_tenant_engine_cache(all_names)
+        # Seeding owns both engines and the registry reaper on this session loop.
+        # Finish that lifecycle here before function-scoped tests open their own registry.
+        await close_database()
 
         yield tenant_a, tenant_b
     finally:
@@ -219,6 +216,7 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
         # name we attempted, even if provisioning never reached that row.
         for name in reversed(all_names):
             await _drop_tenant_database(name)
+        await close_database()
 
 
 # Per-request test identity carried on a ContextVar. An earlier version

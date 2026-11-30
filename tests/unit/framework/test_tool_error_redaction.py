@@ -4,11 +4,10 @@ import pytest
 
 from framework.exceptions import ToolError
 
-pytestmark = pytest.mark.unit
-
 _TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
 
 
+@pytest.mark.protected_behavior("security-0501")
 def test_tool_error_info_redacts_message_and_context_secrets():
     secret = "sk-" + "testsecretvalue123456789"
     pages = [
@@ -37,6 +36,7 @@ def test_tool_error_info_redacts_message_and_context_secrets():
         assert _TRUNCATION_MARKER.search(page["error_message"]) is not None
 
 
+@pytest.mark.protected_behavior("security-0498")
 def test_redact_value_does_not_redact_llm_token_metrics():
     """``input_tokens`` / ``max_tokens`` / etc. are observability fields,
     not secrets. Regression test for the bugbot finding: broad
@@ -69,6 +69,7 @@ def test_redact_value_does_not_redact_llm_token_metrics():
     }
 
 
+@pytest.mark.protected_behavior("security-0500")
 def test_redact_value_still_redacts_secret_keys():
     """Sanity check: exact and suffix-shaped secret keys keep redacting."""
     from framework.security.redaction import redact_value
@@ -97,6 +98,7 @@ def test_redact_value_still_redacts_secret_keys():
         assert value == "[REDACTED]", f"{key!r} should have been redacted, got {value!r}"
 
 
+@pytest.mark.protected_behavior("security-0499")
 def test_redact_value_redacts_secret_keys_inside_read_only_mappings():
     from types import MappingProxyType
 
@@ -111,6 +113,22 @@ def test_redact_value_redacts_secret_keys_inside_read_only_mappings():
     assert redacted["tool_approval_policies"]["always"] != "[REDACTED]"
 
 
+def test_provider_credentials_in_diagnostic_text_are_redacted():
+    from framework.security.redaction import redact_text
+
+    for token in (
+        "xoxb-test-987654321",
+        "xai-abcdefghijklmnopqrst",
+        "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.test",
+        "sk_live_abcdefghijklmnop",  # pragma: allowlist secret
+        "ya29.a0-example",
+    ):
+        assert redact_text(f"upstream echoed {token}") == "upstream echoed [REDACTED]"
+    assert redact_text("https://name:pass@example.com/a") == "https://[REDACTED]@example.com/a"
+    assert redact_text("Cookie: a=one; b=two\nnext") == "Cookie: [REDACTED]\nnext"
+
+
+@pytest.mark.protected_behavior("security-0489")
 def test_redact_text_masks_inline_secret_pairs():
     """Regression: provider diagnostics flatten secrets into free text as
     ``key=value`` / ``key: value`` pairs or credential-shaped ``Bearer`` tokens.
@@ -139,6 +157,7 @@ def test_redact_text_masks_inline_secret_pairs():
         assert secret not in redacted, f"{secret!r} leaked from {raw!r}"
 
 
+@pytest.mark.protected_behavior("security-0488")
 def test_redact_text_keeps_observability_counters():
     """The inline secret-pair patterns must not eat LLM token counters that
     appear as ``key=value`` in free-text diagnostics."""
@@ -149,6 +168,7 @@ def test_redact_text_keeps_observability_counters():
     assert redact_text(text) == text
 
 
+@pytest.mark.protected_behavior("security-0487")
 def test_redact_text_does_not_treat_auth_schemes_as_prose_secrets():
     """Auth schemes are only meaningful in auth-header context.
 
@@ -168,6 +188,7 @@ def test_redact_text_does_not_treat_auth_schemes_as_prose_secrets():
         assert redact_text(text) == text
 
 
+@pytest.mark.protected_behavior("security-0491")
 def test_redact_text_redacts_authorization_bearer_and_basic_headers():
     from framework.security.redaction import redact_text
 
@@ -182,6 +203,7 @@ def test_redact_text_redacts_authorization_bearer_and_basic_headers():
         assert redact_text(raw) == expected
 
 
+@pytest.mark.protected_behavior("security-0494")
 def test_redact_text_redacts_quoted_multi_word_secret_values():
     """A quoted secret value that contains spaces must be redacted in full.
     The unquoted single-token capture stops at the first space, so a quoted
@@ -201,6 +223,7 @@ def test_redact_text_redacts_quoted_multi_word_secret_values():
         assert tail not in redacted, f"{tail!r} leaked from {raw!r}"
 
 
+@pytest.mark.protected_behavior("security-0493")
 def test_redact_text_redacts_quoted_and_multi_word_authorization_values():
     """The ``authorization:`` header value class is ``[^,;&]+`` (greedy to the
     next delimiter), which does not exclude quotes or whitespace. A quoted,
@@ -223,6 +246,7 @@ def test_redact_text_redacts_quoted_and_multi_word_authorization_values():
             assert leak not in redacted, f"{leak!r} leaked from {raw!r} -> {redacted!r}"
 
 
+@pytest.mark.protected_behavior("security-0497")
 def test_redact_text_unquoted_secret_does_not_over_redact_following_prose():
     """An unquoted secret value is one token; the words after it are prose,
     not part of the secret, and must survive. Guards against the inline
@@ -239,6 +263,7 @@ def test_redact_text_unquoted_secret_does_not_over_redact_following_prose():
         assert redact_text(raw) == expected, f"{raw!r} -> {redact_text(raw)!r}"
 
 
+@pytest.mark.protected_behavior("security-0490")
 def test_redact_text_masks_query_param_credentials():
     """Provider URLs carry credentials in query params that are neither an
     ``api_key`` nor an ``Authorization`` header: OpenWeather uses ``appid`` and
@@ -264,6 +289,7 @@ def test_redact_text_masks_query_param_credentials():
         assert secret not in redacted, f"{secret!r} leaked from {raw!r}"
 
 
+@pytest.mark.protected_behavior("security-0485")
 def test_error_payload_from_exception_redacts_exception_messages():
     from framework.security.redaction import error_payload_from_exception
 
@@ -275,6 +301,7 @@ def test_error_payload_from_exception_redacts_exception_messages():
     }
 
 
+@pytest.mark.protected_behavior("security-0495")
 def test_redact_text_returns_text_at_the_bound_unchanged():
     from framework.security.redaction import redact_text
 
@@ -283,6 +310,7 @@ def test_redact_text_returns_text_at_the_bound_unchanged():
     assert redact_text(text) == text
 
 
+@pytest.mark.protected_behavior("security-0496")
 @pytest.mark.parametrize(
     ("length", "max_chars"),
     [
@@ -311,6 +339,7 @@ def test_redact_text_truncation_fits_max_chars_and_counts_what_was_cut(length, m
     assert int(marker.group(1)) == length - len(kept)
 
 
+@pytest.mark.protected_behavior("security-0486")
 @pytest.mark.parametrize("max_chars", [0, 1, 20, 24])
 def test_redact_text_bound_too_small_for_the_marker_keeps_a_plain_prefix(max_chars):
     """``...<truncated 100 chars>`` is 24 characters; smaller bounds still cap the output."""
@@ -321,6 +350,7 @@ def test_redact_text_bound_too_small_for_the_marker_keeps_a_plain_prefix(max_cha
     assert redact_text(text, max_chars=max_chars) == text[:max_chars]
 
 
+@pytest.mark.protected_behavior("security-0492")
 def test_redact_text_redacts_before_truncating_and_counts_the_redacted_text():
     """Cutting first would keep ``sk-AAAAAAA``, too short for the key pattern to redact."""
     from framework.security.redaction import redact_text

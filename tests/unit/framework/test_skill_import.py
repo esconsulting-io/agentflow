@@ -5,8 +5,6 @@ import pytest
 
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_parse_skill_directory_preserves_nested_support_files() -> None:
     draft = parse_skill_import(

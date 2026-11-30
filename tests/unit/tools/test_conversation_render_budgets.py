@@ -7,7 +7,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import ConversationData, ConversationRecallMatch
-from tools.conversations._render import RECALL_RECORDS_PREFACE, render_conversation_recall
+from framework.memory.conversation_records import RECALL_RECORDS_PREFACE, render_conversation_recall
 
 
 @pytest.mark.parametrize("title", ["Renewal", "Long title " * 40])

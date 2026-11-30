@@ -256,6 +256,7 @@ async def artifact_publication_observation(monkeypatch, *, revision, outcome, fo
     return before, pending, after
 
 
+@pytest.mark.protected_behavior("security-0005")
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "not_streamed"])
 async def test_a_rejected_structured_answer_is_retried_privately_without_spending_the_turn_budget(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
@@ -291,6 +292,7 @@ async def test_a_rejected_structured_answer_is_retried_privately_without_spendin
     assert (evaluations["response:blocking"]["status"], evaluations["response:blocking"]["attempt"]) == ("allowed", 2)
 
 
+@pytest.mark.protected_behavior("security-0012")
 async def test_an_llm_response_guardrail_judges_the_draft_and_its_evidence_drives_the_repair(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
@@ -316,6 +318,7 @@ async def test_an_llm_response_guardrail_judges_the_draft_and_its_evidence_drive
     assert guardrail_model.evaluated("Renewals are up 4% (CRM report).") == 1
 
 
+@pytest.mark.protected_behavior("security-0006")
 async def test_a_replace_on_violation_guardrail_ends_the_turn_with_its_message_and_no_retry(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
@@ -341,6 +344,7 @@ async def test_a_replace_on_violation_guardrail_ends_the_turn_with_its_message_a
     assert (review["status"], review["stage"], review["execution_mode"]) == ("blocked", "response", "blocking")
 
 
+@pytest.mark.protected_behavior("security-0004")
 @pytest.mark.parametrize("forced_final", [False, True], ids=["final_answer", "forced_final_answer"])
 async def test_a_blocking_response_check_that_cannot_run_publishes_nothing(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
@@ -364,11 +368,17 @@ async def test_a_blocking_response_check_that_cannot_run_publishes_nothing(
     assert (review["status"], review["stage"], review["error_type"]) == ("failed_closed", "response", "RuntimeError")
 
 
+@pytest.mark.protected_behavior("security-0002")
 async def test_a_background_response_check_that_cannot_run_keeps_the_answer_and_records_why(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a failed background response check withholds the answer, or is not recorded as failed open."""
+    failure_metrics = []
+    monkeypatch.setattr(
+        "framework.guardrails.execution.safe_increment",
+        lambda name, *, tags: failure_metrics.append((name, tags)),
+    )
     main, _research = await bootstrapped_agents()
     await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="background")
     harness = ChatHarness(monkeypatch, _TurnLLM(), GuardrailModel(RuntimeError("guardrail model unavailable")))
@@ -376,6 +386,9 @@ async def test_a_background_response_check_that_cannot_run_keeps_the_answer_and_
     conversation_id = await harness.chat(main.id, _QUESTION)
 
     assert [content for content, _metadata in await root_answers(conversation_id)] == [_ANSWER]
+    assert failure_metrics == [
+        ("guardrails.evaluation_failed", ["stage:response", "execution_mode:background", "outcome:failed_open"])
+    ]
     (evaluations,) = await run_evaluations(conversation_id)
     record = evaluations["response:background"]
     assert (record["status"], record["error_type"], record["error_message"]) == (
@@ -385,6 +398,7 @@ async def test_a_background_response_check_that_cannot_run_keeps_the_answer_and_
     )
 
 
+@pytest.mark.protected_behavior("security-0003")
 @pytest.mark.parametrize("verdict", ["block", "failure"])
 async def test_a_blocking_prompt_check_stops_the_turn_before_the_agent_runs(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
@@ -452,6 +466,7 @@ class _GatedGuardrailModel(GuardrailModel):
         return await super().__call__(**kwargs)
 
 
+@pytest.mark.protected_behavior("security-0007")
 @pytest.mark.parametrize("forced_final", [False, True], ids=["final_answer", "forced_final_answer"])
 async def test_a_response_guardrail_judges_the_draft_and_its_rejection_costs_one_retry(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
@@ -486,6 +501,7 @@ async def _stop(harness: ChatHarness, conversation_id: str) -> None:
     assert stop.status_code == 200, stop.text
 
 
+@pytest.mark.protected_behavior("security-0008")
 @pytest.mark.parametrize("stream", [False, True], ids=["response", "streamed"])
 @pytest.mark.parametrize("artifact", [False, True], ids=["text", "artifact"])
 async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_cancelled(
@@ -529,6 +545,7 @@ async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_
     assert run.status == "cancelled"
 
 
+@pytest.mark.protected_behavior("security-0009")
 async def test_a_stop_while_the_response_check_is_pending_publishes_nothing_when_the_check_passes(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
@@ -552,6 +569,7 @@ async def test_a_stop_while_the_response_check_is_pending_publishes_nothing_when
     assert await root_answers(conversation_id) == []
 
 
+@pytest.mark.protected_behavior("security-0010")
 async def test_an_answer_forced_after_the_turn_budget_is_checked_and_retried_before_it_is_published(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
@@ -592,34 +610,35 @@ class _PriorAnswerLLM(_TurnLLM):
             yield chunk
 
 
-@pytest.mark.parametrize(
-    ("blocks", "published"),
-    [(False, "I analyzed the Q3 pipeline and found three at-risk deals."), (True, None)],
-    ids=["guardrail_passes", "guardrail_blocks"],
-)
-async def test_the_answer_kept_when_the_forced_final_comes_back_empty_still_obeys_the_response_guardrail(
+@pytest.mark.protected_behavior("security-0011")
+async def test_an_empty_forced_final_remains_incomplete_with_a_response_guardrail(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
-    blocks: bool,
-    published: str | None,
 ) -> None:
-    """Fails when an earlier streamed answer the agent falls back to after an empty forced final answer skips its
-    response guardrail, or a rejected one stays visible instead of the guardrail's message."""
+    """A delegation preamble must never become a successful final answer when the model cannot finish."""
     main, _research = await bootstrapped_agents()
-    slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
+    await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     llm = _PriorAnswerLLM("I analyzed the Q3 pipeline and found three at-risk deals.")
-    # Every check of the kept answer is rejected, so no retry can publish it.
-    harness = ChatHarness(monkeypatch, llm, GuardrailModel(*([block_verdict(slug)] * 4 if blocks else [])))
+    harness = ChatHarness(monkeypatch, llm, GuardrailModel())
 
     response = await harness.respond(main.id, _QUESTION, max_turns=1)
 
-    answers = [content for content, _metadata in await root_answers(response["conversation_id"])]
-    assert answers == [published if published is not None else _RESPONSE_REPLACEMENT]
-    if published is None:
-        assert response["events"][-1]["metadata"]["terminal_outcome"] == "blocked"
-        assert "three at-risk deals" not in response["assistant_message"]
+    assert await root_answers(response["conversation_id"]) == []
+    from app.endpoints.shared import _existing_chat_response_payload
+
+    replay = await _existing_chat_response_payload(response["conversation_id"], response["message_id"])
+    assert replay["assistant_message"] == response["assistant_message"]
+    assert "three at-risk deals" not in response["assistant_message"]
+    assert replay["truncated"] is response["truncated"] is True
+    assert replay["stop_reason"] == response["stop_reason"] == "max_turns"
+    assert response["run_status"] == "failed"
+    assert response["events"][-1]["metadata"]["terminal_outcome"] == "incomplete"
+    (run,) = await ConversationService.list_runs(response["conversation_id"], limit=None)
+    assert run.status == "failed"
+    assert run.error_info["terminal_outcome"] == "incomplete"
 
 
+@pytest.mark.protected_behavior("security-0001")
 async def test_a_background_prompt_block_replaces_every_answer_of_a_compare_turn(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,

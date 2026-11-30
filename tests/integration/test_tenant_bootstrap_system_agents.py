@@ -124,3 +124,72 @@ async def test_sub_agent_with_an_unregistered_parent_fails_bootstrap_before_any_
     assert "{'OrphanChildAgent': ['NoSuchParent']}" in str(excinfo.value)
     async with db.async_session_factory() as session:
         assert await session.scalar(sa.text("SELECT count(*) FROM agents WHERE is_system_agent = true")) == 0
+
+
+@pytest.mark.usefixtures("owned_tenant")
+async def test_incompatible_code_model_preserves_saved_reasoning_and_blocks_all_agent_convergence(
+    monkeypatch, register_model_specs
+):
+    """A code deployment cannot erase saved reasoning or partially converge earlier system agents."""
+    from types import SimpleNamespace
+
+    from framework.llm.model_registry import ModelSpec
+    from framework.models.agent_models import AgentConfig
+
+    nonthinking_model = "bedrock/anthropic.claude-nonthinking-fixture-v1:0"
+    register_model_specs(
+        {
+            nonthinking_model: ModelSpec(
+                "Nonthinking fixture", 128000, "bedrock", supports_tools=True, released_at="2026-01-01"
+            )
+        }
+    )
+    db = await get_database()
+    first_id, second_id = str(uuid.uuid4()), str(uuid.uuid4())
+    saved = {"model": "openai/gpt-5.4", "reasoning": {"mode": "effort", "effort": "high"}, "include_reasoning": True}
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "INSERT INTO agents (id, name, description, is_system_agent, llm_config) VALUES "
+                "(:first, 'ReasoningFirst', 'old first', true, CAST(:config AS json)), "
+                "(:second, 'ReasoningSecond', 'old second', true, CAST(:config AS json))"
+            ),
+            {"first": first_id, "second": second_id, "config": json.dumps(saved)},
+        )
+        await session.commit()
+    implementations = {
+        "ReasoningFirst": SimpleNamespace(
+            _agent_config=AgentConfig(
+                name="ReasoningFirst", description="new first", llm_config={"model": "openai/gpt-5.4"}
+            )
+        ),
+        "ReasoningSecond": SimpleNamespace(
+            _agent_config=AgentConfig(
+                name="ReasoningSecond",
+                description="new second",
+                llm_config={"model": nonthinking_model},
+            )
+        ),
+    }
+    monkeypatch.setattr(AgentFactory, "_implementations", implementations)
+
+    with pytest.raises(ValueError, match="ReasoningSecond.*saved reasoning incompatible"):
+        await tenant_bootstrap._upsert_system_agents(db)
+    async with db.async_session_factory() as session:
+        rows = (await session.execute(sa.text("SELECT name, description, llm_config FROM agents ORDER BY name"))).all()
+    assert [(row.name, row.description, row.llm_config) for row in rows] == [
+        ("ReasoningFirst", "old first", saved),
+        ("ReasoningSecond", "old second", saved),
+    ]
+
+    # The operator can retain a compatible code model, then retry without editing the saved tenant choice.
+    implementations["ReasoningSecond"]._agent_config = AgentConfig(
+        name="ReasoningSecond", description="new second", llm_config={"model": "openai/gpt-5.4"}
+    )
+    assert await tenant_bootstrap._upsert_system_agents(db) == 2
+    async with db.async_session_factory() as session:
+        rows = (await session.execute(sa.text("SELECT name, description, llm_config FROM agents ORDER BY name"))).all()
+    assert [(row.name, row.description, row.llm_config) for row in rows] == [
+        ("ReasoningFirst", "new first", saved),
+        ("ReasoningSecond", "new second", saved),
+    ]

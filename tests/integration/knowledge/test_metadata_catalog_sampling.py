@@ -13,10 +13,9 @@ from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
 
-pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("count", [1, 1000])
 @pytest.mark.parametrize("read_kind", ["metadata", "browse", "keyword", "semantic", "hybrid"])
 async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit(count, read_kind, monkeypatch):
@@ -30,7 +29,7 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
         await connection.execute(
             "CREATE TEMP TABLE kb_documents (id text PRIMARY KEY, kb_id uuid, "
             "document_id text, source_file text, content text, chunk_metadata jsonb, "
-            "chunk_index integer DEFAULT 0, s3_key text, "
+            "chunk_index integer DEFAULT 0, s3_key text, text_search_config regconfig DEFAULT 'english', "
             "embedding vector(1536) DEFAULT (ARRAY[0.9, 0.1] || array_fill(0::real, ARRAY[1534]))::vector, "
             "content_tsvector tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED)"
         )

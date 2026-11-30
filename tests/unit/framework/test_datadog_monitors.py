@@ -9,8 +9,6 @@ from framework.observability.datadog_monitors import (
     background_maintenance_monitors,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
-
 TARGET = MonitorTarget(deployment="customer-a", environment="production", service="agentflow-worker")
 
 

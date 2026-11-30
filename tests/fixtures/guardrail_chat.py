@@ -14,7 +14,8 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints import execution
+from app import agent_start_service as execution
+from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -79,7 +80,7 @@ class ChatHarness:
         self, agent_id: str, question: str, conversation_id: str | None = None, **request: Any
     ) -> dict[str, Any]:
         """A non-streamed chat turn; returns the chat response once its background work has drained."""
-        response = await execution._chat_with_agent_impl(
+        response = await execution.execute_agent_chat(
             request=BaseAgentRequest(
                 message=question,
                 message_id=f"message_{uuid4().hex}",
@@ -100,7 +101,8 @@ class ChatHarness:
 
     async def stream(self, agent_id: str, question: str, **request: Any) -> str:
         """A streamed chat turn; returns everything the client received."""
-        response = await execution._chat_with_agent_impl(
+        response = await execution.execute_agent_chat(
+            delivery=agent_turn_http_response,
             request=BaseAgentRequest(message=question, message_id=f"message_{uuid4().hex}", stream=True, **request),
             id=agent_id,
             current_user=self.principal,

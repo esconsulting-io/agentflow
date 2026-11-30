@@ -9,8 +9,6 @@ from framework.services.knowledge_base_scope_service import (
     runtime_knowledge_base_assignment_authorizer,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product")
 HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq")
 ACCOUNT = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a")
@@ -45,7 +43,6 @@ def _row(kb_id: str, owner: ScopeRef | None):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("saved_scope", [False, True])
 async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_selection(saved_scope) -> None:
     projection = KnowledgeBaseScopeProjection(authority=KnowledgeBaseScopeAuthority((PRODUCT, HQ, ACCOUNT)))
@@ -86,7 +83,6 @@ async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_s
     assert authorization.manageable_ids == frozenset({ACCOUNT_KB})
 
 
-@pytest.mark.asyncio
 async def test_worker_without_saved_scope_only_sees_tenant_wide_knowledge_bases() -> None:
     clear_context()
     authorizer = await runtime_knowledge_base_assignment_authorizer()
@@ -95,16 +91,15 @@ async def test_worker_without_saved_scope_only_sees_tenant_wide_knowledge_bases(
     assert authorization.manageable_ids == frozenset({OWNERLESS_KB})
 
 
-@pytest.mark.asyncio
 async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypatch) -> None:
     from unittest.mock import AsyncMock
 
     from framework.agents import agent as agent_module
-    from framework.knowledge_bases import KnowledgeBase
+    from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 
     catalog = [
-        KnowledgeBase(id=HQ_KB, name="Inherited but excluded", description=None, owner_scope=HQ),
-        KnowledgeBase(id=ACCOUNT_KB, name="Allowed", description=None, owner_scope=ACCOUNT),
+        KnowledgeBaseCatalogEntry(id=HQ_KB, name="Inherited but excluded", description=None, owner_scope=HQ),
+        KnowledgeBaseCatalogEntry(id=ACCOUNT_KB, name="Allowed", description=None, owner_scope=ACCOUNT),
     ]
     database = object()
     monkeypatch.setattr(agent_module, "get_database", AsyncMock(return_value=database))
@@ -125,7 +120,6 @@ async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypat
         clear_context()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["runtime", "request"])
 async def test_authorization_rejects_malformed_ids_before_database_access(monkeypatch, surface) -> None:
     from unittest.mock import AsyncMock

@@ -5,8 +5,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.unit
-
 
 class _ScalarValues:
     def __init__(self, values: list[Any]) -> None:

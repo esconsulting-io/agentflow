@@ -13,9 +13,6 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_component_data,
     validate_custom_artifact_runtime_data,
 )
-from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def test_audio_definition_and_runtime_preserve_downloadable_attachment_references() -> None:
@@ -815,26 +812,6 @@ def test_runtime_data_requires_exact_recursive_shape_and_types() -> None:
         validate_custom_artifact_runtime_data(example, {**example, "extra": "no"}, mdx_source=_source())
     with pytest.raises(ValueError, match="score must be a finite number"):
         validate_custom_artifact_runtime_data(example, {**example, "score": True}, mdx_source=_source())
-
-
-def test_legacy_runtime_validation_remains_available() -> None:
-    render_spec = {
-        "version": 1,
-        "sections": [
-            {
-                "key": "summary",
-                "title": "Summary",
-                "fields": [
-                    {"key": "title", "label": "Title", "kind": "text"},
-                    {"key": "amount", "label": "Amount", "kind": "currency", "currency": "USD"},
-                ],
-            }
-        ],
-    }
-
-    validate_legacy_custom_artifact_content(render_spec, {"title": "Renewal", "amount": 42})
-    with pytest.raises(ValueError, match="exactly match"):
-        validate_legacy_custom_artifact_content(render_spec, {"title": "Renewal"})
 
 
 def test_draft_content_contract_rejects_legacy_renderer_shape() -> None:

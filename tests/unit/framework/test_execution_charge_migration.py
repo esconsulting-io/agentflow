@@ -8,8 +8,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _Result:
     def __init__(

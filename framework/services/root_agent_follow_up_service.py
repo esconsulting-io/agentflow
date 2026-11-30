@@ -6,25 +6,25 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime
 from typing import Any
 
-from framework.agents.message_seq import message_seq
+from framework.agents.message_seq import without_input_seq
+from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.tool_context import get_tenant_context
-from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION_RUN_TERMINAL_STATUSES
 from framework.database.connection import resolved_tenant_name
 from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
+from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import reserve_owned_seq_block
 from framework.security.redaction import error_payload_from_exception
 from framework.services.agent_chat_runtime import (
-    error_info_from_event,
-    is_root_error_event,
     record_conversation_run_event_markers,
-    root_end_error_info,
+    root_end_cancelled_info,
+    root_event_run_status,
     settle_conversation_run,
 )
 from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY, child_notice_metadata
@@ -73,46 +73,19 @@ async def remove_seed_part_from_history(
 
     Matches against the per-message ``_seq`` stamped by the history rebuilder.
     """
-    seed_seq = None
-    parts = await ConversationService.get_conversation_parts(
-        conversation_id, parent_call_id=None, omit_summarized_tool_output=True
-    )
-    for part in parts:
-        if part.id == seed_part_id:
-            seed_seq = part.seq if isinstance(part.seq, int) else None
-            break
+    seed_part = await ConversationService.get_conversation_part(seed_part_id, conversation_id=conversation_id)
+    seed_seq = seed_part.seq if seed_part is not None else None
 
     if seed_seq is None:
         return history
 
-    filtered = [message for message in history if message_seq(message) != seed_seq]
-    if len(filtered) == len(history):
-        return history
-    return filtered
+    return without_input_seq(history, seed_seq)
 
 
-async def _seed_has_completed_root_text_response(conversation_id: str, seed_part: Any) -> bool:
-    root_call_id = getattr(seed_part, "root_call_id", None)
-    if not isinstance(root_call_id, str) or not root_call_id:
-        return False
-
-    parts = await ConversationService.get_conversation_parts(
-        conversation_id,
-        parent_call_id=None,
-        root_call_id=root_call_id,
-        omit_summarized_tool_output=True,
+async def _completed_seed_root_call_id(conversation_id: str, seed_part: Any) -> str | None:
+    return await ConversationService.get_completed_follow_up_root_call_id(
+        conversation_id, seed_part.id, seed_part.root_call_id
     )
-    for part in parts:
-        if getattr(part, "id", None) == getattr(seed_part, "id", None):
-            continue
-        if getattr(part, "part_type", None) != AGENT_TEXT_PART_TYPE:
-            continue
-        if part.extra_metadata.get("final_response") is not True:
-            continue
-        status = getattr(part, "status", None)
-        if status == "completed" or (status is None and getattr(part, "completed_at", None) is not None):
-            return True
-    return False
 
 
 async def trigger_agent_follow_up(
@@ -140,10 +113,8 @@ async def trigger_agent_follow_up(
 ) -> AgentFollowUpResult:
     """Persist a hidden user seed and run the conversation's root agent.
 
-    The history is rebuilt before inserting the hidden seed because
-    ``Agent.run(input=...)`` appends ``input`` during normal run preparation.
-    Rebuilding after the insert would show the synthetic user prompt to the LLM
-    twice.
+    Preparation rebuilds canonical history after seed admission and excludes the
+    seed's exact sequence because Agent.run appends it as the current input.
 
     ``run_on_incomplete_duplicate_seed`` allows durable retries to reuse an
     existing hidden seed only until a completed root response exists under it.
@@ -177,13 +148,44 @@ async def trigger_agent_follow_up(
         # conversation's durable partition so conversation, Wiki, and Memory access stay in it.
         with bound_scope_partition(conversation.scope_partition_key, creation_scope=conversation.creation_scope):
             tenant_id, context_user_id = get_tenant_context()
+            execution_tenant = tenant_id if tenant_id is not None else resolved_tenant_name()
+            if execution_tenant is None:
+                raise ValueError("A persisted follow-up requires its canonical tenant")
             effective_user_id = _optional_exact_user_id(run_user_id) or context_user_id
+            if background:
+                existing_run = None
+                if conversation_run_id is not None:
+                    existing_run = await ConversationService.get_run(conversation_run_id)
+                elif root_call_id is not None:
+                    existing_run = await ConversationService.get_run_by_root_call_id(run_call_id)
+                if conversation_run_id is not None and existing_run is None:
+                    raise ValueError("Background follow-up conversation run no longer exists")
+                if existing_run is not None:
+                    if existing_run.conversation_id != conversation_id:
+                        raise ValueError("Background follow-up run belongs to another conversation")
+                    if root_call_id is not None and existing_run.root_call_id != root_call_id:
+                        raise ValueError("Background follow-up run does not match its root call")
+                    if existing_run.status in CONVERSATION_RUN_TERMINAL_STATUSES:
+                        # A yielded attempt is immutable. A later attempt uses the same logical
+                        # input, while an unfinished peer attempt retains its open-message slot.
+                        active_attempts = await ConversationService.list_runs(
+                            conversation_id, message_id=seed_part_id, statuses=CONVERSATION_RUN_OPEN_STATUSES, limit=1
+                        )
+                        if active_attempts:
+                            raise BackgroundTurnDeferred("An earlier attempt still owns this follow-up input")
+                        run_call_id = build_call_id(f"{run_call_id}_attempt")
+                        conversation_run_id = None
+                        settlement.run_id = None
+                    else:
+                        conversation_run_id = existing_run.id
+                        run_call_id = require_non_empty_str(existing_run.root_call_id, "root_call_id")
+                        settlement.run_id = existing_run.id
             if conversation_run_id is None:
                 if effective_user_id is None:
                     raise ValueError("A persisted follow-up requires its actual execution actor")
                 actual_run = await ConversationService.create_run(
                     conversation_id=conversation_id,
-                    message_id=None,
+                    message_id=seed_part_id if background else None,
                     root_call_id=run_call_id,
                     user_id=effective_user_id,
                     metadata={
@@ -201,10 +203,10 @@ async def trigger_agent_follow_up(
             try:
                 async with hold_root_turn(
                     # A bound tool-context tenant must be the database tenant; hold_root_turn checks it.
-                    tenant_id=tenant_id if tenant_id is not None else resolved_tenant_name(),
+                    tenant_id=execution_tenant,
                     conversation_id=conversation_id,
                     run_id=conversation_run_id,
-                    **({"acquisition_timeout_seconds": 0} if background else {}),
+                    acquisition_timeout_seconds=0 if background else None,
                 ) as turn_lease:
                     with bind_root_turn(turn_lease), bind_response_root(run_call_id):
                         try:
@@ -246,9 +248,10 @@ async def trigger_agent_follow_up(
                             # Settle before the lease is released: a released owner has settled its run.
                             await settlement.settle_after(exc)
                             raise
+                        cancelled = result.error is not None and result.error.get("error_type") == "OperationCancelled"
                         failure = await settlement.settle(
-                            status="failed" if result.error is not None else "completed",
-                            error_info=result.error,
+                            status="cancelled" if cancelled else "failed" if result.failed else "completed",
+                            error_info=None if cancelled else result.error,
                         )
                         return result if failure is None else replace(result, error=failure)
             except RootTurnBusy as exc:
@@ -322,19 +325,19 @@ async def _run_follow_up_turn(
     lease: RootTurnLease,
 ) -> AgentFollowUpResult:
     run_existing_seed = False
+    completed_root_call_id = None
     existing_seed = None
     if not run_on_duplicate_seed:
-        existing_seed = await ConversationService.get_conversation_part(seed_part_id)
+        existing_seed = await ConversationService.get_conversation_part(seed_part_id, conversation_id=conversation_id)
     if existing_seed is not None:
         if receipt and existing_seed.extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True:
             # A successful root run consumed this receipt; its delivery is complete.
             run_existing_seed = run_on_incomplete_duplicate_seed and existing_seed.seq in lease.unconsumed_receipt_seqs
         else:
             # Seeds persisted before receipts finish once a completed root response exists.
-            run_existing_seed = run_on_incomplete_duplicate_seed and not await _seed_has_completed_root_text_response(
-                conversation_id,
-                existing_seed,
-            )
+            if run_on_incomplete_duplicate_seed:
+                completed_root_call_id = await _completed_seed_root_call_id(conversation_id, existing_seed)
+                run_existing_seed = completed_root_call_id is None
     if existing_seed is not None and not run_existing_seed:
         logger.info(
             "Follow-up seed part already exists",
@@ -345,7 +348,7 @@ async def _run_follow_up_turn(
                 "continuing": False,
             },
         )
-        return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
+        return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True, root_call_id=completed_root_call_id)
 
     # Re-read under the lease: the root agent may have changed while this turn waited for ownership.
     conversation = await ConversationService.get_conversation(conversation_id)
@@ -361,13 +364,14 @@ async def _run_follow_up_turn(
     run_options = dict(run_kwargs or {})
     if prepare_run_kwargs is not None:
         run_options.update(await prepare_run_kwargs())
+    from framework.agents.agent_factory import AgentFactory
 
-    from framework.agents.agent import Agent
+    if tenant_id:
+        await prime_tenant_artifact_types_best_effort(tenant_id)
+    agent = await AgentFactory.create_from_db(conversation.agent_id)
+    if not agent.config.available:
+        raise ValueError(f"Agent '{agent.name}' is not available in this workspace.")
 
-    history = await Agent._rebuild_llm_history_from_parts(
-        conversation_id,
-        parent_call_id=None,
-    )
     # The seed row takes the block's first seq and the run owns the rest,
     # so the follow-up run and the tool or sub-agent work it starts never
     # write a seq the database hands to a concurrent writer.
@@ -375,23 +379,10 @@ async def _run_follow_up_turn(
     # The live run must stamp its ``<sent_at/>`` anchor from the very row a
     # later rebuild will stamp from, or turn N's prompt-cache prefix cannot
     # be read back on turn N+1. Both branches below have that row.
-    seed_started_at: datetime | None = None
     receipt_seq: int | None = None
     receipt_input = None
-    if run_existing_seed:
-        if receipt:
-            # The saved seed is immutable evidence; a rerun delivers exactly it.
-            prompt = require_non_empty_str(existing_seed.content, "follow-up seed content")
-            if existing_seed.extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True:
-                receipt_seq = existing_seed.seq
-                receipt_input = existing_seed
-        seed_started_at = getattr(existing_seed, "started_at", None)
-        history = await remove_seed_part_from_history(
-            conversation_id=conversation_id,
-            seed_part_id=seed_part_id,
-            history=history,
-        )
-    else:
+    input_seq = seed_seq
+    if not run_existing_seed:
         metadata = {
             "ui_hidden": True,
             "trigger_type": trigger_type,
@@ -434,24 +425,34 @@ async def _run_follow_up_turn(
             )
             if not run_on_duplicate_seed:
                 return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
-            history = await remove_seed_part_from_history(
-                conversation_id=conversation_id,
-                seed_part_id=seed_part_id,
-                history=history,
+            existing_seed = await ConversationService.get_conversation_part(
+                seed_part_id, conversation_id=conversation_id
             )
+            if existing_seed is None:
+                raise
+    if existing_seed is not None:
+        seed_started_at = existing_seed.started_at
+        input_seq = existing_seed.seq
+        if receipt:
+            prompt = require_non_empty_str(existing_seed.content, "follow-up seed content")
+            if existing_seed.extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True:
+                receipt_seq = input_seq
+                receipt_input = existing_seed
 
+    checkpoint = root_history_checkpoint(conversation)
+    history = await rebuild_root_history(conversation_id, conversation=conversation, checkpoint=checkpoint)
+    history = without_input_seq(history, input_seq)
+    if checkpoint is not None or run_options.get("request_context") is not None:
+        original = run_options.get("request_context")
+        request_context = RuntimeContext(memory_enabled=False) if original is None else original.copy()
+        request_context.history_windowed = checkpoint is not None
+        run_options["request_context"] = request_context
     if receipt_input is not None:
         run_options["child_notice_input"] = receipt_input
     if receipt_seq is not None:
         # The receipt is this run's input; a successful run consumes it.
         lease.input_receipt_seqs.add(receipt_seq)
 
-    from framework.agents.agent_factory import AgentFactory
-
-    if tenant_id:
-        await prime_tenant_artifact_types_best_effort(tenant_id)
-
-    agent = await AgentFactory.create_from_db(conversation.agent_id)
     if "user_id" in run_options:
         raise ValueError("run_kwargs cannot include user_id; pass run_user_id instead.")
     run_options["history_preloaded"] = True
@@ -487,10 +488,14 @@ async def _run_follow_up_turn(
             user_id=effective_user_id,
             run_id=conversation_run_id,
         )
-        if is_root_error_event(event, run_call_id):
-            run_error = error_info_from_event(event)
-        elif end_error := root_end_error_info(event, run_call_id):
-            run_error = end_error
+        if terminal := root_event_run_status(event, run_call_id):
+            status, run_error = terminal
+            if status == "cancelled":
+                run_error = {
+                    "error_type": "OperationCancelled",
+                    "error_message": "Follow-up turn was cancelled.",
+                    **(root_end_cancelled_info(event, run_call_id) or {}),
+                }
 
     return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=run_error, root_call_id=run_call_id)
 

@@ -7,8 +7,6 @@ import pytest
 from app.endpoints.knowledge_bases.processors import validate_kb_icon_request
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 
-pytestmark = pytest.mark.unit
-
 _ICON_MIGRATION = importlib.import_module("migrations.versions.0128_canonical_ui_icon_keys")
 _MIGRATION_CANONICAL_ICON_KEYS = tuple(sorted({*_ICON_MIGRATION._ICON_RENAMES.values(), "database"}))
 

@@ -1,0 +1,37 @@
+{
+  "extends": "./pyrightconfig.json",
+  "include": [
+    "framework/agents/discovery.py",
+    "framework/artifacts/magazine_charts.py",
+    "framework/artifacts/markers.py",
+    "framework/artifacts/podcast_audio.py",
+    "framework/billing/provider_usage_recording.py",
+    "framework/channels",
+    "framework/content_paths.py",
+    "framework/database/_grants_mixin.py",
+    "framework/database/_mixin_contract.py",
+    "framework/database/_wiki_mixin.py",
+    "framework/document_parsing",
+    "framework/evals/judge_contract.py",
+    "framework/extensions",
+    "framework/identity",
+    "framework/llm/providers",
+    "framework/llm/thinking_history.py",
+    "framework/observability",
+    "framework/prompts",
+    "framework/streaming",
+    "framework/tools/builtins",
+    "framework/tools/discovery.py",
+    "tools"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    "**/.venv",
+    "**/node_modules"
+  ],
+  "reportMissingImports": "error",
+  "reportArgumentType": "error",
+  "reportCallIssue": "error",
+  "reportOptionalMemberAccess": "error",
+  "reportAttributeAccessIssue": "error"
+}

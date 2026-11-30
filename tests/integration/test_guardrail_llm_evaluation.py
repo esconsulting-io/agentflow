@@ -57,7 +57,7 @@ from tests.fixtures.guardrail_conversations import (
 )
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
@@ -252,7 +252,6 @@ _REJECTED_VERDICTS = [
 ]
 
 
-@pytest.mark.asyncio
 async def test_the_verdict_contract_decides_what_a_background_prompt_check_records(
     session_tenant: str, provider: _Provider
 ) -> None:
@@ -305,7 +304,6 @@ async def test_the_verdict_contract_decides_what_a_background_prompt_check_recor
     assert set(provider.models()) == {model}
 
 
-@pytest.mark.asyncio
 async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_reasoning_it_accepts(
     session_tenant: str, provider: _Provider
 ) -> None:
@@ -366,7 +364,6 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
     resolve_reasoning(request["reasoning"], get_model_spec(mandatory_reasoning_model))
 
 
-@pytest.mark.asyncio
 async def test_a_runtime_model_restriction_narrows_the_tenant_policy_and_an_unavailable_model_is_never_replaced(
     session_tenant: str, provider: _Provider
 ) -> None:
@@ -395,7 +392,6 @@ async def test_a_runtime_model_restriction_narrows_the_tenant_policy_and_an_unav
     assert answer == "Here is my answer."
 
 
-@pytest.mark.asyncio
 async def test_each_execution_mode_gets_its_own_provider_deadline_and_a_provider_failure_is_not_retried(
     session_tenant: str, provider: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -453,7 +449,6 @@ async def test_each_execution_mode_gets_its_own_provider_deadline_and_a_provider
 _RAW_INPUT = 'Classify "this" exactly.'
 
 
-@pytest.mark.asyncio
 async def test_a_policy_native_verdict_is_retried_once_and_its_failure_never_drops_another_block(
     session_tenant: str, provider: _Provider
 ) -> None:
@@ -539,7 +534,6 @@ def _judged_target(request: dict[str, Any]) -> Any:
     return json.loads(request["messages"][-1]["content"].split("\n", 1)[1])
 
 
-@pytest.mark.asyncio
 async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
     session_tenant: str, provider: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -621,7 +615,6 @@ async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
     assert native_targets[PII_GUARDRAIL_ID] == "Yes"
 
 
-@pytest.mark.asyncio
 async def test_an_assignment_that_cannot_be_resolved_fails_the_turn_before_any_check_runs(
     session_tenant: str, provider: _Provider
 ) -> None:

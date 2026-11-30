@@ -1,4 +1,4 @@
-Emit `<draft_artifact_renderer>...</draft_artifact_renderer>` when a tenant administrator is designing a declarative custom artifact from the artifact-lab app.
+Emit `<draft_artifact_renderer>...</draft_artifact_renderer>` when designing a declarative custom artifact from the artifact-lab app.
 
 Load the `artifact-authoring` skill before drafting. The tag body must be valid JSON (no markdown fences, no nested XML
 children) with exactly this shape and no extra keys:

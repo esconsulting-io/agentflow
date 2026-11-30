@@ -26,18 +26,21 @@ from pydantic import (
     model_validator,
 )
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_block_scope_write_errors
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
-from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy
+from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy, set_tools
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database
 from framework.execution.request_preparation import load_run_memory_enabled
+from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import effective_memory_policy
@@ -58,7 +61,7 @@ from framework.prompts.block_registry import (
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 from framework.prompts.user_templates import validate_user_prompt_template
-from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_scope_policy import (
     can_manage_catalog_owner,
     can_read_catalog_owner,
@@ -384,6 +387,9 @@ async def _update_prompt_block_or_conflict(
     updates: dict[str, Any],
     *,
     expected_revision: int | None,
+    session: AsyncSession | None = None,
+    actor_user_id: str | None = None,
+    owner_agent_id: str | None = None,
 ) -> Any:
     """Run a CAS block update; a conflict or a concurrently deleted row maps to 409."""
     try:
@@ -391,6 +397,9 @@ async def _update_prompt_block_or_conflict(
             block_name,
             updates,
             expected_revision=expected_revision,
+            session=session,
+            actor_user_id=actor_user_id,
+            owner_agent_id=owner_agent_id,
         )
     except PromptRevisionConflict as exc:
         raise _prompt_block_revision_conflict(
@@ -492,12 +501,15 @@ PromptBlockAdmin = Annotated[AuthenticatedPrincipal, Depends(_require_scoped_pro
 
 
 @asynccontextmanager
-async def _prompt_block_row_mutation(block_name: str, current_user: AuthenticatedPrincipal) -> AsyncIterator[None]:
+async def _prompt_block_row_mutation(
+    block_name: str, current_user: AuthenticatedPrincipal, *, invalidate: bool = True
+) -> AsyncIterator[None]:
     try:
         with prompt_block_scope_write_errors():
             yield
     finally:
-        invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
+        if invalidate:
+            invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
 
 
 def _require_block_management(row: Any, principal: AuthenticatedPrincipal) -> None:
@@ -678,9 +690,13 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
         raise _not_editable(f"Prompt block '{request.name}' is code-managed.")
     payload = _create_prompt_block_payload(request, reg)
     _validate_body_payload(request.name, {"body": payload["body"]}, block_type=payload["block_type"])
-    try:
-        async with _prompt_block_row_mutation(request.name, current_user):
+    async with (
+        db.async_session_factory() as session,
+        _prompt_block_row_mutation(request.name, current_user, invalidate=False),
+    ):
+        try:
             row = await db.create_prompt_block(
+                session=session,
                 name=request.name,
                 owner_scope=owner_scope,
                 description=payload["description"],
@@ -696,19 +712,20 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
                 available=payload["available"],
                 created_by_user_id=current_user.user_id,
             )
-    except IntegrityError as exc:
-        raise _prompt_block_already_exists(request.name) from exc
-    response = _detail(request.name, row, current_user)
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
-        action="prompt_block.create",
-        resource_type="prompt_block",
-        resource_id=request.name,
-        before=None,
-        after=response.model_dump(mode="json"),
-    )
+        except IntegrityError as exc:
+            raise _prompt_block_already_exists(request.name) from exc
+        response = _detail(request.name, row, current_user)
+        await record_catalog_mutation(
+            session,
+            current_user,
+            action="prompt_block.create",
+            kind="prompt_block",
+            resource_id=request.name,
+            before=None,
+            after=response.model_dump(mode="json"),
+        )
+        await session.commit()
+    invalidate_prompt_block_cache(request.name, tenant_id=current_user.tenant_name)
     return response
 
 
@@ -732,10 +749,34 @@ async def get_prompt_block(
     return _detail(prompt_block_id, db_row, current_user)
 
 
+@router.get(
+    "/prompt-blocks/{prompt_block_id}/export",
+    summary="Export a custom prompt block as a create document",
+    response_model=PromptBlockCreateRequest,
+    response_model_exclude_none=True,
+    responses=api_error_responses(403, 404, 409),
+)
+async def export_prompt_block(
+    prompt_block_id: PromptBlockIdPath,
+    current_user: PromptBlockAdmin,
+    owner_agent_id: OwnerAgentIdQuery = None,
+) -> PromptBlockCreateRequest:
+    block = await get_prompt_block(prompt_block_id, current_user, owner_agent_id)
+    if block.source != "custom" or block.body is None:
+        raise _not_editable("Only authored prompt block definitions can be exported.")
+    fields = block.model_dump(include=set(PromptBlockCreateRequest.model_fields))
+    if not fields["agents"]:
+        # Create expresses unrestricted applicability by omitting the field.
+        del fields["agents"]
+    return PromptBlockCreateRequest.model_validate(fields)
+
+
 async def _update_prompt_block_impl(
     block_name: str,
     request: PromptBlockUpdateRequest,
     current_user: AuthenticatedPrincipal,
+    *,
+    session: AsyncSession | None = None,
 ) -> PromptBlockData | None:
     """Update a stored block/template, static override, or code-managed dynamic metadata.
 
@@ -748,7 +789,7 @@ async def _update_prompt_block_impl(
     if reg is not None:
         _validate_body_payload(block_name, updates, block_type=reg.block_type)
         db = await get_database()
-        existing = await db.get_prompt_block(block_name)
+        existing = await db.get_prompt_block(block_name, session=session)
         if existing is not None and (expected_revision is None or existing.revision != expected_revision):
             raise _prompt_block_revision_conflict(block_name, existing.revision)
         if reg.block_type == "static":
@@ -770,8 +811,9 @@ async def _update_prompt_block_impl(
                 body = updates.get("body") if isinstance(updates.get("body"), str) else reg.content
                 if body is None:
                     raise _invalid("Static prompt block overrides require body content.")
-                async with _prompt_block_row_mutation(block_name, current_user):
+                async with _prompt_block_row_mutation(block_name, current_user, invalidate=session is None):
                     row = await db.create_prompt_block(
+                        session=session,
                         name=block_name,
                         description=updates.get("description", reg.description),
                         message=message,
@@ -796,12 +838,14 @@ async def _update_prompt_block_impl(
                     default_mode=existing.mode,
                     default_scope=existing.scope,
                 )
-                async with _prompt_block_row_mutation(block_name, current_user):
+                async with _prompt_block_row_mutation(block_name, current_user, invalidate=session is None):
                     row = await _update_prompt_block_or_conflict(
                         db,
                         block_name,
                         updates,
                         expected_revision=expected_revision,
+                        session=session,
+                        actor_user_id=current_user.user_id,
                     )
             return row
         if updates.get("type") not in (None, "dynamic"):
@@ -819,8 +863,9 @@ async def _update_prompt_block_impl(
                 default_mode=reg.mode,
                 default_scope=reg.scope,
             )
-            async with _prompt_block_row_mutation(block_name, current_user):
+            async with _prompt_block_row_mutation(block_name, current_user, invalidate=session is None):
                 row = await db.create_prompt_block(
+                    session=session,
                     name=block_name,
                     description=updates.get("description", reg.description),
                     message=message,
@@ -843,18 +888,20 @@ async def _update_prompt_block_impl(
                 default_mode=existing.mode,
                 default_scope=existing.scope,
             )
-            async with _prompt_block_row_mutation(block_name, current_user):
+            async with _prompt_block_row_mutation(block_name, current_user, invalidate=session is None):
                 row = await _update_prompt_block_or_conflict(
                     db,
                     block_name,
                     updates,
                     expected_revision=expected_revision,
+                    session=session,
+                    actor_user_id=current_user.user_id,
                 )
         return row
     if updates.get("body") is None and "body" in updates:
         raise _invalid("Prompt blocks require body content.")
     db = await get_database()
-    existing = await db.get_prompt_block(block_name)
+    existing = await db.get_prompt_block(block_name, session=session)
     if existing is None:
         raise _not_found(block_name)
     if expected_revision is None or existing.revision != expected_revision:
@@ -871,12 +918,14 @@ async def _update_prompt_block_impl(
         default_mode=existing.mode,
         default_scope=existing.scope,
     )
-    async with _prompt_block_row_mutation(block_name, current_user):
+    async with _prompt_block_row_mutation(block_name, current_user, invalidate=session is None):
         row = await _update_prompt_block_or_conflict(
             db,
             block_name,
             updates,
             expected_revision=expected_revision,
+            session=session,
+            actor_user_id=current_user.user_id,
         )
     return row
 
@@ -893,31 +942,44 @@ async def update_prompt_block(
     current_user: PromptBlockAdmin,
 ) -> PromptBlockDetail:
     """Partial update; ``expected_revision`` locks the stored row (a code-registered block without one is 1)."""
-    block_name = prompt_block_id
-    before_row = await _db_prompt_block(block_name)
-    _require_block_management(before_row, current_user)
-    if not _validated_update_payload(request):
-        if before_row is not None:
-            if request.expected_revision != before_row.revision:
-                raise _prompt_block_revision_conflict(block_name, before_row.revision)
-            return _detail(block_name, before_row, current_user)
-        if prompt_block_registry.get_block(block_name) is None:
-            raise _not_found(block_name)
-        _require_first_override_expected_revision(block_name, request.expected_revision)
-        return _detail(block_name, None, current_user)
-    response = _detail(block_name, await _update_prompt_block_impl(block_name, request, current_user), current_user)
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
-        action="prompt_block.update",
-        resource_type="prompt_block",
-        resource_id=block_name,
-        before=_detail(block_name, before_row, current_user).model_dump(mode="json")
-        if before_row is not None
-        else None,
-        after=response.model_dump(mode="json"),
-    )
+    return await _update_saved_prompt_block(prompt_block_id, request, current_user)
+
+
+async def _update_saved_prompt_block(
+    block_name: str,
+    request: PromptBlockUpdateRequest,
+    current_user: AuthenticatedPrincipal,
+    *,
+    restored_from_revision: int | None = None,
+    action: str = "prompt_block.update",
+) -> PromptBlockDetail:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        before_row = await db.get_prompt_block(block_name, session=session, for_update=True)
+        _require_block_management(before_row, current_user)
+        if not _validated_update_payload(request):
+            if before_row is not None:
+                if request.expected_revision != before_row.revision:
+                    raise _prompt_block_revision_conflict(block_name, before_row.revision)
+                return _detail(block_name, before_row, current_user)
+            if prompt_block_registry.get_block(block_name) is None:
+                raise _not_found(block_name)
+            _require_first_override_expected_revision(block_name, request.expected_revision)
+            return _detail(block_name, None, current_user)
+        row = await _update_prompt_block_impl(block_name, request, current_user, session=session)
+        response = _detail(block_name, row, current_user)
+        await record_catalog_mutation(
+            session,
+            current_user,
+            action=action,
+            kind="prompt_block",
+            resource_id=block_name,
+            before=before_row.model_dump(mode="json") if before_row is not None else None,
+            after=response.model_dump(mode="json"),
+            restored_from_revision=restored_from_revision,
+        )
+        await session.commit()
+    invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
     return response
 
 
@@ -938,19 +1000,38 @@ async def delete_prompt_block(
     block_name = prompt_block_id
     db = await get_database()
     reg = prompt_block_registry.get_block(block_name)
-    db_row = await _db_prompt_block(block_name, owner_agent_id)
-    if db_row is None:
-        if reg is not None:
-            raise _not_editable("Code-registered prompt blocks cannot be deleted.")
-        raise _not_found(block_name)
-    _require_block_management(db_row, current_user)
     try:
-        async with _prompt_block_row_mutation(block_name, current_user):
-            deleted = await db.delete_prompt_block(
+        async with db.async_session_factory() as session:
+            db_row = await db.get_prompt_block(
                 block_name,
-                expected_revision=expected_revision,
-                **({"owner_agent_id": owner_agent_id} if owner_agent_id is not None else {}),
+                owner_agent_id=owner_agent_id,
+                session=session,
+                for_update=True,
             )
+            if db_row is None:
+                if reg is not None:
+                    raise _not_editable("Code-registered prompt blocks cannot be deleted.")
+                raise _not_found(block_name)
+            _require_block_management(db_row, current_user)
+            async with _prompt_block_row_mutation(block_name, current_user, invalidate=False):
+                deleted = await db.delete_prompt_block(
+                    block_name,
+                    expected_revision=expected_revision,
+                    session=session,
+                    **({"owner_agent_id": owner_agent_id} if owner_agent_id is not None else {}),
+                )
+                if not deleted:
+                    raise _prompt_block_revision_conflict(block_name, None)
+                await record_catalog_mutation(
+                    session,
+                    current_user,
+                    action="prompt_block.delete",
+                    kind="prompt_block",
+                    resource_id=block_name,
+                    before=db_row.model_dump(mode="json"),
+                    after=None,
+                )
+                await session.commit()
     except PromptRevisionConflict as exc:
         raise _prompt_block_revision_conflict(
             block_name,
@@ -965,18 +1046,7 @@ async def delete_prompt_block(
             "Prompt block is selected by active agent configurations.",
             {"prompt_block_id": block_name, "agent_ids": list(exc.agent_ids)},
         ) from exc
-    if not deleted:
-        raise _prompt_block_revision_conflict(block_name, None)
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
-        action="prompt_block.delete",
-        resource_type="prompt_block",
-        resource_id=block_name,
-        before=_detail(block_name, db_row, current_user).model_dump(mode="json"),
-        after={"deleted": True, "name": block_name},
-    )
+    invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -1061,25 +1131,13 @@ async def revert_prompt_block_override(
             "prompt_block_snapshot_malformed",
             "Previous static prompt block snapshot is missing body content.",
         )
-    async with _prompt_block_row_mutation(block_name, current_user):
-        row = await _update_prompt_block_or_conflict(
-            db,
-            block_name,
-            updates,
-            expected_revision=expected_revision,
-        )
-    response = _detail(block_name, row, current_user)
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
+    return await _update_saved_prompt_block(
+        block_name,
+        PromptBlockUpdateRequest.model_validate({**updates, "expected_revision": expected_revision}),
+        current_user,
+        restored_from_revision=expected_revision - 1,
         action="prompt_block.revert",
-        resource_type="prompt_block",
-        resource_id=block_name,
-        before=_detail(block_name, existing, current_user).model_dump(mode="json"),
-        after=response.model_dump(mode="json"),
     )
-    return response
 
 
 @router.post(
@@ -1123,6 +1181,10 @@ async def preview_prompt_block(
         )
     # A dynamic block renders with the memory policy a run of this agent resolves for the previewing user.
     memory_enabled = await load_run_memory_enabled(current_user.user_id, current_user)
+    runtime_agent = await get_agent_by_id(str(preview_agent.id))
+    set_tools(
+        runtime_agent.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=memory_enabled))
+    )
     set_memory_policy(
         effective_memory_policy(preview_agent.memory_policy, None, current_user, memory_enabled=memory_enabled),
         memory_enabled=memory_enabled,

@@ -27,8 +27,6 @@ from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.utils.token_count import count_text_tokens
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
-pytestmark = pytest.mark.unit
-
 _FINANCE_SENTENCES = [
     "The central bank raised interest rates by a quarter point this week.",
     "Bond yields climbed sharply as investors priced in tighter monetary policy.",
@@ -191,7 +189,6 @@ def test_token_chunking_engine_identity_enters_cache_fingerprint(monkeypatch: py
     assert build_kb_cache_fingerprint(token_kb) != before
 
 
-@pytest.mark.asyncio
 async def test_file_ingestion_records_semantic_strategy(tmp_path: Path) -> None:
     doc_path = tmp_path / "topics.txt"
     doc_path.write_text(_TWO_TOPIC_TEXT)
@@ -214,7 +211,6 @@ async def test_file_ingestion_records_semantic_strategy(tmp_path: Path) -> None:
     assert reassembled.count(_COOKING_SENTENCES[0]) == 1
 
 
-@pytest.mark.asyncio
 async def test_preview_endpoint_chunks_semantically() -> None:
     from app.endpoints.knowledge_bases import preview
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

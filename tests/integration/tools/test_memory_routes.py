@@ -61,7 +61,8 @@ async def client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
 def _api_error(response: Response, status_code: int, code: str) -> dict[str, Any] | None:
     assert response.status_code == status_code, response.text
     body = response.json()
-    assert set(body) == {"code", "message", "details"}, body
+    assert set(body) == {"code", "message", "details", "request_id"}, body
+    assert body["request_id"] == response.headers["x-request-id"]
     assert body["code"] == code
     assert isinstance(body["message"], str) and body["message"]
     return body["details"]
@@ -223,3 +224,188 @@ async def test_recall_memory_emits_the_route_format_and_save_memory_takes_it_bac
     )
     assert corrected == f"Memory saved. id={memory_id}\nContent: Project BLUEHERON launches in Antwerp."
     assert (await _stored(tenant, memory_id))["content"] == "Project BLUEHERON launches in Antwerp."
+
+
+async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibility(
+    tenant: Tenant, client: AsyncClient
+):
+    from uuid import uuid4
+
+    stamp = datetime(2026, 11, 29, 12)
+    agent = str(uuid4())
+    ids = []
+    for kind, scope in (("core", "user"), ("core", "agent"), ("archival", "user"), ("archival", "agent")):
+        for number in range(2):
+            ids.append(
+                await tenant.seed_memory(
+                    f"Cursor evidence {kind} {scope} {number}",
+                    kind=kind,
+                    scope=scope,
+                    agent_id=agent if scope == "agent" else None,
+                    updated_at=stamp,
+                )
+            )
+    foreign = await tenant.seed_memory("Other owner cursor evidence", owner=tenant.other_user_id)
+    partitioned = await tenant.seed_memory("Other partition cursor evidence", partition="separate-partition")
+    legacy = (await client.get("/api/v1/memories", params={"scope": "all", "limit": 200})).json()
+    expected = [row["id"] for row in legacy["memories"]]
+    assert set(expected) == set(ids)
+    assert foreign not in expected and partitioned not in expected
+    first = (await client.get("/api/v1/memories", params={"scope": "all", "limit": 3})).json()
+    assert [row["id"] for row in first["memories"]] == expected[:3]
+    cursor = first["next_cursor"]
+    assert isinstance(cursor, str)
+    assert (await client.delete("/api/v1/memories/" + expected[2])).status_code == 204
+    await tenant.seed_memory("A concurrent new head", kind="core", updated_at=datetime(2026, 11, 30))
+    for params in (
+        {"scope": "user", "after": cursor},
+        {"scope": "all", "kind": "core", "after": cursor},
+        {"scope": "all", "offset": 1, "after": cursor},
+        {"scope": "all", "after": cursor + "="},
+    ):
+        rejected = await client.get("/api/v1/memories", params=params)
+        _api_error(rejected, 422, "memory_invalid")
+    transport = client._transport
+    assert isinstance(transport, ASGITransport)
+    app = transport.app
+    assert isinstance(app, FastAPI)
+    original_context = app.dependency_overrides[get_personal_resource_context]
+    try:
+        for owner, partition, visible in (
+            (tenant.other_user_id, None, foreign),
+            (tenant.user_id, "separate-partition", partitioned),
+        ):
+            principal = authenticated_principal_fixture(user_id=owner, tenant_name=tenant.name)
+
+            def context_dependency(context):
+                return lambda: context
+
+            app.dependency_overrides[get_personal_resource_context] = context_dependency(
+                PersonalResourceContext(principal=principal, scope_partition_key=partition)
+            )
+            denied = await client.get("/api/v1/memories", params={"scope": "all", "after": cursor})
+            _api_error(denied, 422, "memory_invalid")
+            allowed = await client.get("/api/v1/memories", params={"scope": "all"})
+            assert [row["id"] for row in allowed.json()["memories"]] == [visible]
+    finally:
+        app.dependency_overrides[get_personal_resource_context] = original_context
+    remaining = []
+    while cursor is not None:
+        response = await client.get("/api/v1/memories", params={"scope": "all", "limit": 2, "after": cursor})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        remaining.extend(row["id"] for row in page["memories"])
+        cursor = page["next_cursor"]
+    assert remaining == expected[3:]
+    offset = (await client.get("/api/v1/memories", params={"scope": "all", "offset": 1, "limit": 2})).json()
+    assert offset["offset"] == 1 and len(offset["memories"]) == 2
+
+
+async def test_memory_cursor_seek_avoids_deep_offset_scan_with_matching_index(tenant: Tenant):
+    from sqlalchemy import event
+
+    from framework.database.connection import get_database
+    from framework.memory.listing import MemoryListPosition
+
+    await tenant.sql(
+        """
+        INSERT INTO memories(owner_user_id,scope,kind,content,created_at,updated_at)
+        SELECT :owner,'user','archival','Cursor plan fixture '||n,
+               timestamp '2026-11-29 12:00:00',timestamp '2026-11-29 12:00:00'-n*interval '1 second'
+        FROM generate_series(1,2000) n
+    """,
+        {"owner": tenant.user_id},
+    )
+    [anchor] = await tenant.sql(
+        """
+        SELECT id::text AS id,updated_at FROM memories WHERE owner_user_id=:owner
+        ORDER BY updated_at DESC,id DESC OFFSET 1900 LIMIT 1
+    """,
+        {"owner": tenant.user_id},
+    )
+    async with tenant_context(tenant.name):
+        db = await get_database()
+    assert db.engine is not None
+    captured = []
+
+    def capture(_conn, _cursor, statement, parameters, _context, _many):
+        if statement.startswith("SELECT memories."):
+            captured.append((statement, parameters))
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        rows = await db.list_memories(
+            tenant.user_id,
+            limit=20,
+            after=MemoryListPosition(
+                "archival",
+                "user",
+                anchor["updated_at"],
+                anchor["id"],
+            ),
+        )
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+    assert len(rows) == 20
+    assert len(captured) == 1
+    statement, parameters = captured[0]
+
+    async def explain():
+        async with db.async_session_factory() as session:
+            connection = await session.connection()
+            value = (
+                await connection.exec_driver_sql("EXPLAIN(ANALYZE,BUFFERS,FORMAT JSON) " + statement, parameters)
+            ).scalar_one()
+        return (json.loads(value) if isinstance(value, str) else value)[0]["Plan"]
+
+    # Only the disposable fixture is altered; exercise the actual concurrent
+    # migration in both directions and verify that it leaves source rows intact.
+    assert tenant.name.startswith("processing-test-")
+
+    async def migrate(direction):
+        from importlib import import_module
+
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        revision = import_module("migrations.versions.0429_memory_management_cursor")
+
+        def apply(connection):
+            with Operations.context(MigrationContext.configure(connection)):
+                getattr(revision, direction)()
+
+        async with db.engine.connect() as connection:
+            await connection.run_sync(apply)
+
+    async def row_digest():
+        [row] = await tenant.sql(
+            "SELECT md5(string_agg(row_to_json(m)::text, '' ORDER BY id)) AS digest FROM memories m"
+        )
+        return row["digest"]
+
+    original_digest = await row_digest()
+    await migrate("downgrade")
+    before = await explain()
+    await migrate("upgrade")
+    assert await row_digest() == original_digest
+    await tenant.sql("ANALYZE memories")
+    after = await explain()
+
+    def nodes(plan):
+        yield plan
+        for child in plan.get("Plans", []):
+            yield from nodes(child)
+
+    def scanned(plan):
+        return max(
+            node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+            for node in nodes(plan)
+            if "Scan" in node["Node Type"]
+        )
+
+    assert any(node.get("Index Name") == "idx_memories_management_cursor" for node in nodes(after)), after
+    assert scanned(before) >= 1900, before
+    # PostgreSQL may cheaply bitmap/sort the final 99 candidates rather than
+    # fetch 20 heap rows in index order. Neither plan should traverse the old prefix.
+    assert scanned(after) <= 100, after
+    print({"memory_cursor_plan": {"before_scanned": scanned(before), "after_scanned": scanned(after)}})

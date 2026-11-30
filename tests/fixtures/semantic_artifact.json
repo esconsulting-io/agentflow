@@ -1,0 +1,50 @@
+{
+  "render_spec": {
+    "version": 1,
+    "sections": [
+      {
+        "key": "overview",
+        "title": "Overview {{/literal}} & <evidence>",
+        "description": "Keep every value and its meaning.",
+        "fields": [
+          {"key": "amount", "label": "Contract value", "kind": "currency", "currency": "USD", "decimal_places": 0},
+          {"key": "precision", "label": "Measured value", "kind": "number", "decimal_places": 4},
+          {"key": "completion", "label": "Completion", "kind": "percentage", "decimal_places": 1},
+          {"key": "summary", "label": "Summary", "kind": "text"},
+          {"key": "health", "label": "Health", "kind": "status", "options": [
+            {"value": "healthy", "label": "Healthy", "tone": "positive"},
+            {"value": "at_risk", "label": "At risk {{/literal}}", "tone": "warning"}
+          ]},
+          {"key": "short_date", "label": "Short date", "kind": "date", "date_style": "short"},
+          {"key": "medium_date", "label": "Medium date", "kind": "date", "date_style": "medium"},
+          {"key": "long_date", "label": "Long date", "kind": "date", "date_style": "long"}
+        ]
+      },
+      {
+        "key": "decisions",
+        "title": "Decisions",
+        "fields": [
+          {"key": "next_steps", "label": "Next steps", "kind": "list"},
+          {"key": "priority", "label": "Priority", "kind": "select", "required": true, "helper_text": "Choose a priority.", "options": [
+            {"value": "high", "label": "High"}, {"value": "low", "label": "Low"}
+          ]},
+          {"key": "assignee", "label": "Assignee", "kind": "select", "required": false, "options": [
+            {"value": "team_a", "label": "Team A"}, {"value": "team_b", "label": "Team B"}
+          ]},
+          {"key": "whole", "label": "Whole amount", "kind": "number", "decimal_places": 0}
+        ]
+      }
+    ]
+  },
+  "example_content": {
+    "amount": 100, "precision": 1.2345, "completion": 10, "summary": "Example summary",
+    "health": "healthy", "short_date": "2026-01-02", "medium_date": "2026-06-30", "long_date": "2026-12-31",
+    "next_steps": ["Example step"], "priority": "high", "assignee": null, "whole": 1
+  },
+  "content": {
+    "amount": 1602.5, "precision": 1234.56789, "completion": 82.3,
+    "summary": "First line: Montréal & 東京\nSecond line: <keep> {{literal}}",
+    "health": "at_risk", "short_date": "2026-01-02", "medium_date": "2026-06-30", "long_date": "2026-12-31",
+    "next_steps": ["Confirm legal owner", "Send renewal order"], "priority": "low", "assignee": null, "whole": -0.01
+  }
+}

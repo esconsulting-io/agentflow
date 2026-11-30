@@ -1,48 +1,9 @@
-"""Where to deliver a run's terminal outcome, held until the run terminates.
+"""Encrypted, run-bound PostgreSQL destinations recorded before callback acceptance.
 
-A caller that does not hold its request open supplies a callback URL and a
-per-run HMAC secret when it starts the turn. The run then executes detached,
-possibly for a long time, and the delivery details have to survive until it
-finishes — on whichever worker happens to finalise it, which is not
-necessarily the one that accepted the request.
-
-**Why this is not stored on the run row.** The obvious home is
-``conversation_runs.extra_metadata``, and it is the wrong one:
-``_conversation_run_to_response`` returns run metadata verbatim, so the signing
-key for a run's callback would be readable by anyone who can read the
-conversation. A signature that its audience can forge proves nothing. Keeping
-the pair out of the durable conversation model entirely is simpler to reason
-about than redacting it at each serializer, where the next serializer someone
-writes reintroduces the leak.
-
-**The secret is stored encrypted.** It is AES-GCM encrypted under
-``ENCRYPTION_KEY`` with the run id as associated data before it reaches Redis,
-travels to the outbox in that form, and is decrypted only by the delivery
-handler at the moment it signs. Binding to the run id means an entry copied
-under another run's key fails to decrypt instead of signing that run's
-callback. Without a configured key a registration is refused rather than
-stored in plain text.
-
-Entries are TTL'd to the hard-ceiling duration, matching
-``detached_run_state``: a run cannot outlive its ceiling, so neither should its
-delivery details, and an abandoned run reclaims its own key without cleanup.
-
-Redis loss degrades to no delivery rather than to a wrong delivery. That is the
-safe direction — a caller waiting on a callback that never arrives falls back to
-its own deadline, whereas a caller woken by an unsigned or misdirected callback
-has been told something false. Deliveries in flight are unaffected: the
-terminal path reads this registry once and hands the details to a durable
-outbox row, so a Redis flush after that point cannot lose the delivery.
-
-**There is no in-process fallback.** The worker that finalises a run is often
-not the one that accepted it — the stale-run reaper runs on whichever replica
-sweeps first — so a per-process registration would be invisible exactly where
-it is needed, while looking like resilience. A per-process map would also grow
-without bound, since a run that never terminalises never removes its entry.
-
-A failed registration is therefore terminal for that turn's callback, and is
-logged and counted so it is visible rather than inferred. The caller still has
-its own deadline, so the cost is latency, not correctness.
+A terminal run transition atomically creates its outbox delivery (migration 0395).
+Redis is read only for registrations accepted by older workers, for at most their
+original hard-ceiling TTL; it is never a fallback for new registration failures.
+Those legacy registrations retain their old crash/outage limitations until drained.
 """
 
 from __future__ import annotations
@@ -51,8 +12,11 @@ import json
 from typing import Any
 
 from redis.exceptions import RedisError
+import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import settings
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.utils.encryption import get_encryption_service
@@ -62,8 +26,6 @@ logger = get_logger()
 
 _KEY_NAMESPACE = redis_key_segment(settings.ENVIRONMENT)
 _KEY_PREFIX = f"agentflow:{_KEY_NAMESPACE}:run_callback:"
-
-_TTL_SECONDS = max(1, int(settings.DETACHED_RUN_HARD_CEILING_SECONDS))
 
 
 def _key(run_id: str) -> str:
@@ -115,14 +77,14 @@ _REGISTRY_ERRORS = (RedisError, RedisUnavailableError)
 async def _require_redis() -> Any:
     redis = await get_shared_redis()
     if redis is None:
-        raise RedisUnavailableError("No shared Redis client is configured; run callbacks cannot be registered")
+        raise RedisUnavailableError("No shared Redis client is configured for pre-upgrade callbacks")
     return redis
 
 
 async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
     """Record where this run's terminal outcome should be delivered.
 
-    Returns whether the registration is durable. The caller needs that answer
+    Returns whether the PostgreSQL registration committed. The caller needs that answer
     rather than a silent best-effort: a request that asked for a callback is
     told either "accepted, stop waiting" or that the callback is unavailable,
     and it can only be told the former once the destination is actually
@@ -143,13 +105,55 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
         safe_increment("run_callback.encryption_unavailable")
         return False
     secret_enc = encryption.encrypt(secret, associated_data=_associated_data(run_id))
-    payload = json.dumps({"url": url, "secret_enc": secret_enc}, separators=(",", ":"))
     try:
-        redis = await _require_redis()
-        await redis.set(_key(run_id), payload, ex=_TTL_SECONDS)
-    except _REGISTRY_ERRORS:  # reported to the caller as False, which fails the turn with 503
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            # Same lock order as terminal CAS: run, then private destination.
+            run = (
+                (
+                    await session.execute(
+                        sa.text("""
+                SELECT status,message_id FROM conversation_runs WHERE id=:run FOR UPDATE
+            """),
+                        {"run": run_id},
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if run is None or not run["message_id"]:
+                return False
+            existing = (
+                (
+                    await session.execute(
+                        sa.text("""
+                SELECT callback_url,secret_enc FROM conversation_run_callbacks WHERE run_id=:run
+            """),
+                        {"run": run_id},
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if existing is not None:
+                if (
+                    existing["callback_url"] != url
+                    or decrypt_run_callback_secret(run_id, existing["secret_enc"]) != secret
+                ):
+                    raise ValueError("A run callback destination is immutable")
+                return True
+            if run["status"] not in {"queued", "running", "waiting_for_user"}:
+                return False
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversation_run_callbacks(run_id,callback_url,secret_enc) VALUES(:run,:url,:secret)
+            """),
+                {"run": run_id, "url": url, "secret": secret_enc},
+            )
+            await session.commit()
+    except SQLAlchemyError:
         logger.error(
-            f"Failed to register completion callback for run {run_id}; the turn is refused",
+            "Failed to persist completion callback; the turn is refused",
             event="run_callback.register_failed",
             data={"run_id": run_id},
             exc_info=True,
@@ -160,10 +164,53 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
 
 
 async def read_run_callback(run_id: str) -> dict[str, str] | None:
+    """Inspect a pending durable destination without exposing it on the run model."""
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        row = (
+            (
+                await session.execute(
+                    sa.text("""
+            SELECT callback_url,secret_enc FROM conversation_run_callbacks WHERE run_id=:run AND outbox_id IS NULL
+        """),
+                    {"run": run_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+    return {"url": row["callback_url"], "secret_enc": row["secret_enc"]} if row else None
+
+
+async def read_callback_delivery(run_id: str) -> tuple[str | None, dict[str, Any] | None] | None:
+    """None means legacy/unregistered; a durable destination may not yet be terminal.
+
+    A delivered outbox row is absent but its stable identity remains, preventing
+    a post-commit notifier or repeated finalizer from creating a second delivery.
+    """
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        row = (
+            (
+                await session.execute(
+                    sa.text("""
+            SELECT c.outbox_id,o.payload FROM conversation_run_callbacks c
+            LEFT JOIN persistence_outbox o ON o.id=c.outbox_id WHERE c.run_id=:run
+        """),
+                    {"run": run_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+    return (str(row["outbox_id"]) if row["outbox_id"] is not None else None, row["payload"]) if row else None
+
+
+async def read_legacy_run_callback(run_id: str) -> dict[str, str] | None:
     """Read this run's delivery details without consuming them.
 
-    Returns ``{"url", "secret_enc"}`` with the secret still encrypted, or
-    ``{"url", "secret"}`` for an entry that holds it in plain text.
+    Legacy only. Returns ``{"url", "secret_enc"}`` with the secret still encrypted, or
+    no value for refused plaintext entries. Refusal leaves the original key intact.
 
     Reading does not clear the key: clearing before the outbox row commits would
     lose the destination on a failure in between. The caller clears it after the
@@ -199,9 +246,14 @@ async def read_run_callback(run_id: str) -> dict[str, str] | None:
         )
         return None
     url = decoded.get("url")
-    # Entries without ``secret_enc`` carry the secret in plain text under ``secret``; they are still delivered.
-    secret_field = "secret_enc" if "secret_enc" in decoded else "secret"
-    secret_value = decoded.get(secret_field)
+    if "secret" in decoded:
+        logger.warning(
+            "Legacy plaintext callback registration refused; operator review required",
+            event="run_callback.plaintext_registration_refused",
+            data={"run_id": run_id},
+        )
+        return None
+    secret_value = decoded.get("secret_enc")
     if not isinstance(url, str) or not isinstance(secret_value, str) or not url or not secret_value:
         logger.warning(
             f"Discarding incomplete completion callback entry for run {run_id}",
@@ -209,10 +261,10 @@ async def read_run_callback(run_id: str) -> dict[str, str] | None:
             data={"run_id": run_id},
         )
         return None
-    return {"url": url, secret_field: secret_value}
+    return {"url": url, "secret_enc": secret_value}
 
 
-async def clear_run_callback(run_id: str) -> None:
+async def clear_legacy_run_callback(run_id: str) -> None:
     """Drop a run's delivery details without delivering."""
     if not run_id:
         return

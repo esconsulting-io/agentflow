@@ -65,7 +65,7 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
         return [payload.body for payload in rendered]
 
     monkeypatch.setattr(endpoints, "get_database", get_database)
-    monkeypatch.setattr(endpoints, "record_audit_event", AsyncMock())
+    monkeypatch.setattr(endpoints, "record_catalog_mutation", AsyncMock())
     monkeypatch.setattr(db_blocks, "get_database", get_database)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -104,6 +104,17 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
             assert (await database.get_prompt_block(name)).body == "Updated for {{ agent_name }}."
             for agent_id in agent_ids:
                 assert await rendered_bodies(agent_id) == [f"Updated for {agent_id}."]
+            exported = await client.get(f"/api/v1/prompt-blocks/{name}/export")
+            assert exported.status_code == 200, exported.text
+            document = exported.json()
+            assert document["body"] == "Updated for {{ agent_name }}."
+            assert not {"owner_scope", "revision", "created_by", "owner_agent_id"} & document.keys()
+            document["name"] = f"copy_{suffix}"
+            copied = await client.post("/api/v1/prompt-blocks", json=document)
+            assert copied.status_code == 201, copied.text
+            assert copied.json()["owner_scope"] == owner
+            readback = await client.get(f"/api/v1/prompt-blocks/copy_{suffix}/export")
+            assert readback.json() == document
             rejected = await client.patch(
                 f"/api/v1/prompt-blocks/{name}",
                 json={"body": "{{ agent_name.upper() }}", "expected_revision": 2},
@@ -125,10 +136,13 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
                 )
                 principal = principal.model_copy(update={"runtime_scope_path": tuple(sibling_path)})
                 assert (await client.get(f"/api/v1/prompt-blocks/{name}")).status_code == 404
+                assert (await client.get(f"/api/v1/prompt-blocks/{name}/export")).status_code == 404
     finally:
         current_auth_principal.reset(token)
         async with database.async_session_factory() as session:
             await session.execute(sa.delete(Agent).where(Agent.id.in_(agent_ids)))
-            await session.execute(sa.delete(PromptBlock).where(PromptBlock.name.in_([name, f"bad_{suffix}"])))
+            await session.execute(
+                sa.delete(PromptBlock).where(PromptBlock.name.in_([name, f"bad_{suffix}", f"copy_{suffix}"]))
+            )
             await session.commit()
         await database.close()

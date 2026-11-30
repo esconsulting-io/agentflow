@@ -6,8 +6,8 @@ from framework.batch.job_store import (
     ASYNC_JOB_RUNNING_STATUSES,
     JobMetadata,
     create_job,
-    reset_failed_job_to_queued,
 )
+from framework.batch.payloads import GoalVersionPayload
 from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
@@ -42,6 +42,7 @@ async def enqueue_goal_check_now(
     budget_context: BudgetContext,
 ) -> str:
     goal = snapshot.goal
+    payload = GoalVersionPayload(goal_id=goal.id, goal_version=goal.version)
     root_call_id = goal_progress_follow_up_call_id(
         goal.id,
         goal.version,
@@ -56,8 +57,7 @@ async def enqueue_goal_check_now(
     request_payload = {
         "background_auth_mode": "internal_proxy",
         "conversation_id": goal.conversation_id,
-        "goal_id": goal.id,
-        "goal_version": goal.version,
+        **payload.model_dump(mode="json"),
     }
     metadata = JobMetadata(
         operation=GOAL_CHECK_NOW_OPERATION,
@@ -68,17 +68,8 @@ async def enqueue_goal_check_now(
         model_policy_overlay=model_policy_overlay,
         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
-    existing = await create_job(job_id, user_id, [], metadata)
+    existing = await create_job(job_id, user_id, [], metadata, retry_failed=True)
     if existing is not None:
-        if existing.get("status") == "failed":
-            reset = await reset_failed_job_to_queued(
-                job_id=job_id,
-                user_id=user_id,
-                items=[],
-                metadata=metadata,
-            )
-            if reset:
-                return job_id
         if existing.get("status") in ASYNC_JOB_RUNNING_STATUSES:
             raise GoalCheckNowAlreadyQueuedError("A re-check is already queued or running for this goal.")
         raise GoalCheckNowAlreadyQueuedError("A re-check already exists for this goal version.")

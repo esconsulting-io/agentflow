@@ -9,8 +9,6 @@ from framework.artifacts.custom_forms import prepare_form_submission
 from framework.artifacts.custom_renderer import CustomArtifactDefinition
 from framework.database.base import ArtifactContentConflict
 
-pytestmark = pytest.mark.unit
-
 SOURCE = """@surface review catalog=basic
 @root
 <Form id="review" title="Project review" submit_label="Send response">

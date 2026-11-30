@@ -7,7 +7,6 @@ import pytest
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.services.timeline_service import TimelineBuilder
 
-pytestmark = [pytest.mark.unit]
 RECALL_OWNER_USER_ID = "auth0|memory-owner"
 
 

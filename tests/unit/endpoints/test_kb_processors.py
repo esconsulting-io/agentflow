@@ -94,7 +94,6 @@ def test_legacy_chunk_overlap_with_auto_chunk_size_is_unprocessable() -> None:
     assert "chunk_overlap requires an explicit chunk_size" in exc.value.detail
 
 
-@pytest.mark.asyncio
 async def test_embedding_model_validation_rejects_whitespace_without_policy_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -112,7 +111,6 @@ async def test_embedding_model_validation_rejects_whitespace_without_policy_look
     validator.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_embedding_model_validation_maps_tenant_policy_errors() -> None:
     from unittest.mock import patch
 
@@ -163,7 +161,6 @@ def test_chunking_strategy_validation_rejects_unknown_values(strategy: str) -> N
     assert "Invalid chunking_strategy" in exc.value.detail
 
 
-@pytest.mark.asyncio
 async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _unexpected_lookup(_name: str, *, owner_scope):
         raise AssertionError("duplicate lookup should not run before request-shape validation")
@@ -187,7 +184,6 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
     assert "Invalid chunking_strategy" in exc.value.detail
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model_id", "output_vector_size", "reason"),
     [
@@ -206,16 +202,13 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
     ],
 )
 async def test_embedding_model_validation_rejects_model_whose_vectors_cannot_be_stored(
-    monkeypatch: pytest.MonkeyPatch, model_id: str, output_vector_size: int | None, reason: str
+    model_id: str, output_vector_size: int | None, reason: str
 ) -> None:
-    import litellm
-
     from framework.extensions import register_platform_model_policy
     from framework.extensions.contributions import extension_contribution_registry
+    from framework.llm.embedding_dimensions import EmbeddingCapabilities
     from framework.llm.model_registry import ModelSpec
 
-    if output_vector_size is not None:
-        monkeypatch.setitem(litellm.model_cost, model_id, {"output_vector_size": output_vector_size})
     snapshot = extension_contribution_registry.snapshot()
     try:
         register_platform_model_policy(
@@ -226,6 +219,7 @@ async def test_embedding_model_validation_rejects_model_whose_vectors_cannot_be_
                     context_window=8191,
                     provider="openai",
                     description="Extension embedding model",
+                    embedding=EmbeddingCapabilities(output_vector_size) if output_vector_size is not None else None,
                     released_at="2026-01-01",
                 )
             },
@@ -243,9 +237,39 @@ async def test_embedding_model_validation_rejects_model_whose_vectors_cannot_be_
     )
 
 
-@pytest.mark.asyncio
 async def test_embedding_model_validation_accepts_every_supported_catalog_model() -> None:
     from framework.llm.model_registry import get_supported_embedding_model_ids
 
     for model_id in get_supported_embedding_model_ids():
         await resolve_kb_embedding_model(model_id, None)
+
+
+@pytest.mark.parametrize("model,known", [("vertex_ai/text-embedding-004", True), ("other/text-embedding-004", False)])
+async def test_declared_legacy_embedding_route_keeps_width_without_provider_borrowing(model, known):
+    from framework.extensions import register_platform_model_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.llm.model_registry import ModelSpec
+
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_platform_model_policy(
+            "legacy-embedding-route",
+            model_specs={
+                model: ModelSpec(
+                    name="Legacy embeddings",
+                    context_window=8192,
+                    provider=model.split("/")[0],
+                    released_at="2026-01-01",
+                )
+            },
+            platform_model_replacements={},
+        )
+        if known:
+            assert await resolve_kb_embedding_model(model, None) == model
+        else:
+            with pytest.raises(HTTPException) as error:
+                await resolve_kb_embedding_model(model, None)
+            assert error.value.status_code == 422
+            assert "has no known vector dimension" in error.value.detail
+    finally:
+        extension_contribution_registry.restore(snapshot)

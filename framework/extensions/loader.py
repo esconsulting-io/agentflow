@@ -17,6 +17,7 @@ from framework.extensions.contracts import (
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.registry import (
     DuplicateExtensionError,
+    ExtensionLoadError,
     ExtensionRegistry,
     LoadedExtension,
     extension_registry,
@@ -26,10 +27,6 @@ from framework.security.redaction import redact_text
 
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _registration_in_progress: ContextVar[bool] = ContextVar("extension_registration_in_progress", default=False)
-
-
-class ExtensionLoadError(RuntimeError):
-    """Raised when one or more configured extensions cannot be loaded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +107,8 @@ def _load_descriptors(module_names: tuple[str, ...]) -> tuple[LoadedExtension, .
                 )
             other = candidates.get(descriptor.id)
             if other is not None:
+                if other.descriptor is descriptor:
+                    continue
                 raise ValueError(f"extension id {descriptor.id!r} is also declared by {other.module_name!r}")
             _validate_content_root(module_name, descriptor)
             if descriptor.migrations is not None:
@@ -136,6 +135,11 @@ def load_extensions(
     """Load descriptors, then explicitly register each extension once; any failure raises."""
     candidates = _load_descriptors(_normalize_module_names(module_names))
 
+    with registry.registering():
+        return _register_extensions(candidates, registry)
+
+
+def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: ExtensionRegistry) -> ExtensionLoadResult:
     # Every descriptor is registered before any callback runs, so callbacks and
     # reentrant loads observe the complete set of content roots.
     pending: list[LoadedExtension] = []
@@ -207,7 +211,9 @@ def load_configured_extensions(
         from config import settings as config_settings
 
         if module_names is None:
-            module_names = config_settings.AGENTFLOW_EXTENSION_MODULES
+            from framework.first_party import configured_first_party_modules
+
+            module_names = (*configured_first_party_modules(), *config_settings.AGENTFLOW_EXTENSION_MODULES)
         if provider_selection is None:
             provider_selection = PluginProviderSelection(
                 admin_auth_provider=config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER,

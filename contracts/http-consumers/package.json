@@ -1,0 +1,13 @@
+{
+  "name": "agentflow-http-consumer-contracts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node generate.mjs && tsc --noEmit",
+    "capture": "node capture.mjs"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

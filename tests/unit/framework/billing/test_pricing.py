@@ -12,8 +12,6 @@ import framework.billing.pricing as pricing
 from framework.billing.pricing import PRICING_VERSION, compute_cost
 from framework.llm.model_registry import get_model_spec
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.mark.parametrize(
     ("model", "tier", "input_cost", "cached_cost", "output_cost"),

@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import pytest
-
 from app.endpoints import artifacts
 from app.endpoints.artifact_action_routes import ARTIFACT_ACTION_ROUTES
 from framework.artifacts.action_metadata import backend_action_route_metadata_for
-
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
 def test_artifact_action_route_registry_declares_specialized_action_families():
@@ -32,7 +28,7 @@ def test_artifacts_router_registers_declarative_action_routes():
     assert "/artifacts/{artifact_id}/podcast-episode/regenerate" in registered_paths
 
 
-def test_backend_action_route_metadata_drives_registered_routes():
+def test_backend_action_route_metadata_matches_registered_routes():
     registered: dict[str, dict[str, dict[str, str]]] = {}
     for route in ARTIFACT_ACTION_ROUTES:
         for action_name in route.action_names:

@@ -1,10 +1,6 @@
 from types import SimpleNamespace
 
-import pytest
-
 from framework.prompts.context_snapshots import build_context_snapshot_map
-
-pytestmark = pytest.mark.unit
 
 
 def test_build_context_snapshot_map_copies_dict_snapshot_per_key():

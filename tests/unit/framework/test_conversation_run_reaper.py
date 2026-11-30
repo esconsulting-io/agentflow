@@ -20,8 +20,6 @@ from framework.services.conversation_service import (
 from framework.utils.datetime_utils import utc_now_naive
 from framework.workers import conversation_run_reaper
 
-pytestmark = pytest.mark.unit
-
 
 async def test_reaper_wakes_every_recovered_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
     reap = AsyncMock(return_value=["conv-1", "conv-2"])

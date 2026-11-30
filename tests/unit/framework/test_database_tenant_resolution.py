@@ -17,7 +17,6 @@ def isolated_tenant(monkeypatch):
     connection.set_current_tenant(previous)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("environment", ["dev", "prod"])
 @pytest.mark.parametrize(
     ("context", "explicit", "expected"),
@@ -45,7 +44,6 @@ async def test_database_routing_precedence(monkeypatch, environment, context, ex
     assert selected == [expected]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("database_url", [None, "not-a-url", "postgresql://localhost"])
 async def test_missing_database_name_still_rejects_unscoped_access(monkeypatch, database_url):
     monkeypatch.setattr(settings, "ENVIRONMENT", "prod")
@@ -55,7 +53,6 @@ async def test_missing_database_name_still_rejects_unscoped_access(monkeypatch, 
         await connection.get_database()
 
 
-@pytest.mark.asyncio
 async def test_url_fallback_still_validates_tenant_name(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "prod")
     monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/invalid.tenant")

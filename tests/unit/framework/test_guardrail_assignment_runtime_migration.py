@@ -3,10 +3,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-import pytest
 from sqlalchemy import create_engine, text
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _record_actions(direction: str) -> list[tuple[str, Any]]:

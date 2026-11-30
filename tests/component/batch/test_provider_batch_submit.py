@@ -8,7 +8,7 @@ import pytest
 from framework.batch import provider_batches
 from framework.batch.models import CompletionRequest
 
-pytestmark = [pytest.mark.component, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _request(**overrides: Any) -> CompletionRequest:

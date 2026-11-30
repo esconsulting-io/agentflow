@@ -8,8 +8,6 @@ import pytest
 
 from scripts.eval import upload as upload_module
 
-pytestmark = pytest.mark.unit
-
 
 def test_eval_id_scenario_and_turn_strips_root_suffix() -> None:
     scenario_id, turn_index = upload_module._eval_id_scenario_and_turn(

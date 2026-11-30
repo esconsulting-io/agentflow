@@ -17,6 +17,7 @@ from framework.decisions import jobs, service
 from framework.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, TenantModelPolicy
 from framework.workers.batch_worker import BatchJobWorker, _request_payload_from_job
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -26,11 +27,10 @@ MODEL = "openrouter/typesafe/jev-1.14"
 async def test_live_item_progress_distinguishes_queued_processing_and_settled_work(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    from litellm.decisions import call
 
     budget, _, _ = funded_processing_tenant
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
-    provider = call._HANDLER.adecisions
+    provider = service.request_decision
     started, release = asyncio.Event(), asyncio.Event()
 
     async def gated_provider(**kwargs):
@@ -38,7 +38,7 @@ async def test_live_item_progress_distinguishes_queued_processing_and_settled_wo
         await release.wait()
         return await provider(**kwargs)
 
-    monkeypatch.setattr(call._HANDLER, "adecisions", gated_provider)
+    monkeypatch.setattr(service, "request_decision", gated_provider)
     token = current_auth_principal.set(principal)
     task = None
     try:
@@ -113,7 +113,7 @@ async def test_decision_progress_recount_is_bounded_by_pages(
 
 
 def native_decision_runtime(monkeypatch, tenant, budget):
-    from litellm.decisions import call
+    from framework.llm.providers import openrouter
 
     monkeypatch.setenv("ENCRYPTION_KEY", "00" * 32)
     principal = authenticated_principal_fixture(
@@ -141,7 +141,7 @@ def native_decision_runtime(monkeypatch, tenant, budget):
     )
     dispatches = []
 
-    async def provider(**kwargs):
+    async def provider(request):
         db = await get_database()
         async with db.async_session_factory() as session:
             attempts = (
@@ -154,7 +154,7 @@ def native_decision_runtime(monkeypatch, tenant, budget):
                 .all()
             )
             assert "dispatchable" in attempts, "No provider traffic before committed monetary admission"
-        dispatches.append(kwargs["body"])
+        dispatches.append(json.loads(request.content))
         payload = {
             "id": f"provider-{len(dispatches)}",
             "model": "typesafe/jev-1.14-20261014",
@@ -162,14 +162,10 @@ def native_decision_runtime(monkeypatch, tenant, budget):
             "answers": {"research": {"type": "noul", "noul": 0.8, "confidence": 0.8}},
             "usage": {"input_tokens": 20, "output_tokens": 0, "cost": 0.00000123},
         }
-        return kwargs["provider_config"].transform_decisions_response(
-            model=kwargs["model"],
-            custom_llm_provider=kwargs["custom_llm_provider"],
-            raw_response=httpx.Response(200, content=json.dumps(payload).encode()),
-            request=kwargs["request"],
-        )
+        return httpx.Response(200, content=json.dumps(payload).encode())
 
-    monkeypatch.setattr(call._HANDLER, "adecisions", provider)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    monkeypatch.setattr(openrouter, "get_shared_http_client", lambda: client)
     return principal, dispatches
 
 
@@ -375,7 +371,7 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
 
     budget, fence, authority = funded_processing_tenant
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "decision-test-internal")
+    configure_test_internal_proxy(monkeypatch)
     set_full_context_fixture(None, processing_tenant, principal.user_id, auth_principal=principal)
     from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -385,6 +381,8 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
     ServiceRegistry.register("llm_service", MockLLMService())
     agent = Agent(name="DecisionFlowAgent")
     tool = evaluate_decisions.get()
+    schema = json.dumps(tool.parameters_schema_without(frozenset()))
+    assert '"probability"' in schema and '"noul"' not in schema
     agent.register_tool(tool)
     conversation = await ConversationService.create_conversation(title="Decision flow", owner_user_id=principal.user_id)
     context = ExecutionContext(
@@ -399,7 +397,7 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
     executor = ToolExecutor(tool_manager=agent.tool_manager, memory_manager=agent.memory_manager, agent_name=agent.name)
     arguments = {
         "items": [{"id": "one", "state": "Find the latest filing"}],
-        "questions": {"research": {"type": "noul", "instructions": "Needs research?"}},
+        "questions": {"research": {"type": "probability", "instructions": "Needs research?"}},
         "blocking": blocking,
     }
     async with standalone_conversation_writer(
@@ -431,10 +429,13 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
         (task,) = context.get_custom_metrics()["background_tasks"]
         job = await job_store.get_status(task["task_id"])
         config = job_store.parse_job_metadata(job)["config"]
+        # Jobs queued by the previous tool version carry the provider spelling.
+        queued_args = json.loads(config["raw_args"])
+        queued_args["questions"]["research"]["type"] = "noul"
         await process_tool_job(
             task["task_id"],
             tool_obj=tool,
-            raw_args=config["raw_args"],
+            raw_args=json.dumps(queued_args),
             tool_call_id=config["tool_call_id"],
             tool_name=config["tool_name"],
             conversation_id=config["conversation_id"],
@@ -447,6 +448,11 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
     parts = await ConversationService.get_conversation_parts(conversation.id, limit=None)
     (response,) = [part for part in parts if part.part_type == "tool_response"]
     assert response.output_data["status"] == "completed"
-    assert response.output_data["results"][0]["answers"]["research"]["noul"] == 0.8
+    assert response.output_data["questions"]["research"]["type"] == "probability"
+    assert response.output_data["results"][0]["answers"]["research"] == {
+        "type": "probability",
+        "probability": 0.8,
+        "confidence": 0.8,
+    }
     assert len(dispatches) == 1
     assert (await authority.read(fence)).settled_usd == Decimal("0.00000123")

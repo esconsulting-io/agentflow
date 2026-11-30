@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints import execution
+from app import agent_start_service as execution
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -30,7 +30,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _QUESTION = "Summarize the open renewals for this quarter."
 _CHILD_QUERY = "List the renewals that close this quarter."
@@ -99,7 +99,7 @@ async def test_a_delegated_turn_closes_the_sub_agent_runner_without_a_cross_cont
             tenant_name=os.environ["TENANT"],
         )
 
-        response = await execution._chat_with_agent_impl(
+        response = await execution.execute_agent_chat(
             request=BaseAgentRequest(message=_QUESTION, message_id=f"message_{uuid4().hex}", stream=False, debug=True),
             id=agent.id,
             current_user=principal,

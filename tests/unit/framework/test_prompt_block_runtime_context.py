@@ -4,21 +4,22 @@ import pytest
 
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.context.tool_context import clear_context
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, PromptContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture(autouse=True)
 def _clean_context():
     clear_context()
+    previous_tenant = get_current_tenant()
+    set_current_tenant("timezone-tenant")
     yield
     clear_context()
+    set_current_tenant(previous_tenant)
 
 
-@pytest.mark.asyncio
 async def test_runtime_prompt_context_exposes_timezone_and_scopes_cached_output(monkeypatch: pytest.MonkeyPatch):
     registry = PromptBlockRegistry()
     observed_timezones: list[str | None] = []
@@ -65,3 +66,25 @@ async def test_runtime_prompt_context_exposes_timezone_and_scopes_cached_output(
     assert "Europe/Berlin" in berlin["timezone_runtime_probe"]
     assert cached_new_york == new_york
     assert observed_timezones == ["America/New_York", "Europe/Berlin"]
+
+
+def test_queued_context_cannot_restore_a_previous_core_memory_revision():
+    """A delayed job must recapture current withdrawal authority instead of replaying producer state."""
+    from framework.execution.runtime_context import RuntimeContext
+
+    context = RuntimeContext(
+        memory_enabled=True,
+        core_memory_withdrawal_revision="old-captured-revision",
+        system_prompt_configuration_sha256="old-selected-definition",
+    )
+    assert context.copy().core_memory_withdrawal_revision == "old-captured-revision"
+    assert context.copy().system_prompt_configuration_sha256 == "old-selected-definition"
+    payload = context.to_payload()
+    assert "system_prompt_configuration_sha256" not in payload
+    assert RuntimeContext.from_payload(payload).system_prompt_configuration_sha256 is None
+    with pytest.raises(ValueError, match="Unexpected runtime context fields: system_prompt_configuration_sha256"):
+        RuntimeContext.from_payload({**payload, "system_prompt_configuration_sha256": "old-selected-definition"})
+    assert "core_memory_withdrawal_revision" not in payload
+    assert RuntimeContext.from_payload(payload).core_memory_withdrawal_revision is None
+    with pytest.raises(ValueError, match="Unexpected runtime context fields: core_memory_withdrawal_revision"):
+        RuntimeContext.from_payload({**payload, "core_memory_withdrawal_revision": "old-captured-revision"})

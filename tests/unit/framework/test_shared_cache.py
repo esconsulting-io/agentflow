@@ -24,8 +24,6 @@ import pytest
 from framework.utils import local_ttl_cache as local_ttl_cache_module, shared_cache as shared_cache_module
 from framework.utils.shared_cache import SharedCache, _emit_metric
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture()
 def _mock_metrics_client():
@@ -68,7 +66,6 @@ def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_local_fallback_hit(_no_redis, _mock_metrics_client):
     cache = SharedCache(cache_name="test_local", ttl_sec=60)
     await cache.set("k1", {"value": 42})
@@ -85,7 +82,6 @@ async def test_shared_cache_local_fallback_hit(_no_redis, _mock_metrics_client):
     assert "backend:local" in tags
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_miss_emits_none_backend(_no_redis, _mock_metrics_client):
     cache = SharedCache(cache_name="test_miss", ttl_sec=60)
     result = await cache.get("nothing")
@@ -97,7 +93,6 @@ async def test_shared_cache_miss_emits_none_backend(_no_redis, _mock_metrics_cli
     assert "backend:none" in tags
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_redis_key_is_prefixed_with_cache_name(_no_redis):
     cache = SharedCache(cache_name="profile", ttl_sec=60)
     assert cache._redis_key("user1") == "agentflow_cache:profile:user1"
@@ -115,7 +110,6 @@ def test_shared_cache_rejects_empty_cache_name():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_redis_hit_returns_deserialized_value(_mock_metrics_client, monkeypatch):
     mock_redis = AsyncMock()
     mock_redis.get.return_value = '{"title": "Engineer", "is_manager": true}'
@@ -134,7 +128,6 @@ async def test_shared_cache_redis_hit_returns_deserialized_value(_mock_metrics_c
     assert "outcome:hit" in tags
 
 
-@pytest.mark.asyncio
 async def test_redis_hit_populates_local_fallback_for_outage_protection(monkeypatch):
     """A worker that only reads from Redis must still build up its local
     cache so transient Redis outages don't force cold-fetch fallthroughs.
@@ -158,7 +151,6 @@ async def test_redis_hit_populates_local_fallback_for_outage_protection(monkeypa
     assert result_2 == {"value": "from-redis"}
 
 
-@pytest.mark.asyncio
 async def test_local_first_read_short_circuits_redis_for_warm_key(_mock_metrics_client, monkeypatch):
     """After a warm key is loaded into local via a Redis hit, subsequent
     reads of the same key on the same worker must NOT pay a Redis
@@ -192,7 +184,6 @@ async def test_local_first_read_short_circuits_redis_for_warm_key(_mock_metrics_
     assert len(local_hit_calls) >= 3
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_redis_write_serializes_and_sets_ttl(monkeypatch):
     mock_redis = AsyncMock()
     cache = SharedCache(cache_name="profile", ttl_sec=300)
@@ -207,7 +198,6 @@ async def test_shared_cache_redis_write_serializes_and_sets_ttl(monkeypatch):
     assert call_args.kwargs["ex"] == 300
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_redis_read_error_is_a_cache_miss(_mock_metrics_client, monkeypatch):
     mock_redis = AsyncMock()
     mock_redis.get.side_effect = ConnectionError("redis down")
@@ -224,7 +214,6 @@ async def test_shared_cache_redis_read_error_is_a_cache_miss(_mock_metrics_clien
     assert "outcome:miss" in tags
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_redis_write_error_keeps_local_fallback(monkeypatch):
     mock_redis = AsyncMock()
     mock_redis.set.side_effect = ConnectionError("redis down")
@@ -239,7 +228,6 @@ async def test_shared_cache_redis_write_error_keeps_local_fallback(monkeypatch):
     assert cache._local.get("k1") == {"value": 1}
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_stalled_redis_operations_preserve_local_contract(monkeypatch):
 
     monkeypatch.setattr(shared_cache_module, "_REDIS_OPERATION_TIMEOUT_SECONDS", 0.001)
@@ -273,7 +261,6 @@ async def test_shared_cache_stalled_redis_operations_preserve_local_contract(mon
     assert "tenant-a:user-1" not in cache._local
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_prefix_invalidation_batches_redis_deletes(monkeypatch):
 
     first_page = [
@@ -306,7 +293,6 @@ async def test_shared_cache_prefix_invalidation_batches_redis_deletes(monkeypatc
     ]
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_unserializable_value_skips_redis_keeps_local(monkeypatch):
     """Values that cannot be serialized skip Redis but still populate local.
 
@@ -330,7 +316,6 @@ async def test_shared_cache_unserializable_value_skips_redis_keeps_local(monkeyp
     assert cache._local.get("k1") is cyclic
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_non_json_value_skips_redis_without_stringifying(monkeypatch):
     """Redis entries must not change type just because ``str(value)`` works."""
     mock_redis = AsyncMock()
@@ -344,7 +329,6 @@ async def test_shared_cache_non_json_value_skips_redis_without_stringifying(monk
     assert cache._local.get("k1") is lock
 
 
-@pytest.mark.asyncio
 async def test_shared_cache_malformed_redis_json_is_a_cache_miss(_mock_metrics_client, monkeypatch):
     mock_redis = AsyncMock()
     mock_redis.get.return_value = "not-json{"

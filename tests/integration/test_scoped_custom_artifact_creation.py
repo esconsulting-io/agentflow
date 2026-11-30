@@ -12,9 +12,9 @@ from framework.database.migration_models import (
     Conversation,
     ScopedResourceBindingModel,
 )
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.plugins.contracts import ScopeRef
 from framework.services.custom_artifact_service import CustomArtifactDraftInvalidError, finalize_custom_artifact_draft
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
@@ -278,7 +278,12 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
             assert update.status_code == 403
             label = "Artifact type" if kind == "artifact" else "Skill"
             message = f"{label} definition can only be edited at its creation scope."
-            assert update.json() == {"code": "permission_denied", "message": message, "details": None}
+            assert update.json() == {
+                "request_id": update.headers["X-Request-ID"],
+                "code": "permission_denied",
+                "message": message,
+                "details": None,
+            }
         else:
             assert update.status_code == 404
     assert legacy["id"] in {row["id"] for row in listing.json()}
@@ -293,8 +298,8 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
 async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_ownership(
     scoped_draft, processing_tenant, kind
 ):
-    from framework.artifacts import get_artifact
     from framework.context.tool_context import set_auth_principal
+    from framework.extensions.api.artifacts import get_artifact, list_artifacts
     from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
     from framework.skills import get_skill_by_id
     from tests.fixtures.principals import authenticated_principal_fixture
@@ -356,11 +361,13 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
             )
         )
         definition = (
-            await get(db, resource_id, include_unavailable=True, include_archived=True)
+            await get(resource_id, include_unavailable=True, include_archived=True)
             if kind == "artifact"
             else await get(db, resource_id)
         )
         if kind == "artifact":
+            catalog = await list_artifacts(include_unavailable=True, include_archived=True)
+            assert (resource_id in {row.id for row in catalog}) is (expected_owner is not None)
             from framework.artifacts.catalog import get_artifact_labels
 
             statements = []

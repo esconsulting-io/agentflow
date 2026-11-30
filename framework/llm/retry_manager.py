@@ -26,46 +26,55 @@ Usage:
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+import math
 from typing import Any, TypeVar
 
 import httpx
-
-# LiteLLM is a required project dependency; fail fast if its typed exception
-# surface is unavailable instead of silently weakening retry classification.
-from litellm.exceptions import (
-    APIConnectionError as LiteLLMAPIConnectionError,
-    RateLimitError as LiteLLMRateLimitError,
-    ServiceUnavailableError as LiteLLMServiceUnavailableError,
-    Timeout as LiteLLMTimeout,
-)
 
 # Generic network and timeout exceptions (LiteLLM handles LLM-specific errors internally)
 from tenacity import (
     retry as tenacity_retry,
     retry_if_exception,
     stop_after_attempt,
+    stop_before_delay,
     wait_fixed,
     wait_random_exponential,
 )
 
 from framework.exceptions import ToolError
+from framework.llm.providers.errors import parse_retry_after
+from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import RetryStrategy
 
 # Type variable for generic return type
 T = TypeVar("T")
 
 
-def provider_retry_after_seconds(exc: BaseException) -> float | None:
-    """Return the wait in seconds a provider asked for on a failed request, or ``None``.
+def log_provider_retry_exhausted(
+    exc: BaseException, *, owner: str, attempts: int, elapsed_seconds: float, stop_reason: str
+) -> None:
+    get_logger().warning(
+        f"Provider stream retry limit reached after {attempts} attempt(s) with {type(exc).__name__}",
+        event="llm.stream_open_retry_exhausted",
+        data={
+            "owner": owner,
+            "error_type": type(exc).__name__,
+            "status_code": getattr(exc, "status_code", None),
+            "provider": getattr(exc, "llm_provider", None),
+            "model": getattr(exc, "model", None),
+            "attempts": attempts,
+            "elapsed_ms": int(elapsed_seconds * 1000),
+            "retry_after_seconds": provider_retry_after_seconds(exc),
+            "stop_reason": stop_reason,
+        },
+    )
 
-    Reads the provider response's ``retry-after-ms`` header, then ``Retry-After``
-    in delta-seconds or HTTP-date form. litellm keeps the provider headers on the
-    error's ``response`` for chat completions and on ``litellm_response_headers``
-    for the Responses API; both sources are read. A header the provider sent in
-    neither form carries no usable wait and is treated as absent.
-    """
+
+def provider_retry_after_seconds(exc: BaseException) -> float | None:
+    """Read a native cooldown or both LiteLLM provider header sources, without losing the requested wait."""
+    value = getattr(exc, "retry_after", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return float(value)
     headers = httpx.Headers()
     for source in (
         getattr(getattr(exc, "response", None), "headers", None),
@@ -76,23 +85,13 @@ def provider_retry_after_seconds(exc: BaseException) -> float | None:
     retry_after_ms = headers.get("retry-after-ms")
     if retry_after_ms is not None:
         try:
-            return max(0.0, float(retry_after_ms) / 1000)
+            milliseconds = float(retry_after_ms)
         except ValueError:
             pass
-    retry_after = headers.get("retry-after")
-    if retry_after is None:
-        return None
-    try:
-        return max(0.0, float(retry_after))
-    except ValueError:
-        pass
-    try:
-        retry_at = parsedate_to_datetime(retry_after)
-    except (TypeError, ValueError):
-        return None
-    if retry_at.tzinfo is None:
-        return None
-    return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+        else:
+            if math.isfinite(milliseconds):
+                return max(0.0, milliseconds / 1000)
+    return parse_retry_after(headers.get("retry-after"))
 
 
 def _retry_if_retryable_exception_type(exception_types: tuple[type[Exception], ...]):
@@ -118,6 +117,8 @@ class RetryManager:
         backoff_factor: float = 2.0,
         retry_on_exceptions: list[type[Exception]] | None = None,
         max_retry_time: float | None = None,
+        max_total_retry_time: float | None = None,
+        respect_retry_after: bool = False,
     ) -> dict[str, Any]:
         """
         Create a standardized retry configuration dictionary.
@@ -129,6 +130,13 @@ class RetryManager:
             backoff_factor: Multiplier for exponential backoff
             retry_on_exceptions: List of exception types to retry on
             max_retry_time: Per-wait cap (ceiling on any single backoff sleep)
+            max_total_retry_time: Wall-clock ceiling on the *entire* retry
+                sequence (sum of all attempts + backoffs). When set, the stop
+                condition becomes ``stop_after_attempt | stop_before_delay`` so
+                whichever bound trips first ends retrying. Used by the
+                interactive LLM path to keep jittered retries inside the
+                agent's total turn budget; ``None`` (default) preserves the
+                attempt-only stop for tool/enrichment callers.
 
         Returns:
             Dictionary with retry configuration including tenacity decorator
@@ -144,7 +152,14 @@ class RetryManager:
 
         max_attempts = max_retries + 1 if retry_enabled else 1
 
+        # Default stop: cap attempt count. When a total-time budget is given,
+        # OR it with stop_before_delay so the sequence also ends once the
+        # wall-clock ceiling is hit (whichever trips first). This keeps the
+        # interactive LLM path's jittered retries inside the agent turn
+        # budget without changing the attempt-only stop for other callers.
         stop_condition = stop_after_attempt(max_attempts)
+        if max_total_retry_time is not None:
+            stop_condition = stop_condition | stop_before_delay(max_total_retry_time)
 
         retry_config = {
             "retry_enabled": retry_enabled,
@@ -173,10 +188,26 @@ class RetryManager:
             else:  # Fixed delay
                 retry_config["wait"] = wait_fixed(retry_delay)
 
+            if respect_retry_after:
+                jittered_wait = retry_config["wait"]
+
+                def provider_wait(state):
+                    cooldown = provider_retry_after_seconds(state.outcome.exception())
+                    return cooldown if cooldown is not None else jittered_wait(state)
+
+                retry_config["wait"] = provider_wait
+
             # Set up exception types to retry on
             if retry_on_exceptions:
                 retry_config["retry"] = _retry_if_retryable_exception_type(tuple(retry_on_exceptions))
             else:
+                from litellm.exceptions import (
+                    APIConnectionError as LiteLLMAPIConnectionError,
+                    RateLimitError as LiteLLMRateLimitError,
+                    ServiceUnavailableError as LiteLLMServiceUnavailableError,
+                    Timeout as LiteLLMTimeout,
+                )
+
                 # Default transient errors: network/timeout + LLM rate-limits
                 default_retry_exceptions = (
                     ToolError,

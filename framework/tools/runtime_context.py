@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import copy
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping
 
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.budget import BudgetContext, budget_context_scope
@@ -40,6 +40,8 @@ class ToolExecutionContext:
     """Stable call coordinates for one tool invocation."""
 
     call_id: str
+    # Set by Tool.run for the logical call, stable over approval and worker attempts.
+    idempotency_key: str | None = None
     parent_call_id: str | None = None
     root_call_id: str | None = None
     # Local token budget for the receiving model; absent outside an agent run.
@@ -111,6 +113,7 @@ class ToolClientContext:
     owner_pre_authorized_tools: tuple[str, ...] = ()
     eval_environment: str | None = None
     eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
+    tool_effects_mode: Literal["live", "isolated"] = "live"
     timezone: str | None = None
     """The requesting user's IANA timezone (``RuntimeContext.user_timezone``); None for runs that sent none."""
 
@@ -193,6 +196,7 @@ class ToolRuntimeSnapshot:
             agent_message_chain_id=self.client.agent_message_chain_id,
             eval_environment=self.client.eval_environment,
             eval_tool_mocks=copy.deepcopy(self.client.eval_tool_mocks),
+            tool_effects_mode=self.client.tool_effects_mode,
             goal_mode_active=self.client.goal_mode_active,
             goal_unattended=self.client.goal_unattended,
             goal_autonomy=self.client.goal_autonomy,
@@ -222,6 +226,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "agent_message_chain_id",
         "eval_environment",
         "eval_tool_mocks",
+        "tool_effects_mode",
         "goal_mode_active",
         "goal_unattended",
         "goal_autonomy",
@@ -301,6 +306,7 @@ def _project_request_context(
             agent_message_chain_id=request.agent_message_chain_id,
             eval_environment=request.eval_environment,
             eval_tool_mocks=copy.deepcopy(request.eval_tool_mocks),
+            tool_effects_mode=request.tool_effects_mode,
             goal_mode_active=request.goal_mode_active,
             goal_unattended=request.goal_unattended,
             goal_autonomy=request.goal_autonomy,
@@ -392,10 +398,6 @@ def build_tool_runtime_context(
     )
 
 
-# Identity providers of chat-workspace members not linked to an account; a linked member runs as the account.
-_CHAT_WORKSPACE_PROVIDERS: frozenset[str] = frozenset({"slack", "teams"})
-
-
 def _principal_context(*, agent_id: str | None, tenant_id: str | None, user_id: str | None) -> ToolPrincipalContext:
     """The call's identity, with the verified human details of the authenticated principal ``user_id`` names."""
     principal = get_auth_principal()
@@ -406,9 +408,7 @@ def _principal_context(*, agent_id: str | None, tenant_id: str | None, user_id: 
         agent_id=agent_id,
         tenant_id=tenant_id,
         user_id=user_id,
-        account_user_id=(
-            user_id if human is not None and human.identity.provider not in _CHAT_WORKSPACE_PROVIDERS else None
-        ),
+        account_user_id=user_id if human is not None and human.has_personal_account else None,
         user_email=human.email if human is not None else None,
         user_display_name=human.name if human is not None else None,
     )

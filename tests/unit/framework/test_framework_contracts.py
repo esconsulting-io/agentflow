@@ -10,13 +10,8 @@ import contextlib
 import re
 from typing import Any
 
-import pytest
-
 from framework.llm.response_formats import strict_json_schema
 from framework.models.core_models import LLMParams
-
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 
 # ---------------------------------------------------------------------------
 # 1. LLMParams must accept every response_format shape the framework produces

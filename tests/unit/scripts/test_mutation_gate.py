@@ -1,10 +1,64 @@
 from __future__ import annotations
 
+import ast
 from subprocess import CompletedProcess
 
 import pytest
 
 from scripts import mutation_gate
+
+
+@pytest.mark.parametrize(
+    ("source", "old", "new", "expected"),
+    [
+        (
+            "async def read():\n    yield await shield(task)\n",
+            "yield await shield(task)",
+            "yield await task",
+            "async def read():\n    yield await task\n",
+        ),
+        ("call(value=1, session=session)\n", "session=session,", "", "call(value=1)\n"),
+        (
+            '@tool(concurrency="coordination")\ndef ask():\n    pass\n',
+            'concurrency="coordination",',
+            "",
+            "@tool()\ndef ask():\n    pass\n",
+        ),
+        (
+            'query = "SELECT * FROM rows WHERE owner IS NOT NULL"\n',
+            "WHERE owner IS NOT NULL",
+            "",
+            'query = "SELECT * FROM rows "\n',
+        ),
+    ],
+)
+def test_mutations_cross_formatting_without_losing_unique_target(source, old, new, expected):
+    mutation = mutation_gate.Mutation("formatting", "example.py", old, new, "behavior", ())
+    for candidate in (source, ast.unparse(ast.parse(source))):
+        changed = mutation_gate.mutated_source(mutation, candidate.encode())
+        assert changed is not None
+        assert ast.dump(ast.parse(changed)) == ast.dump(ast.parse(expected))
+        assert mutation_gate.mutated_source(mutation, (candidate + "\n" + candidate).encode()) is None
+
+
+def test_mutation_tokens_preserve_literal_whitespace_and_unicode_columns():
+    mutation = mutation_gate.Mutation("quoted", "example.py", "WHERE label = 'a b'", "WHERE TRUE", "behavior", ())
+    assert mutation_gate.mutated_source(mutation, b"q = \"SELECT * WHERE label = 'a b'\"") is not None
+    assert mutation_gate.mutated_source(mutation, b"q = \"SELECT * WHERE label = 'a  b'\"") is None
+    multiline = mutation_gate.Mutation("multiline", "example.py", '"""first\n value"""', '"changed"', "behavior", ())
+    assert mutation_gate.mutated_source(multiline, b'q = """first\n value"""') is not None
+    assert mutation_gate.mutated_source(multiline, b'q = """first\nvalue"""') is None
+    unsupported = mutation_gate.Mutation(
+        "foreign", "example.py", "WHERE label = 'first\n value'", "WHERE TRUE", "behavior", ()
+    )
+    assert mutation_gate.mutated_source(unsupported, ("q = " + repr(unsupported.old)).encode()) is None
+    source = 'async def read():\n    label = "é"; yield (await shield(task))\n'
+    for function in (None, "read"):
+        mutation = mutation_gate.Mutation(
+            "unicode", "example.py", "await shield(task)", "await task", "behavior", (), function=function
+        )
+        changed = mutation_gate.mutated_source(mutation, source.encode())
+        assert changed == source.replace("await shield(task)", "await task").encode()
 
 
 @pytest.mark.parametrize(
@@ -14,6 +68,7 @@ from scripts import mutation_gate
         (1, "1 failed, 2 passed in 0.10s", mutation_gate.SuiteOutcome.CAUGHT),
         (0, "3 skipped in 0.10s", mutation_gate.SuiteOutcome.INVALID),
         (2, "1 error in 0.10s", mutation_gate.SuiteOutcome.INVALID),
+        (1, "provider warning: 3 failed requests", mutation_gate.SuiteOutcome.INVALID),
     ],
 )
 def test_run_suite_distinguishes_caught_mutations_from_invalid_runs(
@@ -31,3 +86,29 @@ def test_run_suite_distinguishes_caught_mutations_from_invalid_runs(
     outcome, _summary = mutation_gate._run_suite(("tests/unit/example.py",), database=False)
 
     assert outcome is expected
+
+
+def test_history_clock_mutation_tracks_its_function_across_formatting():
+    mutation = next(entry for entry in mutation_gate.MUTATIONS if entry.id == "M24-sent-at-anchor-wall-clock")
+    expression = b"started_at.replace(\n        microsecond = 0,\n    )"
+    source = (
+        b"def other(started_at):\n    return started_at.replace(microsecond=0)\n\n"
+        b"def stamp_user_message(started_at):\n    return " + expression + b"\n"
+    )
+    assert mutation_gate.mutated_source(mutation, source) == source.replace(expression, mutation.new.encode())
+    assert mutation_gate.mutated_source(mutation, source + b"    return " + expression + b"\n") is None
+
+
+def test_capacity_mutation_selects_its_qualified_method_and_rejects_ambiguity():
+    mutation = next(entry for entry in mutation_gate.MUTATIONS if entry.id == "M123-tool-root-capacity-bypass")
+    expression = b"self.counts.get(\n            lease.scope, 0,\n        ) < settings.TOOL_ROOT_CONCURRENCY_LIMIT"
+    source = (
+        b"class OtherPool:\n    def acquire(self, lease):\n        return "
+        + mutation.old.encode()
+        + b"\n\nclass _LocalPool:\n    def acquire(self, lease):\n        return "
+        + expression
+        + b"\n"
+    )
+    assert mutation_gate.mutated_source(mutation, source) == source.replace(expression, b"True")
+    assert mutation_gate.mutated_source(mutation, source + b"        return " + expression + b"\n") is None
+    assert mutation_gate.mutated_source(mutation, source.replace(b"class _LocalPool:", b"class RenamedPool:")) is None

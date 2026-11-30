@@ -16,8 +16,6 @@ from framework.knowledge.base import Document
 from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance
 from framework.knowledge.search_config import _create_fallback_config, validate_search_config
 
-pytestmark = [pytest.mark.unit]
-
 
 def _doc(doc_id: str, **metadata) -> Document:
     return Document(id=doc_id, content=f"content-{doc_id}", metadata=metadata)

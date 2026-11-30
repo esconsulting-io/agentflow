@@ -21,11 +21,10 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
-import litellm
-
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
+from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import (
     data_provenance_disclosure,
@@ -34,9 +33,12 @@ from framework.prompts.system_context import (
     wrap_turn_context,
 )
 from framework.prompts.utils import xml_attr
+from framework.utils.token_count import count_text_tokens
 from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
+
+MAX_AUTOMATIC_KB_TOKENS = 16_384
 
 
 @dataclass(frozen=True)
@@ -271,7 +273,7 @@ def render_attached_document(
             attrs={"id": file_id, "file": filename, "type": "file", "status": document.status},
         )
 
-    text = escape_context_body(document.text)
+    text = document.text
     page_count = document.page_count
     source_was_truncated = document.preview_truncated
 
@@ -310,7 +312,9 @@ def render_attached_document(
     def fits_context_limit(tag: str) -> bool:
         try:
             # LiteLLM's default tokenizer: the attachment is sized before any model is chosen.
-            return litellm.token_counter(text=tag) <= MAX_ATTACHMENT_CONTEXT_TOKENS
+            from litellm import token_counter
+
+            return token_counter(text=tag) <= MAX_ATTACHMENT_CONTEXT_TOKENS
         except Exception:  # noqa: BLE001 - byte bound is a safe upper bound when tokenizer lookup fails
             return len(tag.encode("utf-8")) <= MAX_ATTACHMENT_CONTEXT_TOKENS
 
@@ -336,82 +340,59 @@ def _group_kb_results(
     kb_results: dict[str, Any] | None,
     *,
     max_results_per_kb: int,
-    snippet_chars: int,
+    model: str | None,
 ) -> tuple[list[str], int, int, list[str]]:
-    """
-    Return:
-      (kb_tag_blocks, total_results, included_results, kb_ids_in_order)
-    """
-    if kb_results is None:
-        return [], 0, 0, []
-    results = kb_results["results"]
-    total = kb_results["total_results"]
+    """Pack complete ranked hits within one token allowance shared by all KBs."""
+    if kb_results is None or not kb_results["results"]:
+        return [], kb_results["total_results"] if kb_results is not None else 0, 0, []
 
-    # Preserve first-seen order of KBs as they appear in results.
-    kb_order: list[tuple[str, str]] = []  # (kb_id, kb_name)
-    per_kb: dict[tuple[str, str], list[dict[str, Any]]] = {}
-
-    for r in results:
-        kb_id = r["kb_id"]
-        kb_name = r["kb_name"]
-        key = (kb_id, kb_name)
-        if key not in per_kb:
-            per_kb[key] = []
-            kb_order.append(key)
-        per_kb[key].append(r)
-
-    blocks: list[str] = []
+    # Preparation may precede model selection. Bound the complete retrieval even in that case.
+    window = get_model_context_window(model) if model else None
+    remaining = min(MAX_AUTOMATIC_KB_TOKENS, window // 4) if window else MAX_AUTOMATIC_KB_TOKENS
+    groups: dict[tuple[str, str], list[str]] = {}
     included = 0
-    kb_ids_in_order: list[str] = []
-
-    for kb_id, kb_name in kb_order:
-        kb_ids_in_order.append(kb_id)
-        result_lines: list[str] = []
-        index = 0
-        for r in per_kb[(kb_id, kb_name)][:max_results_per_kb]:
-            try:
-                chunk_view, document_view = build_kb_chunk_model_view(r)
-            except ValueError as exc:
-                # A hit with no readable chunk text has nothing to show; it
-                # must not fail the turn it was retrieved for.
-                logger.warning(
-                    f"Skipping KB result without a readable chunk: {exc}",
-                    event="context_aggregation.kb_result_skipped",
-                    data={"kb_id": kb_id},
-                )
-                continue
-            index += 1
-            snippet = escape_context_body(chunk_view.content)
-            snippet = _middle_truncate(
-                snippet,
-                max_chars=snippet_chars,
-                head_chars=int(snippet_chars * 0.7),
-                tail_chars=int(snippet_chars * 0.3),
-            )
-            result_lines.append(
-                named_context_block(
-                    "result",
-                    snippet,
-                    attrs={
-                        "index": index,
-                        "file": document_view.file_name,
-                        "type": "kb",
-                        "id": chunk_view.citation_id,
-                        "chunk_index": chunk_view.chunk_index,
-                        "source": chunk_view.source,
-                        "section": chunk_view.section,
-                    },
-                )
-            )
-            included += 1
-
-        attrs = f'name="{xml_attr(kb_name)}"'
+    for hit in kb_results["results"]:
+        kb_id, kb_name = hit["kb_id"], hit["kb_name"]
+        header = f'<retrieved_knowledge name="{xml_attr(kb_name)}"'
         if kb_id:
-            attrs += f' uuid="{xml_attr(kb_id)}"'
-        results_body = "\n".join(result_lines)
-        blocks.append(f"<retrieved_knowledge {attrs}>\n{results_body}\n</retrieved_knowledge>")
+            header += f' uuid="{xml_attr(kb_id)}"'
+        header += ">"
+        key = (kb_id, header)
+        lines = groups.get(key, [])
+        if len(lines) >= max_results_per_kb:
+            continue
+        try:
+            chunk, document = build_kb_chunk_model_view(hit)
+        except ValueError as exc:
+            logger.warning(
+                f"Skipping KB result without a readable chunk: {exc}",
+                event="context_aggregation.kb_result_skipped",
+                data={"kb_id": kb_id},
+            )
+            continue
+        result = named_context_block(
+            "result",
+            chunk.content,
+            attrs={
+                "index": len(lines) + 1,
+                "file": document.file_name,
+                "type": "kb",
+                "id": chunk.citation_id,
+                "chunk_index": chunk.chunk_index,
+                "source": chunk.source,
+                "section": chunk.section,
+            },
+        )
+        addition = "\n" + result if lines else f"{header}\n{result}\n</retrieved_knowledge>\n\n"
+        cost = count_text_tokens(addition)
+        if cost > remaining:
+            continue
+        remaining -= cost
+        groups.setdefault(key, []).append(result)
+        included += 1
 
-    return blocks, total, included, kb_ids_in_order
+    blocks = ["\n".join([header, *lines, "</retrieved_knowledge>"]) for (_, header), lines in groups.items()]
+    return blocks, kb_results["total_results"], included, [kb_id for kb_id, _ in groups]
 
 
 UNAVAILABLE_REASON_GUIDANCE = (
@@ -446,7 +427,9 @@ def _format_unavailable_tag(unavailable: list[UnavailableContextRef]) -> str | N
             values = {"system": entry.system, "type": entry.type, "id": entry.id, "reason": entry.reason}
             attrs = " ".join(f'{key}="{xml_attr(value)}"' for key, value in values.items() if value)
             lines.append(f"<context_ref {attrs} />")
-    return named_context_block("context_refs_unavailable", "\n".join(lines))
+    # Every attribute above is escaped; this body contains only server-owned markup.
+    body = "\n".join(lines)
+    return f"<context_refs_unavailable>\n{body}\n</context_refs_unavailable>"
 
 
 CONNECTED_SOURCE_PROVENANCE = "connected-source content"
@@ -459,15 +442,6 @@ def _resolved_mention_attrs(entity: ResolvedMention) -> dict[str, str | None]:
     return {"system": entity.system, "type": entity.type, "id": entity.id, "name": entity.name}
 
 
-def _resolved_mention_content(entity: ResolvedMention, *, max_chars: int, head_chars: int, tail_chars: int) -> str:
-    return _middle_truncate(
-        escape_context_body(entity.content),
-        max_chars=max_chars,
-        head_chars=head_chars,
-        tail_chars=tail_chars,
-    )
-
-
 def render_resolved_mention(
     entity: ResolvedMention,
     *,
@@ -476,11 +450,33 @@ def render_resolved_mention(
     tail_chars: int = ENTITY_TAIL_CHARS,
 ) -> str:
     """Render one resolved mention as the ``<resolved_mention>`` block every mention path shares."""
-    return named_context_block(
-        "resolved_mention",
-        _resolved_mention_content(entity, max_chars=max_chars, head_chars=head_chars, tail_chars=tail_chars),
-        attrs=_resolved_mention_attrs(entity),
-    )
+    content = _fit_mention_body(entity.content, max_chars if max_chars > 0 else None, head_chars, tail_chars)
+    if content is None:
+        raise ValueError("Mention content budget cannot fit a truncation notice")
+    return named_context_block("resolved_mention", content, attrs=_resolved_mention_attrs(entity))
+
+
+def _fit_mention_body(content: str, budget: int | None, head_chars: int, tail_chars: int) -> str | None:
+    """Fit the serialized text budget while retaining complete source characters."""
+    if budget is None or (len(content) <= budget and len(escape_context_body(content)) <= budget):
+        return content
+    available = budget - len(f"(truncated {len(content)} characters)")
+    if available < 0:
+        return None
+
+    def take(characters: str, limit: int) -> tuple[str, int]:
+        used = 0
+        for index, character in enumerate(characters):
+            cost = len(escape_context_body(character))
+            if used + cost > limit:
+                return characters[:index], used
+            used += cost
+        return characters, used
+
+    head, used = take(content[: max(0, head_chars)], available * 7 // 10)
+    tail_chars = min(max(0, tail_chars), len(content) - len(head))
+    tail, _ = take(content[-tail_chars:][::-1] if tail_chars else "", available - used)
+    return f"{head}(truncated {len(content) - len(head) - len(tail)} characters){tail[::-1]}"
 
 
 def _format_entity_tags(
@@ -496,26 +492,19 @@ def _format_entity_tags(
     dropped: list[UnavailableContextRef] = []
     remaining_total = max_total_chars if max_total_chars > 0 else None
     for index, ent in enumerate(entities):
-        content = _resolved_mention_content(ent, max_chars=max_chars, head_chars=head_chars, tail_chars=tail_chars)
         attrs = _resolved_mention_attrs(ent)
-        prefix = named_context_block("resolved_mention", "", attrs=attrs).split("\n", 1)[0] + "\n"
-        suffix = "\n</resolved_mention>"
+        budget = max_chars if max_chars > 0 else None
         if remaining_total is not None:
-            content_budget = remaining_total - len(prefix) - len(suffix)
-            if content_budget <= 0:
-                # Out of budget. Report the remainder instead of dropping it silently.
-                dropped.extend(
-                    UnavailableContextRef(system=rest.system, type=rest.type, id=rest.id, reason="budget")
-                    for rest in entities[index:]
-                )
-                break
-            if len(content) > content_budget:
-                content = _middle_truncate(
-                    content,
-                    max_chars=content_budget,
-                    head_chars=min(head_chars, max(0, int(content_budget * 0.7))),
-                    tail_chars=min(tail_chars, max(0, int(content_budget * 0.3))),
-                )
+            envelope_size = len(named_context_block("resolved_mention", "", attrs=attrs))
+            remaining_body = remaining_total - envelope_size
+            budget = min(budget, remaining_body) if budget is not None else remaining_body
+        content = _fit_mention_body(ent.content, budget, head_chars, tail_chars)
+        if content is None:
+            dropped.extend(
+                UnavailableContextRef(system=rest.system, type=rest.type, id=rest.id, reason="budget")
+                for rest in entities[index:]
+            )
+            break
         tag = named_context_block("resolved_mention", content, attrs=attrs)
         tags.append(tag)
         if remaining_total is not None:
@@ -531,7 +520,7 @@ def build_llm_input_with_context_tags(
     entities: list[ResolvedMention] | None = None,
     unavailable: list[UnavailableContextRef] | None = None,
     max_kb_results_per_kb: int = 5,
-    kb_snippet_chars: int = 800,
+    model: str | None = None,
     max_document_chars: int = MAX_DOCUMENT_CHARS,
     document_head_chars: int = DOCUMENT_HEAD_CHARS,
     document_tail_chars: int = DOCUMENT_TAIL_CHARS,
@@ -555,7 +544,7 @@ def build_llm_input_with_context_tags(
     kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
         kb_results,
         max_results_per_kb=max_kb_results_per_kb,
-        snippet_chars=kb_snippet_chars,
+        model=model,
     )
 
     doc_tags = [

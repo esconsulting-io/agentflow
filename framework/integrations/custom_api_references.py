@@ -1,6 +1,6 @@
 """Validate saved tool references against the current tenant before persistence."""
 
-from typing import Any
+from typing import Any, cast
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,15 +10,21 @@ from framework.database.migration_models import CustomApiIntegrationModel, Tenan
 from framework.integrations.manifests import INTEGRATION_SPECS
 
 
+class CustomApiReferenceError(ValueError):
+    """A saved-tool dependency is unavailable in the current tenant."""
+
+
 async def validate_custom_api_references(
     dependencies: list[dict[str, Any]], *, session: AsyncSession | None = None
 ) -> None:
-    references = {
-        entry.get("integration_id", entry.get("provider_id")): entry.get("mode", "required") == "required"
-        and entry.get("required", True)
-        for entry in dependencies
-        if entry.get("integration_id", entry.get("provider_id")) not in INTEGRATION_SPECS
-    }
+    references: dict[str, bool] = {}
+    for entry in dependencies:
+        reference = cast(str, entry.get("integration_id", entry.get("provider_id")))
+        if reference in INTEGRATION_SPECS:
+            continue
+        # Every required declaration must hold; a later optional edge cannot erase it.
+        required = entry.get("mode", "required") == "required" and entry.get("required", True)
+        references[reference] = references.get(reference, False) or required
     if not references:
         return
     if session is None:
@@ -54,17 +60,17 @@ async def validate_custom_api_references(
     for reference, required in references.items():
         match = by_reference.get(reference)
         if match is None:
-            raise ValueError(
+            raise CustomApiReferenceError(
                 f"Integration reference {reference!r} does not exist in this tenant. Create it in Integrations first."
             )
         definition, encrypted = match
         if not definition.is_active:
-            raise ValueError(f"Integration reference {reference!r} is inactive.")
+            raise CustomApiReferenceError(f"Integration reference {reference!r} is inactive.")
         if (
             required
             and definition.auth_type != "none"
             and not (isinstance(encrypted, dict) and encrypted.get("api_key"))
         ):
-            raise ValueError(
+            raise CustomApiReferenceError(
                 f"Integration reference {reference!r} is not configured. Save its credentials in Integrations first."
             )

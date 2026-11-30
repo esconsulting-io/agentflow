@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, Query, Request, Response
+from pydantic import BaseModel
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
@@ -22,6 +23,11 @@ from framework.knowledge.document_source import (
 )
 
 
+class KnowledgeBaseDocumentPage(BaseModel):
+    items: list[KnowledgeBaseDocumentResponse]
+    next_cursor: str | None
+
+
 @router.get(
     "/{knowledge_base_id}/files",
     response_model=list[KnowledgeBaseDocumentResponse],
@@ -35,14 +41,29 @@ async def list_kb_files(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     after: Annotated[str | None, Query(min_length=1, max_length=1400)] = None,
 ) -> list[KnowledgeBaseDocumentResponse]:
+    """Historical list contract with the continuation in a response header."""
+    page = await list_kb_documents(request, knowledge_base_id, current_user, limit, after)
+    if page.next_cursor is not None:
+        response.headers["X-Next-Cursor"] = page.next_cursor
+    return page.items
+
+
+@router.get("/{knowledge_base_id}/documents", responses=api_error_responses(403, 404, 422))
+async def list_kb_documents(
+    request: Request,
+    knowledge_base_id: KnowledgeBaseIdPath,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=1400)] = None,
+) -> KnowledgeBaseDocumentPage:
     """Indexed documents with the sizes recorded at ingestion: the original file's size, or a web page's length."""
     after_document_id = None
-    if after is not None:
+    if cursor is not None:
         try:
-            after_document_id = base64.b64decode(after, altchars=b"-_", validate=True).decode("utf-8")
+            after_document_id = base64.b64decode(cursor, altchars=b"-_", validate=True).decode("utf-8")
             if not after_document_id or len(after_document_id) > 255 or after_document_id != after_document_id.strip():
                 raise ValueError("Invalid document identifier")
-            if base64.urlsafe_b64encode(after_document_id.encode()).decode() != after:
+            if base64.urlsafe_b64encode(after_document_id.encode()).decode() != cursor:
                 raise ValueError("Noncanonical cursor")
         except (ValueError, UnicodeError, binascii.Error) as exc:
             raise ApiError(
@@ -54,10 +75,9 @@ async def list_kb_files(
     documents = await kb.vector_db.list_documents(
         limit=limit + 1, after_document_id=after_document_id, denied_resource_ids=denied
     )
+    next_cursor = None
     if len(documents) > limit:
-        response.headers["X-Next-Cursor"] = base64.urlsafe_b64encode(
-            documents[limit - 1]["document_id"].encode()
-        ).decode()
+        next_cursor = base64.urlsafe_b64encode(documents[limit - 1]["document_id"].encode()).decode()
     files: list[KnowledgeBaseDocumentResponse] = []
     for doc in documents[:limit]:
         document_id = doc["document_id"]
@@ -86,4 +106,4 @@ async def list_kb_files(
             )
         )
     logger.info(f"Returning {len(files)} files for knowledge base '{knowledge_base_id}'")
-    return files
+    return KnowledgeBaseDocumentPage(items=files, next_cursor=next_cursor)

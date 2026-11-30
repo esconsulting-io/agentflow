@@ -77,7 +77,12 @@ not inherit a stale conversation-pinned memory block.
 
 `framework/services/llm_request_snapshot_service.py` now captures every enabled
 model call, including delegated calls. It stores the exact redacted provider
-request in the snapshot params, plus the system/developer and tool blobs. Root
+request in a content-addressed blob alongside the system/developer and tool blobs.
+The debug read path also supports older rows containing inline requests. Migration 0386 adds the
+nullable provider-blob reference and builds its retention index concurrently. Deploy the schema before
+upgrading workers. During a mixed-version rollout, older debug readers can omit the new blob from
+their view. The foreign key protects it if an old reaper tries to sweep it. The new reaper retries
+retention on its next scheduled run. Retain this schema on application rollback. Root
 calls retain the capture-time history-fidelity check; delegated calls persist an
 explicit `history_scope: delegated` field so the read path knows that root
 history reconstruction is unavailable rather than claiming a false match.
@@ -361,9 +366,9 @@ The initial deterministic slice is implemented:
   reviewed rows by the harness. Action-specific schemas and server validation
   reject unreviewed or wrong-scope targets. Updates preserve expiry by default;
   changing or clearing it requires `set_valid_until=true`.
-- Explicit `save_memory` and `forget_memory` calls suppress the next scheduled
-  memory review for that conversation, so the background maintainer does not
-  immediately duplicate or reintroduce the tool-directed change.
+- An explicit `save_memory` leaves the full pending transcript eligible for review. The
+  reviewer sees the current memories, and an exact duplicate add reuses the existing row.
+  An explicit `forget_memory` suppresses the next review to protect the user’s deletion.
 
 The remaining lifecycle gaps are deliberate and visible:
 
@@ -416,9 +421,8 @@ with one substantive user/assistant turn is eligible once two new substantive
 parts exist. Tool, sub-agent, system, reasoning, and partial streaming parts
 remain excluded from the review text.
 
-The scheduler keeps the existing generation supersession and explicit
-`save_memory` suppression. It now checkpoints the highest processed root-part
-`seq` in Redis/local state and reads only the next unprocessed root-part range,
+The scheduler debounces concurrent requests. Each curator checkpoints the highest
+processed root-part `seq` in PostgreSQL and reads the next unprocessed root-part range,
 so a 100k window cannot mark an older omitted prefix as complete. Transient
 failures restore the checkpoint so a later scheduled run can retry. A bounded
 follow-up schedules another review when more parts remain, and the recurring

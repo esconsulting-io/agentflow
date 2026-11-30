@@ -26,19 +26,19 @@ import sqlalchemy as sa
 from sqlalchemy import text
 
 from framework.agents import identity as agent_identity
+from framework.agents.configuration_service import (
+    AgentConfigurationService,
+    InvalidToolAssignmentsError,
+    validate_artifact_ids,
+    validate_skill_ids,
+    validate_tool_ids,
+)
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
-from framework.services.subagent_service import (
-    InvalidToolAssignmentsError,
-    SubAgentService,
-    validate_artifact_ids,
-    validate_skill_ids,
-    validate_tool_ids,
-)
 
 pytestmark = [
     pytest.mark.integration,
@@ -65,7 +65,7 @@ async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch
     }
     try:
         await db.upsert_agent(shipped, preserve_system_overrides=True)
-        await SubAgentService.update_agent(
+        await AgentConfigurationService.update_agent(
             agent_id,
             {
                 "description": "Tenant description",
@@ -89,7 +89,7 @@ async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch
         assert converged.llm_config["model"] == "openai/gpt-5.4-mini"
         assert converged.max_turns == 5
 
-        await SubAgentService.update_agent(agent_id, {"label": ""})
+        await AgentConfigurationService.update_agent(agent_id, {"label": ""})
         restored = await db.upsert_agent(shipped, preserve_system_overrides=True)
         assert restored.metadata["label"] == "Shipped label"
     finally:
@@ -119,7 +119,7 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
             kb_options = KBRetrievalOptions(
                 limit=3, neighboring_chunks_count=2, query_count=2, search_type="keyword", enable_query_rewrite=True
             )
-            await SubAgentService.update_agent(
+            await AgentConfigurationService.update_agent(
                 agent_id,
                 {
                     "memory_policy": policy.model_dump(),
@@ -293,10 +293,10 @@ async def test_agent_update_preserves_bundled_registration_name() -> None:
             await session.commit()
 
         with pytest.raises(PermissionError, match="Use the display name to rename a bundled agent"):
-            await SubAgentService.update_agent(system_agent_id, {"name": "DifferentRegistration"})
+            await AgentConfigurationService.update_agent(system_agent_id, {"name": "DifferentRegistration"})
 
         with pytest.raises(PermissionError, match="Cannot edit bundled agent internal fields: is_system_agent"):
-            await SubAgentService.update_agent(system_agent_id, {"is_system_agent": False})
+            await AgentConfigurationService.update_agent(system_agent_id, {"is_system_agent": False})
     finally:
         await _delete_agents(db, [system_agent_id])
 
@@ -313,22 +313,30 @@ async def test_main_agent_configuration_is_editable_but_always_available(monkeyp
             session.add(Agent(id=agent_id, name=agent_name, description="Original", is_system_agent=True))
             await session.commit()
 
-        response = await SubAgentService.update_agent(agent_id, {"description": "Updated"})
+        response = await AgentConfigurationService.update_agent(agent_id, {"description": "Updated"})
         saved = await db.get_agent(agent_id)
         assert saved is not None and response is not None
         assert response.description == saved.description == "Updated"
 
         with pytest.raises(ValueError, match="always available"):
-            await SubAgentService.update_agent(agent_id, {"available": False})
+            await AgentConfigurationService.update_agent(agent_id, {"available": False})
         saved = await db.get_agent(agent_id)
         assert saved is not None and saved.available is True
     finally:
         await _delete_agents(db, [agent_id])
 
 
-async def test_non_main_system_subagent_can_change_parents() -> None:
+async def test_non_main_system_subagent_can_change_parents(monkeypatch) -> None:
+    from framework.agents.agent_factory import AgentFactory
+    from framework.agents.sub_agent import SubAgent
+
+    class HandoffSystemSubAgent(SubAgent):
+        pass
+
+    monkeypatch.setattr(AgentFactory, "_implementations", dict(AgentFactory._implementations))
     db = await get_database()
     suffix = uuid4().hex[:12]
+    AgentFactory.register_implementation(f"HandoffSysChild{suffix}", HandoffSystemSubAgent)
     child_id = f"handoff-sysreparent-child-{suffix}"
     parent_a_id = f"handoff-sysreparent-a-{suffix}"
     parent_b_id = f"handoff-sysreparent-b-{suffix}"
@@ -349,10 +357,10 @@ async def test_non_main_system_subagent_can_change_parents() -> None:
             )
             await session.commit()
 
-        await SubAgentService.assign_sub_agent(parent_b_id, child_id)
-        await SubAgentService.unassign_sub_agent(parent_a_id, child_id)
+        await AgentConfigurationService.assign_sub_agent(parent_b_id, child_id)
+        await AgentConfigurationService.unassign_sub_agent(parent_a_id, child_id)
 
-        assert await SubAgentService.list_active_parent_ids_by_child([child_id]) == {child_id: [parent_b_id]}
+        assert await AgentConfigurationService.list_active_parent_ids_by_child([child_id]) == {child_id: [parent_b_id]}
     finally:
         await _delete_agents(db, [child_id, parent_a_id, parent_b_id])
 
@@ -470,7 +478,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             )
             await session.commit()
         with pytest.raises(ValueError, match="assigned resources changed"):
-            await SubAgentService.create_agent(
+            await AgentConfigurationService.create_agent(
                 parent_ids=[],
                 user_id="clone-test",
                 name=stale_name,
@@ -497,7 +505,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 {"id": parent_id, "tool": str(tool_id)},
             )
             await session.commit()
-        created = await SubAgentService.create_agent(
+        created = await AgentConfigurationService.create_agent(
             parent_ids=[],
             user_id="clone-test",
             name=f"CloneAdopted{suffix}",

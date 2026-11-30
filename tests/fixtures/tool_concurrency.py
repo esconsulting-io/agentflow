@@ -30,7 +30,9 @@ class ObservedRedis:
         return result
 
 
-def slot_worker(url: str, tenant: str, root: str, limits: tuple[int, int], pipe: Connection) -> None:
+def slot_worker(
+    url: str, tenant: str, root: str, limits: tuple[int, int], pipe: Connection, parallel_safe: bool = True
+) -> None:
     """An independent worker process; observe real Redis replies without replacing admission."""
 
     async def run():
@@ -46,7 +48,12 @@ def slot_worker(url: str, tenant: str, root: str, limits: tuple[int, int], pipe:
         capacity.get_shared_redis = get_redis
         try:
             async with capacity.tool_operation_slot(
-                tenant_id=tenant, root_call_id=root, call_id=str(uuid4()), tool_name="probe", cancellation_token=None
+                tenant_id=tenant,
+                root_call_id=root,
+                call_id=str(uuid4()),
+                tool_name="probe",
+                cancellation_token=None,
+                parallel_safe=parallel_safe,
             ):
                 pipe.send("entered")
                 assert await asyncio.to_thread(pipe.recv) == "release"

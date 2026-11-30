@@ -2,11 +2,7 @@ import sys
 
 import pytest
 
-from framework.registry import tool_registry
-from framework.toolkits.discovery import import_toolkit_modules
 from framework.tools.discovery import ToolDiscoveryError, import_tool_modules
-
-pytestmark = pytest.mark.unit
 
 
 def _remove_modules(module_prefix: str) -> None:
@@ -92,37 +88,3 @@ def test_import_tool_modules_can_report_or_raise_import_failures(tmp_path, monke
         import_tool_modules("broken_tools")
 
     _remove_modules("broken_tools")
-
-
-def test_import_toolkit_modules_recurses_into_toolkit_packages(tmp_path, monkeypatch):
-    package_root = tmp_path / "sample_toolkits"
-    toolkit = package_root / "example"
-    toolkit.mkdir(parents=True)
-    (package_root / "__init__.py").write_text("", encoding="utf-8")
-    (toolkit / "__init__.py").write_text("", encoding="utf-8")
-    (toolkit / "TOOLKIT.py").write_text("VALUE = 1\n", encoding="utf-8")
-
-    monkeypatch.syspath_prepend(str(tmp_path))
-
-    result = import_toolkit_modules("sample_toolkits")
-
-    assert "sample_toolkits.example.TOOLKIT" in result.loaded_modules
-    assert result.failed_modules == {}
-
-    _remove_modules("sample_toolkits")
-
-
-def test_production_toolkits_package_registers_no_tools(isolated_service_registry):  # noqa: ARG001
-    registry_snapshot = _snapshot_tool_registry(tool_registry)
-
-    _remove_modules("toolkits")
-    tool_registry.clear()
-
-    try:
-        result = import_toolkit_modules()
-
-        assert result.loaded_modules == ["toolkits"]
-        assert tool_registry.list_all_tools() == []
-    finally:
-        _restore_tool_registry(tool_registry, registry_snapshot)
-        _assert_tool_registry_matches_snapshot(tool_registry, registry_snapshot)

@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +19,7 @@ from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentR
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
+from framework.domain_errors import DomainOperationError
 from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
 from framework.logging.enhanced_logger import get_logger
@@ -94,7 +94,7 @@ def agent_catalog_entry(config: AgentConfig) -> AgentCatalogEntry:
 def _require_agent_access(entry: AgentCatalogEntry) -> AgentCatalogEntry:
     """Keep API admission independent of executable construction."""
     if not agent_is_accessible(entry.name, get_auth_principal()):
-        raise HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
+        raise DomainOperationError("access_denied", "Tenant admin permission required for this agent.")
     return entry
 
 
@@ -118,7 +118,7 @@ async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession
     try:
         validated_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Agent ID is required") from None
+        raise DomainOperationError("invalid_request", "Agent ID is required") from None
     assert validated_id is not None
     try:
         db = await get_database()
@@ -139,7 +139,7 @@ async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession
             agent_id=validated_id,
         ) from exc
     if config is None or not config.is_active:
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_id}' not found")
+        raise DomainOperationError("not_found", f"Agent with ID '{validated_id}' not found")
     try:
         return _require_agent_access(agent_catalog_entry(config))
     except ValueError as exc:
@@ -161,7 +161,9 @@ def _skip_reason(exc: Exception) -> str:
     return type(exc).__name__
 
 
-async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
+async def list_agent_catalog(
+    registry: "DatabaseBackedRegistry", *, detail_agent_id: str | None = None
+) -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
     """Two projected metadata reads on one short lease, then enrich.
 
     Each payload carries ``parent_ids``: the active parents the agent is assigned to as a sub-agent.
@@ -175,12 +177,13 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 (
                     await session.execute(
                         text("""
-                SELECT a.id, a.name, a.description, a.icon, a.is_system_agent,
+                SELECT a.id, a.revision, a.name, a.description, a.icon, a.is_system_agent,
                        a.llm_config, a.memory_policy, a.prompt_chips,
                        a.retrieval_mode, a.kb_retrieval_options, a.max_turns, a.voice, a.style, a.verbosity,
                        a.keep_messages, a.created_by_user_id, a.sub_agent_count,
                        a.created_at, a.updated_at, a.is_active, a.available,
-                       CASE WHEN json_typeof(a.additional_context) = 'object'
+                       CASE WHEN a.id = :detail_agent_id THEN a.additional_context
+                            WHEN json_typeof(a.additional_context) = 'object'
                             THEN '{}'::json ELSE a.additional_context END AS additional_context,
                        -- json accepts NUL and lone surrogate escapes that jsonb and the
                        -- json functions reject; hand those documents to Python whole.
@@ -188,7 +191,8 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                                  AND a.extra_metadata::text !~ '\\\\u(0000|[dD][89a-fA-F])' THEN
                            (SELECT COALESCE(json_object_agg(key, value), '{}'::json)
                             FROM json_each(a.extra_metadata)
-                            WHERE key IN ('label', 'icon_color', 'require_approval'))
+                            WHERE key IN ('label', 'icon_color', 'require_approval')
+                               OR (a.id = :detail_agent_id AND key IN ('animation_type', 'locked_arguments')))
                            ELSE a.extra_metadata END AS metadata,
                        COALESCE(t.tool_rows, '[]'::jsonb) AS tool_rows,
                        COALESCE(k.kb_count, 0) AS kb_count,
@@ -236,7 +240,8 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                     WHERE rel.is_active = true GROUP BY rel.child_id
                 ) p ON p.child_id = a.id
                 WHERE a.is_active = true ORDER BY a.updated_at DESC
-            """)
+            """),
+                        {"detail_agent_id": detail_agent_id},
                     )
                 )
                 .mappings()
@@ -263,6 +268,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
         # Same coercion as agent_model_to_config: a falsy stored value is an empty object.
         metadata = row["metadata"] or {}
         config = AgentConfig(
+            revision=row["revision"],
             id=row["id"],
             name=row["name"],
             description=row["description"],

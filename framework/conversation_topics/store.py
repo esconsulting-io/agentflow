@@ -19,6 +19,7 @@ from framework.conversation_topics.models import (
     TopicSettings,
     TopicWrite,
 )
+from framework.conversation_topics.population import TOPIC_POPULATION_SQL
 from framework.database.connection import get_async_session
 from framework.database.migration_models import visible_root_message_sql
 from framework.logging.enhanced_logger import get_logger
@@ -32,8 +33,7 @@ TOPIC_COLORS = ("#4285F4", "#8E24AA", "#0A8043", "#EF6C00", "#AD1557", "#009688"
 SCHEDULE = "*/5 * * * *"
 # Historical inactive chats stay outside collection; new activity on an old chat can qualify.
 ELIGIBLE = f"""
-    c.is_active AND c.owner_user_id IS NOT NULL AND c.scope_partition_key IS NULL
-    AND c.origin_type IN ('user_chat', 'embedded_chat', 'slack_thread')
+    {TOPIC_POPULATION_SQL}
     AND c.last_message_at >= (SELECT activity_start_at AT TIME ZONE 'UTC' FROM conversation_topic_settings)
     AND c.last_message_at <= (now() AT TIME ZONE 'UTC') - interval '24 hours'
     AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id

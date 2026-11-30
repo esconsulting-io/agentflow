@@ -7,8 +7,6 @@ import pytest
 
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.mark.parametrize("related_id", ["", " padded "])
 def test_scope_write_request_rejects_invalid_related_id(related_id: str) -> None:

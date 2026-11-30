@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator, Callable
 import contextlib
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-import os
 import threading
 import time
 from typing import Protocol
@@ -15,13 +14,9 @@ from typing import Protocol
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from framework.database.base import (
-    DB_MAX_OVERFLOW_DEFAULT,
-    DB_POOL_SIZE_DEFAULT,
-    parse_env_bool,
-    parse_env_int,
-)
+from config.tenant_database import TenantDatabaseRegistrySettings, pool_capacity
 from framework.database.errors import DatabaseBusyError
+from framework.database.schema_readiness import require_tenant_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
 from framework.utils.async_tasks import await_cancellation_safe
@@ -54,7 +49,7 @@ def _assert_admission_limit_fits_pool_capacity(limit: int) -> None:
     The limit must never exceed ``DB_POOL_SIZE + DB_MAX_OVERFLOW``: admission
     beyond pool capacity reintroduces QueuePool waits up to ``DB_POOL_TIMEOUT``
     — the silent 30s stall the fast retryable 503 exists to prevent. Defaults
-    (12 <= 5 + 10) satisfy the invariant; a config that breaks it fails loudly
+    (11 <= 1 + 10) satisfy the invariant; a config that breaks it fails loudly
     instead of degrading latency quietly.
 
     Checked when the registry is constructed *and enabled*, not at import: a
@@ -62,54 +57,12 @@ def _assert_admission_limit_fits_pool_capacity(limit: int) -> None:
     managed registry off must not brick the ``DB_TENANT_REGISTRY_ENABLED=false``
     rollback, which never opens a managed lease and so cannot hit the stall.
     """
-    pool_capacity = parse_env_int("DB_POOL_SIZE", DB_POOL_SIZE_DEFAULT, minimum=1) + parse_env_int(
-        "DB_MAX_OVERFLOW", DB_MAX_OVERFLOW_DEFAULT, minimum=0
-    )
-    if limit > pool_capacity:
+    capacity = pool_capacity()
+    if limit > capacity:
         raise ValueError(
             f"DB_TENANT_ADMISSION_LIMIT ({limit}) exceeds pool capacity "
-            f"DB_POOL_SIZE + DB_MAX_OVERFLOW ({pool_capacity}); admission past pool capacity "
+            f"DB_POOL_SIZE + DB_MAX_OVERFLOW ({capacity}); admission past pool capacity "
             "queues on the pool for up to DB_POOL_TIMEOUT instead of failing fast"
-        )
-
-
-def _env_float(name: str, default: float, *, minimum: float) -> float:
-    raw = os.getenv(name)
-    try:
-        value = default if raw is None else float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a number") from exc
-    if value < minimum:
-        raise ValueError(f"{name} must be greater than or equal to {minimum}")
-    return value
-
-
-@dataclass(frozen=True, slots=True)
-class TenantDatabaseRegistrySettings:
-    """Opt-in admission, eviction, and shutdown settings."""
-
-    enabled: bool = False
-    tenant_admission_limit: int = 5
-    process_admission_limit: int = 50
-    admission_timeout_seconds: float = 1.0
-    retry_after_seconds: int = 1
-    idle_eviction_enabled: bool = False
-    idle_ttl_seconds: float = 900.0
-    sweep_interval_seconds: float = 60.0
-    shutdown_timeout_seconds: float = 20.0
-
-    @classmethod
-    def from_env(cls) -> TenantDatabaseRegistrySettings:
-        return cls(
-            enabled=parse_env_bool("DB_TENANT_REGISTRY_ENABLED", False),
-            tenant_admission_limit=parse_env_int("DB_TENANT_ADMISSION_LIMIT", 12, minimum=1),
-            process_admission_limit=parse_env_int("DB_PROCESS_ADMISSION_LIMIT", 50, minimum=1),
-            admission_timeout_seconds=_env_float("DB_ADMISSION_TIMEOUT_SECONDS", 1.0, minimum=0.001),
-            retry_after_seconds=parse_env_int("DB_BUSY_RETRY_AFTER_SECONDS", 1, minimum=1),
-            idle_eviction_enabled=parse_env_bool("DB_TENANT_IDLE_EVICTION_ENABLED", False),
-            idle_ttl_seconds=_env_float("DB_TENANT_IDLE_TTL_SECONDS", 900.0, minimum=0.001),
-            sweep_interval_seconds=_env_float("DB_TENANT_SWEEP_INTERVAL_SECONDS", 60.0, minimum=0.001),
-            shutdown_timeout_seconds=_env_float("DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS", 20.0, minimum=0.0),
         )
 
 
@@ -125,7 +78,8 @@ class _AdmissionGate:
         self.waiting += 1
         self._emit_counts()
         try:
-            await asyncio.wait_for(self._semaphore.acquire(), timeout=timeout_seconds)
+            async with asyncio.timeout(timeout_seconds):
+                await self._semaphore.acquire()
         except TimeoutError as exc:
             safe_increment("database.admission.saturated", tags=[f"scope:{self.scope}"], include_tenant=False)
             raise DatabaseBusyError(scope=self.scope, retry_after_seconds=1) from exc
@@ -287,6 +241,7 @@ class TenantDatabaseRegistry:
             await await_cancellation_safe(self._dispose_entries(evicted, reason="capacity"))
             database = self._create_database(tenant_name)
             await database.initialize()
+            await require_tenant_schema(database)
             entry = self._build_entry(tenant_name, database)
             async with self._lock:
                 if self._draining:
@@ -398,17 +353,18 @@ class TenantDatabaseRegistry:
         deadline = started + self.settings.admission_timeout_seconds
         try:
             if self.settings.enabled:
-                await self._process_gate.acquire(self.settings.admission_timeout_seconds)
-                process_acquired = True
-                remaining = max(0.001, deadline - time.monotonic())
+                # A hot tenant's queued borrowers must not consume process-wide permits.
                 try:
-                    await entry.tenant_gate.acquire(remaining)
+                    await entry.tenant_gate.acquire(self.settings.admission_timeout_seconds)
                 except DatabaseBusyError as exc:
                     raise DatabaseBusyError(
                         scope=exc.scope,
                         retry_after_seconds=self.settings.retry_after_seconds,
                     ) from exc
                 tenant_acquired = True
+                remaining = max(0.001, deadline - time.monotonic())
+                await self._process_gate.acquire(remaining)
+                process_acquired = True
             async with self._lock:
                 entry.pending_leases -= 1
                 pending_lease_registered = False

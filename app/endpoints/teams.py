@@ -6,19 +6,17 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 import jwt
-from microsoft_teams.api import MessageActivity
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.teams_operations import current_user_email, enroll_current_user, get_bot, list_bots, save_bot
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.teams.client import require_connector_url, validate_activity_token
 from framework.teams.events import normalize_teams_channel_message
-from framework.teams.identity import current_user_email
 from framework.teams.jobs import TeamsTurnJob, queue_teams_turn
 from framework.teams.models import TeamsAccountConnection, TeamsBotSettings, TeamsBotView
-from framework.teams.service import enroll_current_user, get_bot, list_bots, save_bot
 
 router = APIRouter(prefix="/teams", tags=["teams"])
 
@@ -115,6 +113,8 @@ async def receive_activity(tenant_id: str, bot_id: UUID, request: Request) -> Re
         if payload.get("type") != "message":
             return Response(status_code=202)
         try:
+            from microsoft_teams.api import MessageActivity
+
             activity = MessageActivity.model_validate(payload).model_dump(mode="json", by_alias=True, exclude_none=True)
         except ValidationError as exc:
             raise HTTPException(400, "Invalid Teams message activity") from exc

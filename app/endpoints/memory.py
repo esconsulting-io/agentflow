@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Fiel
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from framework.database.base import MemoryContentConflict, MemoryData
+from framework.memory.listing import MemoryListPosition, decode_memory_cursor, encode_memory_cursor, memory_list_binding
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MemoryKind,
@@ -47,6 +48,9 @@ class MemoryListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+    next_cursor: str | None = Field(
+        default=None, description="Continue this exact live listing; null means the last page."
+    )
 
 
 class MemoryCreateRequest(BaseModel):
@@ -127,17 +131,33 @@ async def list_memories(
     kind: Annotated[MemoryKind | None, Query(description="Optional memory kind filter")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    after: Annotated[
+        str | None,
+        Query(min_length=1, max_length=2048, description="Opaque next_cursor; do not combine with nonzero offset."),
+    ] = None,
 ) -> MemoryListResponse:
     """List the caller's memories, including archival rows past their expiry."""
     partition = MemoryScopePartition(context.scope_partition_key)
+    binding = memory_list_binding(
+        tenant=context.principal.tenant_name,
+        owner=context.principal.user_id,
+        partition=context.scope_partition_key,
+        scope=scope,
+        agent_id=agent_id,
+        kind=kind,
+    )
     try:
+        if after is not None and offset:
+            raise ValueError("after and a nonzero offset cannot be combined")
+        position = decode_memory_cursor(after, binding=binding) if after is not None else None
         memories = await list_memories_service(
             context.principal.user_id,
             scope=scope,
             agent_id=agent_id,
             kind=kind,
-            limit=limit,
+            limit=limit + 1,
             offset=offset,
+            after=position,
             partition=partition,
         )
         total = await count_memories_service(
@@ -149,11 +169,21 @@ async def list_memories(
         )
     except ValueError as e:
         raise _memory_invalid(e) from e
+    more = len(memories) > limit
+    memories = memories[:limit]
+    next_cursor = None
+    if more:
+        last = memories[-1]
+        next_cursor = encode_memory_cursor(
+            MemoryListPosition(last.kind, last.scope, last.updated_at, last.id),
+            binding=binding,
+        )
     return MemoryListResponse(
         memories=[_memory_response(memory) for memory in memories],
         total=total,
         limit=limit,
         offset=offset,
+        next_cursor=next_cursor,
     )
 
 

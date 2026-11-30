@@ -9,8 +9,6 @@ from framework.models.enums import ExecutionType
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _scoped_principal(*, resource_type: str, resource_id: str, enabled: bool) -> SimpleNamespace:
     return SimpleNamespace(

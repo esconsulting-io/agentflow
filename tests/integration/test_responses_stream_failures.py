@@ -26,7 +26,7 @@ from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 MODEL = "openai/gpt-5.4-mini"
 USER_ID = "auth0|responses-stream-failures-test"
@@ -236,7 +236,7 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
             max_turns=3,
             turn_state=TurnState(),
             llmobs_handle=None,
-            execution_start=0.0,
+            execution_start=time.perf_counter(),
         )
 
     monkeypatch.setattr(agent, "_prepare_run", _prepare_run)
@@ -267,7 +267,6 @@ def _errors(events: list) -> list:
     return [event for event in events if event.type == EventType.ERROR]
 
 
-@pytest.mark.asyncio
 async def test_eof_before_any_output_fails_the_turn_without_reopening(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
@@ -280,10 +279,9 @@ async def test_eof_before_any_output_fails_the_turn_without_reopening(
 
     assert len(requests) == 1
     assert _final_text(events) == ""
-    assert _errors(events)[-1].content["error_type"] == "ResponsesPreOutputEOFError"
+    assert _errors(events)[-1].content["error_type"] == "ProviderAcceptedStreamError"
 
 
-@pytest.mark.asyncio
 async def test_eof_after_visible_output_keeps_the_partial_and_fails(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
@@ -296,10 +294,9 @@ async def test_eof_after_visible_output_keeps_the_partial_and_fails(
 
     assert len(requests) == 1
     assert _final_text(events) == "Partial answer that reached the client."
-    assert _errors(events)[-1].content["error_type"] == "LLMProtocolError"
+    assert _errors(events)[-1].content["error_type"] == "ProviderAcceptedStreamError"
 
 
-@pytest.mark.asyncio
 async def test_stall_after_response_created_fails_with_first_chunk_timeout(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
@@ -316,7 +313,6 @@ async def test_stall_after_response_created_fails_with_first_chunk_timeout(
     assert _errors(events)[-1].content["error_category"] == "provider_timeout"
 
 
-@pytest.mark.asyncio
 async def test_rate_limit_waits_the_provider_retry_after_then_succeeds(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
@@ -339,7 +335,6 @@ async def test_rate_limit_waits_the_provider_retry_after_then_succeeds(
     assert _final_text(events) == "Recovered answer."
 
 
-@pytest.mark.asyncio
 async def test_rate_limit_longer_than_the_retry_budget_fails_once_with_a_typed_error(
     processing_tenant, funded_processing_tenant, monkeypatch, caplog
 ):
@@ -361,7 +356,34 @@ async def test_rate_limit_longer_than_the_retry_budget_fails_once_with_a_typed_e
     assert error["retry_after_seconds"] == 120
     assert error["error_message"] == "The model provider is rate limiting requests. Try again in about 120 seconds."
     assert all("xai-test-key-fragment" not in json.dumps(event.content, default=str) for event in events)
-    exhausted = [record for record in caplog.records if "LLM stream open failed after" in record.getMessage()]
+    exhausted = [
+        record for record in caplog.records if getattr(record, "event", None) == "llm.stream_open_retry_exhausted"
+    ]
     assert len(exhausted) == 1
+    assert exhausted[0].data["owner"] == "agent"
+    assert exhausted[0].data["attempts"] == 1
     assert exhausted[0].levelno == logging.WARNING
     assert "xai-test-key-fragment" not in exhausted[0].getMessage()
+
+
+async def test_connection_loss_after_response_created_never_reopens_generation(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    async def disconnected(request: web.Request) -> web.StreamResponse:
+        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await stream.prepare(request)
+        await _created(stream)
+        await asyncio.sleep(0.01)
+        assert request.transport is not None
+        request.transport.abort()
+        return stream
+
+    async with _fake_responses_provider([disconnected, _sse(_completed_text)], monkeypatch) as requests:
+        events = await _run_agent(
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+        )
+    assert len(requests) == 1
+    assert _final_text(events) == ""
+    assert _errors(events)[-1].content["error_type"] == "ProviderAcceptedStreamError"

@@ -301,13 +301,25 @@ async def _distributed_cancel_outcome(
     *,
     tenant: str | None = None,
     user_id: str | None = None,
+    require_owner: bool = False,
 ) -> str | None:
     redis = await _get_redis()
     if redis is None:
         return None
     return _parse_distributed_cancel_outcome(
-        await redis.get(_cancel_key(call_id)), generation, tenant=tenant, user_id=user_id
+        await redis.get(_cancel_key(call_id)), generation, tenant=tenant, user_id=user_id, require_owner=require_owner
     )
+
+
+async def owned_call_cancellation_outcome(call_id: str, *, tenant: str, user_id: str) -> str | None:
+    """Read a Stop across attempts of one already-authorized immutable run call.
+
+    Only durable-run successors should use this: ordinary registrations retain
+    their generation fence. Ownership still has to match the recorded marker.
+    """
+    if not call_id or not tenant or not user_id:
+        raise ValueError("Retained cancellation requires exact call and owner identities")
+    return await _distributed_cancel_outcome(call_id, tenant=tenant, user_id=user_id, require_owner=True)
 
 
 def _parse_distributed_cancel_outcome(
@@ -316,6 +328,7 @@ def _parse_distributed_cancel_outcome(
     *,
     tenant: str | None,
     user_id: str | None,
+    require_owner: bool = False,
 ) -> str | None:
     if not raw:
         return None
@@ -341,6 +354,8 @@ def _parse_distributed_cancel_outcome(
             return None
         if user_id is not None and payload_user_id is not None and payload_user_id != user_id:
             return None
+        if require_owner and (payload_tenant != tenant or payload_user_id != user_id):
+            return None
         raw_outcome = payload.get("terminal_outcome")
         if not isinstance(raw_outcome, str):
             return None
@@ -351,6 +366,8 @@ def _parse_distributed_cancel_outcome(
 
     # Cancel markers written before the structured payload rollout contain
     # only the generation. They can remain in Redis for up to 24 hours.
+    if require_owner:
+        return None
     if generation is not None and raw_text != generation:
         return None
     return TERMINAL_OUTCOME_USER_STOPPED

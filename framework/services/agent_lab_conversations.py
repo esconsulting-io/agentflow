@@ -69,3 +69,12 @@ def agent_lab_candidate_experiment_id(conversation: object) -> str | None:
     ):
         return None
     return experiment_id
+
+
+def agent_lab_lane_job_id(conversation_id: str, message_id: str) -> str:
+    """One durable dispatch identity for an exact candidate conversation and response."""
+    import hashlib
+    import json
+
+    identity = json.dumps([conversation_id, message_id], separators=(",", ":"))
+    return f"agent_lab_lane_{hashlib.sha256(identity.encode()).hexdigest()}"

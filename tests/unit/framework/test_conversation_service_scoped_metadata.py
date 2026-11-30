@@ -4,10 +4,7 @@ import pytest
 
 from framework.services.conversation_service import ConversationService
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method_name", "args"),
     [

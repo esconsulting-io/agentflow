@@ -7,10 +7,11 @@ from urllib.parse import quote
 
 import httpx
 
-from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.mentions.models import MentionDefinition, MentionHydrationResult, MentionOption, MentionSearchContext
-from framework.mentions.providers import MentionProviderError, MentionSearchProvider
+from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
+from framework.mentions.templates import render_mention_template
 from framework.security.redaction import redact_text, redact_value
+from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 
 HTTP_PROVIDER_CONFIG_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -142,16 +143,9 @@ def _template_fields(
     }
 
 
-def _render_template(template: str, fields: Mapping[str, str]) -> str:
-    rendered = template
-    for key, value in fields.items():
-        rendered = rendered.replace("{" + key + "}", value)
-    return rendered
-
-
 def _render_json_template(value: Any, fields: Mapping[str, str]) -> Any:
     if isinstance(value, str):
-        return _render_template(value, fields)
+        return render_mention_template(value, fields)
     if isinstance(value, list):
         return [_render_json_template(item, fields) for item in value]
     if isinstance(value, dict):
@@ -169,7 +163,7 @@ def _headers(config: Mapping[str, Any], fields: Mapping[str, str]) -> dict[str, 
             raise MentionProviderError("http provider header names must be non-empty strings.")
         if not isinstance(value, str):
             raise MentionProviderError(f"http provider header {key!r} must be a string.")
-        headers[key] = _render_template(value, fields)
+        headers[key] = render_mention_template(value, fields)
     return headers
 
 
@@ -270,13 +264,18 @@ class HttpMentionProvider(MentionSearchProvider):
             fields=fields,
         )
         if isinstance(payload, list):
-            payload = payload[0] if payload and isinstance(payload[0], dict) else {}
+            if not payload:
+                return None
+            if len(payload) != 1:
+                raise MentionProviderError("http provider hydration must identify a single record.")
+            payload = payload[0]
         if not isinstance(payload, dict):
-            return None
+            raise MentionProviderError("http provider hydration response must be an object.")
 
         fields_path = _config_path(config, "fields_path")
         raw_fields = payload if fields_path is None else _extract_path(payload, fields_path)
-        hydrated_fields = raw_fields if isinstance(raw_fields, dict) else payload
+        if not isinstance(raw_fields, dict):
+            raise MentionProviderError(f"http provider fields path {fields_path!r} must resolve to an object.")
         content_path = _config_path(config, "content_path")
         content_value = None if content_path is None else _extract_path(payload, content_path)
         content = content_value if isinstance(content_value, str) else None
@@ -286,7 +285,7 @@ class HttpMentionProvider(MentionSearchProvider):
         return MentionHydrationResult(
             id=ref_id,
             name=name,
-            fields=hydrated_fields,
+            fields=raw_fields,
             content=content,
         )
 
@@ -298,7 +297,7 @@ class HttpMentionProvider(MentionSearchProvider):
         body_key: str,
         fields: Mapping[str, str],
     ) -> Any:
-        rendered_url = _render_template(url_template, fields)
+        rendered_url = render_mention_template(url_template, fields)
         try:
             safe_url = await assert_url_fetch_allowed(rendered_url)
         except UnsafeUrlError as exc:
@@ -331,11 +330,11 @@ class HttpMentionProvider(MentionSearchProvider):
     def _result_rows(self, payload: Any, config: Mapping[str, Any]) -> list[dict[str, Any]]:
         results_path = _config_path(config, "results_path", "data")
         raw_rows = _extract_path(payload, results_path)
-        if isinstance(raw_rows, dict):
-            raw_rows = raw_rows.get("data") or raw_rows.get("results") or raw_rows.get("items")
         if not isinstance(raw_rows, list):
             raise MentionProviderError(f"http provider response path {results_path!r} did not resolve to a list.")
-        return [row for row in raw_rows if isinstance(row, dict)]
+        if any(not isinstance(row, dict) for row in raw_rows):
+            raise MentionProviderError("http provider search results must contain only objects.")
+        return raw_rows
 
     def _option_from_row(
         self,

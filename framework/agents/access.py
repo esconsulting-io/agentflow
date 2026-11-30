@@ -1,22 +1,9 @@
 """Code-owned agent access shared by catalogs, API admission, and dispatch."""
 
-from typing import Any
-
-from config.settings import settings
 from framework.agents.agent_factory import AgentFactory
+from framework.identity.authorization import principal_can_administer_agent_resources as can_access_admin_agents
+from framework.identity.principal import AuthenticatedPrincipal
 
 
-def can_access_admin_agents(principal: Any) -> bool:
-    """Customer runtime credentials cannot acquire control-plane agent access."""
-    if principal is None or principal.principal_kind not in {"human", "service"}:
-        return False
-    if getattr(principal, "token_use", None) == "runtime_session":
-        return False
-    identity = getattr(principal, "identity", None)
-    if settings.DEV_AUTH_BYPASS and getattr(identity, "subject", None) == "dev|local-dev-user":
-        return True
-    return bool({"agentflow:admin", "agentflow:admin:*", "agentflow:*"} & set(getattr(principal, "token_scopes", ())))
-
-
-def agent_is_accessible(agent_name: str, principal: Any) -> bool:
+def agent_is_accessible(agent_name: str, principal: AuthenticatedPrincipal | None) -> bool:
     return not AgentFactory.is_admin_only(agent_name) or can_access_admin_agents(principal)

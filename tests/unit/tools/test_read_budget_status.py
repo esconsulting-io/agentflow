@@ -14,7 +14,7 @@ from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.settings import read_budget_status as read_budget_status_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _principal(context=None) -> AuthenticatedPrincipal:

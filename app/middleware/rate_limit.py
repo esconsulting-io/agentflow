@@ -2,46 +2,30 @@
 
 from __future__ import annotations
 
-import re
+import asyncio
+from collections.abc import Sequence
+import hashlib
 import time
 from typing import Any
 
-from fastapi.encoders import jsonable_encoder
+from fastapi.routing import APIRoute
+from pydantic import JsonValue
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import BaseRoute
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.middleware.auth0_middleware import verified_tenant_from_token
-from config.settings import HEAVY_ROUTE_RATE_LIMIT_RPM
+from app.api_errors import api_error_content, error_request_id
+from app.middleware.auth0_middleware import cached_rate_limit_subject, verified_tenant_from_token
+from config.settings import HEAVY_ROUTE_PRINCIPAL_RPM, HEAVY_ROUTE_RATE_LIMIT_RPM, production_like_environment
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.utils.rate_limit import exceeded_request_limit, increment_window_counter
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
 _WINDOW_SECONDS = 60
-
-
-_HEAVY_ROUTE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
-    ("POST", re.compile(r"^/api/v1/knowledge-bases$"), "/api/v1/knowledge-bases"),
-    ("POST", re.compile(r"^/api/v1/knowledge-bases/from-url$"), "/api/v1/knowledge-bases/from-url"),
-    (
-        "POST",
-        re.compile(r"^/api/v1/knowledge-bases/[^/]+/refresh$"),
-        "/api/v1/knowledge-bases/{knowledge_base_id}/refresh",
-    ),
-    ("POST", re.compile(r"^/api/v1/batches$"), "/api/v1/batches"),
-    ("POST", re.compile(r"^/api/v1/batches/upload$"), "/api/v1/batches/upload"),
-    ("POST", re.compile(r"^/api/v1/mcp-servers/[^/]+/test$"), "/api/v1/mcp-servers/{mcp_server_id}/test"),
-    ("POST", re.compile(r"^/api/v1/llm/config/test-key$"), "/api/v1/llm/config/test-key"),
-)
-
-
-def _route_template(method: str, path: str) -> str | None:
-    for route_method, pattern, template in _HEAVY_ROUTE_PATTERNS:
-        if method == route_method and pattern.fullmatch(path):
-            return template
-    return None
 
 
 def _bearer_token(request: Request) -> str | None:
@@ -81,45 +65,83 @@ def _key_segment(value: str) -> str:
 
 def _rate_limit_error_content(request: Request, *, retry_after_seconds: int, limit: int) -> dict[str, Any]:
     message = f"Request rate limit reached. Retry in {retry_after_seconds} seconds."
-    return jsonable_encoder(
-        {
-            "detail": message,
-            "code": "request_rate_limit_exceeded",
-            "message": message,
-            "request_id": request.headers.get("X-Request-ID") or "unknown",
-            "retry_after_seconds": retry_after_seconds,
-            "error": "request_rate_limit_exceeded",
-            "error_source": "agentflow",
-            "error_category": "request_rate_limit",
-            "retryable": True,
-            "limit_per_minute": limit,
-        }
+    details: dict[str, JsonValue] = {
+        "request_id": error_request_id(request),
+        "retry_after_seconds": retry_after_seconds,
+        "error_source": "agentflow",
+        "error_category": "request_rate_limit",
+        "retryable": True,
+        "limit_per_minute": limit,
+    }
+    body = api_error_content(
+        code="request_rate_limit_exceeded",
+        message=message,
+        details=details,
+        request_id=error_request_id(request),
+        retryable=True,
+        retry_after_seconds=retry_after_seconds,
     )
+    # Existing SDKs also read the retry metadata from the top level.
+    return {**body, "detail": message, "error": body["code"], **details}
 
 
 class HeavyRouteRateLimitMiddleware:
     """Apply a Redis-backed fixed-window rate limit to heavy POST routes."""
 
-    def __init__(self, app: ASGIApp, *, limit_per_minute: int = HEAVY_ROUTE_RATE_LIMIT_RPM) -> None:
+    def __init__(
+        self, app: ASGIApp, *, routes: Sequence[BaseRoute], limit_per_minute: int = HEAVY_ROUTE_RATE_LIMIT_RPM
+    ) -> None:
+        self.routes = tuple(
+            route
+            for route in routes
+            if isinstance(route, APIRoute) and (route.openapi_extra or {}).get("x-agentflow-heavy-route") is True
+        )
         self.app = app
+        self.principal_limit = min(HEAVY_ROUTE_PRINCIPAL_RPM, limit_per_minute)
         self.limit_per_minute = limit_per_minute
+
+    async def _unavailable(self, scope: Scope, receive: Receive, send: Send) -> None:
+        safe_increment("request_rate_limit.unavailable")
+        response = JSONResponse(
+            status_code=503,
+            content=api_error_content(
+                code="request_rate_limit_unavailable",
+                message="Request rate-limit coordination is temporarily unavailable.",
+                details={"retryable": True, "retry_after_seconds": 1},
+                request_id=error_request_id(Request(scope, receive)),
+                retryable=True,
+                retry_after_seconds=1,
+            ),
+            headers={"Retry-After": "1", "X-Request-ID": error_request_id(Request(scope, receive))},
+        )
+        await response(scope, receive, send)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        template = _route_template(str(scope.get("method", "")).upper(), str(scope.get("path", "")))
+        template = next(
+            (
+                route.path
+                for route in self.routes
+                if scope["method"] in route.methods and route.path_regex.fullmatch(scope["path"])
+            ),
+            None,
+        )
         if template is None or self.limit_per_minute <= 0:
             await self.app(scope, receive, send)
             return
 
         request = Request(scope, receive)
-        identity = _key_segment(await _bucket_identity(request))
+        identity = await _bucket_identity(request)
         route = _key_segment(template)
 
         redis = await get_shared_redis()
         if redis is None:
+            if production_like_environment():
+                await self._unavailable(scope, receive, send)
+                return
             safe_increment(
                 "request_rate_limit.fail_open",
                 tags=[f"route:{route}", f"identity:{identity}", "reason:redis_unavailable"],
@@ -130,14 +152,37 @@ class HeavyRouteRateLimitMiddleware:
         now = int(time.time())
         window = now // _WINDOW_SECONDS
         retry_after_seconds = max(((window + 1) * _WINDOW_SECONDS) - now, 1)
-        key = f"agentflow:ratelimit:{identity}:{route}:{window}"
+        bucket = hashlib.sha256(identity.encode()).hexdigest()
+        # Both quota keys share a Redis Cluster slot.
+        key = f"agentflow:ratelimit:{{{bucket}}}:{route}:{window}"
+        token = _bearer_token(request)
+        subject = cached_rate_limit_subject(request, token) if token and identity.startswith("tenant:") else None
+        ttl = _WINDOW_SECONDS + 5
 
         try:
-            count = int(await redis.incr(key))
-            if count == 1:
-                await redis.expire(key, _WINDOW_SECONDS + 5)
-        except Exception as exc:  # noqa: BLE001 - Redis is optional for request throttling
-            logger.warning(f"Heavy-route rate-limit Redis check failed, allowing request: {exc}")
+            async with asyncio.timeout(1):
+                if subject:
+                    digest = hashlib.sha256(subject.encode()).hexdigest()
+                    limit = await exceeded_request_limit(
+                        redis,
+                        key,
+                        f"{key}:principal:{digest}",
+                        tenant_limit=self.limit_per_minute,
+                        principal_limit=self.principal_limit,
+                        ttl_seconds=ttl,
+                    )
+                else:
+                    count = await increment_window_counter(redis, key, ttl_seconds=ttl)
+                    limit = self.limit_per_minute if count > self.limit_per_minute else 0
+        except Exception as exc:  # noqa: BLE001 - local environments may proceed without shared throttling
+            logger.warning(
+                "Heavy-route rate-limit Redis check failed",
+                event="request_rate_limit.redis_error",
+                data={"error_type": type(exc).__name__},
+            )
+            if production_like_environment():
+                await self._unavailable(scope, receive, send)
+                return
             safe_increment(
                 "request_rate_limit.fail_open",
                 tags=[f"route:{route}", f"identity:{identity}", "reason:redis_error"],
@@ -145,7 +190,7 @@ class HeavyRouteRateLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if count <= self.limit_per_minute:
+        if limit == 0:
             await self.app(scope, receive, send)
             return
 
@@ -154,9 +199,9 @@ class HeavyRouteRateLimitMiddleware:
             content=_rate_limit_error_content(
                 request,
                 retry_after_seconds=retry_after_seconds,
-                limit=self.limit_per_minute,
+                limit=limit,
             ),
-            headers={"Retry-After": str(retry_after_seconds)},
+            headers={"Retry-After": str(retry_after_seconds), "X-Request-ID": error_request_id(request)},
         )
         await response(scope, receive, send)
 

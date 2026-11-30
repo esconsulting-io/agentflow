@@ -12,7 +12,7 @@ from framework.context.tool_context import get_auth_principal
 from framework.evals.context import guard_business_egress
 from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
 from framework.integrations.custom_api_models import custom_api_storage_integration_id, validate_custom_api_test_config
-from framework.knowledge.sources.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
+from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 
 if TYPE_CHECKING:

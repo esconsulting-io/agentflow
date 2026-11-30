@@ -67,7 +67,6 @@ def approval_manager() -> ApprovalManager:
     return ApprovalManager()
 
 
-@pytest.mark.asyncio
 async def test_complete_approval_lifecycle_with_approval(approval_manager: ApprovalManager):
     request = await _build_request(tool_name="execute_privileged_command")
     task = await _open_pending_request(approval_manager, request)
@@ -92,13 +91,7 @@ async def test_complete_approval_lifecycle_with_approval(approval_manager: Appro
     assert result.reason == "Approved for testing purposes"
     assert request.id not in approval_manager.pending_requests
 
-    stats = await approval_manager.get_approval_statistics(request.tool_id)
-    assert stats is not None
-    assert stats.total_requests == 1
-    assert stats.approved_count == 1
 
-
-@pytest.mark.asyncio
 async def test_complete_approval_lifecycle_with_denial(approval_manager: ApprovalManager):
     request = await _build_request(tool_name="delete_database", user_id=_DENYING_APPROVER_ID)
     task = await _open_pending_request(approval_manager, request)
@@ -117,12 +110,7 @@ async def test_complete_approval_lifecycle_with_denial(approval_manager: Approva
     assert request.id in str(exc_info.value)
     assert _DENYING_APPROVER_ID in str(exc_info.value)
 
-    stats = await approval_manager.get_approval_statistics(request.tool_id)
-    assert stats is not None
-    assert stats.denied_count == 1
 
-
-@pytest.mark.asyncio
 async def test_approval_timeout(approval_manager: ApprovalManager, monkeypatch):
     request = await _build_request(tool_name="slow_operation")
     request.timeout_seconds = 30
@@ -146,12 +134,7 @@ async def test_approval_timeout(approval_manager: ApprovalManager, monkeypatch):
     assert request.id in str(exc_info.value)
     assert request.id not in approval_manager.pending_requests
 
-    stats = await approval_manager.get_approval_statistics(request.tool_id)
-    assert stats is not None
-    assert stats.timeout_count == 1
 
-
-@pytest.mark.asyncio
 async def test_approval_permission_validation(approval_manager: ApprovalManager):
     request = await _build_request(tool_name="admin_only_operation")
     task = await _open_pending_request(approval_manager, request)
@@ -180,7 +163,6 @@ async def test_approval_permission_validation(approval_manager: ApprovalManager)
     assert result.approver == _APPROVER_ID
 
 
-@pytest.mark.asyncio
 async def test_approval_request_not_found_error(approval_manager: ApprovalManager):
     missing_id = str(uuid.uuid4())
     with pytest.raises(ApprovalNotFoundError) as exc_info:
@@ -195,7 +177,6 @@ async def test_approval_request_not_found_error(approval_manager: ApprovalManage
     assert "not found" in str(exc_info.value).lower()
 
 
-@pytest.mark.asyncio
 async def test_pending_approvals_survive_manager_recreation(approval_manager: ApprovalManager):
     request = await _build_request(tool_name="restart_safe_operation")
     task = await _open_pending_request(approval_manager, request)
@@ -215,7 +196,6 @@ async def test_pending_approvals_survive_manager_recreation(approval_manager: Ap
         await task
 
 
-@pytest.mark.asyncio
 async def test_approval_escalation_on_timeout(monkeypatch):
     manager = ApprovalManager()
     request = await _build_request(tool_name="escalation_test")

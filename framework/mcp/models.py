@@ -19,7 +19,7 @@ from jsonschema.validators import validator_for
 from mcp.shared.auth_utils import resource_url_from_server_url
 from referencing import Registry
 
-from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
+from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 
 MCP_TOOL_TYPE = "mcp"
 MCP_CONFIG_KEY = "mcp"

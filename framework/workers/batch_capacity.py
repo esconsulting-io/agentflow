@@ -9,15 +9,14 @@ from contextlib import asynccontextmanager
 import contextvars
 from functools import cache
 import itertools
-import os
 import time
 
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
 
 logger = get_logger()
 
-DEFAULT_MAX_BACKGROUND_TASKS = 20
 BACKGROUND_CAPACITY_ENV = "BATCH_WORKER_MAX_BACKGROUND_TASKS"
 RESUME_POLL_SECONDS = 0.25
 # The job id and lease of the worker task this context runs; set only by ``job_capacity_context``.
@@ -27,17 +26,8 @@ _job_capacity: contextvars.ContextVar[tuple[str, BatchJobCapacityLease] | None] 
 
 
 def batch_worker_background_capacity_limit() -> int:
-    """Return the process-wide long-lived batch task limit."""
-    value = os.environ.get(BACKGROUND_CAPACITY_ENV)
-    if value is None:
-        return DEFAULT_MAX_BACKGROUND_TASKS
-    try:
-        parsed = int(value)
-    except ValueError as exc:
-        raise ValueError(f"{BACKGROUND_CAPACITY_ENV} must be a positive integer") from exc
-    if parsed < 1:
-        raise ValueError(f"{BACKGROUND_CAPACITY_ENV} must be a positive integer")
-    return parsed
+    """Return the validated process-wide long-lived batch task limit."""
+    return settings.BATCH_WORKER_MAX_BACKGROUND_TASKS
 
 
 class BatchJobCapacityLease:
@@ -81,9 +71,14 @@ class BatchJobBackgroundCapacity:
     asyncio event loop that owns the worker process.
     """
 
-    def __init__(self, limit: int, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self, limit: int, *, tenant_limit: int | None = None, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         if limit < 1:
             raise ValueError("Batch job background capacity limit must be positive")
+        if tenant_limit is not None and tenant_limit < 1:
+            raise ValueError("Per-tenant batch capacity must be positive")
+        self.tenant_limit = tenant_limit
         self.limit = limit
         self._clock = clock
         self._next_token = itertools.count(1)
@@ -146,6 +141,15 @@ class BatchJobBackgroundCapacity:
         self._bind(lease)
 
     def _admit(self, *, tenant: str, operation: str) -> bool:
+        if (
+            self.tenant_limit is not None
+            and self.tenant_limit < self.limit
+            and self.active_for_tenant(tenant) >= self.tenant_limit
+        ):
+            # A quota-bound tenant must never occupy the fair queue ahead of an eligible peer.
+            self._remove_waiting_tenant(tenant)
+            safe_increment("worker.batch.background.tenant_limit", tags=[f"tenant:{tenant}"], include_tenant=False)
+            return False
         tenant_is_waiting = tenant in self._waiting_tenant_set
         tenant_has_turn = not self._waiting_tenants or self._waiting_tenants[0] == tenant
         if self.active_count >= self.limit or not tenant_has_turn:
@@ -285,4 +289,6 @@ async def idle_job_capacity(job_id: str) -> AsyncIterator[None]:
 @cache
 def get_batch_job_background_capacity() -> BatchJobBackgroundCapacity:
     """Return the process-wide capacity owner shared by every tenant's batch worker."""
-    return BatchJobBackgroundCapacity(batch_worker_background_capacity_limit())
+    limit = batch_worker_background_capacity_limit()
+    tenant_limit = settings.BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT
+    return BatchJobBackgroundCapacity(limit, tenant_limit=limit if tenant_limit is None else tenant_limit)

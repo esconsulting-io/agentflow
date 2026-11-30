@@ -99,7 +99,6 @@ class _ContextRefSessionFactory:
         return _ContextRefSession(self._refs, self._captured)
 
 
-@pytest.mark.asyncio
 async def test_upsert_conversation_grant_does_not_mutate_owner_grant() -> None:
     existing_owner_grant = SimpleNamespace(
         grant_source="owner",
@@ -125,7 +124,6 @@ async def test_upsert_conversation_grant_does_not_mutate_owner_grant() -> None:
     assert existing_owner_grant.access_level == "owner"
 
 
-@pytest.mark.asyncio
 async def test_replace_conversation_context_refs_exactly_replaces_existing_set() -> None:
     now = datetime(2026, 5, 23)
     kept_ref = ConversationContextRef(
@@ -186,7 +184,6 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
     assert {ref.ref_id for ref in refs} == {"acc_1", "contact_1"}
 
 
-@pytest.mark.asyncio
 async def test_replace_conversation_context_refs_normalizes_legacy_none_metadata() -> None:
     captured: dict[str, object] = {}
     db = make_postgresql_db()

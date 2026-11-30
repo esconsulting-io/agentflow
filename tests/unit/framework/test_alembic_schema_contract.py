@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
+from alembic import util
 from alembic.operations import ops
-from sqlalchemy import Column, Computed, MetaData, Table, Text
+from sqlalchemy import Column, Computed, MetaData, Table, Text, text
+from sqlalchemy.dialects import postgresql
 
 from migrations import schema_contract
 from scripts import check_alembic_autogenerate
@@ -43,6 +48,19 @@ def _generated_column_entry() -> schema_contract.ExternallyOwnedObject:
     )
 
 
+def test_metadata_inspection_does_not_initialize_chat_configuration() -> None:
+    result = subprocess.run(
+        [sys.executable, "scripts/check_alembic_autogenerate.py", "--validate-contract-only"],
+        cwd=check_alembic_autogenerate.ROOT,
+        env={**os.environ, "HISTORY_COMPACTION_THRESHOLD_PCT": "invalid-for-runtime"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Schema ownership contract is valid" in result.stdout
+
+
 def test_retired_memory_blocks_table_is_not_required_by_schema_contract() -> None:
     metadata = schema_contract.load_target_metadata()
 
@@ -70,6 +88,24 @@ def test_computed_columns_use_catalog_comparison_instead_of_alembic_default_hook
         reflected=False,
         compare_to=reflected_table.c.content_tsvector,
     )
+
+
+def test_drift_comparison_preserves_sql_like_text_inside_literal_defaults() -> None:
+    context = SimpleNamespace(dialect=postgresql.dialect())
+    for stored, modeled, changed in (
+        ("'current_timestamp'::text", "now()", True),
+        ("'key::text'::text", "key", True),
+        ("'TRUE'::text", "true", True),
+        ("'key::text'::text", "key::text", False),
+    ):
+        reflected = Column("label", Text(), server_default=text(stored))
+        candidate = Column("label", Text(), server_default=modeled)
+        operation = ops.AlterColumnOp("example", "label")
+        outcome = schema_contract._compare_scalar_default(
+            context, operation, None, "example", "label", reflected, candidate
+        )
+        assert outcome == util.PriorityDispatchResult.STOP
+        assert operation.has_changes() == changed, stored
 
 
 def test_generated_expression_contract_requires_computed_metadata_column(monkeypatch) -> None:

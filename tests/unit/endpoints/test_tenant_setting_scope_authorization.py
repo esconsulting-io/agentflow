@@ -12,8 +12,6 @@ from framework.database.connection import get_current_tenant, tenant_context
 from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _principal(
     *,
@@ -58,7 +56,7 @@ async def _invoke_branding_mutation(
     raise AssertionError(f"Unknown branding mutation case: {case}")
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0283")
 @pytest.mark.parametrize(
     "case",
     ["profile-update", "profile-regenerate", "profile-reset", "brand-assets"],
@@ -88,7 +86,7 @@ async def test_branding_mutations_allow_narrow_scoped_non_admin(
     mutation.assert_awaited_once()
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0284")
 @pytest.mark.parametrize(
     "case",
     ["profile-update", "profile-regenerate", "profile-reset", "brand-assets"],
@@ -110,7 +108,7 @@ async def test_branding_mutations_reject_ordinary_non_admin_before_mutation(
     mutation.assert_not_awaited()
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0285")
 async def test_branding_scope_preserves_request_tenant_context(monkeypatch: pytest.MonkeyPatch):
     seen_tenants: list[str | None] = []
     previous_tenant = get_current_tenant()

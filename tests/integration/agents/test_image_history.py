@@ -652,19 +652,21 @@ async def test_an_agent_lab_candidate_run_sees_the_seed_image(client: AsyncClien
     image = _png()
     file_id = await _upload(client, chat, image)
     await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    _, candidate_conversation = await _create_agent_lab_candidate_conversation(
-        user_id=_USER_ID,
-        title="Image seed",
-        experiment_id=f"exp_{uuid4().hex[:12]}",
-        candidate=AgentLabCandidate(
-            id="candidate-1",
-            kind="agent",
-            agent_id=chat["agent_id"],
-            name="ImageLab",
-            display_name="Image",
-            tool_count=0,
-        ),
-    )
+    async with (await get_database()).async_session_factory() as session, session.begin():
+        _, candidate_conversation = await _create_agent_lab_candidate_conversation(
+            session=session,
+            user_id=_USER_ID,
+            title="Image seed",
+            experiment_id=f"exp_{uuid4().hex[:12]}",
+            candidate=AgentLabCandidate(
+                id="candidate-1",
+                kind="agent",
+                agent_id=chat["agent_id"],
+                name="ImageLab",
+                display_name="Image",
+                tool_count=0,
+            ),
+        )
     try:
         await _referencing_turn(candidate_conversation.id, 1, "What is in this chart?", [file_id])
         _bind_context(chat)

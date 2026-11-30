@@ -41,8 +41,6 @@ class Artifact:
     supports_streaming: bool = True
     display_mode: str = "panel"
     summarizer_name: str | None = None
-    render_spec: dict[str, Any] | None = None
-    example_content: dict[str, Any] | None = None
     mdx_source: str | None = None
     example_data: dict[str, Any] | None = None
     available: bool = True
@@ -51,6 +49,7 @@ class Artifact:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     owner_scope: ScopeRef | None = None
+    revision: int = 1
 
     @property
     def inline_title(self) -> str:
@@ -85,8 +84,6 @@ def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
         supports_streaming=values["supports_streaming"],
         display_mode=values["display_mode"],
         summarizer_name=values["summarizer_name"],
-        render_spec=dict(values["render_spec"]) if values["render_spec"] is not None else None,
-        example_content=dict(values["example_content"]) if values["example_content"] is not None else None,
         mdx_source=values["mdx_source"],
         example_data=dict(values["example_data"]) if values["example_data"] is not None else None,
         available=values["available"],
@@ -95,10 +92,12 @@ def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
         created_at=values["created_at"],
         updated_at=values["updated_at"],
         owner_scope=owner_scope,
+        revision=values["revision"],
     )
 
 
 _COLUMNS = (
+    "revision",
     "id",
     "name",
     "description",
@@ -113,8 +112,6 @@ _COLUMNS = (
     "supports_streaming",
     "display_mode",
     "summarizer_name",
-    "render_spec",
-    "example_content",
     "mdx_source",
     "example_data",
     "available",
@@ -233,9 +230,10 @@ async def get_artifact(
     *,
     include_unavailable: bool = False,
     include_archived: bool = False,
+    session=None,
 ) -> Artifact | None:
     """Look up an artifact by id (UUID) or name, optionally including archives."""
-    async with session_scope(db, None) as session:
+    async with session_scope(db, session) as session:
         availability_filter = "" if include_unavailable else "AND available = true"
         active_filter = "true" if include_archived else "is_active = true"
         row = await session.execute(

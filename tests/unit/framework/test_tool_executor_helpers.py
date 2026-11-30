@@ -33,7 +33,6 @@ from framework.agents.tool_executor import (
     _is_well_formed_tool_call,
     _normalize_background_status,
     _normalize_terminal_tool_dispatch_outcome,
-    _read_max_concurrent_tools_from_env,
     _record_background_task,
     _record_context_error,
     _runner_agent_context,
@@ -81,8 +80,6 @@ from framework.tools.result_serialization import (
     tool_result_to_json_string,
 )
 from framework.tools.runtime_context import build_tool_runtime_context
-
-pytestmark = [pytest.mark.unit]
 
 
 def test_runner_agent_context_restores_parent_tool_catalog() -> None:
@@ -160,32 +157,6 @@ async def test_sub_agent_entrypoint_suppresses_delegated_personalization(monkeyp
         assert get_personalization() == parent_personalization
     finally:
         clear_context()
-
-
-# ---------------------------------------------------------------------------
-# _read_max_concurrent_tools_from_env
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("raw_value", "expected"),
-    [
-        ("10", 10),
-        ("1", 1),
-        ("-5", 1),
-        ("0", 1),
-        ("not-an-int", 10),
-        ("", 10),
-    ],
-)
-def test_read_max_concurrent_tools_from_env(monkeypatch, raw_value, expected):
-    monkeypatch.setenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", raw_value)
-    assert _read_max_concurrent_tools_from_env() == expected
-
-
-def test_read_max_concurrent_tools_from_env_uses_default_when_missing(monkeypatch):
-    monkeypatch.delenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", raising=False)
-    assert _read_max_concurrent_tools_from_env() == 10
 
 
 def test_get_call_display_metadata_uses_executable_hook():
@@ -1436,6 +1407,8 @@ async def test_normal_tool_run_receives_conversation_history():
         id = "tool_history_probe"
         name = "history_probe"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
 
@@ -1497,6 +1470,8 @@ async def test_tool_batch_rechecks_database_authority_before_dispatch(monkeypatc
         id = "tool_race"
         name = "disabled_during_turn"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
 
         def run(self, **_kwargs):
             raise AssertionError("a tool disabled after the LLM response must not run")
@@ -1616,6 +1591,8 @@ async def test_blocking_tool_waits_for_start_part_persistence(monkeypatch):
         id = "tool_overlap_probe"
         name = "overlap_probe"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
 
@@ -1672,6 +1649,8 @@ async def test_execute_emits_tool_progress_when_not_verbose():
         id = "tool_progress_probe"
         name = "progress_probe"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
 
@@ -1727,6 +1706,8 @@ async def test_execute_synthetic_progress_keeps_owner_out_of_running_and_termina
         id = "tool_synthetic_progress_probe"
         name = "synthetic_progress_probe"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
         progress_updates = ()
@@ -2199,6 +2180,8 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
 
 class _TerminalResultTool:
     role = ExecutionType.TOOL
+    args_schema = None
+    side_effects = "unclassified"
     auth = None
     supports_async = False
 
@@ -2219,6 +2202,8 @@ class _TerminalResultTool:
 
 class _RaisingTool:
     role = ExecutionType.TOOL
+    args_schema = None
+    side_effects = "unclassified"
     auth = None
     supports_async = False
 
@@ -2265,6 +2250,7 @@ async def test_tool_request_persists_signed_reasoning_with_exact_provenance(monk
 
     assert start_execution_part.await_args.kwargs["extra_metadata"] == {
         "reasoning_artifact": {"provenance": provenance, "thinking_blocks": blocks},
+        "tool_replay_policy": "unclassified",
     }
     # The live same-turn message states its provenance too, so the dispatch
     # fence never has to trust an unmarked message.
@@ -2450,11 +2436,7 @@ async def test_read_kb_document_returns_a_graceful_history_error_when_token_acco
 
         monkeypatch.setattr(_StubMemoryManager, "count_history_tokens", _fail_token_count)
     else:
-
-        def _fail_result_token_count(**_kwargs):
-            raise RuntimeError("tokenizer unavailable")
-
-        monkeypatch.setattr(result_serialization, "_litellm_token_counter", _fail_result_token_count)
+        monkeypatch.setattr("litellm.token_counter", None)
     ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
         monkeypatch=monkeypatch,
         tool_name="read_kb_document",
@@ -2574,15 +2556,19 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
     async def _session():
         yield SimpleNamespace(scalar=_scalar)
 
-    monkeypatch.setattr("tools.internal.cached_result.ConversationService.get_execution_response_by_call_id", _response)
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_including_replaced", _response
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id", _response
     )
     monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_responses_by_cache_id", _responses_by_cache_id
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_including_replaced",
+        _response,
     )
-    monkeypatch.setattr("tools.internal.cached_result.get_async_session", _session)
-    monkeypatch.setattr("tools.internal.cached_result.resolved_tenant_name", lambda: "cache-tenant")
+    monkeypatch.setattr(
+        "framework.tools.builtins.cached_result.ConversationService.get_execution_responses_by_cache_id",
+        _responses_by_cache_id,
+    )
+    monkeypatch.setattr("framework.tools.builtins.cached_result.get_async_session", _session)
+    monkeypatch.setattr("framework.tools.builtins.cached_result.resolved_tenant_name", lambda: "cache-tenant")
 
 
 @pytest.mark.asyncio
@@ -2604,11 +2590,11 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
     async def _skip_cache_large_result(**_kwargs):
         return None
 
-    monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+    monkeypatch.setattr("framework.tools.builtins.cached_result.get_result_cache", lambda: _Cache())
     monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
     monkeypatch.setattr("framework.agents.tool_executor.ExecutionService.start_execution_part", AsyncMock())
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
-    from tools.internal.cached_result import get_cached_result
+    from framework.tools.builtins.cached_result import get_cached_result
 
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(get_cached_result.get()),  # type: ignore[arg-type]
@@ -2716,10 +2702,10 @@ async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monke
             raise AssertionError("request lookup should not run when the response row exists")
 
         budget_patch.setattr(
-            "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+            "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
             _unexpected_request_lookup,
         )
-        from tools.internal.cached_result import get_cached_result
+        from framework.tools.builtins.cached_result import get_cached_result
 
         runtime = build_tool_runtime_context(
             call_id="hydrate_test",
@@ -3131,6 +3117,8 @@ async def test_runner_without_end_records_tool_incomplete():
         id = "tool_no_end"
         name = "no_end"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
 
@@ -3180,6 +3168,8 @@ async def test_plain_tool_dispatch_never_injects_parent_turn_model(monkeypatch):
         id = "tool_model_probe"
         name = "model_probe"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
 
@@ -3267,6 +3257,8 @@ async def test_exec_error_persists_error_message_not_repr(monkeypatch):
         id = "tool_error_result"
         name = "error_result"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
 
@@ -3308,6 +3300,8 @@ async def test_end_capture_filters_by_call_id_with_nested_dict_end():
         id = "tool_nested_end"
         name = "nested_end"
         role = ExecutionType.TOOL
+        args_schema = None
+        side_effects = "unclassified"
         auth = None
         supports_async = False
 

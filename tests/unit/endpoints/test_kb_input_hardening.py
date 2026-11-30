@@ -5,10 +5,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import processors
 
-pytestmark = [pytest.mark.unit]
 
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["../escape", "folder/name", "folder\\name", ".", "..", "bad\x00name"])
 async def test_validate_kb_config_rejects_path_like_names(name: str) -> None:
     with pytest.raises(HTTPException) as exc_info:

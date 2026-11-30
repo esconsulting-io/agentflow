@@ -18,8 +18,6 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Executable, ExecutionContext
 from framework.utils.async_tasks import drain_background_tasks
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _RecordingExecutable(Executable):
     """Publishes a finalizer the way ``Agent._do`` does, and records every call."""

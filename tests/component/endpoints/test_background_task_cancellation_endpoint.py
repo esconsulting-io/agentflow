@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 
 from app.endpoints import cancellation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -44,7 +43,6 @@ def _build_test_app(current_user_dependency=_test_user) -> FastAPI:
     return app
 
 
-@pytest.mark.core
 def test_cancel_background_task_rejects_unscoped_machine_principal():
     app = _build_test_app(_test_machine_without_cancellation_scope)
     client = TestClient(app)
@@ -55,7 +53,6 @@ def test_cancel_background_task_rejects_unscoped_machine_principal():
     assert "agentflow:cancellations" in response.json()["detail"]
 
 
-@pytest.mark.core
 def test_cancel_background_task_allows_scoped_machine_principal():
     app = _build_test_app(_test_machine_with_cancellation_scope)
     client = TestClient(app)
@@ -79,7 +76,6 @@ def test_cancel_background_task_allows_scoped_machine_principal():
     assert response.status_code == 200
 
 
-@pytest.mark.core
 def test_cancel_background_task_requests_cancellation_for_processing_job():
     app = _build_test_app()
     client = TestClient(app)
@@ -110,7 +106,6 @@ def test_cancel_background_task_requests_cancellation_for_processing_job():
     mark_cancelled_mock.assert_not_awaited()
 
 
-@pytest.mark.core
 def test_cancel_background_task_rejects_job_owned_by_different_user():
     app = _build_test_app()
     client = TestClient(app)

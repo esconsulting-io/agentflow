@@ -6,10 +6,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
-@pytest.mark.asyncio
+@pytest.fixture(autouse=True)
+def declared_platform_secret_source(monkeypatch):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
+
+
 @pytest.mark.parametrize(
     ("provider", "environment_name"),
     [
@@ -37,7 +43,6 @@ async def test_platform_provider_key_resolution_prefers_secrets_manager(
     manager.get_api_key.assert_awaited_once_with(provider)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "environment_name"),
     [
@@ -130,6 +135,7 @@ def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix
     else:
         monkeypatch.setenv("AGENTFLOW_SECRET_PREFIX", configured_prefix)
 
+    monkeypatch.setattr(module, "settings", type(module.settings)(_env_file=None))
     fake_client = _FakeSecretsClient()
     service = module.SecretsManagerService()
     service.environment = "prod"
@@ -137,6 +143,26 @@ def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix
 
     assert service._fetch_secret("openai") == "sk-test"
     assert fake_client.secret_ids == [expected_secret_id]
+
+
+async def test_platform_key_rotation_respects_configured_expiry(monkeypatch):
+    from types import SimpleNamespace
+
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv("SECRETS_CACHE_TTL_SEC", "10")
+    monkeypatch.setattr(module, "settings", type(module.settings)(_env_file=None))
+    now = 100
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+    keys = iter(["first", "rotated"])
+    service = module.SecretsManagerService()
+    monkeypatch.setattr(service, "_fetch_secret", lambda _provider: next(keys))
+
+    assert await service.get_api_key("openai") == "first"
+    now += 9
+    assert await service.get_api_key("openai") == "first"
+    now += 1
+    assert await service.get_api_key("openai") == "rotated"
 
 
 def _botocore_unavailable_errors():
@@ -149,7 +175,7 @@ def _botocore_unavailable_errors():
 
 
 @pytest.mark.parametrize("boto_error", _botocore_unavailable_errors())
-def test_secrets_manager_returns_none_when_aws_unavailable(boto_error):
+def test_secrets_manager_raises_when_aws_unavailable(boto_error):
     from framework.services import secrets_manager as module
 
     class _UnavailableClient:
@@ -160,14 +186,10 @@ def test_secrets_manager_returns_none_when_aws_unavailable(boto_error):
     service.environment = "prod"
     service.client = _UnavailableClient()
 
-    # NoCredentialsError and EndpointConnectionError are BotoCoreError subclasses
-    # (a separate hierarchy from ClientError) and must degrade to None so the
-    # env-key fallback runs in credential-less / network-disconnected
-    # environments (local dev, CI, some deploys).
-    assert service._fetch_secret("openai") is None
+    with pytest.raises(module.PlatformSecretUnavailable, match="Platform credential authority is unavailable"):
+        service._fetch_secret("openai")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("secret_value", ["sk-shared", None])
 async def test_secrets_manager_coalesces_concurrent_uncached_fetches(monkeypatch, secret_value):
     from framework.services import secrets_manager as module
@@ -188,7 +210,6 @@ async def test_secrets_manager_coalesces_concurrent_uncached_fetches(monkeypatch
     assert fetch_calls == ["openai"]
 
 
-@pytest.mark.asyncio
 async def test_secrets_manager_ignores_inflight_result_after_cache_invalidation():
     from framework.services import secrets_manager as module
 
@@ -204,7 +225,6 @@ async def test_secrets_manager_ignores_inflight_result_after_cache_invalidation(
     assert service._negative_cache == {}
 
 
-@pytest.mark.asyncio
 async def test_secrets_manager_inflight_cleanup_waits_for_lock():
     from framework.services import secrets_manager as module
 
@@ -259,7 +279,6 @@ def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine():
     service._schedule_inflight_fetch_cleanup("openai", task)  # type: ignore[arg-type]
 
 
-@pytest.mark.asyncio
 async def test_secrets_manager_cache_invalidation_does_not_cancel_waiting_request(monkeypatch):
     from framework.services import secrets_manager as module
 
@@ -304,11 +323,11 @@ def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
 def test_s3_service_uses_agentflow_bucket_prefix_by_default(monkeypatch, configured_prefix):
     from framework.services import s3_service as module
 
-    monkeypatch.setenv("ENVIRONMENT", "dev")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
     if configured_prefix is None:
-        monkeypatch.delenv("BUCKET_PREFIX", raising=False)
+        reset_process_settings(monkeypatch, "BUCKET_PREFIX")
     else:
-        monkeypatch.setenv("BUCKET_PREFIX", configured_prefix)
+        configure_process_settings(monkeypatch, BUCKET_PREFIX=configured_prefix)
 
     assert module.get_tenant_s3_bucket_name("tenant-a") == "agentflow-dev-tenant-a-pipeline"
 
@@ -316,8 +335,8 @@ def test_s3_service_uses_agentflow_bucket_prefix_by_default(monkeypatch, configu
 def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(monkeypatch):
     from framework.services import s3_service as module
 
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    configure_process_settings(monkeypatch, ENVIRONMENT="dev")
+    configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
     created_clients = []
 
     def _fake_boto3_client(service_name, **kwargs):
@@ -561,11 +580,10 @@ def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
     assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://localhost:4569"}]
 
 
-@pytest.mark.asyncio
 async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeypatch):
     from framework.services import secrets_manager as module
 
-    monkeypatch.delenv("BEDROCK_API_KEY_SECRET_ID", raising=False)
+    monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "")
     service = module.SecretsManagerService()
     client = _FakeSecretsClient()
     monkeypatch.setattr(service, "_get_client", lambda: client)
@@ -574,11 +592,10 @@ async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeyp
     assert client.secret_ids == []
 
 
-@pytest.mark.asyncio
 async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
     from framework.services import secrets_manager as module
 
-    monkeypatch.setenv("BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
+    monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
     service = module.SecretsManagerService()
     client = _FakeSecretsClient()
     monkeypatch.setattr(service, "_get_client", lambda: client)
@@ -587,13 +604,12 @@ async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
     assert client.secret_ids == ["installation/bedrock-api-key"]
 
 
-@pytest.mark.asyncio
 async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch, caplog):
     from botocore.exceptions import ClientError
 
     from framework.services import secrets_manager as module
 
-    monkeypatch.setenv("BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
+    monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
     service = module.SecretsManagerService()
 
     class DeniedClient:
@@ -602,5 +618,77 @@ async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch
 
     monkeypatch.setattr(service, "_get_client", DeniedClient)
 
-    assert await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service) is None
-    assert "Access denied to configured secret" in caplog.text
+    with pytest.raises(module.PlatformSecretUnavailable, match="Platform credential authority is unavailable"):
+        await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service)
+    assert "Configured platform secret unavailable" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure", ["denied", "transport", "invalid_json", "missing_key", "wrong_key_type", "binary_only"]
+)
+async def test_platform_secret_failure_never_selects_env_payer_or_caches_failure(monkeypatch, caplog, failure):
+    from botocore.exceptions import ClientError, EndpointConnectionError
+
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
+    monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
+    calls = []
+
+    class RecoveringClient:
+        def get_secret_value(self, *, SecretId):
+            calls.append(SecretId)
+            if len(calls) > 1:
+                return {"SecretString": '{"api_key":"recovered-secret-key"}'}
+            if failure == "denied":
+                raise ClientError(
+                    {"Error": {"Code": "AccessDeniedException", "Message": "private-secret-marker"}}, "GetSecretValue"
+                )
+            if failure == "transport":
+                raise EndpointConnectionError(endpoint_url="https://private-secret-marker.invalid")
+            return {
+                "invalid_json": {"SecretString": "private-secret-marker"},
+                "missing_key": {"SecretString": '{"private-secret-marker":"value"}'},
+                "wrong_key_type": {"SecretString": '{"api_key":123}'},
+                "binary_only": {"SecretBinary": b"private-secret-marker"},
+            }[failure]
+
+    service = module.SecretsManagerService()
+    service.client = RecoveringClient()
+    service._cache["openai"] = ("expired-secret-key", 0.0)
+    with pytest.raises(module.PlatformSecretUnavailable) as error:
+        await module.resolve_platform_provider_api_key("openai", secrets_manager=service)
+    assert str(error.value) == "Platform credential authority is unavailable"
+    assert service._cache == {} and service._negative_cache == {}
+    assert "private-secret-marker" not in caplog.text
+    assert await module.resolve_platform_provider_api_key("openai", secrets_manager=service) == "recovered-secret-key"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "source,expected,calls",
+    [
+        ("environment", "environment-payer-key", 0),
+        ("secrets_manager", None, 1),
+        ("secrets_manager_then_environment", "environment-payer-key", 1),
+    ],
+)
+async def test_platform_secret_source_selection_and_true_absence_cache(monkeypatch, source, expected, calls):
+    from botocore.exceptions import ClientError
+
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", source)
+    monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
+    fetched = []
+
+    class MissingClient:
+        def get_secret_value(self, *, SecretId):
+            fetched.append(SecretId)
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "GetSecretValue")
+
+    service = module.SecretsManagerService()
+    service.client = MissingClient()
+    for _ in range(2):
+        assert await module.resolve_platform_provider_api_key("openai", secrets_manager=service) == expected
+    assert len(fetched) == calls

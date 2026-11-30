@@ -10,7 +10,7 @@ import pytest
 
 from framework.tools.runtime_context import build_tool_runtime_context
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +53,19 @@ async def test_tool_decorator_rejects_invalid_progress_phrase() -> None:
         async def _bad() -> str:
             """Fixture bad."""
             return "x"
+
+
+async def test_decorator_rejects_nontext_progress_before_registration() -> None:
+    from framework import tool
+    from framework.artifacts import ProgressPhrase
+    from framework.decorators.exceptions import InvalidDefinitionError
+
+    with pytest.raises(InvalidDefinitionError, match="string phase and status"):
+
+        @tool(name="_invalid_progress_status", progress_updates=(ProgressPhrase(phase="build", status=17),))
+        def invalid_progress() -> str:
+            """Unreachable because the UI cannot render a numeric status label."""
+            return "done"
 
 
 async def test_declarative_progress_emitter_sequential_walk() -> None:

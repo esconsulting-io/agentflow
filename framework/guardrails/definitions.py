@@ -1,7 +1,7 @@
 """Code-declared definitions for framework-shipped guardrails.
 
 Importing this module registers the built-in guardrails into
-``framework.registry.guardrail_registry``. The shipped defaults here are the
+``framework.guardrails.registry.guardrail_registry``. The shipped defaults here are the
 single source of truth for guardrail configuration — tenant bootstrap copies
 them into each tenant's ``guardrails`` catalog table, and
 ``framework.guardrails.catalog`` reads and writes the effective values on that table.
@@ -20,7 +20,7 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.definition import GuardrailDefinition
-from framework.registry import guardrail_registry
+from framework.guardrails.registry import guardrail_registry
 
 _POLICIES_DIR = Path(__file__).resolve().parent / "policies"
 

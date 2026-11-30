@@ -5,12 +5,12 @@ from __future__ import annotations
 from datetime import timedelta
 
 from config import settings
+from framework.database import clock as database_clock
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, ConversationRunData
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
-from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -44,12 +44,14 @@ async def enforce_goal_background_turn_budget(
     snapshot: GoalSnapshot,
     *,
     root_call_id: str,
+    seed_part_id: str | None = None,
 ) -> GoalSnapshot | None:
     """Return a waiting checkpoint when a hidden turn would exceed either limit."""
     counts = await ConversationService.count_goal_background_turns(
         snapshot.goal.conversation_id,
-        since=utc_now_naive() - timedelta(hours=24),
+        since=await database_clock.utc_now_naive() - timedelta(hours=24),
         exclude_root_call_id=root_call_id,
+        exclude_seed_part_id=seed_part_id,
     )
     daily_count = counts["daily_count"]
     total_count = counts["total_count"]

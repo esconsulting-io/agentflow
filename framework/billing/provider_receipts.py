@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -23,6 +24,15 @@ class ProviderCostReceipt:
     total_cost_usd: Decimal
     source: str
     reference: str | None = None
+
+
+@dataclass(frozen=True)
+class ProviderBillingEvidence:
+    """Provider-owned billing data carried separately from model-generated output."""
+
+    receipt: ProviderCostReceipt | None = None
+    response_headers: Mapping[str, Any] = field(default_factory=dict)
+    original_usage: Mapping[str, Any] | None = None
 
 
 class InvalidProviderCostReceiptError(ValueError):
@@ -82,7 +92,10 @@ def _exact_non_negative_decimal(value: Any) -> Decimal | None:
     return amount if amount.is_finite() and amount >= 0 else None
 
 
-def _hidden_additional_headers(result: Any | None) -> dict[str, Any]:
+def _hidden_additional_headers(result: Any | None) -> Mapping[str, Any]:
+    evidence = getattr(result, "billing_evidence", None)
+    if isinstance(evidence, ProviderBillingEvidence):
+        return evidence.response_headers
     hidden_params = getattr(result, "_hidden_params", None)
     if not isinstance(hidden_params, dict):
         return {}
@@ -116,6 +129,10 @@ def _openrouter_cost_receipt(result: Any | None, usage: Any | None) -> ProviderC
     hidden_params = getattr(result, "_hidden_params", None)
     captured = hidden_params.get(PROVIDER_COST_RECEIPT_HIDDEN_KEY) if isinstance(hidden_params, dict) else None
     captured_present = isinstance(hidden_params, dict) and PROVIDER_COST_RECEIPT_HIDDEN_KEY in hidden_params
+    evidence = getattr(result, "billing_evidence", None)
+    if isinstance(evidence, ProviderBillingEvidence):
+        captured = evidence.receipt
+        captured_present = captured is not None
     if captured_present and not isinstance(captured, ProviderCostReceipt):
         raise InvalidProviderCostReceiptError("OpenRouter response contains a malformed exact cost receipt")
     if isinstance(captured, ProviderCostReceipt) and (
@@ -162,6 +179,32 @@ def _openrouter_cost_receipt(result: Any | None, usage: Any | None) -> ProviderC
     return None
 
 
+def openrouter_receipt_from_json(content: bytes | str, *, source: str) -> ProviderCostReceipt | None:
+    try:
+        payload = json.loads(
+            content,
+            parse_float=Decimal,
+            parse_int=Decimal,
+            parse_constant=Decimal,
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict) or "cost" not in usage:
+        return None
+
+    amount = usage["cost"]
+    if type(amount) is not Decimal or not amount.is_finite() or amount < 0:
+        raise InvalidProviderCostReceiptError("OpenRouter chat response contained an invalid usage.cost")
+    reference = payload.get("id") if isinstance(payload, dict) else None
+    return ProviderCostReceipt(
+        total_cost_usd=amount,
+        source=source,
+        reference=reference if isinstance(reference, str) and reference else None,
+    )
+
+
 def openrouter_embedding_receipt_from_response(content: bytes) -> ProviderCostReceipt | None:
     """Parse OpenRouter's embedding charge before LiteLLM narrows JSON numbers to float."""
     try:
@@ -195,6 +238,9 @@ def _xai_usage_candidates(result: Any | None, usage: Any | None) -> list[tuple[s
     result_usage = usage_field(result, "usage") if result is not None else None
     if result_usage is not None and result_usage is not usage:
         candidates.append(("usage", result_usage))
+    evidence = getattr(result, "billing_evidence", None)
+    if isinstance(evidence, ProviderBillingEvidence) and evidence.original_usage is not None:
+        candidates.append(("raw.usage", evidence.original_usage))
     hidden_params = getattr(result, "_hidden_params", None)
     if isinstance(hidden_params, dict):
         original_response = hidden_params.get("original_response")
@@ -289,4 +335,62 @@ def xai_batch_cost_receipt(
         sum(item_costs, Decimal(0)),
         "usage.cost_in_usd_ticks",
         reference if isinstance(reference, str) and reference else None,
+    )
+
+
+def with_openrouter_receipt(
+    pricing_basis: dict[str, Any],
+    *,
+    requested_model_name: str,
+    observed_model_name: str,
+    result: Any | None = None,
+    usage: Any | None = None,
+    receipt: ProviderCostReceipt | None = None,
+) -> dict[str, Any]:
+    if provider_for_model(requested_model_name) != OPENROUTER_PROVIDER_ID:
+        return pricing_basis
+    annotated = dict(pricing_basis)
+    annotated["router_provider"] = OPENROUTER_PROVIDER_ID
+    annotated["requested_model_name"] = requested_model_name
+    if observed_model_name and observed_model_name != requested_model_name:
+        annotated["observed_provider_model_name"] = observed_model_name
+    provider_cost = receipt or provider_cost_receipt(
+        requested_model_name=requested_model_name, result=result, usage=usage
+    )
+    if provider_cost is not None:
+        annotated["openrouter_reported_cost_usd"] = str(provider_cost.total_cost_usd)
+        annotated["provider_reported_cost"] = True
+        annotated["provider_reported_cost_source"] = provider_cost.source
+    generation_id = openrouter_generation_id(result)
+    if generation_id is not None:
+        annotated["openrouter_generation_id"] = generation_id
+    return annotated
+
+
+def pricing_basis_for_usage(
+    pricing_basis: dict[str, Any],
+    *,
+    requested_service_tier: str | None,
+    actual_service_tier: str | None,
+    provider_reported_service_tier: str | None,
+    requested_model_name: str,
+    observed_model_name: str,
+    result: Any | None = None,
+    usage: Any | None = None,
+    receipt: ProviderCostReceipt | None = None,
+) -> dict[str, Any]:
+    """Record the dispatch tier and any provider receipt identically for chat, Responses and streaming."""
+    return with_openrouter_receipt(
+        {
+            **pricing_basis,
+            "requested_service_tier": requested_service_tier or "default",
+            "actual_service_tier": actual_service_tier or requested_service_tier or "default",
+            "provider_reported_service_tier": provider_reported_service_tier,
+            "service_tier_source": "provider" if provider_reported_service_tier else "requested",
+        },
+        requested_model_name=requested_model_name,
+        observed_model_name=observed_model_name,
+        result=result,
+        usage=usage,
+        receipt=receipt,
     )

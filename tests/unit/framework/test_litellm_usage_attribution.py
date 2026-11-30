@@ -12,9 +12,9 @@ dashboard. These tests pin the fallback chain so a future refactor can't
 silently revert it.
 
 Also pins the ``LLMUsageContext`` call sites that attribute LLM calls made
-outside an Agent.run turn — conversation title generation must carry its
-``conversation_id`` so the by-agent rollup (conversations → agents) can
-recover the owning agent.
+outside an Agent.run turn. Conversation title generation retains its
+``conversation_id`` for detail/audit; reporting does not infer agent ownership
+from a mutable conversation or a present-day name match.
 """
 
 from __future__ import annotations
@@ -24,6 +24,10 @@ import types
 import pytest
 
 from config.settings import MAIN_AGENT_NAME
+from framework.billing.usage_recording import (
+    _resolve_usage_agent_id,
+    _resolve_usage_agent_name,
+)
 from framework.budget.context import budget_context_scope
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import (
@@ -35,10 +39,6 @@ from framework.context.tool_context import (
     set_agent_name,
     set_tenant_context,
 )
-from framework.llm.litellm_service import (
-    _resolve_usage_agent_id,
-    _resolve_usage_agent_name,
-)
 from framework.observability.usage_context import (
     SYSTEM_USAGE_AGENT_NAME,
     LLMUsageContext,
@@ -48,8 +48,6 @@ from framework.observability.usage_context import (
 from framework.services import tenant_llm_service
 from framework.services.conversation_title_service import ConversationTitleService
 from tests.fixtures.principals import authenticated_principal_fixture
-
-pytestmark = pytest.mark.unit
 
 AGENT_ID = "8f9e0d1c-2b3a-4c5d-9e6f-7a8b9c0d1e2f"
 
@@ -258,16 +256,19 @@ class _RecordingLLMService:
 
 
 @pytest.fixture
-def _title_helper_enabled(monkeypatch):
+async def _title_helper_enabled(monkeypatch):
+    from framework.database.connection import tenant_context
+
     class _TenantService:
         async def resolve_helper_model(self, _tenant_id, _helper, *, principal=None):
             return types.SimpleNamespace(model="openai/gpt-5.4-mini")
 
     set_tenant_context("tenant-a")
     monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", _TenantService)
+    async with tenant_context("tenant-a"):
+        yield
 
 
-@pytest.mark.asyncio
 async def test_title_generation_carries_conversation_id_and_call_id_into_usage_context(
     monkeypatch,
     _title_helper_enabled,
@@ -302,13 +303,11 @@ async def test_title_generation_carries_conversation_id_and_call_id_into_usage_c
 
     expected_digest = hashlib.sha256(message.encode()).hexdigest()[:12]
     assert getattr(ctx, "call_id", None) == f"title_conv-title-1_{expected_digest}"
-    # No agent attribution is claimed — recovery happens via the
-    # conversations → agents join in the rollup.
+    # Conversation linkage is audit context, not evidence of agent ownership.
     assert _resolve_usage_agent_id(ctx) is None
     assert _resolve_usage_agent_name(ctx) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("user_seqs", [None, (0, 10, 0)])
 async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch, _title_helper_enabled, user_seqs):
     """Re-titling the same conversation must NOT reuse one call_id: the snapshot

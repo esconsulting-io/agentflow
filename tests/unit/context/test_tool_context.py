@@ -49,8 +49,6 @@ from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor,
 from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 
 def _auth_principal(
     *,

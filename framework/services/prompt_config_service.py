@@ -8,8 +8,11 @@ import asyncio
 from datetime import datetime
 from typing import Any, Literal
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from framework.database.base import PromptBlockDefinition, PromptConfigData, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, get_database
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import (
     default_prompt_block_message,
@@ -18,9 +21,9 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
     resolve_prompt_block_placement,
 )
+from framework.prompts.catalog import build_agent_prompt_block_catalog, project_prompt_block_ids
 from framework.prompts.configuration import (
     validate_prompt_block_ids,
-    validate_prompt_custom_instructions,
 )
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.catalog_scope_policy import can_read_catalog_owner, catalog_creation_owner
@@ -81,10 +84,10 @@ class PromptConfigService:
         agent_name: str,
         role: ExecutionType | str,
         block_ids: list[str],
-        custom_instructions: str | None,
         actor_user_id: str,
         expected_revision: int,
         block_mutations: list[dict[str, Any]],
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> PromptConfigData:
         """Publish a tenant-default prompt config."""
         tenant_name = require_prompt_cache_tenant_name()
@@ -97,17 +100,20 @@ class PromptConfigService:
             rows=rows,
             block_mutations=block_mutations,
         )
-        validated_custom_instructions = validate_prompt_custom_instructions(custom_instructions)
-        if validated_custom_instructions is not None:
-            raise ValueError("custom_instructions require legacy prompt import and are unavailable in block authority")
         validated_block_ids = validate_prompt_block_ids(block_ids, field_name="block_ids")
+        projected = self._project_prompt_rows(agent_id=agent_id, rows=rows, materialized=materialized)
+        catalog = build_agent_prompt_block_catalog(
+            agent_name=agent_name, owner_agent_id=agent_id, role=role, db_prompt_blocks=projected
+        )
+        # Validate the complete prospective composition before either definitions or selection are saved.
+        project_prompt_block_ids(catalog, validated_block_ids)
         try:
             persisted = await db.publish_tenant_prompt_config(
                 agent_id=agent_id,
                 agent_name=agent_name,
                 block_ids=validated_block_ids,
-                custom_instructions=validated_custom_instructions,
                 actor_user_id=actor_user_id,
+                **({"audit_principal": audit_principal} if audit_principal is not None else {}),
                 expected_revision=expected_revision,
                 block_mutations=materialized,
                 configuration_source="tenant_custom",
@@ -132,12 +138,12 @@ class PromptConfigService:
         agent_name: str,
         role: ExecutionType | str,
         block_ids: list[str],
-        custom_instructions: str | None,
         block_mutations: list[dict[str, Any]],
+        session: AsyncSession | None = None,
     ) -> tuple[dict[str, Any], list[PromptBlockDefinition]]:
         """Apply one unpublished Prompt Builder draft entirely in memory."""
         db = await get_database()
-        rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id)
+        rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id, session=session)
         materialized = self._materialize_block_mutations(
             agent_id=agent_id,
             agent_name=agent_name,
@@ -145,6 +151,18 @@ class PromptConfigService:
             rows=rows,
             block_mutations=block_mutations,
         )
+        projected = self._project_prompt_rows(agent_id=agent_id, rows=rows, materialized=materialized)
+        return (
+            {
+                "block_ids": validate_prompt_block_ids(block_ids, field_name="block_ids"),
+            },
+            projected,
+        )
+
+    @staticmethod
+    def _project_prompt_rows(
+        *, agent_id: str, rows: list[PromptBlockDefinition], materialized: list[dict[str, Any]]
+    ) -> list[PromptBlockDefinition]:
         drafted = {mutation["block_id"] for mutation in materialized}
         projected: list[PromptBlockDefinition] = [
             row
@@ -171,16 +189,7 @@ class PromptConfigService:
             )
             for mutation in materialized
         )
-        validated_custom = validate_prompt_custom_instructions(custom_instructions)
-        if validated_custom is not None:
-            raise ValueError("custom_instructions require legacy prompt import and are unavailable in block authority")
-        return (
-            {
-                "block_ids": validate_prompt_block_ids(block_ids, field_name="block_ids"),
-                "custom_instructions": None,
-            },
-            projected,
-        )
+        return projected
 
     def _materialize_block_mutations(
         self,
@@ -333,7 +342,6 @@ class PromptConfigService:
     def to_runtime_config(self, config: PromptConfigData) -> dict[str, Any]:
         return {
             "block_ids": validate_prompt_block_ids(config.block_ids, field_name="block_ids"),
-            "custom_instructions": config.custom_instructions,
             "last_updated": config.updated_at.isoformat(),
             "configuration_source": _RUNTIME_CONFIGURATION_SOURCES[config.configuration_source],
             "revision": config.revision,

@@ -101,7 +101,7 @@ async def test_independent_workers_obey_shared_caps_without_blocking_unrelated_s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["evicted", "redis_unavailable"])
+@pytest.mark.parametrize("failure", ["evicted", "exclusive_evicted", "redis_unavailable"])
 async def test_lease_loss_drains_a_stream_even_while_its_consumer_is_paused(shared_capacity, monkeypatch, failure):
     client, tenant, _url = shared_capacity
     root = str(uuid4())
@@ -162,9 +162,13 @@ async def test_lease_loss_drains_a_stream_even_while_its_consumer_is_paused(shar
         await asyncio.wait_for(consumer_paused.wait(), timeout=5)
         segment = hashlib.sha256(tenant.encode()).hexdigest()
         keys = [key async for key in client.scan_iter(match=f"agentflow:tool_slots:{{{segment}}}:*")]
-        assert len(keys) == 2
         if failure == "evicted":
+            assert keys
             await client.delete(*keys)
+        elif failure == "exclusive_evicted":
+            exclusive = [key for key in keys if key.endswith(":exclusive")]
+            assert len(exclusive) == 1
+            await client.delete(*exclusive)
         else:
             unavailable = True
         renew.set()
@@ -327,7 +331,7 @@ async def test_expired_owner_can_neither_renew_nor_release_its_replacement(share
         for key in old.keys:
             await client.zadd(key, {old.owner: 0})
         await asyncio.wait_for(successor.acquire(), timeout=5)
-        assert await old.eval(capacity._RENEW, old.owner, capacity._LEASE_SECONDS) == 0
+        assert await old.eval(capacity._RENEW, old.owner, capacity._LEASE_SECONDS, int(old.parallel_safe)) == 0
         await old.release()
         waiting = asyncio.Event()
         observed = ObservedRedis(client, waiting.set)
@@ -364,3 +368,56 @@ async def test_expired_owner_can_neither_renew_nor_release_its_replacement(share
     finally:
         await old.release()
         await successor.release()
+
+
+async def test_independent_workers_share_safe_reads_but_exclude_root_mutations(shared_capacity, monkeypatch):
+    _client, tenant, url = shared_capacity
+    limits = (4, 8)
+    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", limits[0])
+    monkeypatch.setattr(settings, "TOOL_TENANT_CONCURRENCY_LIMIT", limits[1])
+    root = str(uuid4())
+    context = multiprocessing.get_context("spawn")
+    workers = []
+
+    def start(parallel_safe, *, worker_root=root):
+        parent, child = context.Pipe()
+        process = context.Process(target=slot_worker, args=(url, tenant, worker_root, limits, child, parallel_safe))
+        process.start()
+        child.close()
+        workers.append((process, parent))
+        return parent
+
+    async def release(pipe):
+        pipe.send("release")
+        assert await _receive(pipe) == "released"
+
+    try:
+        writer = start(False)
+        assert await _receive(writer) == "entered"
+        reader = start(True)
+        assert await _receive(reader) == "waiting"
+        unrelated = start(True, worker_root=str(uuid4()))
+        assert await _receive(unrelated) == "entered"
+        await release(unrelated)
+        await release(writer)
+        assert await _receive(reader) == "entered"
+        await release(reader)
+
+        first_read, second_read = start(True), start(True)
+        assert await _receive(first_read) == "entered"
+        assert await _receive(second_read) == "entered"
+        writer = start(False)
+        assert await _receive(writer) == "waiting"
+        await release(first_read)
+        await release(second_read)
+        assert await _receive(writer) == "entered"
+        await release(writer)
+        for process, _pipe in workers:
+            await asyncio.to_thread(process.join, 10)
+            assert process.exitcode == 0
+    finally:
+        for process, pipe in workers:
+            if process.is_alive():
+                process.terminate()
+            await asyncio.to_thread(process.join, 5)
+            pipe.close()

@@ -33,8 +33,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
 from tests.utils.postgresql_helpers import make_postgresql_db
 
-pytestmark = pytest.mark.unit
-
 _EDIT_CONTENT = (
     "<system_events><artifact_action id='art_1' type='draft_plan' action='user_edited'>"
     "User reopened step_2</artifact_action></system_events>"
@@ -151,7 +149,6 @@ def _phase_events(events, event_type: EventType, phase_name: str):
     ]
 
 
-@pytest.mark.asyncio
 async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatch):
     agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _root_context()
@@ -190,7 +187,6 @@ async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatc
     assert edit_part.id in appended_part_ids
 
 
-@pytest.mark.asyncio
 async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatch):
     agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _root_context()
@@ -216,7 +212,6 @@ async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatc
     assert len(edit_messages) == 1
 
 
-@pytest.mark.asyncio
 async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
     """A run with no root user-message seq has no delivery rail
     and must never issue the query."""
@@ -239,7 +234,6 @@ async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
     assert outcomes == [TurnOutcome.COMPLETED]
 
 
-@pytest.mark.asyncio
 async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
     """The two root continuation reads are visible as their own awaited work."""
     agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
@@ -267,7 +261,6 @@ async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
     assert completion_end.content["result"] == {"turn": 1, "pending": False}
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
     """Sub-agent scope is unchanged: the root artifact-action rail is root-only, so a
     sub-agent turn must never issue the query."""
@@ -297,13 +290,18 @@ async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
     assert outcomes == [TurnOutcome.COMPLETED]
 
 
-@pytest.mark.asyncio
-async def test_artifact_action_query_failure_does_not_crash_turn(monkeypatch):
+@pytest.mark.parametrize("failure_phase", ["check_turn_continuations", "check_completion_continuations"])
+async def test_unavailable_artifact_inbox_prevents_completion(monkeypatch, failure_phase):
     agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _root_context()
     run_state = _run_state()
+    polls = 0
 
     async def _get_root_deliverable_parts(**_kwargs):
+        nonlocal polls
+        polls += 1
+        if polls == 1 and failure_phase == "check_completion_continuations":
+            return []
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(
@@ -313,25 +311,19 @@ async def test_artifact_action_query_failure_does_not_crash_turn(monkeypatch):
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    events = [
-        event
-        async for event in agent._run_turn_loop(
-            context=context,
-            run_state=run_state,
-        )
-    ]
+    events = []
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        async for event in agent._run_turn_loop(context=context, run_state=run_state):
+            events.append(event)
 
-    # Best-effort: the failed query is swallowed and the turn still completes.
-    assert run_state.turn_state.completed is True
-    assert not [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
-    for phase_name in ("check_turn_continuations", "check_completion_continuations"):
-        phase_ends = _phase_events(events, EventType.END, phase_name)
-        assert len(phase_ends) == 1
-        assert phase_ends[0].content["success"] is False
-        assert phase_ends[0].content["error_type"] == "RuntimeError"
+    assert run_state.turn_state.completed is False
+    if failure_phase == "check_turn_continuations":
+        assert not [message for message in context.conversation_history if message["role"] == "assistant"]
+    [phase_end] = _phase_events(events, EventType.END, failure_phase)
+    assert phase_end.content["success"] is False
+    assert phase_end.content["error_type"] == "RuntimeError"
 
 
-@pytest.mark.asyncio
 async def test_completion_seam_delivers_artifact_action_that_landed_during_final_turn(monkeypatch):
     """An artifact action that lands during the root agent's final turn — after its top-of-turn
     poll — must not be stranded: the completion seam rechecks and takes one more turn
@@ -395,7 +387,6 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
     assert completion_end.content["result"]["pending"] is True
 
 
-@pytest.mark.asyncio
 async def test_root_deliverable_parts_after_seq_excludes_already_appended_ids(monkeypatch):
     """The Python-side ``exclude_part_ids`` guard drops already-appended rows."""
     db = make_postgresql_db()

@@ -82,7 +82,6 @@ def test_unconfigured_native_integration_is_not_treated_as_broken() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_audit_tenant_uses_one_backlog_query_and_tests_only_configured_integration(monkeypatch) -> None:
     llm_service = SimpleNamespace(get_api_key=AsyncMock(return_value="approved-key"))
     provisioner = SimpleNamespace(
@@ -121,7 +120,6 @@ async def test_audit_tenant_uses_one_backlog_query_and_tests_only_configured_int
     assert report.backlog_count == 10
 
 
-@pytest.mark.asyncio
 async def test_audit_tenant_skips_native_connection_test_when_not_configured(monkeypatch) -> None:
     provisioner = SimpleNamespace(
         get_state=AsyncMock(return_value=SimpleNamespace(availability=SimpleNamespace(configured=False))),
@@ -149,7 +147,6 @@ async def test_audit_tenant_skips_native_connection_test_when_not_configured(mon
     provisioner.test_connection.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_audit_workloads_disposes_database_pools_after_every_tenant_attempt(monkeypatch) -> None:
     audit_tenant = AsyncMock(side_effect=[_report(tenant="tenant-a"), RuntimeError("connection capacity exhausted")])
     close_database = AsyncMock()

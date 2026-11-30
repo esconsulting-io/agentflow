@@ -55,6 +55,17 @@ AgentChatErrorCategory = Literal[
 ]
 AGENT_CHAT_ERROR_CATEGORIES: frozenset[str] = frozenset(get_args(AgentChatErrorCategory))
 
+_DOMAIN_OPERATION_CATEGORIES: dict[str, AgentChatErrorCategory] = {
+    "DomainOperationError.invalid_request": "validation_error",
+    "DomainOperationError.access_denied": "access_denied",
+    "DomainOperationError.not_found": "not_found",
+    "DomainOperationError.conflict": "validation_error",
+    "DomainOperationError.validation": "validation_error",
+    "DomainOperationError.capacity": "agent_rate_limit",
+    "DomainOperationError.unavailable": "internal_error",
+}
+
+
 ERROR_CLASSIFICATION_KEYS = (
     "error_source",
     "error_category",
@@ -65,6 +76,8 @@ ERROR_CLASSIFICATION_KEYS = (
     "request_id",
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "tool_display_name", "inputs", "details")
+PLATFORM_SECRET_UNAVAILABLE_MESSAGE = "Platform credentials are temporarily unavailable. Retry shortly."
+PLATFORM_SECRET_RETRY_AFTER_SECONDS = 30
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
 GENERATED_CONTENT_FAILURE_USER_MESSAGE = (
     "I couldn't create a valid result after trying to correct it. Please try again."
@@ -334,7 +347,7 @@ def _category_from_error(
         return "charge_unknown"
     if error_type == "RequestLockUnavailable":
         return "request_coordination"
-    if error_type == "PromptConfigReadTimeout":
+    if error_type in {"PromptConfigReadTimeout", "PlatformSecretUnavailable"}:
         return "required_context"
     if error_type == "HistoryBudgetExceeded":
         return "request_too_large"
@@ -359,6 +372,12 @@ def _category_from_error(
         return "provider_unavailable"
     if error_type in _PROVIDER_AUTH_TYPES:
         return "provider_auth"
+    domain_category = _DOMAIN_OPERATION_CATEGORIES.get(error_type)
+    if domain_category is not None:
+        return domain_category
+    if error_type == "ConversationAccessDenied":
+        return "not_found"
+
     if error_type == "APIError" and status_code == 402:
         return "provider_payment_required"
     if error_type in _PROVIDER_SAFETY_TYPES or (
@@ -489,6 +508,11 @@ def classify_agent_chat_error(
             if isinstance(retry_after_seconds, int) and retry_after_seconds > 0
             else "The model provider is rate limiting requests. Try again in a moment."
         )
+
+    elif effective_error_type == "PlatformSecretUnavailable":
+        result["user_message"] = PLATFORM_SECRET_UNAVAILABLE_MESSAGE
+        if retry_after_seconds is None:
+            retry_after_seconds = PLATFORM_SECRET_RETRY_AFTER_SECONDS
     elif effective_error_type == "PromptConfigReadTimeout":
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:
@@ -720,4 +744,6 @@ def project_public_error_content(content: Mapping[str, Any], *, request_id: str 
         projected["connection_required"] = connection_required
     if content.get("error_category") == "tool_failure":
         projected["error_message"] = TOOL_FAILURE_USER_MESSAGE
+    projected["code"] = projected["error_category"]
+    projected["message"] = projected.get("error_message") or "We couldn't complete your request. Please try again."
     return projected

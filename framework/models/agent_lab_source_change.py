@@ -1,0 +1,88 @@
+"""Server-owned rollback scope for an explicitly applied Lab configuration."""
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from framework.knowledge.retrieval_mode import RetrievalMode
+from framework.models.evaluation_lab import AgentLabPromotionEvidence
+from framework.models.memory_policy import MemoryPolicy
+
+
+class RetainedSourceSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm_config: dict[str, JsonValue]
+    memory_policy: MemoryPolicy
+    retrieval_mode: RetrievalMode
+    max_turns: int = Field(ge=1)
+    voice: str
+    style: str
+    verbosity: str
+
+
+class RetainedSourcePromptBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_id: str
+    body: str | None
+    description: str
+    message: Literal["system", "user"]
+    type: Literal["static", "dynamic"]
+    mode: Literal["cached", "real_time"]
+    scope: Literal["conversation", "turn"]
+    tags: list[str]
+    order: int | None
+    ttl: int | None
+    owner_scope: dict[str, str] | None = None
+    available: bool = True
+
+
+class RetainedSourceConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    settings: RetainedSourceSettings
+    tool_ids: list[str]
+    knowledge_base_ids: list[str]
+    skill_ids: list[str]
+    artifact_ids: list[str]
+    block_ids: list[str]
+    # Only agent-owned definitions are restored. Shared definitions continue under their current owner.
+    owned_prompt_blocks: list[RetainedSourcePromptBlock]
+    prompt_configuration_source: Literal["system_default", "tenant_custom", "user_override"]
+    system_overridden_fields: list[str] | None
+    execution_role: Literal["agent", "sub_agent"]
+
+
+class AgentLabSourceChangeReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    agent_id: str
+    request_id: UUID
+    session_id: str
+    candidate_id: str
+    message_id: str
+    before_revision: int
+    after_revision: int
+    before_fingerprint: str
+    after_fingerprint: str
+    created_at: datetime
+    rolled_back_at: datetime | None
+    rollback_revision: int | None
+    validation_run_id: str
+    validation_candidate_position: int = Field(ge=0)
+    validation_question_count: int = Field(ge=1)
+    validation_trials_per_question: int = Field(ge=1, le=5)
+
+
+class AgentLabSourceApplyIntent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID
+    expected_revision: int = Field(ge=1)
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    role: Literal["agent", "sub_agent"]
+    evidence: AgentLabPromotionEvidence

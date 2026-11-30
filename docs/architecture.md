@@ -6,6 +6,8 @@ and feature-specific guidance live in `AGENTS.md` (symlinked as
 `CLAUDE.md`) and the rule files under `.cursor/rules/` — this doc
 complements them rather than duplicating them.
 
+The [architecture decisions](architecture-decisions.md) record the agreed access, model, provider, budget and connection policies.
+
 ## 1. Request lifecycle
 
 `POST /api/v1/agents/{agent_id}/chat` is the canonical customer streaming path. Tool and
@@ -30,13 +32,16 @@ Security(get_current_principal)        (app/middleware/auth0_middleware.py)
   |     -> validate_tenant_name()
   |     -> set_current_tenant()        (framework/database/connection.py)
   v
-chat_with_agent()                      (app/endpoints/execution.py)
+chat_with_agent()                      (app/endpoints/execution.py; HTTP adapter)
+  v
+start_agent_chat() / execute_agent_chat() (app/agent_start_service.py; also Slack/Teams/MCP/evals)
   |-- try_acquire_request_lock()       (dedup on (conversation_id, message_id))
   |-- _set_request_tool_context()      (bearer/tenant/user ContextVars)
   |-- get_agent_by_id()                (DatabaseBackedRegistry; lazy per tenant)
-  |-- parallel gather: history rebuild, attachments, KB search, entity
-  |                    resolution, context blocks, user profile/settings
-  |-- reserve seq block + persist user message part
+  |-- admit user input/run + reserve its sequence block durably
+  |-- acquire/adopt the conversation root-turn write authority
+  |-- parallel preparation: canonical history rebuild, attachments, KB search,
+  |                         entity resolution, context blocks, user profile/settings
   |-- agent.run(...)                   (Executable.run in framework/models/executable.py)
   v
 Executable.run()
@@ -47,16 +52,19 @@ Executable.run()
 Agent._do()                            (framework/agents/agent.py)
   |-- build system prompts (cached base + per-request addendum)
   |-- turn loop:
-  |     |-- self.chat()  -> LLM stream (framework/llm/litellm_service.py)
+  |     |-- check cancellation and remaining turns, prepare history and fit tool results
+  |     |-- self.chat() -> catalog policy, budget admission, provider transport
   |     |    -> DELTA events; tool_calls collected
+  |     |-- recover eligible pre-output failures within the stream retry deadline
   |     |-- if tool_calls -> ToolExecutor.execute(...)
   |     |                    (framework/agents/tool_executor.py)
-  |     +-- if content and no tool_calls -> blocking response checks -> END
+  |     |-- append results, checkpoint delegated turn budget and continue
+  |     +-- on final content -> response checks -> public run finalization
   v
 create_sse_response(event_generator)   (framework/streaming/response.py)
   |-- try_acquire_sse_slot()           (framework/streaming/capacity.py; bounded semaphore, 503 when full)
   |-- encode Event -> "data: {...}\n\n"
-  |-- on client disconnect: cancel_call(root_call_id)
+  |-- direct stream: cancel on disconnect when requested; detached chat: close the subscriber
   |-- on shutdown: mark_sse_shutting_down() rejects new slots
 ```
 
@@ -87,7 +95,7 @@ check `context.cancellation_token`.
   `Executable` protocol, `Event`, `ExecutionContext`), `tools/`
   (registry, manager, schema validation), `prompts/` (registry,
   builder, discovery), `knowledge/` (RAG + PGVector), `llm/`
-  (multi-provider LiteLLM wrapper), `services/` (persistence:
+  (provider selection, native transports and LiteLLM transport), `services/` (persistence:
   conversation, execution, approval, outbox), `database/`, `workers/`
   (batch, scheduled, outbox, stale-call cleanup), `bootstrap/`
   (application startup, tenant pre-warm, and system-data convergence),
@@ -96,9 +104,7 @@ check `context.cancellation_token`.
   capacity, event JSON, stream wakes). Framework code
   must not import from `app/`; `framework/bootstrap/` is the composition-root
   exception that imports concrete `agents/` and extension modules at startup.
-- `agents/` — concrete classes (`MainAgent`, `DefaultSubAgent`, `ModelCouncilAgent`, `RecordsAgent`,
-  `ResearchAgent`, `SlackAgent`, `SnowflakeAgent`, `TasksAgent`). `agents/__init__.py` registers them with
-  `AgentFactory.register_implementation(...)`.
+- `agents/` contains the bundled implementations. At startup `agents/__init__.py` discovers decorated classes and registers their configured names with `AgentFactory`. Installed extensions register their own implementations.
 - `tools/` — tool implementations grouped by domain. Auto-imported
   by `framework.tools.discovery` at Phase 1 startup.
 - `prompts/`, `artifacts/`, `skills/` — **content primitives**
@@ -176,7 +182,7 @@ change the owner encoded in existing accounting evidence.
   customised per tenant lives in the tenant DB: `agent_tools`,
   `agent_subagents`, user-created tools, knowledge bases,
   conversations, artifacts. `TenantToolState` in
-  `framework/registry.py` lazy-loads those per tenant on first access.
+  `framework/tools/registry.py` lazy-loads those per tenant on first access.
 
 Bootstrapping a tenant DB (migrations + agent/tool/KB upsert) runs
 via `framework.bootstrap.tenant_bootstrap.bootstrap_tenant` during provisioning and
@@ -200,7 +206,7 @@ from layered sources, all auto-discovered:
 - **Extension blocks.** Same folder shape under a configured
   `AgentFlowExtension.content_root` (see §7).
 
-`framework/prompts/builder/prompt_builder.PromptBuilder` assembles
+`PromptBuilder` in `framework/prompts/builder/prompt_builder.py` assembles
 the prompt:
 
 1. `_load_default_blocks()` pulls the agent's default block set via
@@ -241,10 +247,9 @@ set of tool calls the LLM emits each turn.
   executor fans out then drains a bounded `event_queue:
   asyncio.Queue(maxsize=200)` so events from sibling tasks interleave
   under a monotonic seq counter reparented by the outer context.
-- **Concurrency cap.** A semaphore sized by
-  `AGENTFLOW_MAX_CONCURRENT_TOOLS` (default 10, floor 1) throttles
-  actual parallelism within a turn. Excess calls queue on the
-  semaphore rather than exhausting DB pools or provider rate limits.
+- **Concurrency cap.** Shared root/tenant tool admission bounds actual operations
+  across dispatch batches and workers; coordination waits do not hold a batch
+  permit. See [tool capacity](tool-concurrency.md) for configuration and failure behavior.
 - **Lookup.** The tool name is resolved against the agent's
   `ToolManager`, where tools and callable sub-agents are first-class
   entries distinguished by role. Arguments are
@@ -266,8 +271,7 @@ set of tool calls the LLM emits each turn.
   (or overridden per-tenant) run through `ApprovalManager` in
   `framework/services/approval_manager.py`. The executor emits an
   `APPROVAL_REQUIRED` event and awaits a future resolved by
-  `POST /api/v1/approvals/{id}/respond`. Bypass rules live in
-  `framework/services/bypass_manager.py`. Approval events always
+  `POST /api/v1/approvals/{id}/respond`. Approval events always
   emit regardless of `verbose=False` — they are re-parented to the
   visible container before emission.
 - **Cancellation.** `context.cancellation_token` is threaded into
@@ -332,6 +336,16 @@ typed `AgentFlowExtension` descriptor. During Phase 1 startup
 its explicit code registration callback once, and then discovers its content
 root through the same registries used by core.
 
+Agent relationship validation and tenant convergence use the same effective graph: declared sub-agent parents,
+extension additions, then explicit exclusions. Multiple roots, multiple parents and nested delegation are supported;
+cycles are refused before catalog writes because the agent factory cannot load a cyclic graph. Exclusions can remove
+a declared edge before this check. `MainAgent` remains the reserved default entrypoint and availability invariant;
+other registered roots do not need that name to parent delegated agents. Only registered `SubAgent` implementations
+and user-defined agents can be assigned as children, matching the factory's execution capability; the shared
+assignment service enforces this even for callers outside HTTP. Removing an invalid historical link remains allowed.
+A content-free installation with a
+replaceable default identity is not currently an advertised composition contract.
+
 Migration tasks use descriptor-only discovery and never invoke runtime
 registration callbacks. Core owns a deterministic migration plan: the core
 lineage first, followed by each configured extension lineage sorted by id.
@@ -363,7 +377,7 @@ lineages and catalog bootstrap.
   imports their modules so registration is explicit.
   Tool definitions never name their consumers. Bundled initial assignments live
   in `agents/tool_defaults.py`; runtime assignment is an `agent_tools` DB row
-  loaded lazily by `TenantToolState` (`framework/registry.py`).
+  loaded lazily by `TenantToolState` (`framework/tools/registry.py`).
 - **Artifacts.** `artifacts/<type>/ARTIFACT.py` with
   `@artifact(name="...")` registers the artifact type, its
   summarizer, and its teaching prompt;
@@ -405,6 +419,8 @@ bootstrap, worker lifecycle, and readiness orchestration under core ownership.
 
 ## 8. Further reading
 
+Background workers, durable jobs and conversation goals are described in [Background execution and goals](async-execution.md).
+
 - `AGENTS.md` (symlinked as `CLAUDE.md`) — quick start, commands,
   decorator cheat sheet, key files, large-file refactor candidates.
 - `README.md` — repo overview and setup.
@@ -423,3 +439,10 @@ bootstrap, worker lifecycle, and readiness orchestration under core ownership.
 - `docs/extending.md` — folder-per-item worked examples.
 - `scripts/inspect_agent.py` — dump an agent's full catalog
   (prompt blocks, tools, skills, artifacts, sub-agents).
+
+Foreground chat and automated follow-ups select persisted root history through
+`framework/agents/root_history.py`. Both propagate rejected history instead of
+substituting an empty transcript. New conversations still start with empty history.
+Regeneration invalidates the affected checkpoint before rebuilding; follow-ups
+remove their own seed input from the same replayed history. Their orchestration
+remains distinct for public input admission versus idempotent hidden receipts.

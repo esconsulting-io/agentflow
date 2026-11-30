@@ -16,6 +16,7 @@ import re
 
 import pytest
 
+from framework import content_paths
 from tests.fixtures.skills import build_skill_default
 
 
@@ -178,14 +179,38 @@ def test_podcast_skill_requires_only_the_authored_podcast_artifact():
 
 
 class TestContentRoots:
+    def test_distinct_extension_skill_sources_fail_instead_of_dropping_the_second(self, monkeypatch, tmp_path):
+        from framework.content_sources import ContentCollisionError
+        from framework.skills import defaults
+
+        roots = [tmp_path / "first", tmp_path / "second"]
+        for root, body in zip(roots, ("First body.", "Second body."), strict=True):
+            _write_skill(root, "collision-skill", "Fixture.", body=body)
+        enabled = [roots[0]]
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: enabled)
+        monkeypatch.setattr(defaults, "_default_skills_root", lambda: tmp_path / "empty")
+        first = defaults.load_skill_defaults()
+        assert defaults.load_skill_defaults() == first
+        enabled.append(roots[1])
+        with pytest.raises(ContentCollisionError, match="Duplicate extension skill 'collision-skill'"):
+            defaults.load_skill_defaults()
+        assert first[0].body == "First body."
+        enabled.pop()
+        duplicate = roots[0] / "01-collision-skill"
+        duplicate.mkdir()
+        (duplicate / "SKILL.md").write_text((roots[0] / "collision-skill" / "SKILL.md").read_text(), encoding="utf-8")
+        defaults.clear_skill_defaults_cache()
+        with pytest.raises(ValueError, match="Duplicate skill name 'collision-skill'"):
+            defaults.load_skill_defaults()
+
     def test_default_call_unions_framework_and_extension(self, monkeypatch, tmp_path: Path):
         extension_root = tmp_path / "extension" / "skills"
         _write_skill(extension_root, "extension-unique-skill", "A skill the extension shipped.")
 
-        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
-        monkeypatch.setattr(skill_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         skills = load_skill_defaults()
         names = {s.name for s in skills}
@@ -223,7 +248,7 @@ class TestContentRoots:
                 else []
             ),
         )
-        monkeypatch.setattr(skill_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
         skills = load_skill_defaults()
@@ -237,45 +262,31 @@ class TestContentRoots:
 
     def test_base_wins_on_framework_name_collision(self, monkeypatch, tmp_path: Path):
         from framework.skills import defaults as skill_defaults_module
-        from framework.skills.defaults import load_skill_defaults, skill_id_for
+        from framework.skills.defaults import load_skill_defaults, scan_skill_root
 
-        base_root = tmp_path / "base" / "skills"
-        _write_skill(base_root, "shared-name", "Base replacement.", body="Base body.")
+        roots = {layer: tmp_path / layer / "skills" for layer in ("base", "framework", "extension")}
+        for layer, root in roots.items():
+            _write_skill(root, "shared-name", f"{layer} definition.", body=f"{layer} body.")
+        _write_skill(roots["extension"], "extension-only", "Additional skill.", body="Additional body.")
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [roots["base"]])
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [roots["extension"]])
+        monkeypatch.setattr(skill_defaults_module, "_default_skills_root", lambda: roots["framework"])
+        scans = []
 
-        framework_skill = build_skill_default(
-            id=skill_id_for("shared-name"),
-            name="shared-name",
-            description="Framework version.",
-            body="Framework body.",
-        )
+        def counted_scan(root):
+            scans.append(root)
+            return scan_skill_root(root)
 
-        monkeypatch.setattr(
-            skill_defaults_module,
-            "scan_skill_root",
-            lambda base: (
-                [
-                    build_skill_default(
-                        id=skill_id_for("shared-name"),
-                        name="shared-name",
-                        description="Base replacement.",
-                        body="Base body.",
-                    )
-                ]
-                if base == base_root
-                else [framework_skill]
-                if base == skill_defaults_module._default_skills_root()
-                else []
-            ),
-        )
-        monkeypatch.setattr(skill_defaults_module, "base_content_roots", lambda _kind: [base_root])
-
+        monkeypatch.setattr(skill_defaults_module, "scan_skill_root", counted_scan)
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        skills = load_skill_defaults()
-
-        shared = [s for s in skills if s.name == "shared-name"]
-        assert len(shared) == 1
-        assert shared[0].body == "Base body."
-        assert any("shadows an earlier base skill" in m for m in warnings), f"Expected shadow WARN, got: {warnings}"
+        for _ in range(2):
+            skills = load_skill_defaults()
+            assert {skill.name: skill.body for skill in skills} == {
+                "shared-name": "base body.",
+                "extension-only": "Additional body.",
+            }
+        assert scans == [roots["base"], roots["framework"], roots["extension"]]
+        assert len([warning for warning in warnings if "shadows an earlier base skill" in warning]) == 2
 
     def test_multiple_extension_roots_are_unioned(self, monkeypatch, tmp_path: Path):
         root_a = tmp_path / "a" / "skills"
@@ -283,11 +294,10 @@ class TestContentRoots:
         _write_skill(root_a, "skill-from-a", "First extension root.")
         _write_skill(root_b, "skill-from-b", "Second extension root.")
 
-        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
         monkeypatch.setattr(
-            skill_defaults_module,
+            content_paths,
             "extension_content_roots",
             lambda _kind: [root_a, root_b],
         )
@@ -300,8 +310,9 @@ class TestContentRoots:
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults, scan_skill_root
 
-        monkeypatch.setattr(skill_defaults_module, "base_content_roots", lambda _kind: ())
-        monkeypatch.setattr(skill_defaults_module, "extension_content_roots", lambda _kind: ())
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
+        monkeypatch.setattr("framework.first_party.default_content_roots", lambda: ())
 
         framework_only = scan_skill_root(skill_defaults_module._default_skills_root())
         default_call = load_skill_defaults()

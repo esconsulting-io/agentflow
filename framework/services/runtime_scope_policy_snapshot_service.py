@@ -1,112 +1,23 @@
-"""Durable, immutable policy snapshots for scoped runtime sessions."""
+"""Bounded maintenance of expired scoped runtime sessions."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import hashlib
-import json
-from typing import Any
-import uuid
 
 import sqlalchemy as sa
 
 from config.settings import RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE
 from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import RuntimeScopePolicySnapshot
+from framework.database.migration_models import RuntimeSessionSnapshot
 
-MAX_RUNTIME_POLICY_TTL = timedelta(hours=1)
+# Imported by the installed Syncly snapshot verification script.
+from framework.execution.runtime_scope_keys import canonical_scope_partition as canonical_scope_partition
+
 RUNTIME_POLICY_RETENTION = timedelta(days=30)
 
 
-class RuntimeScopePolicySnapshotError(RuntimeError):
-    """A runtime snapshot is absent, expired, revoked, or bound elsewhere."""
-
-
-@dataclass(frozen=True)
-class RuntimePolicySnapshot:
-    id: uuid.UUID
-    tenant_name: str
-    principal_id: str
-    principal_type: str
-    provider: str
-    canonical_partition_key: str
-    policy_revision: uuid.UUID
-    policy_digest: str
-    payload: dict[str, Any]
-    scope_path: list[dict[str, Any]]
-    created_at: datetime
-    expires_at: datetime
-
-
-def canonical_scope_partition(tenant_name: str, scope_path: list[dict[str, Any]]) -> str:
-    """Return a versioned collision-resistant key for an exact canonical scope path."""
-    if not isinstance(tenant_name, str) or not tenant_name or tenant_name != tenant_name.strip():
-        raise ValueError("Runtime scope partition requires a canonical tenant name.")
-    segments: list[list[str]] = []
-    for raw in scope_path:
-        if not isinstance(raw, dict):
-            raise ValueError("Runtime scope path segments must be objects.")
-        provider = str(raw.get("provider") or "").strip()
-        scope_type = str(raw.get("scopeType") or "").strip()
-        scope_id = str(raw.get("scopeId") or "").strip()
-        if not provider or not scope_type or not scope_id:
-            raise ValueError("Runtime scope path segments require provider, scopeType, and scopeId.")
-        segments.append([provider, scope_type, scope_id])
-    canonical = {"path": segments, "tenant": tenant_name, "version": 1}
-    digest = hashlib.sha256(_canonical_payload_bytes(canonical)).hexdigest()
-    return f"scope:v1:sha256:{digest}"
-
-
-def _canonical_payload_bytes(payload: dict[str, Any]) -> bytes:
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def policy_digest(payload: dict[str, Any]) -> str:
-    return hashlib.sha256(_canonical_payload_bytes(payload)).hexdigest()
-
-
-def resource_keys_for_payload(payload: dict[str, Any]) -> list[str]:
-    detail = payload.get("effectiveConfigDetail")
-    decisions = detail.get("resourceDecisions") if isinstance(detail, dict) else None
-    if not isinstance(decisions, list):
-        return []
-    keys = {
-        f"{item.get('resource_type')}:{item.get('resource_id')}"
-        for item in decisions
-        if isinstance(item, dict) and item.get("resource_type") and item.get("resource_id")
-    }
-    return sorted(keys)
-
-
 class RuntimeScopePolicySnapshotService:
-    """Persist and validate runtime policy using one tenant-database query per operation."""
-
-    async def revoke_affected(
-        self,
-        *,
-        tenant_name: str,
-        resource_key: str,
-        partition_keys: tuple[str, ...],
-        now: datetime | None = None,
-    ) -> int:
-        """Revoke every active affected snapshot with one set-based update."""
-        if not partition_keys:
-            return 0
-        revoked_at = now or datetime.now(timezone.utc)
-        async with tenant_context(tenant_name):
-            database = await get_database()
-            async with database.async_session_factory() as session, session.begin():
-                result = await session.execute(
-                    sa.update(RuntimeScopePolicySnapshot)
-                    .where(
-                        RuntimeScopePolicySnapshot.revoked_at.is_(None),
-                        RuntimeScopePolicySnapshot.canonical_partition_key.in_(partition_keys),
-                        RuntimeScopePolicySnapshot.resource_keys.contains([resource_key]),
-                    )
-                    .values(revoked_at=revoked_at)
-                )
-        return int(result.rowcount or 0)
+    """Retire expired snapshots and their unreferenced session generations."""
 
     async def cleanup_expired(
         self,
@@ -127,17 +38,17 @@ class RuntimeScopePolicySnapshotService:
             )
         cutoff = (now or datetime.now(timezone.utc)) - RUNTIME_POLICY_RETENTION
         expired_ids = (
-            sa.select(RuntimeScopePolicySnapshot.id)
-            .where(RuntimeScopePolicySnapshot.expires_at < cutoff)
-            .order_by(RuntimeScopePolicySnapshot.expires_at, RuntimeScopePolicySnapshot.id)
+            sa.select(RuntimeSessionSnapshot.id)
+            .where(RuntimeSessionSnapshot.expires_at < cutoff)
+            .order_by(RuntimeSessionSnapshot.expires_at, RuntimeSessionSnapshot.id)
             .limit(batch_limit)
         )
         async with tenant_context(tenant_name):
             database = await get_database()
             async with database.async_session_factory() as session, session.begin():
                 result = await session.execute(
-                    sa.delete(RuntimeScopePolicySnapshot)
-                    .where(RuntimeScopePolicySnapshot.id.in_(expired_ids))
+                    sa.delete(RuntimeSessionSnapshot)
+                    .where(RuntimeSessionSnapshot.id.in_(expired_ids))
                     .execution_options(synchronize_session=False)
                 )
                 # Snapshots cascade FROM a family, so an emptied family outlives

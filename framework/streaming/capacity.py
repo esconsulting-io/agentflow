@@ -10,6 +10,7 @@ import uuid
 from fastapi import HTTPException
 
 from config import settings
+from config.settings import production_like_environment
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.redis_pool import get_shared_redis
@@ -19,9 +20,9 @@ logger = get_logger()
 _DISTRIBUTED_SSE_SLOT_KEY = "agentflow:sse:active_connections"
 _DISTRIBUTED_SSE_SLOT_TTL_SECONDS = settings.SSE_CONNECTION_SLOT_TTL_SECONDS
 
-# Cap concurrent SSE streams. Redis, when configured, turns this into a
-# best-effort fleet-wide cap; the local semaphore remains the per-replica guard
-# and fallback when Redis is unavailable.
+# The local semaphore always bounds this replica. Production-like deployments
+# also require the fleet-wide Redis admission; local environments may operate
+# with only the per-replica limit when Redis is unavailable.
 _MAX_SSE_CONNECTIONS = settings.MAX_SSE_CONNECTIONS
 _MAX_SSE_CONNECTIONS_PER_TENANT = settings.MAX_SSE_CONNECTIONS_PER_TENANT
 _MAX_SSE_CONNECTIONS_PER_USER = settings.MAX_SSE_CONNECTIONS_PER_USER
@@ -131,6 +132,9 @@ async def _try_acquire_distributed_sse_slot(
     reasons = ("global_capacity", "tenant_capacity", "user_capacity")
     redis = await get_shared_redis()
     if redis is None:
+        if production_like_environment():
+            _record_sse_rejection("coordination_unavailable", tenant_id=tenant_id)
+            return False, None
         return True, None
 
     now = time.time()
@@ -142,15 +146,21 @@ async def _try_acquire_distributed_sse_slot(
     try:
         keys = [key for key, _limit in keys_and_limits]
         script = redis.register_script(_DISTRIBUTED_SSE_ACQUIRE_ALL_SCRIPT)
-        result = await script(keys=keys, args=script_args)
+        async with asyncio.timeout(1):
+            result = await script(keys=keys, args=script_args)
     except asyncio.CancelledError:
-        for token in lease_tokens:
-            await _release_distributed_sse_slot(token)
+        await _release_distributed_sse_slots(tuple(lease_tokens))
         raise
-    except Exception as exc:  # noqa: BLE001 — Redis is an optional cross-process capacity mirror
-        for token in lease_tokens:
-            await _release_distributed_sse_slot(token)
-        logger.warning(f"Distributed SSE capacity check failed; using local capacity only: {exc}")
+    except Exception as exc:  # noqa: BLE001 — reject production admissions, preserve explicit local operation
+        await _release_distributed_sse_slots(tuple(lease_tokens))
+        logger.warning(
+            "Distributed SSE capacity check failed",
+            event="sse.coordination_unavailable",
+            data={"error_type": type(exc).__name__},
+        )
+        if production_like_environment():
+            _record_sse_rejection("coordination_unavailable", tenant_id=tenant_id)
+            return False, None
         return True, None
     allowed = (result[0] if result else 0) if isinstance(result, (list, tuple)) else result
     if int(allowed or 0) != 1:
@@ -282,5 +292,5 @@ async def acquire_sse_slot_or_503(
 ) -> SseSlotLease:
     lease = await try_acquire_sse_slot(tenant_id=tenant_id, user_id=user_id)
     if lease is None:
-        raise HTTPException(status_code=503, detail="Server at streaming capacity")
+        raise HTTPException(status_code=503, detail="Server at streaming capacity", headers={"Retry-After": "1"})
     return lease

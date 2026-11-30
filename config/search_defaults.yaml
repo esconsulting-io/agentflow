@@ -19,11 +19,6 @@ performance:
   # citation assignment (x1.5 for large batches), and the bound the search
   # endpoints apply to a search. See framework/knowledge/internals/timeout_utils.py.
   retrieval_tool_timeout: 32.0
-  # Query-embedding retry policy: provider retries (with the provider SDK's
-  # exponential backoff) of one query-embedding request that fails with a
-  # connection error, 408, 409, 429 or 5xx. Passed to LiteLLM as max_retries;
-  # the whole retry sequence stays inside retrieval_tool_timeout.
-  query_embedding_max_retries: 2
 
 # Global search defaults (applied if not specified)
 # Calibrated against authenticated Agent Chat retrieval cases (July 2026).

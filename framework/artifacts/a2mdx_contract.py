@@ -147,6 +147,8 @@ def resolve_node_attributes(node: A2MdxNode, data: dict, *, structure_only: bool
         and not (structure_only and "{{" in node.attributes.get("decorative", ""))
     ):
         _fail(node, "Icon requires a label unless decorative is true.")
+    if node.name == "Field" and "labelWidth" in result and result.get("orientation") != "horizontal":
+        _fail(node, "compact labelWidth requires horizontal orientation.")
     return result
 
 
@@ -188,6 +190,9 @@ def validate_node_data(node: A2MdxNode, data: dict, *, bindings_rendered: bool) 
         if value is MISSING:
             _fail(node, f"missing binding {path}.")
         expected = str if kind == "string" else bool
+        nullable = node.name == "Dropdown" and attributes.get("nullable") is True
+        if value is None and nullable:
+            return bindings_rendered and _renders_children(node, attributes)
         if type(value) is not expected:
             _fail(node, f"binding {path} must be a {kind}.")
         if (
@@ -196,6 +201,8 @@ def validate_node_data(node: A2MdxNode, data: dict, *, bindings_rendered: bool) 
             and not any(option["value"] == value for option in attributes["options"])
         ):
             _fail(node, "binding must match an available option.")
+        if node.name == "Dropdown" and attributes.get("save") == "change" and value == "":
+            _fail(node, "saved selections must match an available option or explicitly allow null.")
     return bindings_rendered and _renders_children(node, attributes)
 
 

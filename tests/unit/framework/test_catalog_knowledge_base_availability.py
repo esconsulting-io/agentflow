@@ -8,8 +8,6 @@ import pytest
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 
-pytestmark = pytest.mark.unit
-
 
 class _Result:
     def __init__(self, row: dict[str, Any] | None) -> None:

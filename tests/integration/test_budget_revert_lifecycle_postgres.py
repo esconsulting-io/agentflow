@@ -21,6 +21,7 @@ from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
+    seed_settled_reporting_attempt,
     truncate_exact_usage_events,
 )
 
@@ -45,16 +46,29 @@ def _database_url() -> str:
 async def _insert_exact_usage(session, tenant_name: str) -> uuid.UUID:
     event_id = uuid.uuid4()
     total_cost = Decimal("0.25")
+    fields = canonical_usage_params(tenant_name=tenant_name, created_at=None, total_cost_usd=total_cost)
+    key = "retired-activation-" + event_id.hex
+    await seed_settled_reporting_attempt(
+        session,
+        key=key,
+        digest=fields["usage_event_digest"],
+        tenant=tenant_name,
+        subject=fields["budget_subject_key"],
+        period=fields["budget_period_start"],
+        provider="openai",
+        model="openai/gpt-test",
+        total=total_cost,
+    )
     await session.execute(
         sa.text(
             f"""
             INSERT INTO llm_usage_events (
-                id, created_at, tenant_name, user_id, principal_type, provider,
+                id, usage_event_key, created_at, tenant_name, user_id, principal_type, provider,
                 model_name, input_tokens, output_tokens, input_cost_usd,
                 output_cost_usd, total_cost_usd, pricing_version, success,
                 metadata, pricing_basis, {CANONICAL_USAGE_COLUMNS_SQL}
             ) VALUES (
-                :id, now(), :tenant_name, 'user-1', 'human', 'openai',
+                :id, :key, now(), :tenant_name, 'user-1', 'human', 'openai',
                 'openai/gpt-test', 10, 5, :total_cost, 0, :total_cost,
                 'exact-v1', TRUE, '{{}}'::jsonb, '{{}}'::jsonb,
                 {CANONICAL_USAGE_VALUES_SQL}
@@ -65,11 +79,8 @@ async def _insert_exact_usage(session, tenant_name: str) -> uuid.UUID:
             "id": event_id,
             "tenant_name": tenant_name,
             "total_cost": total_cost,
-            **canonical_usage_params(
-                tenant_name=tenant_name,
-                created_at=None,
-                total_cost_usd=total_cost,
-            ),
+            **fields,
+            "key": key,
         },
     )
     return event_id

@@ -4,6 +4,15 @@ from typing import Literal
 from urllib.parse import quote
 
 
+def download_responses(*media_types: str) -> dict:
+    return {
+        200: {
+            "description": "File download",
+            "content": {mime: {"schema": {"type": "string", "format": "binary"}} for mime in media_types},
+        }
+    }
+
+
 def content_disposition(filename: str, *, disposition: str) -> str:
     safe_name = str(filename or "attachment").replace("\r", "").replace("\n", "")
     safe_name = safe_name.replace("/", "_").replace("\\", "_").strip() or "attachment"

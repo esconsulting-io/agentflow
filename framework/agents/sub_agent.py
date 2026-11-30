@@ -38,7 +38,7 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
-from framework.models.executable import Event, ExecutionContext, progress_delta_event
+from framework.models.executable import Event, ExecutionContext, ensure_owned_seq_capacity, progress_delta_event
 from framework.personalization import (
     STYLE_OPTIONS,
     VERBOSITY_OPTIONS,
@@ -265,8 +265,6 @@ class SubAgentArguments:
     Satisfies :class:`~framework.tools.argument_locks.ArgumentOwner` without building the sub-agent.
     """
 
-    strict_runtime_contract: ClassVar[bool] = True
-
     def __init__(self, implementation: type["SubAgent"], name: str) -> None:
         self.implementation = implementation
         self.name = name
@@ -323,8 +321,6 @@ class SubAgent(Agent):
     # collection where it isn't.
     # ``label`` already lives on ``Executable``.
     group: str | None = None
-    # Workspace argument locks classify the model and reasoning-effort arguments by their declared types.
-    strict_runtime_contract: ClassVar[bool] = True
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
@@ -671,21 +667,29 @@ class SubAgent(Agent):
         # parent signature widens it to ``AsyncIterator`` so cast back here
         # to keep ``aclose()`` callable without a type: ignore.
         inner_iter = cast(AsyncGenerator[Event, None], super()._do(message, context, **kwargs))
-        output_queue: asyncio.Queue[Event | object] = asyncio.Queue()
+        output_queue: asyncio.Queue[Event | object] = asyncio.Queue(maxsize=200)
         inner_done = object()
         inner_error: BaseException | None = None
 
         async def _forward_inner_events() -> None:
             nonlocal inner_error
+            task = asyncio.current_task()
+            assert task is not None
             try:
-                async for event in inner_iter:
-                    await output_queue.put(event)
+                # The same task must enter and close the agent loop: its scoped
+                # ContextVar tokens cannot be reset by the wrapper's consumer.
+                async with contextlib.aclosing(inner_iter):
+                    async for event in inner_iter:
+                        await output_queue.put(event)
             except asyncio.CancelledError as exc:
                 inner_error = exc
             except BaseException as exc:  # noqa: BLE001 - transport control flow as well as failures across the task boundary.
                 inner_error = exc
             finally:
-                await output_queue.put(inner_done)
+                # A closing consumer no longer drains this bounded queue. Do
+                # not deadlock cancellation trying to enqueue its sentinel.
+                if not task.cancelling():
+                    await output_queue.put(inner_done)
 
         progress_failed = object()
         progress_error: Exception | None = None
@@ -695,6 +699,7 @@ class SubAgent(Agent):
             try:
                 while True:
                     payload = await emitter.queue.get()
+                    await ensure_owned_seq_capacity(context)
                     await output_queue.put(progress_delta_event(payload, context))
             except Exception as exc:  # noqa: BLE001 - forward progress failures (e.g. SeqBlockExhausted) through the wrapper stream.
                 progress_error = exc
@@ -732,6 +737,7 @@ class SubAgent(Agent):
                             yield cast(Event, pending)
                     while not emitter.queue.empty():
                         payload = emitter.queue.get_nowait()
+                        await ensure_owned_seq_capacity(context)
                         yield progress_delta_event(payload, context)
                     break
                 yield cast(Event, queued)
@@ -745,8 +751,6 @@ class SubAgent(Agent):
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await inner_task
             await emitter.stop()
-            with contextlib.suppress(Exception):
-                await inner_iter.aclose()
 
     def to_dict(self) -> dict[str, Any]:
         """Convert sub-agent to dictionary."""

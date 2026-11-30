@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from artifacts.podcast_episode import audio as podcast_audio
+from framework.artifacts import podcast_audio
+from framework.billing import usage_recording
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.exceptions import ToolError
-from framework.llm import litellm_service
 from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import xai_tts_service
@@ -65,11 +65,16 @@ def _tts_response(*, audio: bytes, graph_chars: list[str], status_code: int = 20
 
 @pytest.fixture(autouse=True)
 def _stub_tts_provider_dispatch_accounting(monkeypatch):
-    monkeypatch.setattr(xai_tts_service, "arm_provider_dispatch_accounting", AsyncMock(return_value=None))
+    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+
+    async def arm(*, tenant_id, usage_event_key, **_):
+        return ProviderDispatchAttempt("test-attempt", tenant_id, usage_event_key)
+
+    monkeypatch.setattr(xai_tts_service, "arm_provider_dispatch_accounting", arm)
+    monkeypatch.setattr(xai_tts_service, "record_provider_dispatch_unknown", AsyncMock())
     monkeypatch.setattr(xai_tts_service, "cancel_provider_dispatch_attempt", AsyncMock())
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_capture_rejects_missing_billing_identity_before_rate_card_lookup(monkeypatch):
     get_rate_card = MagicMock()
     monkeypatch.setattr(
@@ -85,7 +90,6 @@ async def test_xai_tts_capture_rejects_missing_billing_identity_before_rate_card
     get_rate_card.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_request(monkeypatch):
     from framework.billing.provider_rate_cards import ProviderRateCardStoreError
 
@@ -110,7 +114,6 @@ async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_requ
     get_rate_card.assert_called_once()
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_credential_resolution_errors_redact_secrets(monkeypatch):
     secret = "sk-xai-secret-1234567890"  # pragma: allowlist secret
     monkeypatch.setattr(
@@ -126,7 +129,6 @@ async def test_xai_tts_credential_resolution_errors_redact_secrets(monkeypatch):
     assert "api_key=[REDACTED]" in str(exc.value)
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_capture_failure_prevents_provider_dispatch(monkeypatch):
     client = SimpleNamespace(post=AsyncMock())
     record_usage = AsyncMock()
@@ -151,7 +153,6 @@ async def test_xai_tts_capture_failure_prevents_provider_dispatch(monkeypatch):
     record_usage.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_uses_provider_character_meter_and_persists_exact_charge(monkeypatch):
     events: list[str] = []
     posted: dict[str, object] = {}
@@ -176,7 +177,7 @@ async def test_xai_tts_uses_provider_character_meter_and_persists_exact_charge(m
         return True
 
     monkeypatch.setattr(xai_tts_service, "price_provider_rate_card", price)
-    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue_usage)
+    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", enqueue_usage)
     usage_context = LLMUsageContext(
         agent_id="agent-a",
         conversation_id="conv-a",
@@ -218,7 +219,6 @@ async def test_xai_tts_uses_provider_character_meter_and_persists_exact_charge(m
     assert recorded.call_id == usage_context.call_id
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_arms_durable_dispatch_before_paid_http_and_finalizes_with_usage(monkeypatch):
     events: list[str] = []
     attempt = SimpleNamespace(outbox_id="dispatch-attempt-a", tenant_id="tenant-a")
@@ -256,7 +256,6 @@ async def test_xai_tts_arms_durable_dispatch_before_paid_http_and_finalizes_with
     assert recorded["provider_dispatch_attempt"] is attempt
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_http_failure_records_no_successful_execution_spend(monkeypatch):
     record_usage = AsyncMock()
     attempt = SimpleNamespace(outbox_id="dispatch-1", tenant_id="tenant-a")
@@ -279,9 +278,9 @@ async def test_xai_tts_http_failure_records_no_successful_execution_spend(monkey
 
     record_usage.assert_not_awaited()
     cancel.assert_not_awaited()
+    xai_tts_service.record_provider_dispatch_unknown.assert_awaited_once_with(attempt, reason="http_503")
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_authentication_rejection_removes_nonbillable_dispatch_attempt(monkeypatch):
     attempt = SimpleNamespace(outbox_id="dispatch-1", tenant_id="tenant-a")
     cancel = AsyncMock()
@@ -303,7 +302,6 @@ async def test_xai_tts_authentication_rejection_removes_nonbillable_dispatch_att
     cancel.assert_awaited_once_with(attempt, any_phase=True)
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_accounting_failure_after_http_fails_instead_of_returning_audio(monkeypatch):
     monkeypatch.setattr(
         xai_tts_service,
@@ -328,7 +326,6 @@ async def test_xai_tts_accounting_failure_after_http_fails_instead_of_returning_
     client.post.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_cancellation_during_http_waits_for_response_and_spend_persistence(monkeypatch):
     request_started = asyncio.Event()
     finish_request = asyncio.Event()
@@ -370,7 +367,6 @@ async def test_xai_tts_cancellation_during_http_waits_for_response_and_spend_per
     record_usage.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_xai_tts_cancellation_after_http_200_waits_for_spend_persistence(monkeypatch):
     accounting_started = asyncio.Event()
     finish_accounting = asyncio.Event()
@@ -415,15 +411,23 @@ async def test_xai_tts_cancellation_after_http_200_waits_for_spend_persistence(m
     assert accounting_interrupted is False
 
 
-@pytest.mark.asyncio
-async def test_xai_tts_empty_http_200_records_spend_before_rejecting_audio(monkeypatch):
+@pytest.mark.parametrize(("encoded", "error"), [("", "empty"), ("not-base64!!", "invalid"), (None, "invalid")])
+async def test_xai_tts_records_metered_spend_before_rejecting_unusable_audio(monkeypatch, encoded, error):
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(xai_tts_service, "record_llm_usage_event", record_usage)
 
-    with pytest.raises(ToolError, match="xAI TTS returned empty audio"):
+    with pytest.raises(ToolError, match=f"xAI TTS returned {error} audio"):
         await xai_tts_service.synthesize_xai_tts_segment(
             SimpleNamespace(
-                post=AsyncMock(return_value=_tts_response(audio=b"", graph_chars=list("Billable empty response")))
+                post=AsyncMock(
+                    return_value=SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "audio": encoded,
+                            "audio_timestamps": {"graph_chars": list("Billable empty response")},
+                        },
+                    )
+                )
             ),
             api_key="xai-key",
             text="Billable empty response",
@@ -551,51 +555,3 @@ async def test_synthesize_segments_assigns_unique_usage_event_key_per_dispatch(m
     assert len(set(usage_event_keys)) == 2
     assert any(key.startswith("xai_tts:artifact-a:call-a:segment:0:") for key in usage_event_keys)
     assert any(key.startswith("xai_tts:artifact-a:call-a:segment:1:") for key in usage_event_keys)
-
-
-@pytest.mark.asyncio
-async def test_xai_tts_malformed_but_billed_response_still_lands_a_ceiling_charge(monkeypatch):
-    """xAI answered 200 and was paid; an unreadable body must not erase the spend."""
-    events: list[str] = []
-    text = "A🌊e\N{COMBINING ACUTE ACCENT}"
-
-    async def post(_url, **_kwargs):
-        events.append("http")
-        return SimpleNamespace(status_code=200, json=lambda: {"audio": "not-base64!!", "audio_timestamps": {}})
-
-    recorded: LlmUsageOutboxPayload | None = None
-
-    async def enqueue_usage(**kwargs):
-        nonlocal recorded
-        events.append("persist")
-        recorded = LlmUsageOutboxPayload.decode(kwargs["payload"])
-        return True
-
-    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue_usage)
-
-    with pytest.raises(ToolError, match="omitted authoritative character metering"):
-        await xai_tts_service.synthesize_xai_tts_segment(
-            SimpleNamespace(post=post),
-            api_key="xai-key",
-            text=text,
-            voice_id="ara",
-            language="en",
-            tenant_id="tenant-a",
-            usage_event_key="xai_tts:test:unreadable",
-            execution_plan=_tts_execution_plan(),
-        )
-
-    assert events == ["http", "persist"]
-    assert recorded is not None
-    charge = recorded.execution_charge
-    assert charge is not None
-    assert charge.source == "estimated_ceiling"
-    # Priced on the four code points we submitted, not the three graphemes we
-    # never got to read back — the ceiling may over-report, never under-report.
-    assert charge.lines[0].quantity == Decimal("4")
-    assert charge.total == Decimal("0.00006")
-    assert recorded.total_cost_usd == Decimal("0.00006")
-    assert recorded.success is False
-    assert recorded.error_type == "XAITTSResponseUnreadable"
-    assert recorded.rate_card_id == "provider-rate-card:catalog:test:xai"
-    assert recorded.pricing_basis["cost_source"] == "submitted_text_ceiling"

@@ -8,8 +8,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.prompts.errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _DIRECT_MARKER = '<agent_invocation mode="direct">'
 _DELEGATED_MARKER = '<agent_invocation mode="delegated">'
 _CHILD_CAPABILITY_MARKER = "<child_delegation>"
@@ -77,6 +75,22 @@ def test_current_user_is_direct_only_and_child_context_drops_personalization() -
     ):
         assert marker not in delegated
     assert "About: I lead enterprise renewals." not in delegated
+
+
+def test_explicit_extension_base_prompt_stays_with_the_invoking_agent() -> None:
+    from framework.extensions.api.agents import AgentInvocationMode, RuntimeContext
+
+    parent = Agent(name="DirectDraftAgent")
+    context = RuntimeContext(
+        memory_enabled=False,
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        system_prompt_override="Draft only email.",
+    )
+    assert "Draft only email." in parent._build_system_messages(request_context=context)[0]["content"]
+    child = Agent(name="LookupAgent")
+    assert (
+        "Draft only email." not in child._build_system_messages(request_context=context.for_child_agent())[0]["content"]
+    )
 
 
 def test_delegated_child_does_not_render_parent_owned_prompt_override() -> None:
@@ -234,7 +248,7 @@ def test_promoted_subagent_root_still_receives_answer_format() -> None:
     assert _ANSWER_FORMAT_MARKER in direct
 
 
-def test_configured_prompt_cache_does_not_serve_cross_position_prompt() -> None:
+def test_configured_prompt_respects_invocation_mode() -> None:
     agent = SubAgent(name="CachePositionAgent")
 
     direct_first = _configured_content(agent, AgentInvocationMode.DIRECT)

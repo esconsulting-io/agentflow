@@ -2,8 +2,8 @@
 
 from typing import Literal, cast
 
+from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
-from tools.goals import GOAL_STATE_TOOL_NAMES
 
 ToolSource = Literal["system", "mcp_server", "toolkit", "custom"]
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from PIL import Image, ImageDraw, PngImagePlugin
+from PIL import Image, ImageDraw
 from pydantic import ValidationError
 from pypdf import PdfWriter
 from pypdf.generic import RectangleObject
@@ -30,7 +30,7 @@ from framework.services import ServiceRegistry
 from framework.utils import pdf_pages
 from tests.fixtures.pdf_documents import Fill, Page, Picture, Text, build_pdf, word_boxes
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 IMAGE_TEXT = "Control | Requirement\nGV.SC-10 | Plan activities after the supplier relationship ends."
 
@@ -318,24 +318,25 @@ async def test_region_dispatch_uses_the_exact_preflight_render_without_rendering
     path = tmp_path / "parser-state.pdf"
     _pdf(path, image_pages=1)
     service = _model(monkeypatch)
-    actual_render = pdf_pages.render_png
+    from framework.knowledge.sources import pdf
+
+    actual_preflight = pdf.run_native_parser
     captures = []
 
-    def stateful_render(page, *args, **kwargs):
-        png = actual_render(page, *args, **kwargs)
-        if captures:
-            # Emulate render-state-dependent encoding at the upstream parser seam.
-            # The same pixels with another PNG encoding must never be re-admitted.
-            with Image.open(BytesIO(png)) as image:
-                buffer = BytesIO()
-                info = PngImagePlugin.PngInfo()
-                info.add_text("render", "second")
-                image.save(buffer, "PNG", pnginfo=info)
-                png = buffer.getvalue()
-        captures.append(png)
-        return png
+    async def capture_preflight(reader, source_path, **options):
+        assert reader == "pdf_preflight", "Image was rendered again after native preflight"
+        result = await actual_preflight(reader, source_path, **options)
+        region = result["image_regions"][0]
+        with open(options["image_output_path"], "rb") as captured:
+            captured.seek(region["image_offset"])
+            captures.append(captured.read(region["image_length"]))
+        return result
 
-    monkeypatch.setattr(pdf_pages, "render_png", stateful_render)
+    def forbidden_host_render(*_args, **_kwargs):
+        pytest.fail("Native rendering ran in the host after preflight")
+
+    monkeypatch.setattr(pdf, "run_native_parser", capture_preflight)
+    monkeypatch.setattr(pdf_pages, "render_png", forbidden_host_render)
     documents = [document async for document in _source(path).load()]
 
     assert len(captures) == 1
@@ -355,7 +356,7 @@ async def test_cancelled_transcription_closes_captured_images_without_emitting_p
     dispatched = asyncio.Event()
     blocked = asyncio.Event()
     captures = []
-    temporary_file = pdf.tempfile.TemporaryFile
+    temporary_file = pdf.tempfile.NamedTemporaryFile
 
     def track_capture_file(*args, **kwargs):
         resource = temporary_file(*args, **kwargs)
@@ -366,7 +367,7 @@ async def test_cancelled_transcription_closes_captured_images_without_emitting_p
         dispatched.set()
         await blocked.wait()
 
-    monkeypatch.setattr(pdf.tempfile, "TemporaryFile", track_capture_file)
+    monkeypatch.setattr(pdf.tempfile, "NamedTemporaryFile", track_capture_file)
     service.create_chat_completion.side_effect = wait_for_cancel
     emitted = []
 

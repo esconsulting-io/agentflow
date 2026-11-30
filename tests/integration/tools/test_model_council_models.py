@@ -25,6 +25,8 @@ from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAge
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
+from framework.first_party.model_council.personas import COUNCIL_ROSTER
+from framework.first_party.model_council.tool import model_council
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
 from framework.models.executable import Event, EventMetadata, EventType
@@ -38,8 +40,6 @@ from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal._model_council_personas import COUNCIL_ROSTER
-from tools.internal.model_council import model_council
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -721,3 +721,59 @@ async def test_a_locked_model_must_be_enabled_and_one_disabled_later_is_reported
     assert message.endswith("A workspace admin needs to update this tool's lock on 'models'.")
     assert council.member_models == []
     assert council.llm.requests == []
+
+
+async def test_optional_council_cold_profile_preserves_history_identity_and_user_grant(council: _Council):
+    """Disabling code must neither rewrite real artifacts nor replace the hidden system agent."""
+    import hashlib
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    from framework.tenant_discovery import build_tenant_database_url
+
+    await council.run({"question": "Keep the accepted history?", "models": council.available[:2], "rounds": 1})
+    (artifact,) = await council.artifacts()
+    digest = hashlib.sha256(json.dumps(artifact.content, sort_keys=True).encode()).hexdigest()
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.text(
+                "UPDATE agent_tools SET assignment_source='user', is_active=true "
+                "WHERE agent_id=(SELECT id FROM agents WHERE name='MainAgent') "
+                "AND tool_id=(SELECT id FROM tools WHERE name='model_council')"
+            )
+        )
+    environment = {
+        **os.environ,
+        "DATABASE_URL": build_tenant_database_url(council.tenant),
+        "AGENTFLOW_EXTENSION_MODULES": "",
+        "AGENTFLOW_DEFAULT_CONTENT_ENABLED": "true",
+        "AGENTFLOW_AGENT_PACKAGES": "agents",
+        "AGENTFLOW_TOOL_PACKAGES": "tools",
+        "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED": "false",
+    }
+    for enabled in (False, True):
+        environment["AGENTFLOW_FIRST_PARTY_MODULES"] = (
+            "framework.first_party.brand,framework.first_party.model_council"
+            if enabled
+            else "framework.first_party.brand"
+        )
+        process = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "tests.fixtures.council_profile_probe",
+                council.tenant,
+                artifact.id,
+                digest,
+                "enabled" if enabled else "disabled",
+            ],
+            cwd=Path(__file__).resolve().parents[3],
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=50,
+        )
+        assert process.returncode == 0, process.stdout + process.stderr

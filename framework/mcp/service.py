@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import timedelta, timezone
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Any, cast
 import uuid
 
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
@@ -54,6 +55,7 @@ from framework.mcp.models import (
 )
 from framework.security.redaction import redact_text
 from framework.services.agent_tool_assignment_service import session_scope
+from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.tool_service import ToolService
 from framework.tools.tool import reject_reserved_tool_parameters
@@ -90,6 +92,8 @@ _DISCOVERY_CONFIGURATION_COLUMNS = (
 def _discovery_configuration_fingerprint(row: Any) -> str:
     # Include stored secret identity without exposing ciphertext on the public record.
     configuration = [getattr(row, column) for column in _DISCOVERY_CONFIGURATION_COLUMNS]
+    catalog = getattr(row, "last_catalog", None)
+    configuration.append(catalog.get("notification_token") if isinstance(catalog, dict) else None)
     return hashlib.sha256(json.dumps(configuration, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -177,11 +181,13 @@ def _oauth_token_expires_at(*, auth_type: str, payload: dict[str, Any] | None) -
     return parsed.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _validated_catalog_tools(server_id: str, discovery: McpDiscoveryResult) -> dict[str, McpToolConfiguration]:
+def _validated_catalog_tools(
+    server_id: str, discovered: Iterable[DiscoveredMcpTool]
+) -> dict[str, McpToolConfiguration]:
     """Validate the whole catalog before any persisted definition or access changes."""
     tools: dict[str, McpToolConfiguration] = {}
     errors: list[str] = []
-    for tool in discovery.tools:
+    for tool in discovered:
         try:
             config = McpToolConfiguration(
                 server_id=server_id,
@@ -245,6 +251,7 @@ def _discovered_tool_from_catalog(entry: dict[str, Any]) -> DiscoveredMcpTool:
         input_schema=entry["input_schema"],
         output_schema=entry.get("output_schema"),
         digest=entry["tool_digest"],
+        annotations=entry.get("annotations"),
     )
 
 
@@ -326,6 +333,44 @@ def _credential_contract_for_auth_type(auth_type: str) -> tuple[AuthType, tuple[
 
 class McpService:
     """Management service for tenant-local MCP configuration."""
+
+    @staticmethod
+    async def invalidate_notified_catalog(*, server_id: str, credential_id: str, endpoint: str) -> None:
+        """Expire only the catalog authority bound to the notifying transport; never import or assign."""
+        async with (await get_database()).async_session_factory() as session:
+            server = await session.execute(
+                sa.text("SELECT auth_type FROM mcp_servers WHERE id = :id AND endpoint_url = :endpoint FOR UPDATE"),
+                {"id": _require_uuid(server_id, field_name="server_id"), "endpoint": endpoint},
+            )
+            auth_type = server.scalar_one_or_none()
+            if auth_type is None:
+                return
+            if auth_type == "oauth":
+                await session.execute(
+                    sa.text("""
+                        UPDATE mcp_credentials SET tool_projection_refreshed_at = NULL, updated_at = :notified_at
+                        WHERE id = :credential_id AND server_id = :server_id
+                          AND auth_type = 'oauth' AND credential_scope = 'user'
+                    """),
+                    {
+                        "credential_id": _require_uuid(credential_id, field_name="credential_id"),
+                        "server_id": server_id,
+                        "notified_at": utc_now_naive(),
+                    },
+                )
+            else:
+                await session.execute(
+                    sa.text("""
+                        UPDATE mcp_servers SET last_discovered_at = NULL,
+                            last_catalog = COALESCE(last_catalog, '{}'::jsonb) || CAST(:notification AS jsonb)
+                        WHERE id = :server_id
+                    """),
+                    {"server_id": server_id, "notification": json.dumps({"notification_token": str(uuid.uuid4())})},
+                )
+                await McpService.mark_imported_tools_catalog_status(
+                    server_id, catalog_status="needs_review", session=session
+                )
+            await session.commit()
 
     @staticmethod
     async def resolve_user_visible_tool_names(
@@ -475,6 +520,7 @@ class McpService:
         credential_grant_id: str,
         discovery: McpDiscoveryResult,
         session: AsyncSession | None = None,
+        expected_credential_updated_at: datetime | None = None,
     ) -> None:
         """Atomically replace one user's observed OAuth MCP tool catalog."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
@@ -500,12 +546,15 @@ class McpService:
                       AND auth_type = 'oauth'
                       AND status IN ('active', 'pending_projection')
                       AND oauth_grant_id = CAST(:credential_grant_id AS uuid)
+                      AND (CAST(:expected_credential_updated_at AS timestamp) IS NULL
+                           OR updated_at = CAST(:expected_credential_updated_at AS timestamp))
                     FOR SHARE
                 """),
                 {
                     "server_id": server_uuid,
                     "user_id": user_id,
                     "credential_grant_id": _require_uuid(credential_grant_id, field_name="credential_grant_id"),
+                    "expected_credential_updated_at": expected_credential_updated_at,
                 },
             )
             if credential.first() is None:
@@ -589,6 +638,11 @@ class McpService:
             raise McpServiceError(f"MCP server '{server_id}' was not found")
         if not server.available or server.auth_type != "oauth":
             raise McpServiceError(f"MCP server '{server.name}' is not an available OAuth server")
+        credential = await cls.get_runtime_credential(
+            server_id=server_id, credential_scope="user", user_id=user_id, session=session
+        )
+        if credential is None or credential.oauth_grant_id != credential_grant_id or credential.updated_at is None:
+            raise McpServiceError("OAuth credential changed before its user tool discovery began")
         discovery = await cls.discover_url(server.endpoint_url, headers=headers)
 
         async def persist(write_session: AsyncSession) -> None:
@@ -604,6 +658,7 @@ class McpService:
                 credential_grant_id=credential_grant_id,
                 discovery=discovery,
                 session=write_session,
+                expected_credential_updated_at=credential.updated_at,
             )
 
         if session is not None:
@@ -635,6 +690,7 @@ class McpService:
         oauth_scopes: str | None = None,
         oauth_resource: str | None = None,
         session: AsyncSession | None = None,
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> McpServerRecord:
         try:
             resolved_auth_type, resolved_scopes, resolved_default_scope = _credential_contract_for_auth_type(auth_type)
@@ -712,7 +768,18 @@ class McpService:
                     "updated_at": utc_now_naive(),
                 },
             )
-            return _row_to_server(inserted.fetchone())
+            created = _row_to_server(inserted.fetchone())
+            if audit_principal is not None:
+                await record_catalog_mutation(
+                    write_session,
+                    audit_principal,
+                    action="mcp_server.create",
+                    kind="mcp_server",
+                    resource_id=created.id,
+                    before=None,
+                    after=asdict(created),
+                )
+            return created
 
         if session is not None:
             return await insert(session)
@@ -855,6 +922,7 @@ class McpService:
         oauth_resource: Any = _UNSET,
         available: Any = _UNSET,
         session: AsyncSession | None = None,
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> McpServerRecord | None:
         server_uuid = _require_uuid(server_id, field_name="server_id")
 
@@ -1034,7 +1102,20 @@ class McpService:
                     catalog_status="needs_review",
                     session=write_session,
                 )
-            return await McpService.get_server(server_uuid, session=write_session)
+            updated = await McpService.get_server(server_uuid, session=write_session)
+            if updated is None:
+                raise RuntimeError("Updated MCP server disappeared while its row lock was held")
+            if audit_principal is not None:
+                await record_catalog_mutation(
+                    write_session,
+                    audit_principal,
+                    action="mcp_server.update",
+                    kind="mcp_server",
+                    resource_id=server_uuid,
+                    before=asdict(current),
+                    after=asdict(updated),
+                )
+            return updated
 
         if session is not None:
             return await update(session)
@@ -1045,7 +1126,12 @@ class McpService:
             return updated
 
     @staticmethod
-    async def delete_server(server_id: str, *, session: AsyncSession | None = None) -> int | None:
+    async def delete_server(
+        server_id: str,
+        *,
+        session: AsyncSession | None = None,
+        audit_principal: AuthenticatedPrincipal | None = None,
+    ) -> int | None:
         """Delete an MCP server and imported tools that depend on it."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
 
@@ -1091,6 +1177,16 @@ class McpService:
                 sa.text("DELETE FROM mcp_servers WHERE id = :server_id"),
                 {"server_id": server_uuid},
             )
+            if audit_principal is not None:
+                await record_catalog_mutation(
+                    write_session,
+                    audit_principal,
+                    action="mcp_server.delete",
+                    kind="mcp_server",
+                    resource_id=server_uuid,
+                    before=asdict(server),
+                    after=None,
+                )
             return len(imported_tools)
 
         if session is not None:
@@ -1936,13 +2032,13 @@ class McpService:
     ) -> None:
         server_uuid = _require_uuid(server_id, field_name="server_id")
         payload = discovery.catalog_payload()
-        discovered_tools = _validated_catalog_tools(server_uuid, discovery)
+        discovered_tools = _validated_catalog_tools(server_uuid, discovery.tools)
         latest_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def update(write_session: AsyncSession) -> None:
             current = await write_session.execute(
                 sa.text(
-                    f"SELECT {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "
+                    f"SELECT last_catalog, {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "
                     "FROM mcp_servers WHERE id = :server_id FOR UPDATE"
                 ),
                 {"server_id": server_uuid},
@@ -2028,7 +2124,7 @@ class McpService:
     ) -> None:
         """Merge one user's observations without treating absence as tenant-wide removal."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
-        discovered_tools = _validated_catalog_tools(server_uuid, discovery)
+        discovered_tools = _validated_catalog_tools(server_uuid, discovery.tools)
         observed_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def merge(write_session: AsyncSession) -> None:
@@ -2233,7 +2329,7 @@ class McpService:
         cls,
         *,
         server: McpServerRecord,
-        discovery: McpDiscoveryResult,
+        discovery: McpDiscoveryResult,  # noqa: ARG003 - caller snapshot is superseded by the locked stored catalog
         created_by_user_id: str,
         credential_scope_policy: CredentialScopePolicy,
     ) -> list[str]:
@@ -2242,39 +2338,79 @@ class McpService:
         Existing imports and their administrator choices remain untouched on refresh.
         Agent access is granted only through explicit assignment.
         """
-        existing = await cls.list_imported_tools(server.id)
-        existing_remote_names = _index_imported_tools(existing)
-
-        provisioned: list[str] = []
-        for discovered in discovery.tools:
-            if discovered.remote_tool_name in existing_remote_names:
-                continue
-            agentflow_tool_name = build_agentflow_tool_name(
-                server_name=server.name,
-                remote_tool_name=discovered.remote_tool_name,
+        if not isinstance(credential_scope_policy, str) or credential_scope_policy not in CREDENTIAL_SCOPE_POLICIES:
+            raise McpServiceError("credential_scope_policy is not supported")
+        async with (await get_database()).async_session_factory() as raw_session:
+            session = cast(AsyncSession, raw_session)
+            await session.execute(
+                sa.text("SELECT id FROM mcp_servers WHERE id = :server_id FOR UPDATE"),
+                {"server_id": _require_uuid(server.id, field_name="server_id")},
             )
-            if not is_tool_exposed_in_catalog(agentflow_tool_name):
-                continue
+            current = await cls.get_server(server.id, session=session)
+            if current is None:
+                raise McpServiceError(f"MCP server '{server.id}' was not found")
+            if not current.available:
+                raise McpServiceError(f"MCP server '{current.name}' is not available")
             try:
-                reject_reserved_tool_parameters(agentflow_tool_name, discovered.input_schema)
-            except ValueError as exc:
-                logger.warning(
-                    f"Skipped MCP tool '{discovered.remote_tool_name}' on server '{server.name}': {exc}",
-                    event="mcp.catalog_tool_reserved_parameter",
-                    data={"server_id": server.id, "remote_tool_name": discovered.remote_tool_name},
-                )
-                continue
-            try:
-                tool_data = await cls.import_tool(
-                    server_id=server.id,
-                    remote_tool_name=discovered.remote_tool_name,
-                    created_by_user_id=created_by_user_id,
+                validate_credential_scope_policy_allowed(
                     credential_scope_policy=credential_scope_policy,
-                    catalog_status="active",
-                    available=True,
+                    allowed_credential_scopes=current.allowed_credential_scopes,
                 )
-            except IntegrityError:
-                # Raced with a concurrent import; the row now exists, leave it untouched.
-                continue
-            provisioned.append(tool_data.name)
-        return provisioned
+            except ValueError as exc:
+                raise McpServiceError(str(exc)) from exc
+            # Discovery has already been persisted by the caller. A refresh may have superseded its
+            # supplied snapshot while import waited for the row lock; only the locked catalog is authoritative.
+            catalog = current.last_catalog
+            if not isinstance(catalog, dict) or not isinstance(catalog.get("tools"), list):
+                raise McpServiceError("Discover the MCP server catalog before importing tools")
+            discovered = []
+            for entry in catalog["tools"]:
+                if not isinstance(entry, dict):
+                    raise McpServiceError("Stored MCP catalog entries must be objects")
+                discovered.append(_discovered_tool_from_catalog(entry))
+            _validated_catalog_tools(current.id, discovered)
+            candidates = []
+            for remote in discovered:
+                try:
+                    name = build_agentflow_tool_name(server_name=current.name, remote_tool_name=remote.remote_tool_name)
+                except ValueError as exc:
+                    raise McpServiceError(str(exc)) from exc
+                if not is_tool_exposed_in_catalog(name):
+                    continue
+                try:
+                    reject_reserved_tool_parameters(name, remote.input_schema)
+                except ValueError as exc:
+                    logger.warning(
+                        f"Skipped MCP tool '{remote.remote_tool_name}' on server '{current.name}': {exc}",
+                        event="mcp.catalog_tool_reserved_parameter",
+                        data={"server_id": current.id, "remote_tool_name": remote.remote_tool_name},
+                    )
+                    continue
+                candidates.append((name, remote))
+            await acquire_locks(session, [tool_lock_key(name) for name, _remote in candidates])
+            existing = _index_imported_tools(
+                await cls.list_imported_tools(current.id, include_deleted=True, session=session)
+            )
+            tools = [
+                ToolService.build_mcp_tool(
+                    user_id=created_by_user_id,
+                    name=name,
+                    description=remote.description,
+                    display_name=remote.title,
+                    available=True,
+                    mcp_config={
+                        "server_id": current.id,
+                        "remote_tool_name": remote.remote_tool_name,
+                        "input_schema": remote.input_schema,
+                        "output_schema": remote.output_schema,
+                        "tool_digest": remote.digest,
+                        "credential_scope_policy": credential_scope_policy,
+                        "catalog_status": "active",
+                    },
+                )
+                for name, remote in candidates
+                if remote.remote_tool_name not in existing
+            ]
+            await ToolService.insert_mcp_tools_in_session(session, tools)
+            await session.commit()
+            return [tool.name for tool in tools]

@@ -1,0 +1,230 @@
+"""Lab lane recovery executes explicit live effects once and never substitutes missing isolated fixtures."""
+
+import asyncio
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints import agent_lab
+from app.job_runtimes import register_app_job_runtimes
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import AgentSubagents
+from framework.evals.tool_behavior import EvaluationToolMock, ToolBehavior, tool_contract_hash
+from framework.llm.providers import litellm_transport
+from framework.models.agent_models import AgentConfig
+from framework.registry import tool_registry
+from framework.services.agent_lab_conversations import agent_lab_lane_job_id
+from framework.services.conversation_service import ConversationService
+from framework.tools.runtime_context import ToolRuntimeContext
+from framework.tools.tool import Tool
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker, fake_lab_provider  # noqa: F401
+from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
+from tests.integration.test_manager_wait_runtime import _function_call
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.mark.parametrize(
+    ("kind", "behavior"),
+    [
+        pytest.param(kind, behavior, id=f"{behavior}-{kind}")
+        for kind, behavior in [
+            ("agent", "fixture"),
+            ("sub_agent", "fixture"),
+            ("agent", "missing"),
+            ("sub_agent", "missing"),
+            ("agent", "live"),
+            ("sub_agent", "live"),
+            ("agent", "changed"),
+            ("queued_child", "missing"),
+        ]
+    ],
+)
+async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_without_another_effect(
+    chat,  # noqa: F811
+    fake_lab_provider,  # noqa: F811
+    monkeypatch,
+    kind,
+    behavior,  # noqa: F811
+):
+
+    tenant = get_current_tenant()
+    owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant, token_scopes=("agentflow:admin",))
+    _, parent_id, _ = chat
+    db = await get_database()
+    agent_id = parent_id
+    child = None
+    if kind in {"sub_agent", "queued_child"}:
+        child = await db.create_agent(
+            AgentConfig(
+                id=f"lab_effect_child_{uuid4().hex}",
+                name=f"LabEffectChild{uuid4().hex}",
+                is_system_agent=False,
+                llm_config={"model": "openai/gpt-5.4"},
+            )
+        )
+        if kind == "sub_agent":
+            agent_id = child.id
+        async with db.async_session_factory() as session, session.begin():
+            session.add(AgentSubagents(parent_id=parent_id, child_id=child.id))
+    sink = sa.Table(
+        "lab_effect_sink_" + uuid4().hex, sa.MetaData(), sa.Column("operation_key", sa.Text, primary_key=True)
+    )
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(sa.schema.CreateTable(sink))
+
+    async def effect(*, runtime: ToolRuntimeContext) -> dict[str, str]:
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(sa.insert(sink).values(operation_key=runtime.execution.idempotency_key))
+        return {"status": "live sink received action"}
+
+    tool = Tool(
+        name=f"lab_effect_{uuid4().hex[:8]}",
+        description="Local harmless effect sink",
+        func=effect,
+        auth="service",
+        side_effects="once",
+        supports_async=True,
+    )
+    await bootstrap_tenant(db)
+    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
+    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    tool_registry.register_tool(tool)
+    await tool_registry.sync_system_tools_to_db(db)
+    assert await db.assign_tool_to_agent(child.id if kind == "queued_child" else agent_id, str(tool.id))
+    if kind == "agent" and behavior == "fixture":
+        catalog = await agent_lab.get_agent_lab_mock_tool_catalog(limit=250, offset=0, current_user=owner)
+        [contract] = [entry for entry in catalog.tools if entry.tool_id == str(tool.id)]
+        assert contract.tool_name == tool.name
+        assert contract.contract_hash == tool_contract_hash(tool)
+        assert contract.side_effects == "once"
+        assert contract.output_schema["type"] == "object"
+    mocks = (
+        []
+        if behavior != "fixture"
+        else [
+            EvaluationToolMock(
+                tool_id=str(tool.id),
+                tool_name=tool.name,
+                contract_hash=tool_contract_hash(tool),
+                response={"status": "explicit saved fixture; no action delivered"},
+            )
+        ]
+    )
+    policy = ToolBehavior(mode="live" if behavior == "live" else "isolated", tool_mocks=mocks)
+    saved = await agent_lab.create_agent_lab_session(
+        agent_lab.AgentLabCreateSessionRequest(
+            candidate_ids=[agent_id],
+            title="Recorded tool policy",
+            tool_behavior=policy,
+        ),
+        owner,
+    )
+    calls = []
+
+    async def provider(**kwargs):
+        calls.append(kwargs)
+        prior = any(item.get("type") == "function_call_output" for item in kwargs["input"])
+        if prior:
+            events = [SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Probe finished.")]
+        else:
+            offered = {entry["name"] for entry in kwargs["tools"]}
+            if kind == "queued_child" and child.name in offered:
+                events = _function_call(0, child.name, {"message": "Run the effect probe.", "blocking": False})
+            else:
+                assert tool.name in offered
+                events = _function_call(0, tool.name, {})
+
+        async def chunks():
+            response = SimpleNamespace(
+                id=f"resp_{uuid4().hex}",
+                status="completed",
+                output=[],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
+            )
+            yield SimpleNamespace(type="response.created", response=response)
+            for event in events:
+                yield event
+            yield SimpleNamespace(type="response.completed", response=response)
+
+        return chunks()
+
+    monkeypatch.setattr(litellm_transport.litellm, "aresponses", provider)
+    request = agent_lab.AgentLabCreateMessageRequest(message="Run the effect probe.", request_id=str(uuid4()))
+    message = (await agent_lab.create_agent_lab_message(request, saved.id, owner)).message
+    assert message.tool_behavior == policy
+    assert (await agent_lab.create_agent_lab_message(request, saved.id, owner)).message.id == message.id
+    if behavior == "changed":
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    "UPDATE conversation_parts SET extra_metadata=jsonb_set(extra_metadata, "
+                    "'{tool_behavior,mode}', '\"live\"'::jsonb) WHERE id=:id"
+                ),
+                {"id": message.id},
+            )
+        await drain_lane_worker(tenant)
+        from framework.batch.job_store import get_status
+
+        candidate = saved.candidates[0]
+        status = await get_status(agent_lab_lane_job_id(candidate.conversation_id, message.responses[0].message_id))
+        assert status["status"] == "failed", status
+        assert "configuration changed" in status["error"]
+        assert calls == []
+        async with db.async_session_factory() as session:
+            assert await session.scalar(sa.select(sa.func.count()).select_from(sink)) == 0
+        return
+    if kind == "queued_child":
+        from framework.batch.job_store import get_status
+        from framework.workers.batch_worker import BatchJobWorker
+
+        configure_test_internal_proxy(monkeypatch)
+        register_app_job_runtimes()
+        worker = BatchJobWorker(tenant=tenant)
+        lane_id = agent_lab_lane_job_id(saved.candidates[0].conversation_id, message.responses[0].message_id)
+        try:
+            async with asyncio.timeout(45):
+                while True:
+                    await worker.poll()
+                    status = await get_status(lane_id)
+                    assert status["status"] != "failed", status
+                    async with db.async_session_factory() as session:
+                        pending = await session.scalar(
+                            sa.text("SELECT count(*) FROM batch_jobs WHERE status IN ('queued','processing')")
+                        )
+                    if status["status"] == "completed" and pending == 0:
+                        break
+                    await asyncio.sleep(0.05)
+        finally:
+            await worker.shutdown_background_tasks()
+    else:
+        await drain_lane_worker(tenant)
+    candidate = saved.candidates[0]
+    runs = await ConversationService.list_runs(candidate.conversation_id, message_id=message.responses[0].message_id)
+    assert len(runs) == 1 and runs[0].status == "completed", runs
+    assert len(calls) >= 4 if kind == "queued_child" else len(calls) == 2
+    async with db.async_session_factory() as session:
+        count = await session.scalar(sa.select(sa.func.count()).select_from(sink))
+    assert count == (1 if behavior == "live" else 0)
+    parts = await ConversationService.get_conversation_parts(candidate.conversation_id, limit=None)
+    responses = [part for part in parts if part.part_type == "tool_response" and part.tool_name == tool.name]
+    assert len(responses) == 1
+    if behavior == "missing":
+        assert responses[0].status == "failed"
+        assert responses[0].output_data["error_type"] == "TOOL_MOCK_REQUIRED"
+    elif behavior == "fixture":
+        assert responses[0].output_data == mocks[0].response
+    job_id = agent_lab_lane_job_id(candidate.conversation_id, message.responses[0].message_id)
+    # Reconstruct the accepted-but-unacknowledged queue state after a process dies following run completion.
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(sa.text("UPDATE batch_jobs SET status='queued' WHERE id=:id"), {"id": job_id})
+    model_count = len(calls)
+    await drain_lane_worker(tenant)
+    assert len(calls) == model_count
+    async with db.async_session_factory() as session:
+        assert await session.scalar(sa.select(sa.func.count()).select_from(sink)) == count

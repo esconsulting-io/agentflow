@@ -5,8 +5,6 @@ import pytest
 
 from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.mark.parametrize(
     ("request_model", "payload"),

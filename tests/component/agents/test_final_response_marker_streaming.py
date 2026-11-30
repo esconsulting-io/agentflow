@@ -9,12 +9,7 @@ from framework.services import ServiceRegistry
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = [
-    pytest.mark.usefixtures("no_prompt_block_sources"),
-    pytest.mark.core,
-    pytest.mark.mock_only,
-    pytest.mark.streaming,
-]
+pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 @pytest.fixture(autouse=True)
@@ -139,66 +134,67 @@ async def test_stream_preserves_text_and_tool_order_but_returns_only_the_final_r
 
 
 @pytest.mark.asyncio
-async def test_marker_only_path_persists_separate_text_segments_for_timeline_rehydration():
+async def test_marker_only_path_persists_both_text_segments_for_timeline_rehydration():
     agent = _MarkerOnlyAgent()
+    persisted_segments = []
+
+    async def outbox_segment(_handler, payload, **_kwargs):
+        existing = next((row for row in persisted_segments if row.get("part_id") == payload.get("part_id")), None)
+        if existing is None:
+            persisted_segments.append(payload)
+        else:
+            existing.update(payload)
+        return "outbox-row"
+
+    async def checkpoint(**payload):
+        existing = next(row for row in persisted_segments if row.get("part_id") == payload["part_id"])
+        existing.update(payload)
+        return True
+
+    async def final_segment(**payload):
+        persisted_segments.append(payload)
+        return "final-part"
 
     with (
         nonpersistent_agent_admission(),
         patch("framework.agents.agent.ToolExecutor.execute", new=_fake_tool_execute),
-        patch(
-            "framework.agents.agent.enqueue_outbox_and_apply",
-            new_callable=AsyncMock,
-            return_value=None,
-        ) as enqueue_outbox_and_apply,
-        patch(
-            "framework.agents.agent.ExecutionService.begin_assistant_message_state",
-            new_callable=AsyncMock,
-            return_value=None,
-        ),
+        patch("framework.agents.agent.enqueue_outbox_and_apply", new=AsyncMock(side_effect=outbox_segment)),
+        patch("framework.agents.agent.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
         patch(
             "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
-            new_callable=AsyncMock,
-            return_value=None,
-        ) as checkpoint_assistant_message_state,
-        patch(
-            "framework.agents.agent.ExecutionService.log_execution_metrics",
-            new_callable=AsyncMock,
-            return_value=None,
+            new=AsyncMock(side_effect=checkpoint),
         ),
         patch(
-            "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
-            new_callable=AsyncMock,
-            return_value=[],
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new=AsyncMock(side_effect=final_segment),
+        ),
+        patch("framework.agents.agent.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch(
+            "framework.agents.agent.ConversationService.get_pending_conversation_inputs", new=AsyncMock(return_value=[])
         ),
     ):
-        async for _ in agent.run(
-            input="open the guide",
-            stream=True,
-            verbose=True,
-            call_id="root_call",
-            conversation_id="conv_marker_test",
-            message_id="msg_marker_test",
-            conversation_history=[],
-            history_preloaded=True,
-        ):
-            pass
+        events = [
+            event
+            async for event in agent.run(
+                input="open the guide",
+                stream=True,
+                verbose=True,
+                call_id="root_call",
+                conversation_id="conv_marker_test",
+                message_id="msg_marker_test",
+                conversation_history=[],
+                history_preloaded=True,
+            )
+        ]
 
-    begin_payloads = [call.args[1] for call in enqueue_outbox_and_apply.await_args_list]
-    expected_contents = [
+    assert [payload["content"] for payload in persisted_segments] == [
         "I can pull any section you want.",
         "Here is what is in the guide at a high level.",
     ]
-    assert [payload["content"] for payload in begin_payloads] == expected_contents
-    assert all(payload["parent_call_id"] is None for payload in begin_payloads)
-    assert begin_payloads[0]["seq"] < begin_payloads[1]["seq"]
-    assert begin_payloads[0]["part_id"] != begin_payloads[1]["part_id"]
-
-    completed_checkpoints = [
-        call.kwargs
-        for call in checkpoint_assistant_message_state.await_args_list
-        if call.kwargs.get("stream_state") == "completed"
-    ]
-    assert [checkpoint["content"] for checkpoint in completed_checkpoints] == expected_contents
-    assert [checkpoint["part_id"] for checkpoint in completed_checkpoints] == [
-        payload["part_id"] for payload in begin_payloads
-    ]
+    assert all(payload["parent_call_id"] is None for payload in persisted_segments)
+    assert persisted_segments[0]["seq"] < persisted_segments[1]["seq"]
+    assert persisted_segments[1]["extra_metadata"]["final_response"] is True
+    assert (
+        next(event for event in reversed(events) if event.type == EventType.END).content["result"]
+        == persisted_segments[1]["content"]
+    )

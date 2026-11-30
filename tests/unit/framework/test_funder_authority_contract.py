@@ -34,7 +34,6 @@ def test_money_retains_all_eight_places():
     assert usd_units(Decimal("90071992.54740991")) == MAX_UNITS
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "memory_info",
     [
@@ -71,7 +70,6 @@ async def test_startup_rejects_unsupported_policy_before_loading_scripts(monkeyp
     pool.aclose.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_startup_info_permission_failure_is_not_a_policy_bypass(monkeypatch):
     denied = NoPermissionError("INFO denied")
     pool = MagicMock(aclose=AsyncMock())

@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import AsyncIterator, Iterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator, Literal
 
 from framework.exceptions import ToolError
 from framework.extensions.eval_environments import (
@@ -19,6 +19,52 @@ from framework.extensions.eval_environments import (
 EVAL_ATTEMPT_HEADER = "X-AgentFlow-Eval-Attempt"
 EVAL_LEASE_HEADER = "X-AgentFlow-Eval-Lease"
 EVAL_GENERATION_HEADER = "X-AgentFlow-Eval-Generation"
+
+if TYPE_CHECKING:
+    from framework.models.skill_preview import SkillPreviewDefinition
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EvalChatContext:
+    """Trusted evaluation inputs supplied by experiment and internal dispatchers."""
+
+    experiment_id: str | None = None
+    environment: str | None = None
+    tool_mocks: list[dict[str, Any]] | None = None
+    tool_effects_mode: Literal["live", "isolated"] | None = None
+    guardrails_enabled: bool | None = None
+    skill_preview: SkillPreviewDefinition | None = None
+    private_draft_id: str | None = None
+    private_draft_conversation_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.tool_effects_mode not in {None, "live", "isolated"}:
+            raise ValueError("Invalid evaluation tool effects mode")
+        if self.private_draft_id is not None and (
+            not self.experiment_id
+            or not self.private_draft_id
+            or self.private_draft_id != self.private_draft_id.strip()
+        ):
+            raise ValueError("Private draft evaluations require an exact draft and evaluation run")
+        if self.skill_preview is not None:
+            from framework.models.skill_preview import SkillPreviewDefinition
+
+            if not isinstance(self.skill_preview, SkillPreviewDefinition) or not self.experiment_id:
+                raise ValueError("Skill previews require a typed source and an evaluation run")
+            if self.private_draft_id is not None and self.private_draft_id != self.skill_preview.draft_id:
+                raise ValueError("The private evaluation belongs to a different draft")
+        if self.skill_preview_draft_id is not None and not self.private_draft_conversation_id:
+            raise ValueError("Private draft evaluations require their source conversation")
+
+    @property
+    def skill_preview_draft_id(self) -> str | None:
+        return self.skill_preview.draft_id if self.skill_preview is not None else self.private_draft_id
+
+    @property
+    def effective_guardrails(self) -> bool | None:
+        if self.guardrails_enabled is None and self.environment is not None:
+            return False
+        return self.guardrails_enabled
 
 
 @dataclass(frozen=True, slots=True)

@@ -107,3 +107,79 @@ async def test_feedback_save_reload_and_clear_do_not_grant_generated_write_autho
             )
             == 1
         )
+
+
+@pytest.mark.parametrize("historical_turns", [1, 40])
+async def test_feedback_visibility_reads_only_turn_metadata_and_preserves_timeline_representatives(historical_turns):
+    from sqlalchemy import event
+
+    from framework.database.base import ConversationPartData
+    from framework.services.timeline_service import TimelineBuilder
+
+    db = await get_database()
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=canonical_test_user_id("visibility-owner")
+    )
+    parts = [
+        ConversationPartData(
+            id=f"history-{index}", conversation_id=conversation.id, seq=index, part_type="user", content="Earlier turn"
+        )
+        for index in range(historical_turns)
+    ]
+    for offset, (ident, kind, root, metadata) in enumerate(
+        [
+            ("question", "user", None, {}),
+            ("intermediate", "agent_text", "different-root", {}),
+            ("final", "agent_text", "root", {}),
+            ("background", "agent_text", "background-root", {"background": True}),
+            ("later", "agent_text", "next-root", {}),
+            ("interaction", "agent_text", "next-root", {"interaction_event_type": "approval_required"}),
+            ("compare-question", "user", None, {}),
+            ("compare-first", "agent_text", "compare", {}),
+            ("compare-second", "agent_text", "compare__v1", {}),
+        ],
+        start=historical_turns,
+    ):
+        parts.append(
+            ConversationPartData(
+                id=ident,
+                conversation_id=conversation.id,
+                seq=offset,
+                part_type=kind,
+                root_call_id=root,
+                content=ident,
+                extra_metadata=metadata,
+            )
+        )
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [
+                ConversationPart(
+                    id=part.id,
+                    conversation_id=part.conversation_id,
+                    seq=part.seq,
+                    part_type=part.part_type,
+                    root_call_id=part.root_call_id,
+                    content=part.content,
+                    extra_metadata=part.extra_metadata,
+                )
+                for part in parts
+            ]
+        )
+        await session.commit()
+    expected = TimelineBuilder(parts, []).visible_assistant_part_ids()
+    assert expected == {"final", "background", "later", "compare-first", "compare-second"}
+    statements = []
+
+    def counted(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(db.engine.sync_engine, "after_cursor_execute", counted)
+    try:
+        for ident in ("intermediate", "final", "background", "later", "interaction", "compare-first", "compare-second"):
+            assert await ConversationService.is_visible_feedback_assistant_part(conversation.id, ident) == (
+                ident in expected
+            )
+        assert len(statements) == 7
+    finally:
+        event.remove(db.engine.sync_engine, "after_cursor_execute", counted)

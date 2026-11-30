@@ -15,9 +15,10 @@ from dotenv import load_dotenv
 import httpx
 from pydantic import ValidationError
 
+from framework.evals.datasets import EvalDataset
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.result_bounding import MAX_RESULT_DEPTH
-from scripts.eval.models import EvalDataset
+from scripts.eval.dashboard import build_dashboard_headers, dashboard_api_base
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EVAL_ARTIFACT_DIR = str(PROJECT_ROOT / "tmp" / "evals")
@@ -372,32 +373,6 @@ def default_eval_history_path() -> str:
     return str(Path(DEFAULT_EVAL_ARTIFACT_DIR) / "history.tsv")
 
 
-def dashboard_api_base(api_base: str | None = None) -> str:
-    """Return the evals dashboard API base URL from ``api_base`` or ``EVALS_DASHBOARD_URL``."""
-    base = api_base or os.environ.get("EVALS_DASHBOARD_URL")
-    if not base:
-        raise RuntimeError("Set EVALS_DASHBOARD_URL (or pass the dashboard API base) to reach the evals dashboard.")
-    return base.rstrip("/")
-
-
-def build_dashboard_headers(*, content_type: bool = False) -> dict[str, str]:
-    """Build dashboard request headers, including auth and Cloudflare Access credentials when configured."""
-    headers: dict[str, str] = {}
-    if content_type:
-        headers["Content-Type"] = "application/json"
-
-    evals_token = os.environ.get("EVALS_API_TOKEN")
-    if evals_token:
-        headers["Authorization"] = f"Bearer {evals_token}"
-
-    cf_client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
-    cf_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
-    if cf_client_id and cf_client_secret:
-        headers["CF-Access-Client-Id"] = cf_client_id
-        headers["CF-Access-Client-Secret"] = cf_client_secret
-    return headers
-
-
 def normalize_dataset_id(dataset_id: str) -> str:
     """Validate that the dataset identifier is a remote CF dataset id, not a local file path."""
     normalized = dataset_id.strip()
@@ -666,15 +641,9 @@ def parse_passed(value: str) -> bool:
 # these, so the scored consumers (report/trajectory/upload) fail loud if any are
 # missing rather than silently defaulting.
 #
-# `run_index` is required: run.py always emits it (a single `--repeat 1` run is
-# run_index=0) and judge.py threads it into the scored TSV, so the current pipeline
-# guarantees it on every path. It is load-bearing for the run-log lookup — judge,
-# trajectory, and upload resolve each replay's response via run_log_key(eval_id,
-# run_index) — so a missing column must fail loud with a clear message rather than
-# raise a bare KeyError. report.py's Pass^k calc derives k from row multiplicity per
-# (status, eval_id) rather than the run_index value, but still relies on the column
-# being present. The codebase is pre-prod, so genuinely-old TSVs lacking it are not
-# supported.
+# Historical replay rows carry run_index separately from eval_id. Report,
+# trajectory and upload use it to locate each retained response; missing values
+# must fail explicitly instead of combining separate historical attempts.
 SCORED_REQUIRED_COLUMNS = (
     "eval_id",
     "run_index",
@@ -964,6 +933,7 @@ def build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
                 "reference_tool_calls": turn.reference_tool_calls,
                 "required_tool_calls": turn.required_tool_calls,
                 "forbidden_tool_calls": turn.forbidden_tool_calls,
+                "required_tool_arguments": turn.required_tool_arguments,
             }
     return lookup
 

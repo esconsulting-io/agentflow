@@ -4,11 +4,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 import tomllib
 
-import pytest
-
 from framework.evals.builtin_environments import builtin_eval_environments
-
-pytestmark = pytest.mark.unit
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 

@@ -34,7 +34,6 @@ def _source(
     )
 
 
-@pytest.mark.asyncio
 async def test_audit_routes_missing_website_key_to_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         source_audit,
@@ -48,7 +47,6 @@ async def test_audit_routes_missing_website_key_to_refresh(monkeypatch: pytest.M
     assert record.repair_action == "refresh"
 
 
-@pytest.mark.asyncio
 async def test_audit_routes_missing_file_object_to_reingestion(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_audit, "get_s3_service", lambda _tenant: _SourceStore("NoSuchKey"))
 
@@ -58,7 +56,6 @@ async def test_audit_routes_missing_file_object_to_reingestion(monkeypatch: pyte
     assert record.repair_action == "reingest"
 
 
-@pytest.mark.asyncio
 async def test_audit_does_not_misclassify_storage_outage_as_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_audit, "get_s3_service", lambda _tenant: _SourceStore("AccessDenied"))
 
@@ -68,7 +65,6 @@ async def test_audit_does_not_misclassify_storage_outage_as_missing(monkeypatch:
     assert record.repair_action == "retry_audit"
 
 
-@pytest.mark.asyncio
 async def test_audit_rejects_inconsistent_chunk_keys_without_s3_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         source_audit,
@@ -82,7 +78,6 @@ async def test_audit_rejects_inconsistent_chunk_keys_without_s3_probe(monkeypatc
     assert record.repair_action == "reingest"
 
 
-@pytest.mark.asyncio
 async def test_audit_flags_url_embedded_keys_as_invalid_without_s3(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -105,7 +100,6 @@ async def test_audit_flags_url_embedded_keys_as_invalid_without_s3(
     assert record.repair_action == "refresh"
 
 
-@pytest.mark.asyncio
 async def test_audit_flags_absolute_path_keys_as_invalid_without_s3(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -129,7 +123,6 @@ async def test_audit_flags_absolute_path_keys_as_invalid_without_s3(
     assert record.repair_action == "reingest"
 
 
-@pytest.mark.asyncio
 async def test_audit_flags_foreign_kb_keys_as_invalid_without_s3(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

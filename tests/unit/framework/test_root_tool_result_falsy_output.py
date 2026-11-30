@@ -23,8 +23,6 @@ from framework.agents.history_rebuilder import (
     format_tool_response_content,
 )
 
-pytestmark = pytest.mark.unit
-
 
 def _tool_request_part(call_id: str = "call_1", *, status: str = "completed") -> SimpleNamespace:
     return SimpleNamespace(

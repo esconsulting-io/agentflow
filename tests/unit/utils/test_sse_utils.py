@@ -18,8 +18,6 @@ from framework.streaming import capacity, event_json, response as sse_response
 from framework.utils import serialization
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.unit]
-
 
 def test_stream_error_retains_known_provider_rate_limit_classification():
     from litellm.exceptions import RateLimitError
@@ -29,7 +27,8 @@ def test_stream_error_retains_known_provider_rate_limit_classification():
         call_id="rate_limited_root",
     )
 
-    assert event["content"]["error_category"] == "provider_rate_limit"
+    assert event["content"]["code"] == event["content"]["error_category"] == "provider_rate_limit"
+    assert event["content"]["message"] == event["content"]["error_message"]
     assert event["content"]["retryable"] is True
     assert event["content"]["provider"] == "openai"
     assert event["content"]["request_id"] == "rate_limited_root"
@@ -733,6 +732,20 @@ async def test_create_sse_response_emits_heartbeat_while_generator_is_silent(mon
     assert await anext(iterator) == "retry: 5000\n\n"
     assert await asyncio.wait_for(anext(iterator), timeout=0.2) == ": heartbeat\n\n"
     await iterator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_journal_transport_error_preserves_browser_reconnect_cursor():
+    async def events():
+        yield {"sse_id": "root:7", "root_call_id": "root", "seq": 352}
+        raise ConnectionError("journal unavailable")
+
+    response = sse_response.create_sse_response(events(), cancel_on_disconnect=False, journaled=True)
+    _, recorded, failure = [frame async for frame in response.body_iterator]
+    assert recorded.startswith("id: root:7\n")
+    assert failure.startswith("data: ")
+    terminal = json.loads(failure.removeprefix("data: "))
+    assert (terminal["root_call_id"], terminal["seq"]) == ("root", 353)
 
 
 @pytest.mark.asyncio

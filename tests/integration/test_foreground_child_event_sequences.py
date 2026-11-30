@@ -6,7 +6,8 @@ import uuid
 
 import pytest
 
-from app.endpoints import execution
+from app import agent_start_service as execution
+from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.connection import get_database
 from framework.services.timeline_service import TimelineBuilder
@@ -14,7 +15,7 @@ from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.tools.background_children import ProviderCall, ToolUse, background_children
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_concurrent_children_keep_nested_event_positions_in_stream_and_reload(monkeypatch):
@@ -47,7 +48,7 @@ async def test_concurrent_children_keep_nested_event_positions_in_stream_and_rel
     async with background_children(monkeypatch) as start:
         harness = await start(script)
         principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
-        response = await execution._chat_with_agent_impl(
+        response = await execution.execute_agent_chat(
             request=BaseAgentRequest(
                 message="Run concurrent sequence QA.",
                 message_id=f"seq_qa_{uuid.uuid4().hex}",
@@ -58,6 +59,7 @@ async def test_concurrent_children_keep_nested_event_positions_in_stream_and_rel
             id=harness.agent_ids["MainAgent"],
             current_user=principal,
             credentials=None,
+            delivery=agent_turn_http_response,
         )
         frames = []
         async for chunk in response.body_iterator:

@@ -31,6 +31,20 @@ async def test_topic_analytics_matches_explorer_without_double_counting():
             VALUES ('a','analytics-a'),('a','analytics-b'),('b','analytics-a'),('end','analytics-a'),
                    ('lab','analytics-a'),('deleted','analytics-a')""")
         )
+        await session.execute(
+            text("UPDATE conversations SET owner_user_id='analytics-owner' WHERE owner_user_id IS NULL")
+        )
+        await session.commit()
+    async with get_async_session() as session:
+        await session.execute(
+            text("""
+            INSERT INTO conversations(id,created_at,origin_type,owner_user_id,scope_partition_key)
+            VALUES ('experiment','2026-01-06','experiment','analytics-owner',NULL),
+                   ('direct','2026-01-06','direct_tool_chat','analytics-owner',NULL),
+                   ('ownerless','2026-01-06','user_chat',NULL,NULL),
+                   ('partitioned','2026-01-06','user_chat','analytics-owner','automation:test')
+        """)
+        )
         await session.commit()
     result = await analytics(date(2026, 1, 5), date(2026, 1, 26))
     assert result.weeks == [date(2026, 1, 5), date(2026, 1, 12), date(2026, 1, 19)]
@@ -98,6 +112,9 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
             VALUES ('hidden-negative','positive','agent_text',2,'Delegated answer','thumbs_down','child')
         """)
         )
+        await session.execute(
+            text("UPDATE conversations SET owner_user_id='analytics-owner' WHERE owner_user_id IS NULL")
+        )
         await session.commit()
     result = await analytics(date(2026, 1, 5), date(2026, 1, 12))
     topic = next(t for t in result.topics if t.id == "feedback-topic")
@@ -158,6 +175,9 @@ async def test_analytics_aggregates_totals_and_topics_in_one_lease_without_count
                 for i, ident in enumerate(ids)
             ],
         )
+        await session.execute(
+            text("UPDATE conversations SET owner_user_id='analytics-owner' WHERE owner_user_id IS NULL")
+        )
         await session.commit()
     counts = {"sql": 0, "checkouts": 0}
 
@@ -183,4 +203,7 @@ async def test_analytics_aggregates_totals_and_topics_in_one_lease_without_count
         async with db.async_session_factory() as session:
             await session.execute(delete(Conversation).where(Conversation.id.in_(ids)))
             await session.execute(delete(ConversationTopic).where(ConversationTopic.id == topic_id))
-            await session.commit()
+            await session.execute(
+                text("UPDATE conversations SET owner_user_id='analytics-owner' WHERE owner_user_id IS NULL")
+            )
+        await session.commit()

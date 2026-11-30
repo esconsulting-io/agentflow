@@ -8,8 +8,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _Result:
     def __init__(self, scalar: int) -> None:
@@ -71,6 +69,7 @@ def _upgraded() -> _Op:
     return fake_op
 
 
+@pytest.mark.protected_behavior("security-0298")
 def test_upgrade_adds_the_pricing_contract_column_defaulting_new_rows_to_unconfigured() -> None:
     fake_op = _upgraded()
 
@@ -88,6 +87,7 @@ def test_upgrade_adds_the_pricing_contract_column_defaulting_new_rows_to_unconfi
     ]
 
 
+@pytest.mark.protected_behavior("security-0299")
 def test_upgrade_backfills_pre_existing_configurations_to_their_legacy_contract() -> None:
     """Rows that predate the column keep billing at published list pricing.
 
@@ -103,6 +103,7 @@ def test_upgrade_backfills_pre_existing_configurations_to_their_legacy_contract(
     ]
 
 
+@pytest.mark.protected_behavior("security-0295")
 def test_backfilled_configurations_resolve_without_raising() -> None:
     """The backfilled value is one the runtime resolver accepts; 'unconfigured' is not."""
     from framework.services.tenant_llm_service import TenantLLMService
@@ -114,6 +115,7 @@ def test_backfilled_configurations_resolve_without_raising() -> None:
     assert TenantLLMService.pricing_authorization_for_configuration(unbackfilled) == "standard_list"
 
 
+@pytest.mark.protected_behavior("security-0296")
 def test_downgrade_preserves_custom_pricing_contracts() -> None:
     migration = _migration()
     fake_op = _Op(custom_contract_count=2)
@@ -129,6 +131,7 @@ def test_downgrade_preserves_custom_pricing_contracts() -> None:
     assert fake_op.dropped_columns == []
 
 
+@pytest.mark.protected_behavior("security-0297")
 def test_downgrade_removes_standard_list_contract_column() -> None:
     migration = _migration()
     fake_op = _Op()

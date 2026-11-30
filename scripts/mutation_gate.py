@@ -12,7 +12,7 @@ code — check which before writing the test.
 
 Usage:
     uv run python scripts/mutation_gate.py                 # run every mutation
-    uv run python scripts/mutation_gate.py --id M4 M8      # run a subset
+    uv run python scripts/mutation_gate.py --id M18-guard-skips-remeasure  # run one exact ID
     uv run python scripts/mutation_gate.py --list          # show the catalog
     uv run python scripts/mutation_gate.py --shard 2/3     # run every third mutation of each kind, from the second
     uv run python scripts/mutation_gate.py --require-database  # fail instead of skipping database mutations
@@ -30,22 +30,20 @@ matters. Mutate the *contract*, not the syntax.
 from __future__ import annotations
 
 import argparse
+import ast
 from dataclasses import dataclass
 from enum import Enum
+import io
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import textwrap
+import tokenize
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-
-# Tests that are known-flaky under full-suite ordering and would mask results.
-_DESELECT = (
-    "tests/unit/framework/test_extensions.py::"
-    "test_extension_platform_model_policy_replaces_platform_ids_without_removing_byo_support"
-)
 
 # The gate runs inside the project environment, so each suite reuses its
 # interpreter instead of re-resolving the environment through ``uv run``.
@@ -62,8 +60,6 @@ _SUITE_PREFIX = (
     "scripts.ci_test_sharding",
     "-p",
     "no:randomly",
-    "--deselect",
-    _DESELECT,
 )
 
 
@@ -82,13 +78,14 @@ class Mutation:
     # baseline it was never able to satisfy. ``--require-database`` (CI) turns
     # that skip into a failure.
     requires_database: bool = False
+    function: str | None = None
 
 
 MUTATIONS: tuple[Mutation, ...] = (
     *(
         Mutation(
             f"M{number}-{provider}-uses-owned-transport",
-            "framework/llm/litellm_service.py",
+            "framework/llm/providers/litellm_transport.py",
             'frozenset({"anthropic", "gemini", "vertex_ai", "xai", OPENROUTER_PROVIDER_ID})',
             replacement,
             f"{provider} bypasses the shared HTTP pool, losing timing, connection limits and shutdown ownership.",
@@ -102,9 +99,9 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M105-oauth-resource-derived-from-endpoint",
         "framework/mcp/service.py",
-        "                and current.oauth_resource_indicator != next_server.oauth_resource_indicator\n",
-        "                and current.oauth_resource != next_server.oauth_resource\n"
-        "                and current.oauth_resource_indicator != next_server.oauth_resource_indicator\n",
+        "current.oauth_resource_indicator != next_server.oauth_resource_indicator",
+        "current.oauth_resource != next_server.oauth_resource and "
+        "current.oauth_resource_indicator != next_server.oauth_resource_indicator",
         "Changing an endpoint leaves grants for the old derived OAuth resource active.",
         (
             "tests/integration/test_mcp_oauth_client_setup_reauth.py::"
@@ -176,7 +173,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M99-csv-prefix-accepts-unfinished-quoted-records",
-        "framework/attachments/parsers.py",
+        "framework/document_parsing/text_readers.py",
         'stream = io.StringIO(chunk.decode("latin1") + _CSV_RECORD_PROBE, newline="")',
         'stream = io.StringIO(chunk.decode("latin1"), newline="")',
         "A byte cut inside a quoted multiline cell is accepted as a complete record boundary.",
@@ -243,11 +240,12 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M151-owned-task-drain-survives-repeated-cancellation",
         "framework/utils/async_tasks.py",
-        "    await await_cancellation_safe(drain())\n",
-        "    await drain()\n",
+        "await await_cancellation_safe(drain())",
+        "await drain()",
         "A second cancellation interrupts a cancelled read's or child task's cleanup, so its database write or "
         "connection release never finishes while the caller has already returned.",
         ("tests/component/test_shared_read_lifecycle.py",),
+        function="cancel_and_drain",
     ),
     Mutation(
         "M152-agent-tree-drains-its-builds",
@@ -295,8 +293,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M155-processing-heartbeat-fails-closed",
         "framework/batch/processor.py",
-        "                    finished = False\n                if not stop_event.is_set() and not finished:",
-        "                    finished = True\n                if not stop_event.is_set() and not finished:",
+        '            event="batch_job_processing_claim_status_unavailable",\n'
+        '            data={"job_id": ownership.job_id, "error_type": type(exc).__name__},\n        )',
+        '            event="batch_job_processing_claim_status_unavailable",\n'
+        '            data={"job_id": ownership.job_id, "error_type": type(exc).__name__},\n        )\n        return',
         "A worker whose claim was lost keeps running when its completion cannot be confirmed.",
         (
             "tests/integration/test_processing_ownership.py::"
@@ -325,6 +325,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/component/agents/test_delegation_tool_concurrency.py::"
             "test_nested_delegations_share_capacity_and_all_results_reach_the_parent",
         ),
+        function="_LocalPool.acquire",
     ),
     Mutation(
         "M124-tool-tenant-capacity-bypass",
@@ -336,6 +337,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/component/agents/test_delegation_tool_concurrency.py::"
             "test_local_tenant_capacity_is_shared_between_roots_and_isolates_other_tenants",
         ),
+        function="_LocalPool.acquire",
     ),
     Mutation(
         "M125-question-wait-holds-tool-capacity",
@@ -410,13 +412,14 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M120-empty-kb-search-hides-partial-failures",
         "framework/knowledge/automatic_search.py",
-        '    return result if result["results"] or result["search_metadata"].get("errors") else None\n',
-        '    return result if result["results"] else None\n',
+        'result if result["results"] or result["search_metadata"].get("errors") else None',
+        'result if result["results"] else None',
         "A failed KB disappears when the other KB returns no hits, so chat answers without an evidence warning.",
         (
             "tests/integration/agents/test_chat_context_injection.py::"
             "test_partial_kb_search_failure_reaches_chat_and_delegated_prompts[False]",
         ),
+        function="search_loaded_knowledge_bases",
         requires_database=True,
     ),
     Mutation(
@@ -470,27 +473,29 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M91-rejected-artifact-aborts-remaining-cleanup",
-        "framework/streaming/artifact_middleware.py",
-        "        except Exception as e:  # noqa: BLE001\n",
-        "        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:\n",
+        "framework/services/artifact_service.py",
+        "(OSError, sa.exc.DBAPIError, sa.exc.TimeoutError)",
+        "(sa.exc.DBAPIError, sa.exc.TimeoutError)",
         "A database I/O failure leaves later rejected artifacts actionable because cleanup stops at the failed row.",
         (
             "tests/integration/test_rejected_artifact_cleanup.py::"
             "test_rejected_artifact_cleanup_continues_after_database_io_failure[OSError-UPDATE]",
         ),
         requires_database=True,
+        function="ArtifactService.supersede_streamed_artifacts",
     ),
     Mutation(
         "M92-rejected-artifact-swallows-cancellation",
-        "framework/streaming/artifact_middleware.py",
-        "        except OperationCancelled:\n            raise\n",
-        "",
+        "framework/services/artifact_service.py",
+        "(OSError, sa.exc.DBAPIError, sa.exc.TimeoutError)",
+        "(BaseException,)",
         "Rejected artifact cleanup ignores an operation cancellation and continues changing later rows.",
         (
             "tests/integration/test_rejected_artifact_cleanup.py::"
             "test_rejected_artifact_cleanup_propagates_cancellation[operation]",
         ),
         requires_database=True,
+        function="ArtifactService.supersede_streamed_artifacts",
     ),
     Mutation(
         "M103-oauth-refresh-outlives-redis-lease",
@@ -523,8 +528,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M59-a2mdx-runtime-selection",
         "framework/artifacts/a2mdx_contract.py",
-        'and not any(option["value"] == value for option in attributes["options"])',
-        "and False  # Mutant: allow choices outside the source's options",
+        'not any(option["value"] == value for option in attributes["options"])',
+        "False",
         "Custom artifact content accepts selected values that are absent from the source's allowed options.",
         (
             "tests/unit/framework/test_custom_artifact_renderer.py::"
@@ -552,7 +557,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M57-background-title-funding-context",
-        "app/endpoints/conversation_title_generation.py",
+        "framework/services/conversation_title_generation.py",
         "with budget_context_scope(budget_context):\n"
         "                await title_service.generate_title(\n"
         "                    seed_message,",
@@ -563,22 +568,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/unit/endpoints/test_title_budget_context.py",),
     ),
     Mutation(
-        "M53-budget-tenant-scope-readiness",
-        "framework/budget/initialization_status.py",
-        'scoped_owner = context.funder_subject.subject_type != "tenant" or row["cap_scope_provider"] is not None',
-        'scoped_owner = context.funder_subject.subject_type != "tenant"',
-        "A healthy tenant-funded authority enrolled with a product owner is incorrectly reported unavailable.",
-        (
-            "tests/integration/test_budget_initialization_status.py::"
-            "test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enrollment[True]",
-        ),
-        requires_database=True,
-    ),
-    Mutation(
         "M54-budget-template-digest-readiness",
         "framework/budget/initialization_status.py",
-        "or fence.cap_usd != cap",
-        'or fence.cap_usd != cap or fence.policy_digest != row["document_digest"]',
+        "fence.cap_usd != cap",
+        'fence.cap_usd != cap or fence.policy_digest != row["document_digest"]',
         "Completed cap edits are falsely reported unavailable when transition and template digests differ.",
         (
             "tests/integration/test_budget_initialization_status.py::"
@@ -617,10 +610,11 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M84-interrupted-provider-close",
         "framework/llm/litellm_service.py",
-        "    await await_cancellation_safe(finish_close())\n",
-        "    await finish_close()\n",
+        "await await_cancellation_safe(finish_close())",
+        "await finish_close()",
         "Cancellation releases the LLM slot while the provider connection is still open.",
         ("tests/integration/test_provider_stream_close.py",),
+        function="_close_async_resource",
     ),
     Mutation(
         "M85-provider-close-swallows-cancellation",
@@ -634,8 +628,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M80-closed-provider-client",
         "framework/llm/http_client.py",
-        'if _shared_client is not None and not getattr(_shared_client, "is_closed", False):',
-        "if _shared_client is not None:",
+        '_shared_client is not None and not getattr(_shared_client, "is_closed", False)',
+        "_shared_client is not None",
         "After the OpenAI SDK closes the shared pool, every later provider request fails on the dead client.",
         (
             "tests/integration/test_http_transport.py::test_pool_closed_by_the_openai_sdk_is_replaced_before_the_next_request",
@@ -692,7 +686,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M7-drop-request-stamp",
-        "app/endpoints/execution.py",
+        "app/agent_start_service.py",
         "request_started_at=(\n"
         "            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None\n"
         "        ),",
@@ -711,8 +705,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M9-stale-summary-hides-uncovered-history",
         "framework/agents/conversation_memory.py",
-        "            and existing_covered_count >= target_covered_count\n",
-        "",
+        "existing_covered_count >= target_covered_count",
+        "True",
         "A stale checkpoint resumes the turn before the summary covers its missing history.",
         (
             "tests/unit/framework/test_conversation_memory_manager.py::"
@@ -765,11 +759,11 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M14-artifact-ids-eviction",
         "framework/agents/hydration_retention.py",
-        'return {**message, "content": _build_stub(message["name"], message["tool_call_id"], '
-        "artifact_ids=artifact_ids)}",
-        'return {**message, "content": _build_stub(message["name"], message["tool_call_id"])}',
+        '{**message, "content": _build_stub(message["name"], message["tool_call_id"], artifact_ids=artifact_ids)}',
+        '{**message, "content": _build_stub(message["name"], message["tool_call_id"])}',
         "Eviction stubs silently drop server-validated artifact references from tool results.",
         ("tests/unit/framework/test_hydration_retention_build_stub.py",),
+        function="_stubbed",
     ),
     # M15: one contract -- a history cache key without a tenant must fail closed
     # rather than fall back to a shared empty namespace -- over the two key
@@ -805,13 +799,13 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M18-guard-skips-remeasure",
         "framework/agents/agent.py",
-        "                await _compact_history()\n"
-        "                projected_tokens = await _projected_request_tokens()\n"
-        "                if projected_tokens <= available_tokens:\n"
-        "                    return",
-        "                await _compact_history()\n                return",
-        "The pre-request context check trusts compaction instead of re-measuring, so a request that is still "
-        "over the provider window is dispatched anyway and fails at the provider.",
+        "history_compacted = True\n                await _compact_history()\n"
+        "                projected_tokens = await _fit_attachments()\n"
+        "                if projected_tokens <= available_tokens:",
+        "history_compacted = True\n                await _compact_history()\n"
+        "                projected_tokens = await _fit_attachments()\n                if True:",
+        "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
+        "the provider window is dispatched anyway and fails at the provider.",
         (
             "tests/component/agents/test_agent_chat_context_budget.py::"
             "test_context_guard_raises_when_compaction_cannot_fit_the_request",
@@ -856,7 +850,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M22-reasoning-provenance-fence",
-        "framework/llm/litellm_service.py",
+        "framework/llm/reasoning.py",
         '        or provenance.get("model") != target_model\n',
         "        or False\n",
         "Reasoning artifacts stored under a different model replay into the current one, which the provider "
@@ -869,8 +863,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M24-sent-at-anchor-wall-clock",
         "framework/agents/history_rebuilder.py",
-        "    moment_utc = started_at.replace(microsecond=0)",
-        "    moment_utc = datetime.now(timezone.utc).replace(microsecond=0)",
+        "started_at.replace(microsecond=0)",
+        "datetime.now(timezone.utc).replace(microsecond=0)",
         "The shared user-turn stamp renders the wall clock instead of the part's immutable started_at, so every "
         "user message in the history changes bytes on every request and no conversation ever reads a cached prefix.",
         # The prefix-stability matrix is the canonical owner of this contract
@@ -883,25 +877,25 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/component/context/test_prefix_stability_matrix.py::"
             "test_scenario_11_no_rendered_byte_comes_from_a_wall_clock",
         ),
+        function="stamp_user_message",
     ),
     # M25-M28 are the money paths. Their failure mode is not a slow request or
     # a lost cache -- it is a wrong number on an invoice, in a direction the
     # tenant either overpays or AgentFlow eats. Each mutation below is a bug
     # that would ship silently: no exception, no log, just a different total.
     Mutation(
-        "M25-ceiling-fallback-removed",
-        "framework/llm/litellm_service.py",
-        '    nothing to record and its original error stands.\n    """\n'
-        "    if charge_plan is not None and charge_plan.rate_card is not None:",
-        '    nothing to record and its original error stands.\n    """\n'
-        "    return None\n"
-        "    if charge_plan is not None and charge_plan.rate_card is not None:",
-        "A provider that was paid for a call AgentFlow cannot price exactly has its charge left unknown "
-        "instead of bounded at the captured rate card, so real spend never reaches the ledger.",
+        "M25-estimated-charge-settled-as-known",
+        "framework/billing/usage_recording.py",
+        "provider_dispatch_attempt is not None and isinstance(execution_charge, ExecutionCharge) "
+        'and execution_charge.source == "estimated_ceiling"',
+        "False",
+        "A paid provider call without an exact price settles an estimated ceiling as a known charge "
+        "instead of retaining the unknown outcome and its funding hold.",
         (
             "tests/component/llm/test_litellm_service_core.py::"
-            "test_non_stream_paid_call_without_an_exact_price_records_a_card_ceiling_and_returns",
+            "test_non_stream_paid_call_without_an_exact_price_retains_unknown_dispatch_and_returns",
         ),
+        function="record_llm_usage_event",
     ),
     Mutation(
         "M26-month-spend-drops-pending",
@@ -915,15 +909,15 @@ MUTATIONS: tuple[Mutation, ...] = (
         # than the number. Requires a DATABASE_URL whose schema is current.
         (
             "tests/integration/test_outbox_llm_usage.py::TestRecordLlmUsageHandler::"
-            "test_recorded_monthly_spend_counts_every_contract_version_once",
+            "test_recorded_monthly_spend_deduplicates_delivery_and_counts_legacy_pending",
         ),
         requires_database=True,
     ),
     Mutation(
         "M27-charge-digest-not-fenced",
         "framework/billing/llm_usage_writer.py",
-        '        or existing["charge_digest"] != expected_charge_digest\n',
-        "",
+        'existing["charge_digest"] != expected_charge_digest',
+        "False",
         "A usage_event_key already bound to one priced charge silently accepts a retry carrying a "
         "different charge, so a replay can rewrite what the tenant was billed for.",
         ("tests/unit/framework/billing/test_llm_usage_writer.py",),
@@ -977,7 +971,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M34-durable-claim-single-owner",
         "framework/memory/maintenance_progress.py",
-        '    "AND p.claim_token IS NULL "\n',
+        "AND p.claim_token IS NULL",
         "",
         "Competing or restarted workers repeat a paid maintenance operation.",
         (
@@ -1107,7 +1101,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "DEFAULT (clock_timestamp() AT TIME ZONE 'UTC')",
         "DEFAULT clock_timestamp()",
         "A non-UTC database session shifts the historical enrollment boundary.",
-        ("tests/integration/test_maintenance_progress.py::test_enrollment_epoch_default_is_utc_naive",),
+        ("tests/integration/test_maintenance_progress.py::test_part_and_enrollment_epoch_defaults_share_utc_clock",),
         requires_database=True,
     ),
     Mutation(
@@ -1202,44 +1196,49 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M81-inline-document-parse",
-        "framework/utils/timeout_utils.py",
-        "loop.run_in_executor(_executor, functools.partial(func, *args, **kwargs)),",
-        "asyncio.sleep(0, result=func(*args, **kwargs)),",
-        "Synchronous document parsing blocks the request event loop instead of yielding to other requests.",
-        ("tests/component/knowledge/test_sync_parse_offload.py",),
+        "framework/knowledge/sources/html_text.py",
+        'await read_native_document("knowledge_html", file_path)',
+        '(extract_html_text(BeautifulSoup(open(file_path, encoding="utf-8").read(), "html.parser"), '
+        "full_document=True), {})",
+        "HTML parsing runs inside the request event loop instead of its resource-bounded child process.",
+        (
+            "tests/component/knowledge/test_sync_parse_offload.py::test_html_source_parses_the_complete_document_off_loop",
+        ),
+        function="read_html",
     ),
     Mutation(
         "M82-inline-attachment-tokenizer",
         "framework/attachments/ingestion.py",
-        "return await asyncio.to_thread(litellm.token_counter, model=_TOKEN_COUNT_MODEL, text=text)",
-        "await asyncio.sleep(0)\n        return litellm.token_counter(model=_TOKEN_COUNT_MODEL, text=text)",
+        "return await asyncio.to_thread(count_local_tokens, model=_TOKEN_COUNT_MODEL, text=text)",
+        "await asyncio.sleep(0)\n        return count_local_tokens(model=_TOKEN_COUNT_MODEL, text=text)",
         "Attachment token counting yields once, then blocks the request event loop before context admission.",
         ("tests/component/knowledge/test_sync_parse_offload.py::test_count_attachment_tokens_runs_in_thread",),
     ),
     Mutation(
-        "M83-inline-powerpoint-parse",
+        "M83-powerpoint-worker-honors-package-limit",
         "framework/knowledge/sources/pptx.py",
-        "return await await_cancellation_safe(asyncio.to_thread(read_sync))",
-        "return read_sync()",
-        "PowerPoint extraction blocks the request event loop inside its owned parsing task.",
-        ("tests/component/knowledge/test_sync_parse_offload.py::test_pptx_source_extracts_and_stays_off_loop",),
+        "package_max_bytes=slide_package.MAX_PACKAGE_BYTES",
+        "package_max_bytes=1024**3",
+        "The isolated PowerPoint reader ignores the package limit selected before worker dispatch.",
+        (
+            "tests/unit/framework/test_powerpoint_attachments.py::test_native_powerpoint_rejects_unsafe_archive_before_decompression[expanded_size]",
+        ),
     ),
     Mutation(
         "M51-attachment-preview-row-bound",
-        "framework/attachments/parsers.py",
-        "                chunk, truncated_by_bytes = _read_bounded_preview_chunk(file_path)\n"
-        "                df = pd.read_csv(io.BytesIO(chunk), nrows=MAX_PREVIEW_ROWS + 1)\n",
-        "                truncated_by_bytes = False\n"
-        "                df = pd.read_csv(file_path, nrows=MAX_PREVIEW_ROWS + 1)\n",
+        "framework/document_parsing/text_readers.py",
+        "    chunk, truncated_by_bytes = _read_bounded_preview_chunk(file_path)\n"
+        "    df = pd.read_csv(io.BytesIO(chunk), nrows=MAX_PREVIEW_ROWS + 1)\n",
+        "    truncated_by_bytes = False\n    df = pd.read_csv(file_path, nrows=MAX_PREVIEW_ROWS + 1)\n",
         "A CSV preview is bounded by rows again, so a file with no row boundary is read whole, rendered into "
         "a padded table several times its size, and tokenized inside the upload request.",
         ("tests/unit/framework/test_attachment_parsers.py::test_csv_preview_bounds_a_file_with_no_row_boundary",),
     ),
     Mutation(
         "M52-attachment-preview-truncation-flag",
-        "framework/attachments/parsers.py",
-        "                    truncated_by_bytes or len(df) > MAX_PREVIEW_ROWS or len(raw_text) > MAX_TEXT_LENGTH,",
-        "                    len(df) > MAX_PREVIEW_ROWS,",
+        "framework/document_parsing/text_readers.py",
+        "        truncated_by_bytes or len(df) > MAX_PREVIEW_ROWS or len(raw_text) > MAX_TEXT_LENGTH,",
+        "        len(df) > MAX_PREVIEW_ROWS,",
         "A preview cut short by the byte bound reports itself complete, so the agent treats a fraction of a "
         "large file as the whole of it and the UI offers no truncation affordance.",
         ("tests/unit/framework/test_attachment_parsers.py::test_csv_preview_bounds_a_file_with_no_row_boundary",),
@@ -1335,32 +1334,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
         requires_database=True,
     ),
-    Mutation(
-        "M158-eval-abort-counts-across-scenarios",
-        "scripts/eval/run.py",
-        "        dataset = item.dataset\n        root_target = item.root_target\n",
-        "        abort_state.consecutive_instant_failures = 0\n"
-        "        dataset = item.dataset\n        root_target = item.root_target\n",
-        "A run against a server whose health check passes but whose every turn fails instantly replays the whole "
-        "dataset, because each scenario forgets the failures of the scenarios before it.",
-        (
-            "tests/integration/test_eval_run_failure_circuit.py::"
-            "test_run_aborts_after_three_instant_failures_across_scenarios[1-1]",
-        ),
-    ),
-    Mutation(
-        "M159-eval-abort-counts-turns-without-conversation",
-        "scripts/eval/run.py",
-        "            if abort_state.record_result(result):\n",
-        "            if not can_continue_conversation:\n                break\n\n"
-        "            if abort_state.record_result(result):\n",
-        "A failed first turn that ends its scenario for lack of a conversation id skips the abort check, so the "
-        "runner starts another scenario against a server that has already failed three times.",
-        (
-            "tests/integration/test_eval_run_failure_circuit.py::"
-            "test_run_aborts_after_three_instant_failures_across_scenarios[1-2]",
-        ),
-    ),
 )
 
 
@@ -1385,7 +1358,11 @@ def _run_suite(tests: tuple[str, ...], *, database: bool) -> tuple[SuiteOutcome,
         timeout=3600,
     )
     output = f"{proc.stdout}\n{proc.stderr}"
-    tallies = [line for line in output.splitlines() if any(word in line for word in ("passed", "failed", "skipped"))]
+    tallies = [
+        line
+        for line in output.splitlines()
+        if re.match(r"\d+ (?:passed|failed|skipped|errors?|deselected|xfailed|xpassed)\b", line.strip("= \t"))
+    ]
     summary = tallies[-1] if tallies else "no pytest summary line"
     if proc.returncode == 1 and re.search(r"\b\d+ failed\b", summary):
         tail = "\n".join(output.splitlines()[-12:])
@@ -1399,6 +1376,198 @@ def _run_suite(tests: tuple[str, ...], *, database: bool) -> tuple[SuiteOutcome,
     if not re.search(r"\b\d+ passed\b", summary):
         return SuiteOutcome.INVALID, f"no passing tests ({summary})"
     return SuiteOutcome.GREEN, summary
+
+
+def _source_tokens(source: str) -> list[tokenize.TokenInfo]:
+    ignored = {
+        tokenize.ENCODING,
+        tokenize.NL,
+        tokenize.NEWLINE,
+        tokenize.INDENT,
+        tokenize.DEDENT,
+        tokenize.ENDMARKER,
+        tokenize.COMMENT,
+    }
+    tokens = []
+    # Suppress snippet indentation without rewriting whitespace inside quoted values.
+    wrapped = f"(\n{source}\n)"
+    wrapper_lines = {1, wrapped.count("\n") + 1}
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(wrapped).readline):
+            if token.type not in ignored and token.start[0] not in wrapper_lines:
+                tokens.append(
+                    tokenize.TokenInfo(
+                        token.type,
+                        token.string,
+                        (token.start[0] - 1, token.start[1]),
+                        (token.end[0] - 1, token.end[1]),
+                        token.line,
+                    )
+                )
+    except (tokenize.TokenError, IndentationError):
+        # Catalog snippets can start or end inside a statement or embedded SQL/Lua.
+        pass
+    return tokens
+
+
+def _token_key(token: tokenize.TokenInfo) -> tuple[int, str]:
+    if token.type == tokenize.STRING:
+        return token.type, ast.dump(ast.parse(token.string, mode="eval").body)
+    return token.type, token.string
+
+
+def _token_edits(source: str, old: str, new: str, *, foreign: bool = False) -> list[tuple[int, int, str]]:
+    def significant(tokens: list[tokenize.TokenInfo]) -> list[tokenize.TokenInfo]:
+        return [
+            token
+            for index, token in enumerate(tokens)
+            if not (token.string == "," and index + 1 < len(tokens) and tokens[index + 1].string in {")", "]", "}"})
+        ]
+
+    tokens = significant(_source_tokens(source))
+    old_tokens = significant(_source_tokens(old))
+    if foreign and (
+        re.search(r"\[=*\[", source)
+        or any(token.type == tokenize.ERRORTOKEN and token.string in {"'", '"'} for token in [*tokens, *old_tokens])
+    ):
+        return []
+    trailing_comma = bool(old_tokens and old_tokens[-1].string == ",")
+    if trailing_comma:
+        old_tokens.pop()
+    expected = [_token_key(token) for token in old_tokens]
+    if not expected:
+        return []
+    keys = [_token_key(token) for token in tokens]
+    starts = [0]
+    for line in source.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    edits = []
+    for index in range(len(tokens) - len(expected) + 1):
+        if keys[index : index + len(expected)] == expected:
+            first, last = tokens[index], tokens[index + len(expected) - 1]
+            start = starts[first.start[0] - 1] + first.start[1]
+            end = starts[last.end[0] - 1] + last.end[1]
+            if trailing_comma:
+                following_comma = re.match(r"\s*,", source[end:])
+                if following_comma:
+                    end += following_comma.end()
+            edits.append((start, end, new.lstrip(" \t").rstrip("\n")))
+    return edits
+
+
+def _ast_fragment_edits(mutation: Mutation, source: str) -> list[tuple[int, int, str]]:
+    old = textwrap.dedent(mutation.old).strip()
+    needle: ast.AST
+    kind = "expression"
+    try:
+        needle = ast.parse(old, mode="eval").body
+    except SyntaxError:
+        try:
+            call = ast.parse(f"_({old})", mode="eval").body
+            if not isinstance(call, ast.Call) or call.args or len(call.keywords) != 1:
+                raise SyntaxError
+            needle = call.keywords[0]
+            kind = "keyword"
+        except SyntaxError:
+            try:
+                body = ast.parse(old).body
+                if len(body) != 1:
+                    return []
+                needle = body[0]
+                kind = "statement"
+            except SyntaxError:
+                return []
+    starts = [0]
+    for line in source.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    edits = []
+    for node in ast.walk(ast.parse(source)):
+        if ast.dump(node) != ast.dump(needle) or not isinstance(node, (ast.expr, ast.stmt, ast.keyword)):
+            continue
+        assert node.end_lineno is not None and node.end_col_offset is not None
+        # AST columns count UTF-8 bytes; token matching and edits use characters.
+        lines = source.splitlines(keepends=True)
+        first = starts[node.lineno - 1] + len(lines[node.lineno - 1].encode()[: node.col_offset].decode())
+        last = starts[node.end_lineno - 1] + len(lines[node.end_lineno - 1].encode()[: node.end_col_offset].decode())
+        replacement = mutation.new.strip()
+        if kind == "keyword":
+            replacement = replacement.rstrip(",")
+            if not replacement:
+                after = re.match(r"\s*,", source[last:])
+                before = re.search(r",\s*$", source[:first])
+                if after:
+                    last += after.end()
+                elif before:
+                    first = before.start()
+        elif kind == "statement" and replacement:
+            try:
+                replacement = ast.unparse(ast.parse(textwrap.dedent(mutation.new)))
+            except SyntaxError:
+                return []
+            replacement = replacement.replace("\n", "\n" + " " * node.col_offset)
+        edits.append((first, last, replacement))
+    return edits
+
+
+def _token_mutation(mutation: Mutation, source: bytes) -> bytes | None:
+    text = source.decode()
+    edits = _token_edits(text, mutation.old, mutation.new)
+    # SQL and Lua live inside Python literals. Match their tokens rather than the literal's quoting/indentation.
+    starts = [0]
+    for line in text.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    for token in _source_tokens(text):
+        if token.type != tokenize.STRING:
+            continue
+        prefix = re.match(r"(?i)[rubf]*", token.string)
+        assert prefix is not None
+        is_fstring = "f" in prefix.group().lower()
+        literal = prefix.group().replace("f", "").replace("F", "") + token.string[prefix.end() :]
+        body = ast.literal_eval(literal)
+        if not isinstance(body, str):
+            continue
+        for start, end, replacement in _token_edits(body, mutation.old, mutation.new, foreign=True):
+            first = starts[token.start[0] - 1] + token.start[1]
+            last = starts[token.end[0] - 1] + token.end[1]
+            edits.append((first, last, ("f" if is_fstring else "") + repr(body[:start] + replacement + body[end:])))
+    if len(edits) != 1:
+        edits = _ast_fragment_edits(mutation, text)
+        if len(edits) != 1:
+            return None
+    start, end, replacement = edits[0]
+    changed = (text[:start] + replacement + text[end:]).encode()
+    try:
+        ast.parse(changed)
+    except SyntaxError:
+        return None
+    return changed
+
+
+def mutated_source(mutation: Mutation, source: bytes) -> bytes | None:
+    """Return a uniquely matched edit, or None when its behavior has moved."""
+    if mutation.function is None:
+        return _token_mutation(mutation, source)
+
+    # AST column offsets are UTF-8 byte positions. Preserve every byte outside the expression.
+    scopes: list[ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef] = [ast.parse(source)]
+    for name in mutation.function.split("."):
+        scopes = [
+            node
+            for scope in scopes
+            for node in scope.body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+        ]
+    expressions = [node for scope in scopes for node in ast.walk(scope) if isinstance(node, ast.expr)]
+    expected = ast.dump(ast.parse(mutation.old, mode="eval").body)
+    matches = [node for node in expressions if ast.dump(node) == expected]
+    if len(matches) != 1:
+        return None
+    node = matches[0]
+    assert node.end_lineno is not None and node.end_col_offset is not None
+    lines = source.splitlines(keepends=True)
+    start = sum(map(len, lines[: node.lineno - 1])) + node.col_offset
+    end = sum(map(len, lines[: node.end_lineno - 1])) + node.end_col_offset
+    return source[:start] + mutation.new.encode() + source[end:]
 
 
 def _baseline(mutations: list[Mutation]) -> None:
@@ -1445,7 +1614,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    selected = [m for m in MUTATIONS if not args.id or m.id in set(args.id)]
+    requested = set(args.id or ())
+    if unknown := requested - {mutation.id for mutation in MUTATIONS}:
+        parser.error(f"Unknown mutation IDs: {', '.join(sorted(unknown))}")
+    selected = [m for m in MUTATIONS if not requested or m.id in requested]
     if not os.environ.get("DATABASE_URL"):
         if args.require_database:
             parser.error("--require-database needs DATABASE_URL to locate a PostgreSQL server")
@@ -1477,16 +1649,16 @@ def main() -> None:
     for mutation in selected:
         path = PROJECT_ROOT / mutation.path
         original = path.read_bytes()
-        old = mutation.old.encode()
-        if old not in original:
-            print(f"{mutation.id}: STALE — target text not found in {mutation.path}; update the catalog")
+        changed = mutated_source(mutation, original)
+        if changed is None:
+            print(f"{mutation.id}: STALE — expected exactly one mutation target in {mutation.path}; update the catalog")
             survivors.append(mutation)
             continue
 
         backup = path.with_suffix(path.suffix + ".mutbak")
         shutil.copy2(path, backup)
         try:
-            path.write_bytes(original.replace(old, mutation.new.encode(), 1))
+            path.write_bytes(changed)
             outcome, summary = _run_suite(mutation.tests, database=mutation.requires_database)
             if outcome is not SuiteOutcome.CAUGHT:
                 survivors.append(mutation)

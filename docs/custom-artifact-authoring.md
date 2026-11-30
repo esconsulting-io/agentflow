@@ -90,12 +90,11 @@ arrays may contain zero or more rows at runtime.
 The catalog owns the A2MDX source and the teaching prompt. A runtime artifact
 body contains only data matching `example_data`; it must not repeat `mdx`,
 `source`, `catalog_id`, or `example_data`. The SPA renders the catalog source
-with the runtime body and keeps legacy `render_spec` rows readable for history.
+with the runtime body. Current definitions use one A2MDX contract.
 
-## Legacy compatibility
+## Existing section-based definitions
 
-Existing `render_spec` and `example_content` rows remain readable for history.
-The draft save endpoint accepts only A2MDX definitions; no new authoring flow
-creates or finalizes the legacy shape. New frontend code should check
-`mdx_source` first and use the legacy renderer only when the catalog row has no
-A2MDX definition.
+Migration `0431_custom_artifact_a2mdx` converts current `render_spec` definitions to A2MDX without changing saved
+instance JSON. Historical definition documents retain the original renderer and example exactly; restoring a
+section-based historical revision returns 409. The current catalog API exposes `mdx_source` and `example_data`.
+Read the [migration and installation sequence](custom-artifact-migration.md) before adopting this Core version.

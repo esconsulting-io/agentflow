@@ -17,7 +17,6 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.regression,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 

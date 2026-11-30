@@ -19,6 +19,12 @@ from framework.integrations.web_search import (
     WebSearchProviderUnresolved,
     resolve_web_search_provider,
 )
+from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
+from framework.integrations.web_search_providers.contract import (
+    WebSearchProvider,
+    WebSearchResponseShapeError,
+    WebSearchSource,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_web_search_provider
@@ -26,13 +32,7 @@ from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils.single_flight_cache import SingleFlightTtlCache
-from tools.research.validation import require_int_range
-from tools.research.web_search_providers import WEB_SEARCH_PROVIDERS
-from tools.research.web_search_providers.contract import (
-    WebSearchProvider,
-    WebSearchResponseShapeError,
-    WebSearchSource,
-)
+from framework.utils.validation import require_int_range
 
 logger = get_logger()
 
@@ -260,22 +260,26 @@ async def search_web(
         )
     tenant_id = _get_search_tenant_id()
     provider = await _resolve_web_search_provider(tenant_id)
-    yield ToolProgress(
-        phase="requesting",
-        query=query,
-        engine=provider.provider_id,
-        status="Searching the web",
+    yield ToolProgress.model_validate(
+        {
+            "phase": "requesting",
+            "query": query,
+            "engine": provider.provider_id,
+            "status": "Searching the web",
+        }
     )
     published_after = _published_after(recency)
     sources = await _search(provider, tenant_id, query, limit=limit, published_after=published_after)
     result = _build_search_web_result(provider, query, sources, recency=recency, published_after=published_after)
     await assign_web_search_citations(result, conversation_id=conversation_id)
-    yield ToolProgress(
-        phase="received_results",
-        query=query,
-        engine=provider.provider_id,
-        result_count=len(result["sources"]),
-        status="Formatting web results",
+    yield ToolProgress.model_validate(
+        {
+            "phase": "received_results",
+            "query": query,
+            "engine": provider.provider_id,
+            "result_count": len(result["sources"]),
+            "status": "Formatting web results",
+        }
     )
     yield result
 

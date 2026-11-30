@@ -41,6 +41,11 @@ from framework.extensions.contributions import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.services.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
+from framework.workers.provider_cost_reconciliation import (
+    JOB_TYPE as PROVIDER_COST_JOB_TYPE,
+    configured_scopes,
+    reconcile_daily_provider_costs,
+)
 from framework.workers.scheduled_job_worker import register_job_handler
 
 logger = get_logger()
@@ -60,18 +65,20 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     # Bounded oldest-first polling; each healthy funder is checked once/hour.
     # Checkpointed recovery resumes on the next minute, not the next hour.
     {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "goal_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
     {"job_type": "sleep_time_memory_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
+    {"job_type": "conversation_wake_budget_reaper", "schedule": "*/15 * * * *", "timezone": "UTC"},
     {"job_type": "wiki_page_version_reaper", "schedule": "30 4 * * *", "timezone": "UTC"},
     {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
 )
 # Built-in job types whose owning feature creates and schedules its own row; they are not seeded, and their names
 # are reserved against extension jobs.
-FEATURE_SCHEDULED_JOB_TYPES: frozenset[str] = frozenset({CONVERSATION_TOPICS_JOB_TYPE})
+FEATURE_SCHEDULED_JOB_TYPES: frozenset[str] = frozenset({CONVERSATION_TOPICS_JOB_TYPE, PROVIDER_COST_JOB_TYPE})
 
 
 def _extension_scheduled_jobs() -> tuple[ExtensionScheduledJobContribution, ...]:
@@ -84,11 +91,18 @@ def _extension_scheduled_jobs() -> tuple[ExtensionScheduledJobContribution, ...]
     return extension_jobs
 
 
-def get_scheduled_job_specs() -> tuple[dict[str, Any], ...]:
+def get_scheduled_job_specs(tenant: str | None = None) -> tuple[dict[str, Any], ...]:
     """Return built-in and extension job specs in deterministic order."""
-    return DEFAULT_SCHEDULED_JOBS + tuple(
-        {"job_type": job.job_type, "schedule": job.schedule, "timezone": job.timezone}
-        for job in _extension_scheduled_jobs()
+    billing_job = ()
+    if tenant is not None and configured_scopes(tenant):
+        billing_job = ({"job_type": PROVIDER_COST_JOB_TYPE, "schedule": "0 12 * * *", "timezone": "UTC"},)
+    return (
+        DEFAULT_SCHEDULED_JOBS
+        + billing_job
+        + tuple(
+            {"job_type": job.job_type, "schedule": job.schedule, "timezone": job.timezone}
+            for job in _extension_scheduled_jobs()
+        )
     )
 
 
@@ -127,7 +141,8 @@ async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, A
                 "DELETE FROM llm_request_blobs b "
                 "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
                 "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.messages_hash = b.hash) "
-                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash)"
+                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash) "
+                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.provider_request_hash = b.hash)"
             )
         )
         deleted_snapshots = snapshots_result.rowcount
@@ -224,6 +239,23 @@ async def handle_runtime_scope_policy_snapshot_reaper(tenant_id: str, _config: d
     }
 
 
+async def handle_conversation_wake_budget_reaper(_tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
+    """Remove expired fan-out counters without blocking active publishers."""
+    async with get_async_session() as session, session.begin():
+        deleted = await session.execute(
+            text("""
+            WITH expired AS (
+                SELECT conversation_id,chain_id FROM conversation_wake_budgets
+                WHERE expires_at<=statement_timestamp()
+                ORDER BY expires_at LIMIT 10000 FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM conversation_wake_budgets b USING expired e
+            WHERE (b.conversation_id,b.chain_id)=(e.conversation_id,e.chain_id)
+        """)
+        )
+    return {"deleted_budgets": deleted.rowcount}
+
+
 async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
     """Purge personal wiki history and trash entries past the retention window."""
     retention_days = _positive_int_config(config, "retention_days", WIKI_PAGE_VERSION_RETENTION_DAYS)
@@ -313,6 +345,23 @@ async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: d
     return report.to_result()
 
 
+async def handle_goal_reconciliation(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    """Run one bounded sweep under the scheduler's tenant-scoped occurrence claim."""
+    from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
+    from framework.services.goal_service import GoalService
+
+    repaired = await GoalService.repair_legacy_goal_transition_events()
+    result = await reconcile_stale_goal_continuations()
+    return {
+        "scanned": result.scanned,
+        "closed": result.closed,
+        "reassessed": result.reassessed,
+        "orphaned_waits": result.orphaned_waits,
+        "overdue_deadlines": result.overdue_deadlines,
+        "repaired_legacy_transitions": repaired,
+    }
+
+
 def register_all_handlers() -> None:
     """Register the built-in, funder and extension scheduled job handlers with the scheduled job worker."""
     from framework.billing.usage_summary import handle_usage_summary_daily
@@ -322,12 +371,15 @@ def register_all_handlers() -> None:
     extension_jobs = _extension_scheduled_jobs()
     register_job_handler(CONVERSATION_TOPICS_JOB_TYPE, run_conversation_topics)
     register_funder_handlers()
+    register_job_handler(PROVIDER_COST_JOB_TYPE, reconcile_daily_provider_costs)
+    register_job_handler("goal_reconciliation", handle_goal_reconciliation)
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
     register_job_handler("sleep_time_memory_recovery", handle_sleep_time_memory_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
+    register_job_handler("conversation_wake_budget_reaper", handle_conversation_wake_budget_reaper)
     register_job_handler("wiki_page_version_reaper", handle_wiki_page_version_reaper)
     register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
     for job in extension_jobs:

@@ -27,10 +27,9 @@ from framework.context.tool_context import (
     set_knowledge_bases,
     set_skills,
     set_tenant_context,
+    set_tools,
 )
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
-
-pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
 
 
 @pytest.fixture(autouse=True)
@@ -53,10 +52,9 @@ async def _render_in_task(
     agent_id: str,
     scope_setter,
     scope: list[str],
-    settle_ms: int,
-    captured: dict[str, list],
+    barrier: asyncio.Barrier,
 ) -> str:
-    """Bind contextvars in this task, sleep to allow interleaving, then render.
+    """Bind both tasks before rendering so a shared mutable scope would fail deterministically.
 
     The mocks below return empty catalogs, so ``render()`` raises
     ``PromptBlockEmpty``. The concurrency assertions below only inspect the
@@ -68,8 +66,7 @@ async def _render_in_task(
     set_tenant_context("tenant-test")
     set_agent_id(agent_id)
     scope_setter(scope)
-    await asyncio.sleep(settle_ms / 1000.0)
-    captured.setdefault("scopes_observed", []).append(list(scope))
+    await barrier.wait()
     try:
         return await block_module.render()
     except PromptBlockEmpty:
@@ -92,19 +89,19 @@ class TestAvailableSkillsConcurrency:
         assert agent_a_key.startswith("agent:agent-a:")
         assert agent_b_key.startswith("agent:agent-b:")
 
-    @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
-        from prompts.dynamic.available_skills import PROMPT as block_module
+        from framework.prompts.builtins.dynamic.available_skills import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
         bind_runtime_artifact_types_fixture(frozenset())
+        set_tools(["load_skill"])
 
         async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 
-        captured: dict[str, list] = {}
+        barrier = asyncio.Barrier(2)
         with (
             patch.object(block_module, "list_runtime_skills", side_effect=_list_skills),
             patch.object(catalog_block, "get_database", return_value=object()),
@@ -116,8 +113,7 @@ class TestAvailableSkillsConcurrency:
                         agent_id="agent-x",
                         scope_setter=set_skills,
                         scope=["task-a-skill"],
-                        settle_ms=10,
-                        captured=captured,
+                        barrier=barrier,
                     )
                 ),
                 asyncio.create_task(
@@ -126,21 +122,19 @@ class TestAvailableSkillsConcurrency:
                         agent_id="agent-x",
                         scope_setter=set_skills,
                         scope=["task-b-1", "task-b-2"],
-                        settle_ms=5,
-                        captured=captured,
+                        barrier=barrier,
                     )
                 ),
             )
 
         # Each task's renderer must see its own scope. Order of arrival is
-        # whichever sleep finished first; the SET of observed scopes is what
+        # unspecified; the SET of observed scopes is what
         # matters.
         assert sorted(map(tuple, observed_scopes)) == sorted([("task-a-skill",), ("task-b-1", "task-b-2")])
 
-    @pytest.mark.asyncio
     async def test_unbound_agent_id_short_circuits(self, _bind_tenant):
         from framework.prompts.block_registry import PromptBlockEmpty
-        from prompts.dynamic.available_skills import PROMPT as block_module
+        from framework.prompts.builtins.dynamic.available_skills import PROMPT as block_module
 
         bind_runtime_artifact_types_fixture(frozenset())
         # No set_agent_id() — block must signal empty without touching the DB.
@@ -167,10 +161,9 @@ class TestAvailableArtifactsConcurrency:
         assert agent_a_key.startswith("agent:agent-a:")
         assert agent_b_key.startswith("agent:agent-b:")
 
-    @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
-        from prompts.dynamic.available_artifacts import PROMPT as block_module
+        from framework.prompts.builtins.dynamic.available_artifacts import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
 
@@ -178,7 +171,7 @@ class TestAvailableArtifactsConcurrency:
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 
-        captured: dict[str, list] = {}
+        barrier = asyncio.Barrier(2)
         with (
             patch.object(block_module, "list_runtime_artifacts", side_effect=_list_artifacts),
             patch.object(catalog_block, "get_database", return_value=object()),
@@ -190,8 +183,7 @@ class TestAvailableArtifactsConcurrency:
                         agent_id="agent-x",
                         scope_setter=set_artifacts,
                         scope=["draft_email"],
-                        settle_ms=10,
-                        captured=captured,
+                        barrier=barrier,
                     )
                 ),
                 asyncio.create_task(
@@ -200,8 +192,7 @@ class TestAvailableArtifactsConcurrency:
                         agent_id="agent-x",
                         scope_setter=set_artifacts,
                         scope=["report", "calendar"],
-                        settle_ms=5,
-                        captured=captured,
+                        barrier=barrier,
                     )
                 ),
             )
@@ -211,7 +202,7 @@ class TestAvailableArtifactsConcurrency:
 
 class TestAvailableKnowledgeBasesConcurrency:
     def test_scope_key_separates_admin_and_user_catalogs(self, _bind_tenant):
-        from prompts.dynamic.available_knowledge_bases import PROMPT as block_module
+        from framework.prompts.builtins.dynamic.available_knowledge_bases import PROMPT as block_module
 
         set_knowledge_bases(["kb-1"])
         user_key = block_module._knowledge_base_scope_key()
@@ -222,21 +213,19 @@ class TestAvailableKnowledgeBasesConcurrency:
         assert user_key.startswith("user:")
         assert admin_key.startswith("admin:")
 
-    @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
-        from prompts.dynamic.available_knowledge_bases import PROMPT as block_module
+        from framework.prompts.builtins.dynamic.available_knowledge_bases import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
 
-        async def _list_knowledge_bases(*, db, agent_id, scope, enforce_read_policy=False):
-            assert enforce_read_policy is True
+        async def _list_knowledge_bases(*, db, agent_id, scope):
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 
-        captured: dict[str, list] = {}
+        barrier = asyncio.Barrier(2)
         with (
-            patch.object(block_module, "list_knowledge_bases", side_effect=_list_knowledge_bases),
+            patch.object(block_module, "_list_readable_knowledge_bases", side_effect=_list_knowledge_bases),
             patch.object(catalog_block, "get_database", return_value=object()),
         ):
             await asyncio.gather(
@@ -246,8 +235,7 @@ class TestAvailableKnowledgeBasesConcurrency:
                         agent_id="agent-x",
                         scope_setter=set_knowledge_bases,
                         scope=["kb-uuid-a"],
-                        settle_ms=10,
-                        captured=captured,
+                        barrier=barrier,
                     )
                 ),
                 asyncio.create_task(
@@ -256,8 +244,7 @@ class TestAvailableKnowledgeBasesConcurrency:
                         agent_id="agent-x",
                         scope_setter=set_knowledge_bases,
                         scope=["kb-uuid-b", "kb-uuid-c"],
-                        settle_ms=5,
-                        captured=captured,
+                        barrier=barrier,
                     )
                 ),
             )

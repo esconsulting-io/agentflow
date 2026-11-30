@@ -9,8 +9,6 @@ from framework.slack.interactive import (
     normalize_regenerate_action,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _block_actions_payload(value: str) -> dict:
     return {

@@ -174,6 +174,7 @@ async def available_knowledge_bases_for_agent(agent_id: str) -> list[KnowledgeBa
 
 
 @tool(
+    parallel_safe=True,
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",

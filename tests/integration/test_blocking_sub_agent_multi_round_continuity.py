@@ -32,10 +32,7 @@ from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.sub_agents,
-]
+pytestmark = [pytest.mark.integration]
 
 
 class _HistoryCaptureSubAgent(SubAgent):

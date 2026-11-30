@@ -54,7 +54,6 @@ async def bounded_registry(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Ten
         await registry.shutdown()
 
 
-@pytest.mark.asyncio
 async def test_outbox_poll_fan_out_wider_than_the_cache_completes_for_every_tenant(
     worker_tenants: list[str],
     bounded_registry: TenantDatabaseRegistry,

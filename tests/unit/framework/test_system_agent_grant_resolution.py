@@ -17,8 +17,6 @@ import pytest
 
 from framework.bootstrap.tenant_bootstrap import _system_agent_ids_by_name
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 MAIN_AGENT_UUID = "314c9222-262c-4110-822f-f81e34b7859f"
 RESEARCH_AGENT_UUID = "3f26857d-3c31-46ee-aabb-c48cc1738f95"
 

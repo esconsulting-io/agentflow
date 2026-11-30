@@ -1,0 +1,150 @@
+"""Atomic Lab candidate configuration and linked conversation writes."""
+
+from collections.abc import Sequence
+from typing import Any, cast
+import uuid
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
+from framework.database.connection import get_database
+from framework.database.migration_models import Conversation, ConversationPart
+from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id
+from framework.services.conversation_service import ConversationService
+from framework.services.outbox_handlers import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.datetime_utils import utc_now_naive
+
+
+class AgentLabCandidateConflict(ValueError):
+    """The caller's candidate/message snapshot no longer owns this write."""
+
+
+async def lock_candidate_configuration(session: AsyncSession, conversation: ConversationData) -> ConversationData:
+    """Serialize structural edits and prompt admission against the same configuration snapshot."""
+    db = await get_database()
+    parent = await session.scalar(select(Conversation).where(Conversation.id == conversation.id).with_for_update())
+    if parent is None:
+        raise AgentLabCandidateConflict("Experiment changed. Refresh it before changing candidates.")
+    parent_data = db._conversation_to_data(parent)
+    if (
+        parent_data.metadata.get("agent_lab") != conversation.metadata["agent_lab"]
+        or parent_data.owner_user_id != conversation.owner_user_id
+        or parent_data.origin_type != AGENT_LAB_ORIGIN_TYPE
+    ):
+        raise AgentLabCandidateConflict("Experiment changed. Refresh it before changing candidates.")
+    return parent_data
+
+
+async def commit_candidate_change(
+    conversation: ConversationData,
+    *,
+    metadata: dict[str, Any],
+    message_parts: Sequence[ConversationPartData] | None = None,
+    responses: list[dict[str, Any]] | None = None,
+    new_candidate: dict[str, Any] | None = None,
+    replacement: dict[str, Any] | None = None,
+    removed: dict[str, Any] | None = None,
+) -> ConversationData:
+    """CAS the parent, optional linked child and seed responses in one commit.
+
+    Configuration-only overrides omit message_parts: they govern later runs and
+    remain editable after prompts. Structural changes supply the full pre-run
+    snapshot so a prompt that wins the parent lock prevents structural edits.
+    """
+    if sum(value is not None for value in (new_candidate, replacement, removed)) > 1:
+        raise ValueError("One candidate child operation is permitted per write")
+    db = await get_database()
+    cleanup = None
+    async with db.async_session_factory() as session, session.begin():
+        parent_data = await lock_candidate_configuration(session, conversation)
+        parts = []
+        if message_parts is not None:
+            parts = list(
+                (
+                    await session.scalars(
+                        select(ConversationPart)
+                        .where(
+                            ConversationPart.conversation_id == conversation.id,
+                            ConversationPart.part_type == "system_event",
+                            ConversationPart.extra_metadata.contains({"agent_lab_event": "message"}),
+                            ConversationPart.replaced_at.is_(None),
+                        )
+                        .limit(2)
+                        .with_for_update()
+                    )
+                ).all()
+            )
+            expected = {part.id: part.extra_metadata for part in message_parts}
+            if {part.id: part.extra_metadata for part in parts} != expected:
+                raise AgentLabCandidateConflict("Experiment prompts changed. Refresh it before changing candidates.")
+        next_payload = dict(metadata["agent_lab"])
+        if new_candidate is not None:
+            child = await ConversationService.create_conversation(
+                owner_user_id=parent_data.owner_user_id,
+                title=f"{parent_data.title} - {new_candidate['display_name']}",
+                agent_id=new_candidate["agent_id"],
+                origin_type=AGENT_LAB_ORIGIN_TYPE,
+                origin_id=f"{AGENT_LAB_ORIGIN_TYPE}:{uuid.uuid4().hex}",
+                metadata={"agent_lab": {"experiment_id": parent_data.id, "candidate_id": new_candidate["id"]}},
+                scope_partition_key=parent_data.scope_partition_key,
+                session=session,
+            )
+            next_payload["candidates"] = [*next_payload["candidates"], {**new_candidate, "conversation_id": child.id}]
+        changed_child = replacement if replacement is not None else removed
+        if changed_child is not None:
+            child_row = await session.scalar(
+                select(Conversation).where(Conversation.id == changed_child["conversation_id"]).with_for_update()
+            )
+            child_data = None if child_row is None else db._conversation_to_data(child_row)
+            if (
+                child_data is None
+                or child_data.owner_user_id != parent_data.owner_user_id
+                or agent_lab_candidate_experiment_id(child_data) != parent_data.id
+                or child_data.metadata["agent_lab"]["candidate_id"] != changed_child["id"]
+            ):
+                raise AgentLabCandidateConflict("Candidate conversation changed. Refresh the experiment.")
+            if replacement is not None:
+                await session.execute(
+                    update(Conversation)
+                    .where(Conversation.id == child_data.id)
+                    .values(agent_id=replacement["agent_id"], updated_at=utc_now_naive())
+                )
+            else:
+                await session.execute(delete(Conversation).where(Conversation.id == child_data.id))
+                payload = {"conversation_ids": [child_data.id]}
+                cleanup = (
+                    await enqueue_outbox_in_session(session, HANDLER_CLEANUP_DELETED_CONVERSATIONS, payload),
+                    payload,
+                )
+        if responses is not None:
+            if len(parts) != 1:
+                raise AgentLabCandidateConflict("The seed prompt is unavailable. Refresh the experiment.")
+            await session.execute(
+                update(ConversationPart)
+                .where(ConversationPart.id == parts[0].id)
+                .values(extra_metadata={**cast(dict[str, Any], parts[0].extra_metadata), "responses": responses})
+            )
+        values: dict[str, Any] = {
+            "extra_metadata": {**parent_data.metadata, "agent_lab": next_payload},
+            "updated_at": utc_now_naive(),
+        }
+        if responses is not None:
+            values.update(
+                replay_version=Conversation.replay_version + 1, structural_version=Conversation.structural_version + 1
+            )
+        updated_row = await session.scalar(
+            update(Conversation)
+            .where(Conversation.id == parent_data.id)
+            .values(**values)
+            .returning(Conversation)
+            .execution_options(populate_existing=True)
+        )
+        updated = db._conversation_to_data(updated_row)
+    if cleanup is not None:
+        await schedule_outbox_apply(cleanup[0], HANDLER_CLEANUP_DELETED_CONVERSATIONS, cleanup[1])
+    if responses is not None:
+        await notify_conversation_stream_changed(conversation.id)
+    return updated

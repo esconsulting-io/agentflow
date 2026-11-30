@@ -8,8 +8,6 @@ from framework.extensions import register_shutdown_hook
 from framework.extensions.contributions import ExtensionContributionError, extension_contribution_registry
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def restore_contributions():
@@ -20,7 +18,6 @@ def restore_contributions():
         extension_contribution_registry.restore(snapshot)
 
 
-@pytest.mark.asyncio
 async def test_extension_shutdown_hooks_run_once_within_one_deadline() -> None:
     calls: list[str] = []
 
@@ -38,7 +35,6 @@ async def test_extension_shutdown_hooks_run_once_within_one_deadline() -> None:
     assert sorted(calls) == ["first", "second"]
 
 
-@pytest.mark.asyncio
 async def test_extension_shutdown_reports_failures_and_timeout_without_skipping_other_hooks() -> None:
     completed = asyncio.Event()
 

@@ -15,6 +15,7 @@ from pathlib import Path
 import uuid
 
 from aiohttp import web
+import httpx
 import litellm
 import pytest
 import sqlalchemy as sa
@@ -32,6 +33,7 @@ from framework.budget.funder_reconciliation import reconcile_funder
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.llm import litellm_service as llm
 from framework.llm.http_client import close_shared_http_client
+from framework.llm.providers import litellm_transport
 from framework.workers import funder_recovery_worker as worker
 from tests.fixtures.budget_expiry import paused_expiry_snapshot
 from tests.integration.test_durable_attempt_evidence import record
@@ -189,7 +191,7 @@ async def provider_server():
 async def provider_error(base_url: str, model: str, *, stream: bool) -> BaseException:
     """Drive real LiteLLM the way chat dispatch does: through its HTTP client, open, then read the stream."""
     try:
-        request_client = llm._install_shared_http_client_for_request(
+        request_client = litellm_transport.shared_request_client(
             path="chat_completion",
             model=model,
         )
@@ -283,15 +285,57 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
         assert (state.settled_usd, state.reserved_usd) == (0, 7)
 
 
-async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_second_release(monkeypatch):
-    """Defect: an unknown charge held budget for the rest of the month. Expiry must release
-    the hold exactly once, keep the call reported as unknown, and still accept its receipt."""
+async def test_recovery_fences_a_paused_admission_after_redis_reservation(monkeypatch):
+    from framework.budget.funder_delivery import recover_funder_reservations
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        reserve = authority.reserve
+
+        async def recover_before_dispatch(*args, **kwargs):
+            result = await reserve(*args, **kwargs)
+            assert await recover_funder_reservations(sessions, tenant_id="budget-disposable") == 1
+            return result
+
+        monkeypatch.setattr(authority, "reserve", recover_before_dispatch)
+        with pytest.raises(ValueError, match="Cannot enroll a terminal"):
+            await admitted(sessions, authority, fence, context, age=timedelta(minutes=10))
+        assert await phases(sessions) == ["rejected"]
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
+        assert await exposure(authority, fence) == (0, 0, 0, 0, 0)
+        assert await recover_funder_reservations(sessions, tenant_id="budget-disposable") == 0
+        assert await reconcile_funder(sessions, authority, fence) == "matched"
+
+
+async def test_unknown_charge_is_estimated_once_then_corrected_by_the_late_receipt(monkeypatch):
+    """Concurrent expiry, rebuild, and a late receipt preserve the single effective budget charge."""
     async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         old = await admitted(sessions, authority, fence, context, age=timedelta(hours=25))
         recent = await admitted(sessions, authority, fence, context)
+        incomplete = {
+            "input_tokens": 20,
+            "output_tokens": 2,
+            "cached_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+            "source": "provider",
+        }
         for attempt in (old, recent):
-            await record_provider_dispatch_unknown(attempt, reason="APIConnectionError")
+            await record_provider_dispatch_unknown(attempt, reason="APIConnectionError", incomplete_usage=incomplete)
+            await record_provider_dispatch_unknown(attempt, reason="APIConnectionError", incomplete_usage=incomplete)
+        async with sessions() as session:
+            observations = (
+                (
+                    await session.execute(
+                        sa.text(
+                            "SELECT payload -> 'observed_usage' FROM provider_attempt_transitions WHERE phase='unknown'"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert observations == [{**incomplete, "complete": False}] * 2
         assert await exposure(authority, fence) == (0, 2, 2, 0, 2)
 
         worker._authority.set(authority)
@@ -319,20 +363,23 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
             == 0
         )
         assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
-        assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
+        assert await exposure(authority, fence) == (1, 1, 1, 1, 1)
         assert await phases(sessions) == ["unknown", "unknown"]
         async with sessions() as session:
             audit = (
                 await session.execute(
-                    sa.text("SELECT attempt_id::text, budget_charge_usd FROM funder_delivery_events WHERE kind=:kind"),
+                    sa.text(
+                        "SELECT attempt_id::text, budget_charge_usd, estimated_ceiling "
+                        "FROM funder_delivery_events WHERE kind=:kind"
+                    ),
                     {"kind": "expire"},
                 )
             ).all()
-        assert audit == [(old.attempt_id, 0)]
+        assert audit == [(old.attempt_id, 1, True)]
         assert await reconcile_funder(sessions, authority, fence) == "matched"
         await expire_operator_lease(sessions)
         fence = await rebuild_funder(sessions, authority, fence, actor="qa", reason="replay an expired hold")
-        assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
+        assert await exposure(authority, fence) == (1, 1, 1, 1, 1)
 
         await record(old)
         assert await exposure(authority, fence) == (Decimal("0.25"), 1, 1, Decimal("0.25"), 1)
@@ -340,7 +387,8 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
         assert await reconcile_funder(sessions, authority, fence) == "matched"
 
 
-async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(monkeypatch):
+@pytest.mark.parametrize("provider_total", [GENERATION["data"]["total_cost"], 0], ids=["fractional", "integer-zero"])
+async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(monkeypatch, provider_total):
     """Defect: an OpenRouter call that lost its cost receipt stayed unknown although
     OpenRouter records the exact cost of every generation, even after its hold expired."""
     generation_id = GENERATION["data"]["id"]
@@ -350,7 +398,10 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
         requests.append((request.query.get("id"), request.headers.get("Authorization")))
         if request.query.get("id") != generation_id:
             return web.json_response({"error": {"message": "Generation not found", "code": 404}}, status=404)
-        return web.Response(text=json.dumps(GENERATION), content_type="application/json")
+        return web.Response(
+            text=json.dumps({"data": {**GENERATION["data"], "total_cost": provider_total}}),
+            content_type="application/json",
+        )
 
     app = web.Application()
     app.router.add_get("/api/v1/generation", generation)
@@ -388,16 +439,34 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
                 == 1
             )
             assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
-            assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
+            assert await exposure(authority, fence) == (1, 1, 1, 1, 1)
+
+            if provider_total == 0:
+                # If the ledger write fails, the operator sees zero settlements and the estimate survives.
+                from framework.billing import usage_recording
+
+                async def unavailable_outbox(*args, **kwargs):
+                    raise RuntimeError("simulated outbox failure")
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(usage_recording, "enqueue_outbox_in_session", unavailable_outbox)
+                    assert (
+                        await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="budget-disposable")
+                        == 0
+                    )
+                assert await phases(sessions) == ["unknown", "unknown"]
+                assert await exposure(authority, fence) == (1, 1, 1, 1, 1)
+                # Advance past this attempt's lookup backoff so the next poll retries only it.
+                await authority.redis.delete(f"agentflow:budget:generation-lookup:{found.attempt_id}")
 
             assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="budget-disposable") == 1
             # A still-missing generation is not asked for again inside its retry interval.
             assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="budget-disposable") == 0
-            assert sorted(requests) == [
-                (generation_id, "Bearer sk-or-test"),
-                ("gen-never-recorded", "Bearer sk-or-test"),
-            ]
-            charge = Decimal("0.00001291")
+            expected_lookups = [generation_id, "gen-never-recorded"]
+            if provider_total == 0:
+                expected_lookups.append(generation_id)
+            assert sorted(requests) == sorted((lookup, "Bearer sk-or-test") for lookup in expected_lookups)
+            charge = Decimal(str(provider_total))
             assert await exposure(authority, fence) == (charge, 1, 1, charge, 1)
             assert await phases(sessions) == ["settled", "unknown"]
             async with sessions() as session:
@@ -414,6 +483,70 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
                 "provider_receipt",
                 generation_id,
             )
+            from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
+
+            async with sessions() as session:
+                # Apply the real usage writer twice, as a replayed durable outbox delivery does.
+                assert await insert_llm_usage_event_in_session(session, event) is True
+                await session.commit()
+                assert await insert_llm_usage_event_in_session(session, event) is False
+                ledger = (
+                    await session.execute(
+                        sa.text("SELECT usage_event_key,total_cost_usd,success,error_type FROM llm_usage_events")
+                    )
+                ).all()
+                assert ledger == [(found.usage_event_key, charge, False, "ProviderCostReceiptMissingError")]
+                financial_events = (
+                    await session.execute(
+                        sa.text(
+                            "SELECT kind,budget_charge_usd,estimated_ceiling FROM funder_delivery_events "
+                            "WHERE attempt_id=:attempt ORDER BY sequence"
+                        ),
+                        {"attempt": uuid.UUID(found.attempt_id)},
+                    )
+                ).all()
+                # The immutable estimate remains auditable; the late exact outcome supersedes it.
+                assert financial_events == [("expire", Decimal(1), True), ("settle", charge, False)]
+            assert await exposure(authority, fence) == (charge, 1, 1, charge, 1)
             assert await reconcile_funder(sessions, authority, fence) == "matched"
     finally:
         await runner.cleanup()
+
+
+async def test_native_encoding_failure_releases_hold_without_sending_http(monkeypatch):
+    from framework.llm.providers.anthropic import AnthropicChatAdapter
+    from framework.llm.providers.chat import ChatRequest
+    from framework.llm.providers.errors import ProviderRequestNotSent
+
+    def unexpected_send(_request):
+        pytest.fail("Invalid native request reached the network")
+
+    async with (
+        recovery_stack(monkeypatch) as (sessions, _, context, fence, authority),
+        httpx.AsyncClient(transport=httpx.MockTransport(unexpected_send)) as client,
+    ):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        model = "anthropic/claude-sonnet-4-6"
+        attempt = await admitted(sessions, authority, fence, context, model=model)
+        assert (await authority.read(fence)).reserved_usd == 1
+        request = ChatRequest(
+            model=model,
+            parameters={"api_key": "test-only", "messages": [], "max_tokens": 1, "seed": 11},
+            client=client,
+        )
+        with pytest.raises(ProviderRequestNotSent, match="Unsupported Anthropic request parameters: seed") as raised:
+            await AnthropicChatAdapter().complete(request)
+        await llm.record_provider_attempt_failure(
+            tenant_id=attempt.tenant_id,
+            context=None,
+            model=model,
+            usage_event_key=attempt.usage_event_key,
+            duration_ms=0,
+            error_type=type(raised.value).__name__,
+            operation="chat_completion",
+            provider_started=True,
+            no_spend_proven=llm.provider_rejection_proves_no_spend(raised.value),
+            provider_dispatch_attempt=attempt,
+        )
+        state = await authority.read(fence)
+        assert (state.reserved_usd, state.settled_usd) == (0, 0)

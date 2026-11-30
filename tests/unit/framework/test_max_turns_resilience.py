@@ -1,22 +1,4 @@
-"""Turn-loop resilience at the max-turns boundary (audit findings C4 + H13,
-plus the ADV-2 P0-1 double-persist fix).
-
-These exercise the real ``_run_turn`` / ``_run_turn_loop`` /
-``_run_forced_final_turn`` / ``_dispatch_tool_calls`` control flow. Only the
-LLM boundary (``_process_chat_turn``) and the persistence boundary
-(``_persist_final_assistant_turn``) are substituted — the same seams the
-sibling turn-loop tests use — so the assertions cover the actual fix logic,
-not a re-implementation of it.
-
-``test_forced_final_fallback_does_not_double_persist`` deliberately does NOT
-substitute ``_persist_final_assistant_turn``: it runs the real
-``_persist_final_assistant_turn`` / ``_complete_or_record_turn_text`` path
-and substitutes only the lowest persistence primitives
-(``ExecutionService.checkpoint_assistant_message_state`` /
-``record_agent_text_segment`` / ``enqueue_outbox``) — the same seam
-``test_agent_durable_streaming.py`` uses — so it pins the actual
-durable-row idempotency, not a re-implementation.
-"""
+"""Meaningful turn-loop retry, exhaustion, and terminal persistence contracts."""
 
 import asyncio
 import dataclasses
@@ -38,12 +20,14 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.agent import Agent, _segment_part_id
+from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.agents.trace_phases import TracePhase, is_trace_phase_event
+from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import StreamIdleTimeout
+from framework.llm.providers.errors import ProviderRateLimitError
 from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -56,7 +40,7 @@ pytestmark = pytest.mark.usefixtures("no_prompt_block_sources")
 def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
     # ``conversation_id=None`` keeps the real code paths but skips DB writes
     # (segment persistence is gated on a conversation id); the ``_run_turn``
-    # control flow and the ``last_assistant_content`` tracking still execute.
+    # control flow still executes.
     return ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -97,17 +81,6 @@ def _tool_call_delta(name: str, *, call_id: str = "call_lookup", arguments: str 
     )
 
 
-class _NoopResponseChain:
-    def prepare_metadata(self) -> dict:
-        return {}
-
-    async def record(self, _metadata: dict) -> None:
-        return None
-
-    async def drain_persistence(self) -> None:
-        return None
-
-
 def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(
@@ -121,7 +94,7 @@ def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunSt
         max_turns=max_turns,
         turn_state=TurnState(),
         llmobs_handle=None,
-        execution_start=0.0,
+        execution_start=agent_module.time.perf_counter(),
     )
 
 
@@ -323,7 +296,6 @@ async def test_structured_pre_tool_prose_stays_internal(monkeypatch, captured_pe
     assert not any(event.type == EventType.DELTA for event in events)
     assert captured_persist == []
     assert dispatched_content == ["Great question, let me look into that."]
-    assert run_state.turn_state.last_assistant_content == ""
 
 
 @pytest.mark.asyncio
@@ -841,7 +813,8 @@ async def test_provider_stream_failure_ends_stream_trace_phase():
 
 
 @pytest.mark.asyncio
-async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_partial(monkeypatch):
+@pytest.mark.parametrize("rate_limited", [False, True])
+async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_partial(monkeypatch, rate_limited):
     _close_agent_background_tasks(monkeypatch)
     checkpoints: list[dict] = []
 
@@ -868,7 +841,7 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
         [
             lambda: [
                 _stream_chunk(content="Partial answer."),
-                _stream_idle_timeout(),
+                ProviderRateLimitError("cooldown", retry_after=0.01) if rate_limited else _stream_idle_timeout(),
             ],
             lambda: [
                 _stream_chunk(content="Should not run."),
@@ -903,10 +876,14 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
 
     assert llm.calls == 1
     assert any(event.type == EventType.DELTA and event.content == "Partial answer." for event in events)
-    assert terminal_errors[-1].content["error_type"] == "StreamIdleTimeout"
+    assert terminal_errors[-1].content["error_type"] == (
+        "ProviderRateLimitError" if rate_limited else "StreamIdleTimeout"
+    )
     assert failed_partial_checkpoints
     assert failed_partial_checkpoints[-1]["content"] == "Partial answer."
-    assert failed_partial_checkpoints[-1]["error_info"]["error_type"] == "StreamIdleTimeout"
+    assert failed_partial_checkpoints[-1]["error_info"]["error_type"] == (
+        "ProviderRateLimitError" if rate_limited else "StreamIdleTimeout"
+    )
 
 
 @pytest.mark.asyncio
@@ -951,11 +928,6 @@ async def test_max_turns_prior_answer_survives_an_empty_wrap_up(monkeypatch, cap
     agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
-    # Simulate prior productive work: the agent already streamed this answer
-    # to the user during an earlier tool-calling turn.
-    run_state.turn_state.last_assistant_content = "I analyzed the Q3 pipeline and found three at-risk deals."
-    run_state.turn_state.last_assistant_part_id = "prior_answer_part"
-    run_state.turn_state.last_assistant_finish_reason = "length"
     supersede = AsyncMock()
     monkeypatch.setattr(agent_module.ExecutionService, "supersede_assistant_message_state", supersede)
 
@@ -977,7 +949,7 @@ async def test_max_turns_prior_answer_survives_an_empty_wrap_up(monkeypatch, cap
         yield (
             None,
             ChatTurnResult(
-                content="",
+                content="Let me look up those pipeline accounts.",
                 tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
                 reasoning="",
                 content_start_seq=context.next_seq(),
@@ -985,30 +957,26 @@ async def test_max_turns_prior_answer_survives_an_empty_wrap_up(monkeypatch, cap
             ),
         )
 
-    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+    async def _empty_executor(*_args, **_kwargs):
         if False:
             yield None
 
+    run_state.executor = SimpleNamespace(execute=_empty_executor)
+    monkeypatch.setattr(
+        Agent,
+        "memory_manager",
+        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
+    )
     monkeypatch.setattr(Agent, "_process_chat_turn", _tool_then_empty)
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
-    error_events = [e for e in events if e.type == EventType.ERROR]
-    status_events = [
-        event
-        for event in events
-        if event.type == EventType.REFINEMENT
-        and isinstance(event.content, dict)
-        and event.content.get("status") == "response_length_limit_reached"
-    ]
-    supersede.assert_not_awaited()
-    assert error_events == [], "a valid prior answer must remain usable"
-    assert len(status_events) == 1
-    assert captured_persist == [("final_no_tools", "I analyzed the Q3 pipeline and found three at-risk deals.")]
-    assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
-    assert context.get_custom_metrics()["final_response_truncated"] is True
-    assert run_state.turn_state.completed is True
+    error_events = [event for event in events if event.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
+    assert error_events[0].metadata.additional_data["terminal_outcome"] == "incomplete"
+    assert captured_persist == []
+    assert run_state.turn_state.completed is False
 
 
 @pytest.mark.asyncio
@@ -1663,9 +1631,8 @@ async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
-    """C4 wiring: the real ``_dispatch_tool_calls`` must capture the pre-tool
-    preamble so the forced-final fallback has something to surface."""
+async def test_dispatch_tool_calls_passes_runtime_and_model_reserve(monkeypatch):
+    """Dispatch preserves the caller's model reserve, runtime context, and tool catalog."""
     agent = Agent(
         name="ResilientAgent",
         max_turns=3,
@@ -1700,8 +1667,7 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
         reasoning_start_seq=None,
     )
 
-    # Real ``_dispatch_tool_calls``; ``conversation_id`` is None so the
-    # tracking line runs but no DB write is attempted.
+    # Exercise real dispatch without database writes.
     async for _event in agent._dispatch_tool_calls(
         context=context,
         run_state=run_state,
@@ -1710,17 +1676,6 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     ):
         pass
 
-    assert (
-        run_state.turn_state.last_assistant_content
-        == "Working on it — pulled the account list, checking ownership next."
-    )
-    # No durable streaming row on this turn_result, so the fallback idempotency
-    # key is the deterministic outbox part id the pre-tool text would persist
-    # under — never None.
-    assert run_state.turn_state.last_assistant_part_id == _segment_part_id(context, "outbox_text", pretool_seq)
-    # The pre-tool preamble is flushed to the live stream, so the forced-final
-    # fallback must treat it as already streamed.
-    assert run_state.turn_state.last_assistant_content_streamed is True
     assert executor_kwargs["system_messages"] is run_state.system_messages
     assert executor_kwargs["tools"] is run_state.tools
     assert "<distinctive>RUNTIME_CONTEXT</distinctive>" in str(executor_kwargs["runtime_context_messages"])
@@ -1772,266 +1727,6 @@ async def test_dispatch_tool_calls_emits_trace_phase(monkeypatch):
     assert phase_events[0].parent_call_id == context.call_id
     assert phase_events[1].content["success"] is True
     assert phase_events[1].content["result"] == {"tool_call_count": 1, "forwarded_event_count": 0}
-
-
-@pytest.mark.asyncio
-async def test_forced_final_fallback_does_not_double_persist(monkeypatch):
-    """ADV-2 P0-1: a max_turns run whose forced wrap-up stays empty falls
-    back to the pre-tool answer the agent already streamed. That answer was
-    ALREADY persisted (durable streaming row) and ALREADY appended to
-    history by ToolExecutor — surfacing it again must NOT write a second
-    ``agent_text`` row, nor end ``conversation_history`` with a duplicated
-    assistant turn (which would make the model replay a doubled answer).
-
-    Runs the real ``_persist_final_assistant_turn`` /
-    ``_complete_or_record_turn_text`` path; only the lowest persistence
-    primitives are substituted.
-    """
-    answer = "I analyzed the Q3 pipeline and found three at-risk deals."
-    pretool_part_id = "seg_pretool0001"
-
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
-    context = ExecutionContext(
-        call_id="root_call_1",
-        root_call_id="root_call_1",
-        conversation_id="conv_dup_persist",
-        conversation_history=[],
-    )
-    run_state = _run_state(max_turns=1)
-
-    # Real ToolExecutor appends the pre-tool assistant turn to history before
-    # tools run; replicate that here since the executor is stubbed out below.
-    async def _empty_executor(*_args, **_kwargs):
-        context.conversation_history.append(
-            {
-                "role": MessageRole.ASSISTANT,
-                "content": answer,
-                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
-            }
-        )
-        if False:
-            yield None
-
-    run_state.executor = SimpleNamespace(execute=_empty_executor)
-    # Neutralize post-tool compaction so the real ``_dispatch_tool_calls``
-    # body runs without standing up the LLM service.
-    monkeypatch.setattr(
-        Agent,
-        "memory_manager",
-        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
-    )
-
-    # Turn 1: pre-tool preamble + tool call. ``durable_text_part_id`` is set
-    # exactly as production streaming sets it for a root agent.
-    async def _pretool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
-        if params is not None and params.tool_choice == "none":
-            yield (
-                None,
-                ChatTurnResult(
-                    content="",
-                    tool_calls=[],
-                    reasoning="",
-                    content_start_seq=context.next_seq(),
-                    reasoning_start_seq=None,
-                ),
-            )
-            return
-        yield (
-            None,
-            ChatTurnResult(
-                content=answer,
-                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-                durable_text_part_id=pretool_part_id,
-            ),
-        )
-
-    monkeypatch.setattr(Agent, "_process_chat_turn", _pretool_then_empty)
-
-    # Lowest persistence seam. ``checkpoint_assistant_message_state`` is the
-    # idempotent path (updates the existing streamed row in place);
-    # ``record_agent_text_segment`` is the ONLY primitive that creates a
-    # fresh ``agent_text`` row — a second invocation here is the duplicate.
-    checkpoint_calls: list[str] = []
-    record_calls: list[str] = []
-
-    async def _fake_checkpoint(*, part_id, content, **_kwargs):  # noqa: ANN001
-        checkpoint_calls.append(part_id)
-        return SimpleNamespace(id=part_id, content=content)
-
-    async def _fake_record(*, content, part_id=None, **_kwargs):  # noqa: ANN001
-        record_calls.append(content)
-        return SimpleNamespace(id=part_id or "generated")
-
-    async def _fail_enqueue(*_args, **_kwargs):
-        raise AssertionError(
-            "fallback persist must reuse the durable part id and checkpoint it idempotently, "
-            "not enqueue a new text segment"
-        )
-
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _fake_checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", _fake_record)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _fail_enqueue)
-
-    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
-
-    error_events = [e for e in events if e.type == EventType.ERROR]
-    assert error_events == [], "max-turns with prior streamed work must not emit a bare error"
-    assert run_state.turn_state.completed is True
-
-    # Exactly ONE durable agent_text row for the answer: the pre-tool
-    # streaming row, checkpointed (idempotently) by both the pre-tool persist
-    # and the forced-final fallback under the SAME part id. Zero fresh rows.
-    assert record_calls == [], (
-        f"fallback wrote a duplicate agent_text row via record_agent_text_segment: {record_calls!r}"
-    )
-    assert checkpoint_calls == [pretool_part_id, pretool_part_id], (
-        f"expected the pre-tool and fallback persist to both checkpoint the same durable part "
-        f"{pretool_part_id!r}; got {checkpoint_calls!r}"
-    )
-
-    # History must NOT end with the answer twice — ToolExecutor appended it
-    # once (pre-tool turn); the fallback persist must not append it again.
-    assistant_turns = [
-        m for m in context.conversation_history if m.get("role") == MessageRole.ASSISTANT and m.get("content") == answer
-    ]
-    assert len(assistant_turns) == 1, (
-        f"the fallback answer appears {len(assistant_turns)} times in conversation_history; "
-        f"a duplicated trailing assistant turn makes the model replay a doubled answer. "
-        f"History: {context.conversation_history!r}"
-    )
-
-
-@pytest.mark.asyncio
-async def test_forced_final_fallback_does_not_double_persist_for_sub_agent(monkeypatch):
-    """Item 1: a sub-agent has durable streaming disabled
-    (``parent_call_id`` is set), so its pre-tool text never gets a
-    ``durable_text_part_id`` — it is persisted via the OUTBOX under a
-    deterministic ``outbox_text`` part id instead. When a max_turns run's
-    forced wrap-up stays empty and falls back to that pre-tool answer, the
-    fallback must checkpoint THAT SAME outbox part id (idempotent update),
-    not write a fresh ``agent_text`` row.
-
-    Runs the real ``_dispatch_tool_calls`` /
-    ``_persist_final_assistant_turn`` / ``_complete_or_record_turn_text``
-    path; only the lowest persistence primitives are substituted.
-    """
-    answer = "Pulled the account list; three deals are at risk."
-
-    sub_agent = SubAgent(
-        name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1, llm_config={"model": "openai/gpt-5.4"}
-    )
-    context = ExecutionContext(
-        call_id="child_call_1",
-        parent_call_id="parent_call_1",
-        root_call_id="root_call_1",
-        conversation_id="conv_sub_dup_persist",
-        conversation_history=[],
-    )
-    run_state = _run_state(max_turns=1)
-
-    async def _empty_executor(*_args, **_kwargs):
-        context.conversation_history.append(
-            {
-                "role": MessageRole.ASSISTANT,
-                "content": answer,
-                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
-            }
-        )
-        if False:
-            yield None
-
-    run_state.executor = SimpleNamespace(execute=_empty_executor)
-    monkeypatch.setattr(
-        Agent,
-        "memory_manager",
-        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
-    )
-
-    pretool_seq = context.next_seq()
-    expected_outbox_part_id = _segment_part_id(context, "outbox_text", pretool_seq)
-
-    async def _pretool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
-        if params is not None and params.tool_choice == "none":
-            yield (
-                None,
-                ChatTurnResult(
-                    content="",
-                    tool_calls=[],
-                    reasoning="",
-                    content_start_seq=context.next_seq(),
-                    reasoning_start_seq=None,
-                ),
-            )
-            return
-        # Sub-agent: no durable streaming row, so ``durable_text_part_id`` is None.
-        yield (
-            None,
-            ChatTurnResult(
-                content=answer,
-                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
-                reasoning="",
-                content_start_seq=pretool_seq,
-                reasoning_start_seq=None,
-                durable_text_part_id=None,
-            ),
-        )
-
-    monkeypatch.setattr(Agent, "_process_chat_turn", _pretool_then_empty)
-
-    checkpoint_calls: list[str] = []
-    record_calls: list[str] = []
-    enqueue_part_ids: list[str] = []
-
-    async def _fake_checkpoint(*, part_id, content, **_kwargs):  # noqa: ANN001
-        checkpoint_calls.append(part_id)
-        # The pre-tool outbox row exists by the time the fallback checkpoints
-        # it, so the update succeeds and the fallback never duplicates.
-        return SimpleNamespace(id=part_id, content=content)
-
-    async def _fake_record(*, content, part_id=None, **_kwargs):  # noqa: ANN001
-        record_calls.append(content)
-        return SimpleNamespace(id=part_id or "generated")
-
-    async def _fake_enqueue(handler, payload, **_kwargs):  # noqa: ANN001, ARG001
-        enqueue_part_ids.append(payload.get("part_id"))
-
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _fake_checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", _fake_record)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _fake_enqueue)
-
-    events = [event async for event in sub_agent._run_turn_loop(context=context, run_state=run_state)]
-
-    error_events = [e for e in events if e.type == EventType.ERROR]
-    assert error_events == [], "max-turns with prior streamed work must not emit a bare error"
-    assert run_state.turn_state.completed is True
-
-    # The pre-tool text was persisted via the outbox under the deterministic
-    # part id, and the fallback captured exactly that id.
-    assert enqueue_part_ids == [expected_outbox_part_id], (
-        f"pre-tool persist used an unexpected outbox part id: {enqueue_part_ids!r}"
-    )
-    assert run_state.turn_state.last_assistant_part_id == expected_outbox_part_id
-
-    # The fallback checkpoints the SAME outbox row idempotently — no fresh
-    # ``agent_text`` row.
-    assert record_calls == [], (
-        f"fallback wrote a duplicate agent_text row via record_agent_text_segment: {record_calls!r}"
-    )
-    assert checkpoint_calls == [expected_outbox_part_id], (
-        f"expected the fallback persist to checkpoint the pre-tool outbox part "
-        f"{expected_outbox_part_id!r}; got {checkpoint_calls!r}"
-    )
-
-    assistant_turns = [
-        m for m in context.conversation_history if m.get("role") == MessageRole.ASSISTANT and m.get("content") == answer
-    ]
-    assert len(assistant_turns) == 1, (
-        f"the fallback answer appears {len(assistant_turns)} times in conversation_history. "
-        f"History: {context.conversation_history!r}"
-    )
 
 
 @pytest.mark.parametrize(
@@ -2121,3 +1816,520 @@ async def test_exhausted_child_remains_incomplete_through_background_consumer(mo
         "max_turns": 1,
         "turns": 1,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired_call", [False, True])
+async def test_retry_cooldown_beyond_budget_does_not_reopen_provider(monkeypatch, expired_call):
+    _close_agent_background_tasks(monkeypatch)
+    cooldown = 0.01 if expired_call else 31
+    llm = _ScriptedStreamLLM([lambda: [ProviderRateLimitError("cooldown", retry_after=cooldown)]])
+    agent = Agent(name="ResilientAgent", llm_service=llm, max_turns=2, llm_config={"model": "openai/gpt-5.4"})
+    state = _patch_prepared_run(monkeypatch, agent, max_turns=2)
+    if expired_call:
+        state.turn_state.turn_stream_started_at = agent_module.time.perf_counter() - agent._llm_timeout - 1
+    events = [event async for event in agent.run("work", stream=True, verbose=True, call_id="cooldown_budget")]
+    assert llm.calls == 1
+    assert not _trace_phase_backoffs(events, "stream_failure_retry")
+    assert any(
+        event.type == EventType.ERROR and event.content["error_type"] == "ProviderRateLimitError" for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_retry_wait_observes_cooperative_stop():
+    context = _context()
+    context.cancellation_token = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.001, context.cancellation_token.set)
+    agent = Agent(name="ResilientAgent", llm_config={"model": "openai/gpt-5.4"})
+    with pytest.raises(OperationCancelled):
+        async for _ in agent._emit_turn_retry_backoff(
+            context=context,
+            phase_name="retry",
+            phase_label="Retry",
+            status_content={"status": "retrying"},
+            attempt=1,
+            backoff_seconds=30,
+        ):
+            pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visible_before_error", [False, True])
+async def test_forced_final_retries_only_before_visible_output(monkeypatch, captured_persist, visible_before_error):
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    state = _run_state(max_turns=1)
+    attempts = 0
+    closed = []
+
+    async def process(self, context, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        attempt = attempts
+        assert kwargs["params"].tool_choice == "none"
+        try:
+            if attempt == 1:
+                if visible_before_error:
+                    yield Event.delta(call_id=context.call_id, content="partial", seq=context.next_seq()), None
+                raise ProviderRateLimitError("busy", status_code=429, retry_after=0)
+            yield (
+                None,
+                ChatTurnResult(
+                    content="Finished", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None
+                ),
+            )
+        finally:
+            closed.append(attempt)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", process)
+    if visible_before_error:
+        with pytest.raises(ProviderRateLimitError):
+            _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
+        assert attempts == 1 and captured_persist == []
+    else:
+        _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
+        assert attempts == 2 and state.turn_state.total_turn_stream_retries == 1
+        assert state.turn_state.forced_final_attempts == 1
+        assert captured_persist == [("final_no_tools", "Finished")]
+    assert closed == list(range(1, attempts + 1))
+    assert all(message["role"] != MessageRole.SYSTEM for message in context.conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_closing_forced_final_closes_provider_stream_before_return(monkeypatch):
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    state = _run_state(max_turns=1)
+    state.turn_state.turn = 1
+    closed = False
+
+    async def process(self, context, **kwargs):
+        nonlocal closed
+        try:
+            yield Event.delta(call_id=context.call_id, content="partial", seq=context.next_seq()), None
+            await asyncio.Future()
+        finally:
+            closed = True
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", process)
+    stream = agent._run_turn_loop(context=context, run_state=state)
+    assert (await anext(stream)).content == "partial"
+    await stream.aclose()
+    assert closed
+    assert context.conversation_history == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repeated_violation", [False, True])
+async def test_forced_final_repairs_unresolvable_artifact_once(monkeypatch, captured_persist, repeated_violation):
+    from framework.services.artifact_service import ArtifactPresentationContractError
+
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    state = _run_state(max_turns=1)
+    attempts = 0
+
+    async def process(self, context, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        assert kwargs["params"].tool_choice == "none"
+        if attempts == 1 or repeated_violation:
+            raise ArtifactPresentationContractError("Artifact does not exist")
+        assert any("Remove the unresolved artifact" in str(item["content"]) for item in context.conversation_history)
+        yield (
+            None,
+            ChatTurnResult(
+                content="Verified answer", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None
+            ),
+        )
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", process)
+    if repeated_violation:
+        with pytest.raises(ArtifactPresentationContractError):
+            _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
+        assert captured_persist == []
+    else:
+        events = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
+        assert any(
+            isinstance(event.content, dict) and event.content.get("status") == "repairing_artifact_contract"
+            for event in events
+        )
+        assert captured_persist == [("final_no_tools", "Verified answer")]
+    assert attempts == 2
+    assert all(message["role"] != MessageRole.SYSTEM for message in context.conversation_history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forced_final", [False, True])
+async def test_completed_model_turn_closes_its_handed_off_phase(monkeypatch, captured_persist, forced_final):
+    """A completed wrap-up must not leave the live/durable debug phase running."""
+    service = _ScriptedStreamLLM(
+        [lambda: [_stream_chunk(content="Completed answer."), _stream_chunk(finish_reason="stop")]]
+    )
+    agent = Agent(name="CompletionPhaseAgent", llm_service=service, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    context = _context(persist_trace_phases=True)
+    state = _run_state(max_turns=1)
+    state.turn_state.turn = int(forced_final)
+    queued_phases: list[Event] = []
+    monkeypatch.setattr(
+        agent_module, "queue_trace_phase_persistence", lambda _context, event: queued_phases.append(event)
+    )
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=state)]
+
+    starts = [
+        event for event in events if event.type == EventType.START and event.content.get("name") == "complete_chat_turn"
+    ]
+    ends = [
+        event
+        for event in events
+        if event.type == EventType.END and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    ]
+    assert len(starts) == len(ends) == 1
+    assert ends[0].call_id == starts[0].call_id
+    assert [event for event in queued_phases if event.call_id == starts[0].call_id] == ends
+    assert ends[0].content["success"] is True
+    assert state.turn_state.completed is True
+    assert captured_persist == [("final_no_tools" if forced_final else "final", "Completed answer.")]
+    assert service.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forced_final", [False, True])
+@pytest.mark.parametrize("durable_row", [False, True])
+async def test_final_transcript_failure_cannot_report_a_completed_turn(monkeypatch, forced_final, durable_row):
+    """Ordinary plain-text answers need the same durable acknowledgment as structured output."""
+    agent = Agent(name="DurabilityAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    state = _run_state(max_turns=1)
+    state.turn_state.turn = int(forced_final)
+    failure = RuntimeError("terminal transcript unavailable")
+    record = AsyncMock(side_effect=failure)
+    checkpoint = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(agent_module.ExecutionService, "record_agent_text_segment", record)
+    monkeypatch.setattr(agent_module.ExecutionService, "checkpoint_assistant_message_state", checkpoint)
+
+    async def completed_provider_turn(self, context, **_kwargs):
+        # The model-completion boundary supplies a persisted conversation, without unrelated pre-turn SQL.
+        context.conversation_id = "conv_terminal_failure"
+        yield (
+            None,
+            ChatTurnResult(
+                content="An accepted final answer.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=7,
+                reasoning_start_seq=None,
+                durable_text_part_id="existing_segment" if durable_row else None,
+            ),
+        )
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", completed_provider_turn)
+    with pytest.raises(RuntimeError, match="terminal transcript unavailable"):
+        _ = [event async for event in agent._run_turn_loop(context=context, run_state=state)]
+    assert state.turn_state.completed is False
+    assert state.turn_state.completed_assistant_turn is None
+    assert not any(message.get("role") == MessageRole.ASSISTANT for message in context.conversation_history)
+    if durable_row:
+        record.assert_not_awaited()  # Never duplicate a row whose final checkpoint failed.
+        assert context.assistant_message_state_part_id == "existing_segment"
+    else:
+        record.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_terminal_reasoning_failure_cannot_complete_a_plain_answer(monkeypatch):
+    agent = Agent(name="ReasoningDurabilityAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    state = _run_state(max_turns=1)
+    reason = AsyncMock(side_effect=RuntimeError("reasoning transcript unavailable"))
+    monkeypatch.setattr(agent_module.ExecutionService, "record_agent_reasoning_segment", reason)
+    text_started, release_text = asyncio.Event(), asyncio.Event()
+
+    async def finish_text(**_kwargs):
+        text_started.set()
+        await release_text.wait()
+
+    monkeypatch.setattr(agent_module.ExecutionService, "record_agent_text_segment", finish_text)
+
+    async def completed_provider_turn(self, context, **_kwargs):
+        context.conversation_id = "conv_reasoning_failure"
+        yield (
+            None,
+            ChatTurnResult(
+                content="An accepted final answer.",
+                tool_calls=[],
+                reasoning="Private reasoning summary.",
+                content_start_seq=7,
+                reasoning_start_seq=6,
+            ),
+        )
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", completed_provider_turn)
+
+    async def finish_turn():
+        return [event async for event in agent._run_turn_loop(context=context, run_state=state)]
+
+    task = asyncio.create_task(finish_turn())
+    try:
+        await asyncio.wait_for(text_started.wait(), timeout=1)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not task.done(), "the failed sibling must not release ownership while text is still writing"
+    finally:
+        release_text.set()
+        with pytest.raises(RuntimeError, match="reasoning transcript unavailable"):
+            await task
+    reason.assert_awaited_once()
+    assert state.turn_state.completed is False
+    assert state.turn_state.completed_assistant_turn is None
+
+
+@pytest.mark.asyncio
+async def test_terminal_only_reasoning_uses_its_own_sequence(monkeypatch):
+    agent = Agent(name="ReasoningSequenceAgent", llm_config={"model": "openai/gpt-5.4"})
+    context = ExecutionContext(call_id="reasoning_seq", conversation_id="conv_reasoning_seq", initial_seq=7)
+    text_seq = context.next_seq()
+    record = AsyncMock()
+    monkeypatch.setattr(agent_module.ExecutionService, "record_agent_reasoning_segment", record)
+    await agent._record_agent_reasoning_segment(
+        context=context, parent_call_id=None, content="Terminal summary.", seq=None, phase="final_reasoning"
+    )
+    assert record.await_args.kwargs["seq"] == text_seq + 1
+    assert record.await_args.kwargs["content"] == "Terminal summary."
+
+
+def _trace_phase_backoffs(events: list, phase_name: str) -> list[float]:
+    return [
+        event.content["input"]["backoff_seconds"]
+        for event in events
+        if event.type == EventType.START
+        and isinstance(event.content, dict)
+        and event.content.get("role") == "phase"
+        and event.content.get("name") == phase_name
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after", [None, 0.01])
+async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(
+    monkeypatch, captured_persist, retry_after
+):
+    _close_agent_background_tasks(monkeypatch)
+    llm = _ScriptedStreamLLM(
+        [
+            lambda: [
+                _stream_chunk(reasoning_content="thinking "),
+                _stream_chunk(reasoning_content="still thinking"),
+                _stream_idle_timeout()
+                if retry_after is None
+                else ProviderRateLimitError("cooldown", retry_after=retry_after),
+            ],
+            lambda: [
+                _stream_chunk(content="Recovered answer."),
+                _stream_chunk(finish_reason="stop"),
+            ],
+        ]
+    )
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
+    run_state = _patch_prepared_run(monkeypatch, agent, max_turns=2)
+
+    events = [
+        event
+        async for event in agent.run(
+            "do the work",
+            stream=True,
+            verbose=True,
+            call_id="reasoning_retry",
+        )
+    ]
+
+    retry_events = [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT and event.content["status"] == "retrying_stream_failure"
+    ]
+    terminal_errors = [event for event in events if event.type == EventType.ERROR]
+    terminal_ends = [event for event in events if event.type == EventType.END and event.call_id == "reasoning_retry"]
+
+    assert llm.calls == 2
+    assert len(llm.response_metadata_inputs) == 2
+    assert "previous_response_id" not in llm.response_metadata_inputs[0]
+    assert "previous_response_id" not in llm.response_metadata_inputs[1]
+    assert len(backoffs := _trace_phase_backoffs(events, "stream_failure_retry")) == 1
+    assert 0.25 <= backoffs[0] <= 0.5 if retry_after is None else backoffs[0] == retry_after
+    assert len(retry_events) == 1
+    assert retry_events[0].content["error_type"] == (
+        "StreamIdleTimeout" if retry_after is None else "ProviderRateLimitError"
+    )
+    assert any(event.type == EventType.DELTA and event.content == "Recovered answer." for event in events)
+    assert terminal_errors == []
+    assert terminal_ends[-1].content["success"] is True
+    assert captured_persist == [("final", "Recovered answer.")]
+    assert run_state.turn_state.completed is True
+    assert run_state.turn_state.turn == 1
+    assert run_state.turn_state.turn_stream_retries == 0
+    assert run_state.turn_state.total_turn_stream_retries == 1
+    assert run_state.turn_budget.remaining_turns(run_state.turn_state.turn) == 1
+
+
+@pytest.mark.asyncio
+async def test_third_consecutive_stream_timeout_is_terminal_original_error(monkeypatch):
+    _close_agent_background_tasks(monkeypatch)
+    llm = _ScriptedStreamLLM(
+        [
+            lambda: [_stream_chunk(reasoning_content="one"), _stream_idle_timeout()],
+            lambda: [_stream_chunk(reasoning_content="two"), _stream_idle_timeout()],
+            lambda: [_stream_chunk(reasoning_content="three"), _stream_idle_timeout()],
+            lambda: [
+                _stream_chunk(content="Should not run."),
+                _stream_chunk(finish_reason="stop"),
+            ],
+        ]
+    )
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        max_turns=5,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
+    run_state = _patch_prepared_run(monkeypatch, agent, max_turns=5)
+
+    events = [
+        event
+        async for event in agent.run(
+            "do the work",
+            stream=True,
+            verbose=True,
+            call_id="stream_retry_limit",
+        )
+    ]
+
+    retry_events = [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT and event.content.get("status") == "retrying_stream_failure"
+    ]
+    terminal_errors = [event for event in events if event.type == EventType.ERROR]
+
+    assert llm.calls == 3
+    assert len(backoffs := _trace_phase_backoffs(events, "stream_failure_retry")) == 2
+    assert 0.25 <= backoffs[0] <= 0.5
+    assert 0.5 <= backoffs[1] <= 1.0
+    assert len(retry_events) == 2
+    assert terminal_errors[-1].content["error_type"] == "StreamIdleTimeout"
+    assert run_state.turn_state.turn_stream_retries == 2
+    assert run_state.turn_state.total_turn_stream_retries == 2
+
+
+@pytest.mark.asyncio
+async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatch, captured_persist):
+    agent = Agent(name="ResilientAgent", max_turns=5, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    run_state = _run_state(max_turns=5)
+
+    def _tool_turn() -> ChatTurnResult:
+        return ChatTurnResult(
+            content="",
+            tool_calls=[{"id": "c", "type": "function", "function": {"name": "noop", "arguments": "{}"}}],
+            reasoning="",
+            content_start_seq=1,
+            reasoning_start_seq=None,
+        )
+
+    def _final_turn() -> ChatTurnResult:
+        return ChatTurnResult(
+            content="Done.", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None
+        )
+
+    scripted: list[BaseException | ChatTurnResult] = [
+        _stream_idle_timeout(),
+        _tool_turn(),
+        _stream_idle_timeout(),
+        _final_turn(),
+    ]
+
+    async def _scripted(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        step = scripted.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        yield None, step
+
+    async def _noop_dispatch(self, *, context, run_state, turn_result, buffered_events):  # noqa: ANN001, ARG001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _scripted)
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert captured_persist == [("final", "Done.")]
+    assert len(backoffs := _trace_phase_backoffs(events, "stream_failure_retry")) == 2
+    assert all(0.25 <= delay <= 0.5 for delay in backoffs)
+    assert run_state.turn_state.completed is True
+    assert run_state.turn_state.turn_stream_retries == 0
+    assert run_state.turn_state.total_turn_stream_retries == 2
+    assert scripted == []
+
+
+@pytest.mark.asyncio
+async def test_max_turns_preamble_cannot_become_a_final_answer(monkeypatch, captured_persist):
+    """A prior answer survives an empty wrap-up."""
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    supersede = AsyncMock()
+    monkeypatch.setattr(agent_module.ExecutionService, "supersede_assistant_message_state", supersede)
+
+    async def _tool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        # Turn 1: request a tool (consumes the only turn). Forced-final
+        # turns (tool_choice == "none") come back empty no matter how often retried.
+        if params is not None and params.tool_choice == "none":
+            yield (
+                None,
+                ChatTurnResult(
+                    content="",
+                    tool_calls=[],
+                    reasoning="",
+                    content_start_seq=context.next_seq(),
+                    reasoning_start_seq=None,
+                ),
+            )
+            return
+        yield (
+            None,
+            ChatTurnResult(
+                content="Let me look up those pipeline accounts.",
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _empty_executor(*_args, **_kwargs):
+        if False:
+            yield None
+
+    run_state.executor = SimpleNamespace(execute=_empty_executor)
+    monkeypatch.setattr(
+        Agent,
+        "memory_manager",
+        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _tool_then_empty)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    error_events = [event for event in events if event.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
+    assert error_events[0].metadata.additional_data["terminal_outcome"] == "incomplete"
+    assert captured_persist == []
+    assert run_state.turn_state.completed is False

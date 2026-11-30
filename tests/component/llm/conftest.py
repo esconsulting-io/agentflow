@@ -5,15 +5,15 @@ Protocol suites mock provider I/O and should not require local budget services.
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 
 @pytest.fixture(autouse=True)
-def isolate_canonical_budget_gate():
+def isolate_canonical_budget_gate(monkeypatch):
+    from framework.billing.provider_charge_plan import capture_provider_charge_plan
     from framework.database.connection import get_current_tenant, set_current_tenant
-    from framework.llm.litellm_service import capture_provider_charge_plan
 
     previous_tenant = get_current_tenant()
     set_current_tenant(None)
@@ -29,12 +29,13 @@ def isolate_canonical_budget_gate():
             )
         return await capture_provider_charge_plan(**kwargs)
 
-    with (
-        patch("framework.llm.litellm_service.require_provider_execution_accounting"),
-        patch("framework.llm.litellm_service.capture_provider_charge_plan", side_effect=protocol_charge_plan),
-        patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=AsyncMock(return_value=None)),
-    ):
-        try:
-            yield
-        finally:
-            set_current_tenant(previous_tenant)
+    # Share pytest's patch owner with opt-in admission fixtures for exact teardown.
+    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", MagicMock())
+    monkeypatch.setattr(
+        "framework.llm.litellm_service.capture_provider_charge_plan", AsyncMock(side_effect=protocol_charge_plan)
+    )
+    monkeypatch.setattr("framework.llm.litellm_service.arm_provider_dispatch_accounting", AsyncMock(return_value=None))
+    try:
+        yield
+    finally:
+        set_current_tenant(previous_tenant)

@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import BaseModel
 import pytest
 
-from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS, GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS
-from framework.batch import processor
+from framework.batch import internal_wake_jobs, processor
 from framework.batch.job_store import RetryProcessingOutcome
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import build_internal_proxy_principal, clear_context
+from framework.database.connection import tenant_context
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
@@ -22,9 +22,10 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_service import GoalContinuationRequestRecord
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _goal_snapshot() -> GoalSnapshot:
@@ -76,6 +77,7 @@ def _artifact_progress_payload() -> dict[str, str]:
     }
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_artifact_follow_up_job_restores_persisted_kb_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -88,10 +90,9 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
     )
     trigger = AsyncMock()
     mark_completed = AsyncMock(return_value=True)
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "mark_completed", mark_completed)
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "mark_completed", mark_completed)
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", AsyncMock())
     monkeypatch.setattr(processor, "set_full_context", Mock())
     monkeypatch.setattr(processor, "clear_context", Mock())
     monkeypatch.setattr(follow_up, "trigger_artifact_action_follow_up", trigger)
@@ -122,6 +123,7 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
     mark_completed.assert_awaited_once_with(make_batch_job_ownership("job_artifact_1"))
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_artifact_progress_job_restores_persisted_kb_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -133,10 +135,9 @@ async def test_artifact_progress_job_restores_persisted_kb_authority(
         )
     )
     trigger = AsyncMock()
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "mark_completed", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", AsyncMock())
     monkeypatch.setattr(processor, "set_full_context", Mock())
     monkeypatch.setattr(processor, "clear_context", Mock())
     monkeypatch.setattr(follow_up, "trigger_goal_progress_after_artifact_action", trigger)
@@ -155,6 +156,7 @@ async def test_artifact_progress_job_restores_persisted_kb_authority(
     assert trigger.await_args.kwargs["knowledge_base_scope"] == projection
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -162,21 +164,21 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
     from framework.services.goal_service import GoalService
 
     defer_error = _background_run_conflict()
-    retry_processing_job = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)
+    retry_processing_job = AsyncMock(return_value=True)
     save_results = AsyncMock()
     mark_failed = AsyncMock()
     mark_completed = AsyncMock()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", retry_processing_job)
-    monkeypatch.setattr(processor, "save_results", save_results)
-    monkeypatch.setattr(processor, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor, "mark_completed", mark_completed)
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "defer_processing_job", retry_processing_job)
+    monkeypatch.setattr(internal_wake_jobs, "save_results", save_results)
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", mark_failed)
+    monkeypatch.setattr(internal_wake_jobs, "mark_completed", mark_completed)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=_continuation_record()))
     monkeypatch.setattr(goal_continuation_runner, "run_goal_wake_follow_up", AsyncMock(side_effect=defer_error))
 
     await processor.process_goal_continuation_follow_up_job(
+        tenant_id="tenant_a",
         job_id="job_1",
         continuation_id="gcont_1",
         idempotency_key="reply_1",
@@ -189,6 +191,7 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
     mark_completed.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -196,15 +199,14 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     from framework.services.goal_service import GoalService
 
     record_checkpoint = AsyncMock()
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(
         processor,
-        "retry_processing_job",
-        AsyncMock(return_value=RetryProcessingOutcome.CLAIM_LOST),
+        "defer_processing_job",
+        AsyncMock(return_value=False),
     )
-    monkeypatch.setattr(processor, "save_results", AsyncMock())
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "save_results", AsyncMock())
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", AsyncMock())
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=_continuation_record()))
     monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(
@@ -214,6 +216,7 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     )
 
     await processor.process_goal_continuation_follow_up_job(
+        tenant_id="tenant_a",
         job_id="job_1",
         continuation_id="gcont_1",
         idempotency_key="reply_1",
@@ -221,47 +224,11 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     )
 
     record_checkpoint.assert_not_awaited()
-    processor.save_results.assert_not_awaited()
-    processor.mark_failed.assert_not_awaited()
+    internal_wake_jobs.save_results.assert_not_awaited()
+    internal_wake_jobs.mark_failed.assert_not_awaited()
 
 
-async def test_goal_continuation_job_blocks_and_fails_when_conflict_retries_are_exhausted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.services import goal_continuation_runner
-    from framework.services.goal_service import GoalService
-
-    record = _continuation_record()
-    conflict = _background_run_conflict()
-    record_checkpoint = AsyncMock(return_value=record.snapshot)
-    mark_failed = AsyncMock()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=RetryProcessingOutcome.EXHAUSTED))
-    monkeypatch.setattr(processor, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor, "save_results", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
-    monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=record))
-    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=record.snapshot))
-    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_continuation_runner, "run_goal_wake_follow_up", AsyncMock(side_effect=conflict))
-
-    await processor.process_goal_continuation_follow_up_job(
-        job_id="job_1",
-        continuation_id="gcont_1",
-        idempotency_key="reply_1",
-        user_id=canonical_test_user_id("auth0|user_1"),
-    )
-
-    checkpoint = record_checkpoint.await_args.args[1]
-    assert checkpoint.outcome == "block"
-    assert checkpoint.status_message == (
-        "I couldn't continue work because the conversation stayed busy; send a message to continue."
-    )
-    mark_failed.assert_awaited_once_with(make_batch_job_ownership("job_1"), str(conflict))
-    processor.save_results.assert_awaited_once()
-
-
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -269,19 +236,19 @@ async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
     from framework.services.goal_service import GoalService
 
     conflict = _background_run_conflict()
-    retry = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)
+    retry = AsyncMock(return_value=True)
     busy_failure = AsyncMock()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", retry)
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "save_results", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "defer_processing_job", retry)
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", AsyncMock())
+    monkeypatch.setattr(internal_wake_jobs, "save_results", AsyncMock())
     monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
     monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
     monkeypatch.setattr(goal_start_follow_up, "record_goal_start_busy_failure", busy_failure)
 
     await processor.process_goal_start_follow_up_job(
+        tenant_id="tenant_a",
         job_id="job_start_1",
         goal_id="goal_1",
         conversation_run_id="run_1",
@@ -292,89 +259,14 @@ async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
     retry.assert_awaited_once_with(
         make_batch_job_ownership("job_start_1"),
         str(conflict),
-        max_attempts=GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS,
-        retry_backoff_seconds=30,
+        delay_seconds=30,
     )
     busy_failure.assert_not_awaited()
-    processor.mark_failed.assert_not_awaited()
-    processor.save_results.assert_not_awaited()
+    internal_wake_jobs.mark_failed.assert_not_awaited()
+    internal_wake_jobs.save_results.assert_not_awaited()
 
 
-async def test_goal_start_job_blocks_and_fails_when_conflict_retries_are_exhausted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.services import goal_start_follow_up
-    from framework.services.goal_service import GoalService
-
-    snapshot = _goal_snapshot()
-    conflict = _background_run_conflict()
-    record_checkpoint = AsyncMock(return_value=snapshot)
-    mark_failed = AsyncMock()
-    finish_run = AsyncMock()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=RetryProcessingOutcome.EXHAUSTED))
-    monkeypatch.setattr(processor, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor, "save_results", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
-    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
-    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
-    monkeypatch.setattr(
-        "framework.services.agent_chat_runtime.settle_conversation_run",
-        finish_run,
-    )
-
-    await processor.process_goal_start_follow_up_job(
-        job_id="job_start_1",
-        goal_id="goal_1",
-        conversation_run_id="run_1",
-        root_call_id="root_1",
-        user_id=canonical_test_user_id("auth0|user_1"),
-    )
-
-    checkpoint = record_checkpoint.await_args.args[1]
-    assert checkpoint.outcome == "block"
-    assert checkpoint.status_message == (
-        "I couldn't start work because the conversation stayed busy; send a message to continue."
-    )
-    finish_run.assert_awaited_once_with(
-        run_id="run_1",
-        status="failed",
-        error_info={"error_type": "GoalBackgroundRunInFlightError", "error_message": str(conflict)},
-    )
-    mark_failed.assert_awaited_once_with(make_batch_job_ownership("job_start_1"), str(conflict))
-    processor.save_results.assert_awaited_once()
-
-
-async def test_goal_start_job_does_not_terminalize_without_busy_checkpoint(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.services import goal_start_follow_up
-    from framework.services.goal_service import GoalService
-
-    conflict = _background_run_conflict()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=RetryProcessingOutcome.EXHAUSTED))
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
-    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
-    monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
-    monkeypatch.setattr(goal_start_follow_up, "record_goal_start_busy_failure", AsyncMock(return_value=None))
-
-    with pytest.raises(RuntimeError, match="busy checkpoint was not recorded"):
-        await processor.process_goal_start_follow_up_job(
-            job_id="job_start_1",
-            goal_id="goal_1",
-            conversation_run_id="run_1",
-            root_call_id="root_1",
-            user_id=canonical_test_user_id("auth0|user_1"),
-        )
-
-    processor.mark_failed.assert_not_awaited()
-
-
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_progress_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -382,20 +274,20 @@ async def test_goal_progress_job_requeues_background_run_conflict_without_blocki
     from framework.services.goal_service import GoalService
 
     conflict = _background_run_conflict()
-    retry = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)
+    retry = AsyncMock(return_value=True)
     busy_failure = AsyncMock()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", retry)
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "save_results", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "defer_processing_job", retry)
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", AsyncMock())
+    monkeypatch.setattr(internal_wake_jobs, "save_results", AsyncMock())
     monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
     monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
     monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", AsyncMock(side_effect=conflict))
     monkeypatch.setattr(goal_progress_follow_up, "record_goal_progress_busy_failure", busy_failure)
 
     await processor.process_goal_progress_follow_up_job(
+        tenant_id="tenant_a",
         job_id="job_progress_1",
         goal_id="goal_1",
         goal_version=2,
@@ -406,50 +298,11 @@ async def test_goal_progress_job_requeues_background_run_conflict_without_blocki
     retry.assert_awaited_once_with(
         make_batch_job_ownership("job_progress_1"),
         str(conflict),
-        max_attempts=GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS,
-        retry_backoff_seconds=30,
+        delay_seconds=30,
     )
     busy_failure.assert_not_awaited()
-    processor.mark_failed.assert_not_awaited()
-    processor.save_results.assert_not_awaited()
-
-
-async def test_goal_progress_job_blocks_and_fails_when_conflict_retries_are_exhausted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.services import goal_progress_follow_up
-    from framework.services.goal_service import GoalService
-
-    snapshot = _goal_snapshot()
-    conflict = _background_run_conflict()
-    record_checkpoint = AsyncMock(return_value=snapshot)
-    mark_failed = AsyncMock()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=RetryProcessingOutcome.EXHAUSTED))
-    monkeypatch.setattr(processor, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor, "save_results", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
-    monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
-    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
-    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", AsyncMock(side_effect=conflict))
-
-    await processor.process_goal_progress_follow_up_job(
-        job_id="job_progress_1",
-        goal_id="goal_1",
-        goal_version=2,
-        reason_key="resume",
-        user_id=canonical_test_user_id("auth0|user_1"),
-    )
-
-    checkpoint = record_checkpoint.await_args.args[1]
-    assert checkpoint.outcome == "block"
-    assert checkpoint.status_message == (
-        "I couldn't continue work because the conversation stayed busy; send a message to continue."
-    )
-    mark_failed.assert_awaited_once_with(make_batch_job_ownership("job_progress_1"), str(conflict))
-    processor.save_results.assert_awaited_once()
+    internal_wake_jobs.mark_failed.assert_not_awaited()
+    internal_wake_jobs.save_results.assert_not_awaited()
 
 
 async def test_due_system_recheck_enters_the_goal_wake_path(
@@ -488,8 +341,10 @@ async def test_due_system_recheck_enters_the_goal_wake_path(
 async def test_system_recheck_job_requeues_a_transient_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from config import settings as config_settings
     from framework.services import goal_wake
 
+    monkeypatch.setattr(config_settings, "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", 7)
     retry = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor, "retry_processing_job", retry)
@@ -509,13 +364,14 @@ async def test_system_recheck_job_requeues_a_transient_failure(
     retry.assert_awaited_once_with(
         make_batch_job_ownership("goal_timer_1"),
         "database unavailable",
-        max_attempts=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
+        max_attempts=7,
         retry_backoff_seconds=30,
     )
     processor.save_results.assert_not_awaited()
     processor.mark_failed.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_artifact_progress_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -523,12 +379,11 @@ async def test_artifact_progress_job_requeues_background_run_conflict_without_bl
 
     conflict = _background_run_conflict()
     busy_failure = AsyncMock()
-    retry = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)
+    retry = AsyncMock(return_value=True)
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", retry)
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "defer_processing_job", retry)
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", AsyncMock())
     monkeypatch.setattr(processor, "set_full_context", Mock())
     monkeypatch.setattr(processor, "clear_context", Mock())
     monkeypatch.setattr(follow_up, "trigger_goal_progress_after_artifact_action", AsyncMock(side_effect=conflict))
@@ -544,48 +399,13 @@ async def test_artifact_progress_job_requeues_background_run_conflict_without_bl
     retry.assert_awaited_once_with(
         make_batch_job_ownership("job_artifact_1"),
         str(conflict),
-        max_attempts=GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS,
-        retry_backoff_seconds=30,
+        delay_seconds=30,
     )
     busy_failure.assert_not_awaited()
-    processor.mark_failed.assert_not_awaited()
+    internal_wake_jobs.mark_failed.assert_not_awaited()
 
 
-async def test_artifact_progress_job_blocks_and_fails_when_conflict_retries_are_exhausted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.artifacts import follow_up
-
-    conflict = _background_run_conflict()
-    snapshot = _goal_snapshot()
-    record_checkpoint = AsyncMock(return_value=snapshot)
-    mark_failed = AsyncMock()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=RetryProcessingOutcome.EXHAUSTED))
-    monkeypatch.setattr(processor, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
-    monkeypatch.setattr(processor, "set_full_context", Mock())
-    monkeypatch.setattr(processor, "clear_context", Mock())
-    monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=snapshot))
-    monkeypatch.setattr(follow_up.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(follow_up, "trigger_goal_progress_after_artifact_action", AsyncMock(side_effect=conflict))
-
-    await processor.process_artifact_goal_follow_up_job(
-        "job_artifact_1",
-        request_payload=_artifact_progress_payload(),
-        tenant_id="tenant_1",
-        user_id=canonical_test_user_id("auth0|user_1"),
-    )
-
-    checkpoint = record_checkpoint.await_args.args[1]
-    assert checkpoint.outcome == "block"
-    assert checkpoint.status_message == (
-        "I couldn't continue work because the conversation stayed busy; send a message to continue."
-    )
-    mark_failed.assert_awaited_once_with(make_batch_job_ownership("job_artifact_1"), str(conflict))
-
-
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.services import goal_background_run_guard, goal_progress_follow_up
     from framework.services.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
@@ -597,17 +417,15 @@ async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.
     )
     run_follow_up = AsyncMock(return_value=updated)
 
-    async def _heartbeat_processing_lease(**kwargs):
-        await kwargs["stop_event"].wait()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "mark_completed", AsyncMock())
     monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(goal_background_run_guard, "ensure_goal_background_run_slot", AsyncMock())
     monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_follow_up)
 
     await processor.process_goal_check_now_job(
+        tenant_id="tenant_a",
+        user_id=canonical_test_user_id("auth0|user_1"),
         job_id="goal_check_now_goal_1_2",
         goal_id="goal_1",
         expected_goal_version=2,
@@ -620,35 +438,35 @@ async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.
         allow_waiting_start=True,
         expected_start_version=2,
     )
-    processor.mark_completed.assert_awaited_once_with(make_batch_job_ownership("goal_check_now_goal_1_2"))
+    internal_wake_jobs.mark_completed.assert_awaited_once_with(make_batch_job_ownership("goal_check_now_goal_1_2"))
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.services import goal_progress_follow_up
     from framework.services.goal_service import GoalService
 
     snapshot = _goal_snapshot()
 
-    async def _heartbeat_processing_lease(**kwargs):
-        await kwargs["stop_event"].wait()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "mark_completed", AsyncMock())
     monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
     run_follow_up = AsyncMock()
     monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_follow_up)
 
     await processor.process_goal_check_now_job(
+        tenant_id="tenant_a",
+        user_id=canonical_test_user_id("auth0|user_1"),
         job_id="goal_check_now_goal_1_1",
         goal_id="goal_1",
         expected_goal_version=1,
     )
 
     run_follow_up.assert_not_awaited()
-    processor.mark_completed.assert_awaited_once_with(make_batch_job_ownership("goal_check_now_goal_1_1"))
+    internal_wake_jobs.mark_completed.assert_awaited_once_with(make_batch_job_ownership("goal_check_now_goal_1_1"))
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqueue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -658,14 +476,10 @@ async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqu
     active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
     defer_error = GoalBackgroundRunInFlightError(conversation_id="conv_1", active_run=active_run)
 
-    async def _heartbeat_processing_lease(**kwargs):
-        await kwargs["stop_event"].wait()
-
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor, "defer_processing_job", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(internal_wake_jobs, "defer_processing_job", AsyncMock(return_value=True))
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", AsyncMock())
+    monkeypatch.setattr(internal_wake_jobs, "mark_completed", AsyncMock())
     monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
     monkeypatch.setattr(
         goal_background_run_guard,
@@ -676,19 +490,21 @@ async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqu
     monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_follow_up)
 
     await processor.process_goal_check_now_job(
+        tenant_id="tenant_a",
+        user_id=canonical_test_user_id("auth0|user_1"),
         job_id="goal_check_now_goal_1_2",
         goal_id="goal_1",
         expected_goal_version=2,
     )
 
-    processor.defer_processing_job.assert_awaited_once_with(
+    internal_wake_jobs.defer_processing_job.assert_awaited_once_with(
         make_batch_job_ownership("goal_check_now_goal_1_2"),
         str(defer_error),
         delay_seconds=10.0,
     )
     run_follow_up.assert_not_awaited()
-    processor.mark_failed.assert_not_awaited()
-    processor.mark_completed.assert_not_awaited()
+    internal_wake_jobs.mark_failed.assert_not_awaited()
+    internal_wake_jobs.mark_completed.assert_not_awaited()
 
 
 async def test_background_sub_agent_interaction_projects_marker_without_duplicate_part(monkeypatch: pytest.MonkeyPatch):
@@ -822,51 +638,52 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
         agent_id="agent-parent",
         auth_principal=build_internal_proxy_principal(tenant_id="tenant-a", user_id=user_id),
     )
-    try:
-        sub_agent = FakeSubAgent()
-        runner = processor._approved_sub_agent_runner(
-            locked_arguments={},
-            sub_agent=sub_agent,
-            approval_config=ApprovalConfig(timeout_seconds=30),
-            tool_args={"message": "go"},
-            tool_call_id="call-child",
-            tool_name="FakeSubAgent",
-            conversation_id=None,
-            message_id=None,
-            parent_call_id="call-parent",
-            root_call_id="call-root",
-            cancellation_token=asyncio.Event(),
-            runner_kwargs={
-                "call_id": "call-child",
-                "parent_call_id": "call-parent",
-                "root_call_id": "call-root",
-            },
-            unattended=False,
-        )
-        iterator = runner.__aiter__()
-        required = await iterator.__anext__()
+    async with tenant_context("tenant-a"):
+        try:
+            sub_agent = FakeSubAgent()
+            runner = processor._approved_sub_agent_runner(
+                locked_arguments={},
+                sub_agent=sub_agent,
+                approval_config=ApprovalConfig(timeout_seconds=30),
+                tool_args={"message": "go"},
+                tool_call_id="call-child",
+                tool_name="FakeSubAgent",
+                conversation_id=None,
+                message_id=None,
+                parent_call_id="call-parent",
+                root_call_id="call-root",
+                cancellation_token=asyncio.Event(),
+                runner_kwargs={
+                    "call_id": "call-child",
+                    "parent_call_id": "call-parent",
+                    "root_call_id": "call-root",
+                },
+                unattended=False,
+            )
+            iterator = runner.__aiter__()
+            required = await iterator.__anext__()
 
-        assert required.type == EventType.APPROVAL_REQUIRED
-        assert required.call_id == "call-child"
-        assert required.parent_call_id == "call-parent"
-        assert sub_agent.ran is False
+            assert required.type == EventType.APPROVAL_REQUIRED
+            assert required.call_id == "call-child"
+            assert required.parent_call_id == "call-parent"
+            assert sub_agent.ran is False
 
-        await get_approval_manager().respond_to_approval(
-            required.content["id"],
-            ApprovalStatus.APPROVED,
-            canonical_test_user_id("auth0|approval-user"),
-            modified_arguments={"message": "approved"},
-        )
+            await get_approval_manager().respond_to_approval(
+                required.content["id"],
+                ApprovalStatus.APPROVED,
+                canonical_test_user_id("auth0|approval-user"),
+                modified_arguments={"message": "approved"},
+            )
 
-        approved = await iterator.__anext__()
-        assert approved.type == EventType.APPROVAL_APPROVED
-        terminal = await iterator.__anext__()
-        assert terminal.type == EventType.END
-        assert terminal.content["result"]["message"] == '{"message": "approved", "blocking": false}'
-        assert sub_agent.ran is True
-    finally:
-        clear_context()
-        get_approval_manager.cache_clear()
+            approved = await iterator.__anext__()
+            assert approved.type == EventType.APPROVAL_APPROVED
+            terminal = await iterator.__anext__()
+            assert terminal.type == EventType.END
+            assert terminal.content["result"]["message"] == '{"message": "approved", "blocking": false}'
+            assert sub_agent.ran is True
+        finally:
+            clear_context()
+            get_approval_manager.cache_clear()
 
 
 async def test_background_sub_agent_job_uses_saved_controls_without_approval(monkeypatch: pytest.MonkeyPatch) -> None:

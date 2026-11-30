@@ -1,6 +1,7 @@
 """Join the frozen Honeycomb and Syncly alpha histories without replaying duplicate DDL.
 
 Seven migrations shipped the same executable code under different revision IDs.
+Explicit hash-bound execution snapshots also freeze reviewed historical runtime dependencies.
 Alembic must retain both IDs in its graph, but their schema operation happens once.
 The stopped-question backfill is retired while its revision remains in the graph.
 The manifest binds these exceptions to the reviewed immutable migration bytes.
@@ -11,6 +12,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Iterable, Iterator, Sequence
 import hashlib
+import importlib
 import json
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,25 @@ def _verify(script: Script) -> None:
     expected = _MANIFEST["sha256"].get(script.revision)
     if expected is None or hashlib.sha256(Path(script.path).read_bytes()).hexdigest() != expected:
         raise RuntimeError(f"Shared-alpha migration {script.revision!r} differs from its frozen reconciliation input")
+
+
+def frozen_upgrade_for_revision(revision_id: str) -> Callable[[], None] | None:
+    """Return only the manifest's verified historical execution snapshot, never a runtime-import replacement."""
+    frozen = _MANIFEST.get("frozen_executions", {}).get(revision_id)
+    if frozen is None:
+        return None
+    if hashlib.sha256((_ROOT / frozen["source_path"]).read_bytes()).hexdigest() != _MANIFEST["sha256"][revision_id]:
+        raise RuntimeError(f"Historical migration source changed: {revision_id}")
+    for name, expected in frozen["files"].items():
+        if hashlib.sha256((_ROOT / name).read_bytes()).hexdigest() != expected:
+            raise RuntimeError(f"Frozen migration execution dependency changed: {name}")
+    return importlib.import_module(frozen["module"]).upgrade
+
+
+def _verify_historical_dependencies(revision_id: str) -> None:
+    for name, expected in _MANIFEST.get("execution_dependencies", {}).get(revision_id, {}).items():
+        if hashlib.sha256((_ROOT / name).read_bytes()).hexdigest() != expected:
+            raise RuntimeError(f"Historical migration execution dependency changed: {name}")
 
 
 def legacy_backward_compatible(script: Script) -> bool | None:
@@ -91,8 +112,14 @@ def reconciled_steps(
         applied = _applied_revisions(script, heads)
         equivalents = {a: b for pair in _MANIFEST["equivalent_pairs"] for a, b in (pair, pair[::-1])}
         steps = list(original(heads, migration_context))
+        frozen_upgrades: dict[str, Callable[[], None]] = {}
         # Reject the entire unsafe path before an earlier autocommit migration can change the database.
         for step in steps:
+            if isinstance(step, RevisionStep) and step.is_upgrade:
+                _verify_historical_dependencies(step.revision.revision)
+                frozen_upgrade = frozen_upgrade_for_revision(step.revision.revision)
+                if frozen_upgrade is not None:
+                    frozen_upgrades[step.revision.revision] = frozen_upgrade
             if isinstance(step, RevisionStep) and not step.is_upgrade:
                 revision_id = step.revision.revision
                 if revision_id == "0374_shared_alpha":
@@ -138,6 +165,8 @@ def reconciled_steps(
                 _verify(combined)
                 # Do not temporarily exclude existing Honeycomb experiment conversations.
                 step.migration_fn = combined.module.upgrade
+            elif revision_id in frozen_upgrades:
+                step.migration_fn = frozen_upgrades[revision_id]
             yield step
             applied.add(revision_id)
 

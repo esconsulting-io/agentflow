@@ -378,3 +378,68 @@ async def test_settings_patch_applies_the_same_background_allowlist(tenant: Tena
         assert accepted.json()["settings"]["appearance"]["chatBackgroundCss"] == _GRADIENT
 
     assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == _GRADIENT
+
+
+@pytest.mark.parametrize("change_while_waiting", [False, True])
+async def test_resource_approval_names_scope_changes_and_refuses_stale_replacement(
+    tenant: Tenant, change_while_waiting
+):
+    from framework.database.migration_models import SkillModel
+    from framework.services.artifact_service import ArtifactService
+
+    skill_a, skill_b, skill_c = [str(uuid.uuid4()) for _ in range(3)]
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    SkillModel(
+                        id=uuid.UUID(ident), name=name, description="Approval scope fixture", body="Use evidence."
+                    )
+                    for ident, name in [
+                        (skill_a, "original-procedure"),
+                        (skill_b, "new-procedure"),
+                        (skill_c, "concurrent-procedure"),
+                    ]
+                ]
+            )
+            await session.commit()
+        await db.assign_skill(tenant.main_agent_id, skill_a)
+        initial = await db.get_skills(tenant.main_agent_id)
+
+    async def concurrent_change():
+        db = await get_database()
+        await db.assign_skill(tenant.main_agent_id, skill_c)
+
+    conversation_id = await tenant.create_conversation()
+    requested = [ident for ident in initial if ident != skill_a] + [skill_b]
+    events = await tenant.run(
+        {"scope": "agent", "changes": [{"path": "resources.skillIds", "value": requested}]},
+        tenant.runtime(conversation_id),
+        is_tenant_admin=True,
+        approval=ApprovalStatus.APPROVED,
+        while_waiting=concurrent_change if change_while_waiting else None,
+    )
+    assert EventType.APPROVAL_REQUIRED in _approval_events(events), [
+        (event.type, safe_json_serialize(event.content)) for event in events
+    ]
+    required = next(event for event in events if event.type == EventType.APPROVAL_REQUIRED)
+    assert required.content["approval_preview"]["changes"] == [
+        {
+            "path": "resources.skillIds",
+            "added": [{"id": skill_b, "name": "new-procedure"}],
+            "removed": [{"id": skill_a, "name": "original-procedure"}],
+            "before_count": len(initial),
+            "after_count": len(requested),
+        }
+    ]
+    async with tenant_context(tenant.name):
+        approval = await ArtifactService.get_approval_request(required.content["id"])
+        assert approval.server_evidence.value["resources"] == {"resources.skillIds": sorted(initial)}
+        actual = set(await (await get_database()).get_skills(tenant.main_agent_id))
+    if change_while_waiting:
+        assert _error(events)["error_type"] == "APPROVAL_SCOPE_CHANGED"
+        assert actual == set(initial) | {skill_c}
+    else:
+        _result(events)
+        assert actual == set(requested)

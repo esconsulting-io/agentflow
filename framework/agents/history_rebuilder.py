@@ -1,12 +1,5 @@
 # pyright: reportOptionalMemberAccess=false
-"""
-HistoryRebuilder — reconstructs LLM-compatible conversation history from
-persisted conversation_parts.
-
-Extracted from Agent._rebuild_llm_history_from_parts() to improve testability
-and readability.  The public interface is the module-level ``rebuild()``
-coroutine which Agent delegates to.
-"""
+"""Rebuild LLM conversation history from persisted conversation parts."""
 
 import asyncio
 from dataclasses import dataclass
@@ -31,7 +24,7 @@ from framework.database.base import (
     split_compare_variant_root_call_id,
 )
 from framework.database.connection import resolved_tenant_name
-from framework.llm.litellm_service import REASONING_PROVENANCE_KEY
+from framework.llm.message_metadata import REASONING_PROVENANCE_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole, normalize_role
@@ -1983,16 +1976,16 @@ def build_sub_agent_scoped_history(
             # when neither model round emitted a text row. Preserve that turn.
             if turn_boundary_part_ids and part.id in turn_boundary_part_ids:
                 _flush_assistant()
-            # An iteration with reasoning + tool calls but NO agent_text row:
-            # the pre-tool reasoning belongs to THIS tool-calling turn, not the
-            # next text row. Seed the iteration's assistant message now so the
-            # reasoning attaches here (matching the root rebuild and the live
-            # path in tool_executor.py:546-547) instead of leaking forward.
-            if pending_assistant is None and pending_reasoning:
-                pending_assistant = {"role": "assistant"}
-                _attach_assistant_reasoning(
-                    pending_assistant, reasoning_content=pending_reasoning, reasoning_artifact=None
+            # A tool request closes this model round, including a terminal-only
+            # summary persisted after its text. Do not carry that summary into
+            # the next answer (the root rebuilder has the same boundary).
+            if pending_reasoning:
+                if pending_assistant is None:
+                    pending_assistant = {"role": "assistant"}
+                reasoning = "\n\n".join(
+                    value for value in (pending_assistant.get("reasoning_content"), pending_reasoning) if value
                 )
+                _attach_assistant_reasoning(pending_assistant, reasoning_content=reasoning, reasoning_artifact=None)
                 pending_reasoning = None
             responses = responses_by_call_id.get(part.call_id or "")
             tool_call = tool_call_from_request_part(part, responses[-1] if responses else None)

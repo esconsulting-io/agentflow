@@ -12,7 +12,7 @@ from framework.slack import http_dispatcher
 from framework.slack.http_dispatcher import SlackHttpDispatcher, configured_slack_event_tenants
 from framework.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class FakeSlackIntegrationService:

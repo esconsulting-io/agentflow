@@ -10,12 +10,12 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
-import app.endpoints.conversations as conversations_endpoint
-from app.endpoints.conversations import ConversationCreateRequest
-from app.endpoints.execution import (
+from app.agent_start_service import (
     _conversation_creation_payload_from_request,
     _managed_access_grant_sources_for_request,
 )
+import app.endpoints.conversations as conversations_endpoint
+from app.endpoints.conversations import ConversationCreateRequest
 from app.endpoints.shared import (
     BaseAgentRequest,
     ConversationAccessPolicy,
@@ -165,7 +165,6 @@ def test_client_cannot_submit_experiment_origin() -> None:
         BaseAgentRequest(message="hello", message_id="msg_1", origin_type="experiment")
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> None:
     require_main_agent = AsyncMock(return_value=SimpleNamespace(_db_agent_id="main-agent-db-id"))
     get_active_agent_catalog_entry = AsyncMock()
@@ -198,7 +197,6 @@ async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> 
     assert response.conversation.agent_id == "main-agent-db-id"
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_rejects_missing_default_agent_db_id(monkeypatch) -> None:
     require_main_agent = AsyncMock(return_value=SimpleNamespace(name="MainAgent"))
     create_conversation = AsyncMock()
@@ -216,7 +214,6 @@ async def test_create_conversation_rejects_missing_default_agent_db_id(monkeypat
     create_conversation.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_accepts_explicit_agent_id_before_persisting(monkeypatch) -> None:
     get_active_agent_catalog_entry = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
     create_conversation = AsyncMock(
@@ -246,7 +243,6 @@ async def test_create_conversation_accepts_explicit_agent_id_before_persisting(m
     assert response.conversation.agent_id == "agent-db-id"
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_rejects_agent_name_before_persisting(monkeypatch) -> None:
     get_active_agent_catalog_entry = AsyncMock(side_effect=HTTPException(status_code=404, detail="Agent not found"))
     create_conversation = AsyncMock()
@@ -264,7 +260,6 @@ async def test_create_conversation_rejects_agent_name_before_persisting(monkeypa
     create_conversation.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monkeypatch) -> None:
     require_main_agent = AsyncMock(return_value=SimpleNamespace(_db_agent_id="main-agent-db-id"))
     get_active_agent_catalog_entry = AsyncMock()
@@ -307,7 +302,6 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
     assert response.conversation.agent_id == "main-agent-db-id"
 
 
-@pytest.mark.asyncio
 async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -> None:
     require_user_scope = Mock()
     count_conversation_inbox = AsyncMock(
@@ -364,7 +358,6 @@ async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -
     )
 
 
-@pytest.mark.asyncio
 async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> None:
     count_conversation_inbox = AsyncMock()
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
@@ -394,7 +387,6 @@ async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> No
     count_conversation_inbox.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(monkeypatch) -> None:
     count_conversation_inbox = AsyncMock()
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
@@ -424,7 +416,6 @@ async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(mon
     count_conversation_inbox.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_count_conversation_inbox_service_validation_errors_return_400(monkeypatch) -> None:
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     monkeypatch.setattr(
@@ -452,7 +443,6 @@ async def test_count_conversation_inbox_service_validation_errors_return_400(mon
     assert exc.value.detail == "Unsupported conversation access level: admin"
 
 
-@pytest.mark.asyncio
 async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monkeypatch) -> None:
     require_tenant_scope = AsyncMock()
     require_user_scope = Mock()
@@ -517,7 +507,6 @@ def test_conversation_counts_response_rejects_extra_fields() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeypatch) -> None:
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
 
@@ -544,7 +533,6 @@ async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeyp
     assert exc_info.value.detail == "Unsupported origin_type: legacy"
 
 
-@pytest.mark.asyncio
 async def test_list_all_conversations_rejects_invalid_excluded_origin_type(monkeypatch) -> None:
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
 

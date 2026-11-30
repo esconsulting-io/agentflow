@@ -23,7 +23,6 @@ from app.endpoints.usage import (
     _sub_agent_calls_cte,
     _successful_execution_flag_expr,
     _tool_call_rows_cte,
-    _usage_rows_by_agent_select,
     _usage_user_id,
     get_usage_metrics,
 )
@@ -122,6 +121,8 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
         for name, _statement, _params, mode in specs:
             if mode == "one":
                 db.payloads[name] = defaultdict(int)
+            elif name == "request_metrics":
+                db.payloads.setdefault(name, [defaultdict(int)])
             elif name == "usage_by_user":
                 db.payloads.setdefault(name, [defaultdict(int, user_id=principal.user_id, principal_type="human")])
             else:
@@ -150,7 +151,7 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
     monkeypatch.setattr(usage_endpoint, "_execute_usage_metric_query_batch", named_database_results)
     app = FastAPI()
     app.include_router(usage_endpoint.router, prefix="/api/v1")
-    app.dependency_overrides[usage_endpoint._resolve_scoped_budget_principal] = verified_principal
+    app.dependency_overrides[usage_endpoint.resolve_scoped_budget_principal] = verified_principal
     return app
 
 
@@ -386,7 +387,7 @@ async def test_usage_metrics_report_holds_a_managed_lease_for_one_query_and_a_po
     registry = TenantDatabaseRegistry(
         create_database=lambda _tenant: _FakeTenantDatabase(),
         max_instances=1,
-        settings=TenantDatabaseRegistrySettings(enabled=managed, tenant_admission_limit=12),
+        settings=TenantDatabaseRegistrySettings(enabled=managed),
     )
     fake_db = cast(_FakeTenantDatabase, await registry.get_or_create("tenant"))
     specs = []
@@ -503,8 +504,8 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
         defaultdict(int, user_id="ordinary-service", principal_type="service", requests=1),
     ]
     db.payloads["bot_profiles"] = [
-        {"id": bot_id, "name": "Alec", "transport": "slack"},
-        {"id": teams_id, "name": "Pic", "transport": "teams"},
+        {"id": bot_id, "name": "Alec", "provider": "slack-bot"},
+        {"id": teams_id, "name": "Pic", "provider": "teams-bot"},
     ]
     monkeypatch.setattr(usage_endpoint, "sessions_are_admission_leases", lambda _db: True)
     app = _metric_http_app(monkeypatch, db)
@@ -527,7 +528,7 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
     assert rows[activity_only]["principal_type"] == "service"
     assert rows[activity_only]["principal"]["kind"] == "service"
     assert db.profile_read_started.is_set()
-    assert db.sessions_opened == db.sessions_closed == 29
+    assert db.sessions_opened == db.sessions_closed == 21
 
 
 async def test_usage_principal_reads_share_the_reporting_connection_limit(monkeypatch: pytest.MonkeyPatch):
@@ -631,38 +632,9 @@ async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails
     assert "cp.completed_at IS NOT NULL" in latency_sql
 
 
-def test_usage_rows_by_agent_select_resolves_conversation_then_id_then_name() -> None:
-    sql = _usage_rows_by_agent_select("COUNT(*) AS requests", "requests DESC")
-
-    assert "LEFT JOIN conversations c ON c.id = usage_rows.conversation_id" in sql
-    # Explicit row attribution wins, then the id of the same-named agent for
-    # rows that only resolved an agent name. The owning conversation's agent is
-    # only a fallback when no explicit id/name attribution was recorded.
-    assert "WHEN usage_rows.agent_id IS NOT NULL THEN usage_rows.agent_id" in sql
-    assert "WHEN named_agent.id IS NOT NULL THEN named_agent.id" in sql
-    assert "WHEN usage_rows.agent_name IS NOT NULL THEN NULL" in sql
-    assert "ELSE c.agent_id" in sql
-    assert "lower(named_agent.name) = usage_rows.agent_name_lookup_key" in sql
-    assert "resolved_agent.id AS agent_id" in sql
-    assert "LEFT JOIN agents agent ON agent.id = resolved_agent.id" in sql
-    assert "GROUP BY" in sql
-    assert "COALESCE(resolved_agent.id, usage_rows.agent_name, 'unattributed')" in sql
-
-
-def test_usage_rows_by_agent_select_excludes_embedding_operations() -> None:
-    sql = _usage_rows_by_agent_select("COUNT(*) AS requests", "requests DESC")
-
-    assert "WHERE NOT usage_rows.is_embedding" in sql
-
-
 def test_usage_rows_cte_flags_embedding_operations() -> None:
     assert "COALESCE(event.metadata ->> 'operation', '') = 'embedding' AS is_embedding" in _USAGE_ROWS_CTE
     assert "FALSE AS is_embedding" not in _USAGE_ROWS_CTE
-
-
-def test_usage_rows_cte_exposes_case_insensitive_agent_name_lookup_key() -> None:
-    assert "lower(event.agent_name) AS agent_name_lookup_key" in _USAGE_ROWS_CTE
-    assert "lower(a.name) AS agent_name_lookup_key" not in _USAGE_ROWS_CTE
 
 
 def test_usage_rows_cte_uses_recorded_usage_user_id() -> None:

@@ -15,11 +15,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.artifacts.authored_content import AuthoredArtifactContent
+from framework.attachments import artifact_export
 from framework.context.tool_context import set_tenant_context
 from framework.database.base import ArtifactData
-from tools.attachments import save_as_file as save_as_file_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _artifact(
@@ -86,9 +86,7 @@ async def test_auto_materializes_bare_art_id_attachment(
         }
 
     with (
-        patch.object(
-            save_as_file_module, "materialize_artifact_attachment", new=AsyncMock(side_effect=_fake_materialize)
-        ),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=AsyncMock(side_effect=_fake_materialize)),
         patch(
             "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
@@ -121,7 +119,7 @@ async def test_auto_materialize_respects_caller_supplied_format(
     lookup_spy = AsyncMock(side_effect=AssertionError("artifact lookup must not run when format is supplied"))
 
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=spy),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=spy),
         patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup_spy),
     ):
         await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_report_auto", "format": "pdf"}]})
@@ -142,7 +140,7 @@ async def test_auto_materialize_skips_when_file_id_already_present(
     lookup = AsyncMock(side_effect=AssertionError("artifact lookup must not run when file_id is set"))
 
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=untouched),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=untouched),
         patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
     ):
         enriched = await preparer.prepare(
@@ -165,7 +163,7 @@ async def test_auto_materialize_warns_when_format_unresolvable(
     materialize_spy = AsyncMock(side_effect=AssertionError("must not materialize when format is unknown"))
 
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize_spy),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=materialize_spy),
         patch(
             "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
@@ -198,7 +196,7 @@ async def test_auto_materialize_caches_artifact_lookup_across_drafts(
     lookup = AsyncMock(return_value=artifact)
 
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
+        patch.object(artifact_export, "materialize_artifact_attachment", new=materialize),
         patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
     ):
         await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_shared"}]})

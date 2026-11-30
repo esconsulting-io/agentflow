@@ -49,6 +49,9 @@ async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     with pytest.MonkeyPatch.context() as patch:
+        from framework.llm import http_client as provider_http
+
+        patch.setattr(provider_http, "get_shared_http_client", lambda: client)
         patch.setenv("OPENAI_API_KEY", PROVIDER_KEY)
         try:
             yield embedding_provider

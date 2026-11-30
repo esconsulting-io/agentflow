@@ -9,8 +9,6 @@ import pytest
 
 from framework.logging.enhanced_logger import EnhancedJSONFormatter, EnhancedLogger
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _METHODS = ("debug", "info", "warning", "error", "critical", "exception", "log")
 
 

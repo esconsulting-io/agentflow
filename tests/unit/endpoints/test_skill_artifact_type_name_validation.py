@@ -21,8 +21,6 @@ from framework.skills.validation import (
     MAX_TAGS_PER_SKILL,
 )
 
-pytestmark = [pytest.mark.unit]
-
 
 def test_converted_canvas_requirements_fit_skill_editors_import_and_public_schemas() -> None:
     """A valid old full list plus both converted canvas requirements stays editable/importable;

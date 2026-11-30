@@ -151,7 +151,7 @@ async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext
                 a.tenant_name, a.environment, a.shard_key, a.subject_key, a.period_start,
                 a.generation, a.policy_digest, a.cap_usd, a.status, a.epoch, a.policy_template_id,
                 a.has_cap_override,
-                (a.lease_token IS NULL AND NOT a.legacy_dirty AND a.lease_until > now()) AS first_use_pending
+                (a.lease_token IS NULL AND a.opening_revision=0 AND a.lease_until > now()) AS first_use_pending
             FROM (SELECT 1) AS lookup LEFT JOIN funder_authorities a
                 ON a.tenant_name=:tenant AND a.subject_key=:subject AND a.period_start=:period
         """),
@@ -173,7 +173,7 @@ async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext
     if row["status"] != "active":
         if row["status"] == "rebuilding" and row["first_use_pending"]:
             raise AuthorityInitializing("Budget first-use initialization is pending")
-        raise AuthorityUnavailable("Budget authority is awaiting cutover or recovery; retry after it completes")
+        raise AuthorityUnavailable("Budget authority is awaiting enrollment or recovery; retry after it completes")
     if row["policy_template_id"] != context.policy_template_id or row["has_cap_override"] != (
         context.allowance_override_usd is not None
     ):

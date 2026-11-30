@@ -110,7 +110,6 @@ def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[
     )
 
 
-@pytest.mark.asyncio
 async def test_list_tools_by_ids_uses_one_query_and_preserves_requested_order(monkeypatch):
     first = _tool_row()
     second = SimpleNamespace(**(vars(first) | {"id": "tool-2", "name": "second_lookup"}))
@@ -124,7 +123,6 @@ async def test_list_tools_by_ids_uses_one_query_and_preserves_requested_order(mo
     assert session.executions[0][1] == {"tool_ids": ["tool-2", "tool-1"]}
 
 
-@pytest.mark.asyncio
 async def test_create_tool_persists_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     saved_tools: list[ToolData] = []
 
@@ -167,7 +165,6 @@ async def test_create_tool_persists_user_tool(monkeypatch: pytest.MonkeyPatch) -
     }
 
 
-@pytest.mark.asyncio
 async def test_create_tool_canonicalizes_omitted_integration_dependencies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -193,7 +190,6 @@ async def test_create_tool_canonicalizes_omitted_integration_dependencies(
     assert created.configuration["integration_dependencies"] == []
 
 
-@pytest.mark.asyncio
 async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
     save_tool = AsyncMock()
@@ -217,7 +213,6 @@ async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypa
     save_tool.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_tool_keeps_stored_configuration_and_checks_expected_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -247,7 +242,6 @@ async def test_update_tool_keeps_stored_configuration_and_checks_expected_versio
     assert json.loads(params["metadata"])["version"] == 4
 
 
-@pytest.mark.asyncio
 async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
     existing = _tool_data(version=3)
     updated = _tool_data(version=4)
@@ -278,7 +272,6 @@ async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest
     ]
 
 
-@pytest.mark.asyncio
 async def test_update_tool_rejects_reserved_blocking_before_database_update(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
     monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(version=2)))
@@ -300,7 +293,6 @@ async def test_update_tool_rejects_reserved_blocking_before_database_update(monk
     get_database.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_tool_rejects_stale_expected_version(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
     monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(version=2)))
@@ -312,7 +304,6 @@ async def test_update_tool_rejects_stale_expected_version(monkeypatch: pytest.Mo
     get_database.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
     monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(source="system")))
@@ -324,7 +315,6 @@ async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch)
     get_database.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_session = _FakeSession(
         select_row=_tool_row(
@@ -374,7 +364,6 @@ async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatc
     }
 
 
-@pytest.mark.asyncio
 async def test_archive_tool_archives_unassigned_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_session = _FakeSession(active_assignment_count=0)
 
@@ -392,7 +381,6 @@ async def test_archive_tool_archives_unassigned_user_tool(monkeypatch: pytest.Mo
     assert fake_session.commits == 1
 
 
-@pytest.mark.asyncio
 async def test_archive_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
     monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(source="system")))

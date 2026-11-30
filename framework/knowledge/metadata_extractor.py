@@ -17,6 +17,7 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
+from framework.content_frontmatter import parse_frontmatter_text
 from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.mixins.scoring import parse_chunk_timestamp
 from framework.knowledge.utils import get_document_type_from_extension
@@ -373,7 +374,8 @@ class MetadataExtractor:
 
         headers = []
         for para in doc.paragraphs:
-            if para.style.name.startswith("Heading"):
+            style = para.style
+            if style is not None and style.name is not None and style.name.startswith("Heading"):
                 headers.append(para.text.strip())
 
         enhanced["headers"] = headers
@@ -396,19 +398,12 @@ class MetadataExtractor:
             "extraction_method": "python-pptx",
         }
 
-    async def _extract_markdown_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_markdown_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract Markdown-specific metadata."""
-        # Extract YAML frontmatter if present
         frontmatter = {}
-        if content.startswith("---"):
-            try:
-                import yaml
-
-                parts = content.split("---", 2)
-                if len(parts) >= 3:
-                    frontmatter = yaml.safe_load(parts[1])
-            except Exception:  # noqa: BLE001 — yaml may not be installed; various parse errors possible
-                pass
+        opening = re.match(r"\A\ufeff?---\r?\n", content)
+        if opening is not None and re.search(r"(?m)^---\r?$", content[opening.end() :]):
+            frontmatter, _ = parse_frontmatter_text(content, source_name=file_path)
 
         # Extract structure
         structure = self._extract_markdown_structure(content)
@@ -487,3 +482,17 @@ class MetadataExtractor:
 
 # Global instance for easy access
 metadata_extractor = MetadataExtractor()
+
+
+async def extract_document_metadata(file_path: str, content: str) -> DocumentMetadata:
+    """Core ingestion's killable metadata reader; retain the standalone extractor API."""
+    from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser
+    from framework.document_parsing.office_package import OfficePackageError
+
+    try:
+        result = await run_native_parser("document_metadata", file_path, content=content)
+    except (NativeDocumentParseError, OfficePackageError) as exc:
+        raise ChunkingError(
+            "Document metadata extraction failed. Check the file and retry.", document_path=file_path
+        ) from exc
+    return DocumentMetadata(**result)

@@ -7,19 +7,23 @@ router is the only writer to the rendered brand-skill body.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.principal_guards import (
     BRANDING_WRITE_SCOPE,
     require_tenant_scope_or_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
-from framework.knowledge.sources.url_safety import UnsafeUrlError
+from framework.first_party import BRAND_MODULE, first_party_enabled
+from framework.first_party.brand import BrandUnavailableError
 from framework.logging.enhanced_logger import get_logger
+from framework.security.url_safety import UnsafeUrlError
 from framework.services.brand_profile_service import (
     get_brand_profile,
     regenerate_brand_profile_from_website,
@@ -127,15 +131,33 @@ class BrandProfileBase(StrictBrandModel):
         return _validate_http_url(value)
 
 
-@router.get("/brand-profile", summary="Get brand profile", dependencies=[Depends(get_current_user)])
+class BrandProfileResponse(BrandProfileBase):
+    autofill_available: bool = Field(description="Whether this installation enables managed Brand autofill.")
+    updated_by_user_id: str | None
+    updated_at: datetime | None
+
+
+def _profile_response(profile: dict) -> dict:
+    return {**profile, "autofill_available": first_party_enabled(BRAND_MODULE)}
+
+
+@router.get(
+    "/brand-profile",
+    response_model=None,
+    responses={200: {"model": BrandProfileResponse}},
+    summary="Get brand profile",
+    dependencies=[Depends(get_current_user)],
+)
 async def get_brand_profile_endpoint() -> dict:
     # FastAPI's default jsonable_encoder serializes ``updated_at: datetime``
     # to ISO 8601, so the dict can be returned as-is.
-    return await get_brand_profile()
+    return _profile_response(await get_brand_profile())
 
 
 @router.put(
     "/brand-profile",
+    response_model=None,
+    responses={200: {"model": BrandProfileResponse}},
     summary="Update brand profile",
     description=f"Requires `{BRANDING_WRITE_SCOPE}` or tenant-admin authority.",
 )
@@ -150,11 +172,13 @@ async def put_brand_profile_endpoint(
     )
     # ``model_dump`` collapses nested profile models into dicts for SQL bind vars.
     fields = request.model_dump(exclude_unset=True)
-    return await update_brand_profile(fields, updated_by=current_user.user_id)
+    return _profile_response(await update_brand_profile(fields, updated_by=current_user.user_id))
 
 
 @router.post(
     "/brand-profile/regenerate",
+    response_model=None,
+    responses={200: {"model": BrandProfileResponse}, **api_error_responses(503)},
     summary="Regenerate the brand profile from the tenant's website",
     description=f"Requires `{BRANDING_WRITE_SCOPE}` or tenant-admin authority.",
 )
@@ -173,7 +197,9 @@ async def regenerate_brand_profile_endpoint(
         detail="Tenant admin permission required for brand regenerate.",
     )
     try:
-        return await regenerate_brand_profile_from_website(updated_by=current_user.user_id)
+        return _profile_response(await regenerate_brand_profile_from_website(updated_by=current_user.user_id))
+    except BrandUnavailableError:
+        raise ApiError(503, "brand_unavailable", "Website autofill is unavailable in this installation.") from None
     except UnsafeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except LookupError as exc:
@@ -189,6 +215,8 @@ async def regenerate_brand_profile_endpoint(
 
 @router.post(
     "/brand-profile/reset",
+    response_model=None,
+    responses={200: {"model": BrandProfileResponse}},
     summary="Reset brand profile to defaults",
     description=f"Requires `{BRANDING_WRITE_SCOPE}` or tenant-admin authority.",
 )
@@ -198,4 +226,4 @@ async def reset_brand_profile_endpoint(current_user: AuthenticatedPrincipal = De
         required_scope=BRANDING_WRITE_SCOPE,
         detail="Tenant admin permission required for brand reset.",
     )
-    return await reset_brand_profile(updated_by=current_user.user_id)
+    return _profile_response(await reset_brand_profile(updated_by=current_user.user_id))

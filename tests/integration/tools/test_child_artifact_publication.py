@@ -27,7 +27,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 _SECRET = "SECRET-CHILD-REPORT-BODY"
 _ARTIFACT_ID = re.compile(r"(?<![A-Za-z0-9_-])art_[A-Za-z0-9_-]+")
@@ -40,9 +40,19 @@ async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..
 
 
 async def _snapshot(harness: BackgroundChildren) -> str:
-    from app.endpoints.conversations import _build_conversation_stream_snapshot
+    from app.endpoints.conversations import (
+        _build_conversation_stream_snapshot,
+        _conversation_stream_snapshot_or_update_event,
+    )
 
-    return json.dumps(await _build_conversation_stream_snapshot(harness.conversation_id, harness.user_id), default=str)
+    return json.dumps(
+        _conversation_stream_snapshot_or_update_event(
+            "conversation_snapshot",
+            harness.conversation_id,
+            await _build_conversation_stream_snapshot(harness.conversation_id, harness.user_id),
+        ),
+        default=str,
+    )
 
 
 def _create_report(title: str, body: str) -> ToolUse:

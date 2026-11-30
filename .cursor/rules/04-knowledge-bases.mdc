@@ -1,6 +1,8 @@
 ---
 description: Knowledge base system, RAG pipeline, vector storage, and document processing
-alwaysApply: true
+globs: ["framework/knowledge/**", "knowledge_bases/**", "app/endpoints/knowledge_bases/**", "tools/knowledge/**", "tests/**/knowledge/**"]
+paths: ["framework/knowledge/**", "knowledge_bases/**", "app/endpoints/knowledge_bases/**", "tools/knowledge/**", "tests/**/knowledge/**"]
+alwaysApply: false
 ---
 # Knowledge Bases
 

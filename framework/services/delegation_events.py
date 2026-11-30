@@ -350,7 +350,8 @@ async def save_delegation_turn_budget_checkpoint(
 
     The per-attempt registration signal only avoids ordinary-job I/O. It is
     never authority; the database claim, actor, tenant and native slot must
-    all still match on every pre-model/refund write.
+    all still match on every pre-model/refund write. Equal checkpoints retain
+    that lock/authority check without rewriting the metadata row.
     """
     checkpoint = _validated_turn_budget_checkpoint(checkpoint)
     user_id, tenant_id, agent_id = get_user_id(), get_tenant_id(), get_agent_id()
@@ -359,9 +360,8 @@ async def save_delegation_turn_budget_checkpoint(
     async with get_async_session() as session:
         updated = await session.execute(
             sa.text("""
-                UPDATE batch_jobs SET metadata = jsonb_set(
-                    metadata, '{config,event_wait,turn_budget_checkpoint}', CAST(:checkpoint AS jsonb)
-                ) WHERE id = :job_id AND status = 'processing'
+                WITH owned AS MATERIALIZED (
+                    SELECT id,metadata FROM batch_jobs WHERE id = :job_id AND status = 'processing'
                   AND claim_token = :claim_token AND claim_generation = :claim_generation
                   AND claim_owner_id = :claim_owner_id AND lease_expires_at > clock_timestamp()
                   AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
@@ -371,6 +371,15 @@ async def save_delegation_turn_budget_checkpoint(
                   AND metadata->'config'->'event_wait'->>'executing_agent_id' = :agent_id
                   AND metadata->'config'->'event_wait'->>'binding_id'
                       ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                  FOR UPDATE
+                ), changed AS (
+                    UPDATE batch_jobs b SET metadata=jsonb_set(
+                        owned.metadata,'{config,event_wait,turn_budget_checkpoint}',CAST(:checkpoint AS jsonb))
+                    FROM owned WHERE b.id=owned.id AND
+                        owned.metadata #> '{config,event_wait,turn_budget_checkpoint}'
+                            IS DISTINCT FROM CAST(:checkpoint AS jsonb)
+                    RETURNING b.id
+                ) SELECT id FROM owned
             """),
             {
                 "checkpoint": json.dumps(checkpoint),
@@ -383,7 +392,7 @@ async def save_delegation_turn_budget_checkpoint(
                 "agent_id": agent_id,
             },
         )
-        if updated.rowcount != 1:
+        if updated.scalar_one_or_none() is None:
             raise BatchJobClaimLost("Native turn-budget persistence lost its owned invocation")
         await session.commit()
 

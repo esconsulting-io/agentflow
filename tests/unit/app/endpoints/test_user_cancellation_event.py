@@ -7,7 +7,7 @@ import pytest
 from app.endpoints import cancellation
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 async def _record_and_capture_body(monkeypatch: pytest.MonkeyPatch, cancelled_call_ids: list[str]) -> str:

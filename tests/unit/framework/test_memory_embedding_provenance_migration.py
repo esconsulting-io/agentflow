@@ -5,10 +5,6 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-import pytest
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _Op:
     def __init__(self) -> None:

@@ -15,8 +15,7 @@ import uuid
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import shared as shared_endpoint
-from app.endpoints.execution import _isolate_evaluation_settings
+from app.agent_start_service import _isolate_evaluation_settings
 from app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_prompt_block
 from app.endpoints.prompts import preview_agent_prompt
 from app.endpoints.shared import SystemPromptPreviewRequest
@@ -123,6 +122,14 @@ async def test_user_memory_block_fails_without_a_resolved_policy(tenant: Tenant)
     assert "BLUEHERON" in rendered["user_memory"]
 
 
+@pytest.fixture
+def preview_registry(monkeypatch):
+    """Install the ordinary startup registry for direct HTTP-handler calls."""
+    from framework.agents import shared_registry
+
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry())
+
+
 async def _preview_user_memory(tenant: Tenant) -> str:
     admin = authenticated_principal_fixture(
         user_id=tenant.user_id, tenant_name=tenant.name, token_scopes=["agentflow:admin"]
@@ -138,6 +145,7 @@ async def _preview_user_memory(tenant: Tenant) -> str:
     return preview.wrapped
 
 
+@pytest.mark.usefixtures("preview_registry")
 async def test_prompt_block_preview_renders_user_memory_under_the_users_memory_switch(tenant: Tenant) -> None:
     """Fails when the admin block preview cannot render user_memory (no run policy bound) or renders the previewing
     user's core memories after that user turned memory off."""
@@ -269,11 +277,6 @@ async def _preview_main_agent_prompt(tenant: Tenant, **principal_fields: Any) ->
     admin = authenticated_principal_fixture(
         user_id=tenant.user_id, tenant_name=tenant.name, token_scopes=["agentflow:admin"], **principal_fields
     )
-    try:
-        previous_registry = shared_endpoint.get_agent_registry()
-    except RuntimeError:
-        previous_registry = None
-    shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
     async with tenant_context(tenant.name):
         try:
             preview = await preview_agent_prompt(
@@ -285,10 +288,10 @@ async def _preview_main_agent_prompt(tenant: Tenant, **principal_fields: Any) ->
             )
         finally:
             clear_context()
-            shared_endpoint.set_agent_registry(previous_registry)
     return preview.model_dump_json()
 
 
+@pytest.mark.usefixtures("preview_registry")
 async def test_agent_prompt_preview_uses_the_scoped_session_memory_switch(tenant: Tenant) -> None:
     """Fails when the agent prompt preview reads the user's stored memory switch (on) instead of the switch with the
     principal's scoped runtime settings merged over it (off), and so renders the user's core memories that a chat

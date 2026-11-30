@@ -66,7 +66,6 @@ def test_resolve_tenant_name_falls_back_to_database_url_path(monkeypatch: pytest
     assert sync_system_catalog._resolve_tenant_name("postgresql://user:pass@localhost/contoso") == "contoso"
 
 
-@pytest.mark.asyncio
 async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TENANT", "contoso")
     set_current_tenant(None)
@@ -104,7 +103,6 @@ async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.Monk
         pytest.param(SQLAlchemyError("db failed"), id="database"),
     ],
 )
-@pytest.mark.asyncio
 async def test_sync_system_catalog_main_handles_sync_errors(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,

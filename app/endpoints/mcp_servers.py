@@ -296,6 +296,7 @@ class McpDiscoveredTool(BaseModel):
     imported_tool_name: str | None
     imported_available: bool = Field(description="Whether the imported tool is available in this workspace.")
     catalog_status: CatalogStatus | None
+    annotations: dict[str, JsonValue] | None = Field(default=None, description="Untrusted informational server hints.")
 
 
 class McpDiscovery(BaseModel):
@@ -487,6 +488,7 @@ def _stored_catalog_discovery(server: McpServerRecord) -> McpDiscoveryResult | N
                 input_schema=input_schema,
                 output_schema=output_schema,
                 digest=tool_digest,
+                annotations=entry.get("annotations"),
             )
         )
     return McpDiscoveryResult(
@@ -875,6 +877,7 @@ async def _discovery_response(discovery: McpDiscoveryResult, *, server: McpServe
                 imported_tool_name=imported_tool.name if imported_tool else None,
                 imported_available=imported_tool.available if imported_tool else False,
                 catalog_status=imported.mcp.catalog_status if imported else None,
+                annotations=tool.annotations,
             )
         )
     return McpDiscovery(
@@ -913,6 +916,7 @@ async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: Cur
     try:
         if not existing:
             server = await McpService.create_server(
+                audit_principal=current_user,
                 name=manifest.server_name,
                 display_name=manifest.display_name,
                 description=manifest.description,
@@ -926,6 +930,7 @@ async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: Cur
         else:
             updated = await McpService.update_server(
                 existing[0].id,
+                audit_principal=current_user,
                 display_name=manifest.display_name,
                 description=manifest.description,
                 icon=manifest.icon,
@@ -979,6 +984,7 @@ async def create_mcp_server(request: McpServerCreateRequest, current_user: Curre
     credential_scope: CredentialScope = "user" if request.auth_type == "oauth" else "tenant"
     try:
         server = await McpService.create_server(
+            audit_principal=current_user,
             name=request.name,
             display_name=request.display_name,
             description=request.description,
@@ -1027,7 +1033,9 @@ async def update_mcp_server(
     await _load_server(mcp_server_id)
     try:
         server = await McpService.update_server(
-            str(mcp_server_id), **{field: getattr(request, field) for field in request.model_fields_set}
+            str(mcp_server_id),
+            audit_principal=current_user,
+            **{field: getattr(request, field) for field in request.model_fields_set},
         )
     except McpServiceError as exc:
         raise _server_invalid(exc) from exc
@@ -1049,7 +1057,7 @@ async def update_mcp_server(
 async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: CurrentUser) -> Response:
     await _require_mcp_admin(current_user)
     try:
-        deleted_tool_count = await McpService.delete_server(str(mcp_server_id))
+        deleted_tool_count = await McpService.delete_server(str(mcp_server_id), audit_principal=current_user)
     except McpServiceError as exc:
         raise _server_invalid(exc) from exc
     if deleted_tool_count is None:
@@ -1407,6 +1415,7 @@ async def complete_mcp_oauth_flow(
     response_model=McpDiscovery,
     summary="Connect to the server and refresh its tool catalog",
     responses=api_error_responses(403, 404, 409, 422),
+    openapi_extra={"x-agentflow-heavy-route": True},
 )
 async def test_mcp_server(mcp_server_id: McpServerIdPath, current_user: CurrentUser) -> McpDiscovery:
     """Discover the server's tools with its default credential, importing catalog tools that are new."""

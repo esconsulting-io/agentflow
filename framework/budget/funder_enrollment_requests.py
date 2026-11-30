@@ -2,7 +2,7 @@
 
 Only the financial worker replays accounting. Requests retain identity, never a
 client-supplied cap or permission to dispatch. The extension re-resolves the path
-before the existing cutover revalidates its cap owner under writer fences.
+before enrollment revalidates its cap owner under the policy and authority locks.
 """
 
 import asyncio
@@ -70,7 +70,7 @@ async def reconcile_requested_funders(sessions: SessionFactory, authority: Funde
     """Claim at most ten contexts; reconcile one page each within twenty seconds.
 
     Claim leases prevent concurrent replicas from duplicating context discovery.
-    Cutover's existing generation/epoch and writer fences remain authoritative
+    Enrollment and rebuild generation/epoch fences remain authoritative
     after a lease expires. Failed contexts rotate behind others and retain their
     reason for inspection; no all-account directory scan or provider call occurs.
     """

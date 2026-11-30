@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from jsonschema import Draft202012Validator
-
 from framework.guardrails.definition import GuardrailDefinition, empty_guardrail_config_schema
 
 
@@ -17,6 +15,8 @@ def validate_guardrail_config(definition: GuardrailDefinition | None, value: obj
     """
     if not isinstance(value, dict):
         raise ValueError("config must be an object")
+    from jsonschema import Draft202012Validator
+
     schema = definition.config_schema if definition else empty_guardrail_config_schema()
     error = next(Draft202012Validator(schema).iter_errors(value), None)
     if error is not None:

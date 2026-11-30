@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from app.endpoints.chat_preparation import _rebuild_chat_history_for_request
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.agent import Agent
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
@@ -32,6 +33,7 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec
+from framework.llm.providers import litellm_transport
 from framework.services.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
 from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
@@ -43,7 +45,7 @@ from tests.integration.test_background_completion_coalescing import queue_follow
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 from tests.integration.test_sub_agent_closed_progress import statements_for
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 SMALL_WINDOW_MODEL = "openai/gpt-5.4-mini"
 SUMMARY_TEXT = "Earlier turns discussed the quarterly filler material."
@@ -121,7 +123,7 @@ def summarizer(monkeypatch, mode: str) -> list[dict]:
             usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
         )
 
-    monkeypatch.setattr(litellm_service._litellm_any, "acompletion", completion)
+    monkeypatch.setattr(litellm_transport.litellm, "acompletion", completion)
     return calls
 
 
@@ -200,8 +202,8 @@ async def test_pinned_receipts_over_budget_raise_history_budget_exceeded(complet
     assert exceeded.value.message_tokens > exceeded.value.budget_tokens
 
 
-async def rebuild_chat_history(state: CompletionIntent) -> tuple[str, bool]:
-    agent = SimpleNamespace(_db_agent_id=state.agent_id, config=SimpleNamespace(keep_messages=2))
+async def rebuild_chat_history(state: CompletionIntent, *, keep_messages: int = 2) -> tuple[str, bool]:
+    agent = SimpleNamespace(_db_agent_id=state.agent_id, config=SimpleNamespace(keep_messages=keep_messages))
     with bound_scope_partition(state.partition):
         conversation = await ConversationService.get_conversation(state.cid)
         history, _origin, windowed, _event = await _rebuild_chat_history_for_request(
@@ -251,21 +253,25 @@ async def test_conversation_persisted_on_main_replays_and_windows(completion_int
         covered = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
         conversation = await ConversationService.get_conversation(state.cid)
     assert UNCONSUMED_RECEIPT_SEQS_KEY not in conversation.metadata
+    keep_messages = (await AgentFactory.create_from_db(state.agent_id)).config.keep_messages
     main_checkpoint = {
         "summary_text": "Main summary",
         "covered_until_seq": covered,
         "fingerprint": build_memory_checkpoint_fingerprint(
-            keep_messages=2, summary_model="openai/gpt-5.4"
+            keep_messages=keep_messages, summary_model="openai/gpt-5.4"
         ).model_dump(),
         "updated_at": "2026-10-25T00:00:00+00:00",
     }
     assert await ConversationService.compare_and_set_memory_checkpoint(state.cid, main_checkpoint, None) is True
 
-    text, windowed = await rebuild_chat_history(state)
+    text, windowed = await rebuild_chat_history(state, keep_messages=keep_messages)
     assert windowed is True and "Ordinary question 0" not in text
 
     await deliver(state, state.payload)
     assert len(state.provider_calls) == 1
+    hidden_input = provider_user_text(state.provider_calls[0])
+    assert "Main summary" in hidden_input
+    assert "Ordinary question 0" not in hidden_input
     assert await unconsumed(state) == frozenset()
 
 
@@ -273,9 +279,9 @@ async def test_conversation_persisted_on_main_replays_and_windows(completion_int
 async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(completion_intent, receipt_count):
     """Real result receipts retain valid retrieval paths; a burst cannot evade the whole-prompt limit."""
     from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
+    from framework.tools.builtins.cached_result import get_cached_result
     from framework.tools.result_bounding import tool_result_budget_tokens
     from framework.tools.runtime_context import build_tool_runtime_context
-    from tools.internal.cached_result import get_cached_result
 
     state = completion_intent
     model = SMALL_WINDOW_MODEL

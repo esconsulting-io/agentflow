@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
-import pytest
-
 from framework.integrations.credential_resolver import CredentialResolver
 from framework.integrations.credentials import (
     CredentialFallbackPolicy,
@@ -12,10 +10,7 @@ from framework.integrations.credentials import (
     ResolvedCredential,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-
-@pytest.mark.asyncio
 async def test_credential_resolver_delegates_api_key_resolution() -> None:
     resolved = ResolvedCredential(
         kind=CredentialKind.API_KEY,

@@ -1,4 +1,4 @@
-"""The one API error type: raise ``ApiError`` and ``app/asgi.py`` renders ``{"code", "message", "details"}``."""
+"""Expected API failures and the common correlated HTTP error envelope."""
 
 from __future__ import annotations
 
@@ -11,12 +11,48 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, JsonValue
 
 
-class ApiErrorBody(BaseModel):
-    """Error response body for routes on the API standard."""
+def error_request_id(request: Request) -> str:
+    # The server error handler runs after the tracing context has unwound.
+    return getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID") or "unknown"
+
+
+class _ApiErrorData(BaseModel):
+    """Validated expected failure data, before an HTTP request supplies correlation."""
 
     code: str = Field(description="Stable snake_case error code clients branch on.")
     message: str = Field(description="One human-readable sentence.")
     details: dict[str, JsonValue] | None = Field(description="Structured context for the error, when any.")
+
+
+class ApiErrorBody(_ApiErrorData):
+    """The HTTP error returned after correlating the failure with its request."""
+
+    request_id: str = Field(description="Request correlation ID, also returned in X-Request-ID.")
+    retryable: bool | None = Field(default=None, strict=True, description="Whether retrying may succeed.")
+    retry_after_seconds: int | None = Field(default=None, ge=0, description="Retry delay when provided by the server.")
+
+
+def api_error_content(
+    *,
+    code: str,
+    message: str,
+    request_id: str,
+    details: dict[str, JsonValue] | None = None,
+    retryable: bool | None = None,
+    retry_after_seconds: int | None = None,
+) -> dict[str, Any]:
+    """The common HTTP envelope; optional retry metadata is omitted when unknown."""
+    body = ApiErrorBody(
+        code=code,
+        message=message,
+        details=details,
+        request_id=request_id,
+        retryable=retryable,
+        retry_after_seconds=retry_after_seconds,
+    )
+    content = body.model_dump(mode="json", exclude_none=True)
+    content["details"] = body.details
+    return content
 
 
 class ApiError(Exception):
@@ -25,7 +61,7 @@ class ApiError(Exception):
     def __init__(self, status_code: int, code: str, message: str, details: dict[str, JsonValue] | None = None):
         super().__init__(message)
         self.status_code = status_code
-        self.body = ApiErrorBody(code=code, message=message, details=details)
+        self.body = _ApiErrorData(code=code, message=message, details=details)
 
 
 def api_error_responses(*status_codes: int) -> dict[int | str, dict[str, object]]:
@@ -33,7 +69,7 @@ def api_error_responses(*status_codes: int) -> dict[int | str, dict[str, object]
     return {status_code: {"model": ApiErrorBody} for status_code in status_codes}
 
 
-async def api_error_handler(_request: Request, exc: Exception) -> JSONResponse:
+async def api_error_handler(request: Request, exc: Exception) -> JSONResponse:
     """Render an ``ApiError`` as its status code and ``ApiErrorBody``.
 
     Registered once on the application in ``app/asgi.py``. Handled exceptions run inside ``CORSMiddleware``,
@@ -41,10 +77,20 @@ async def api_error_handler(_request: Request, exc: Exception) -> JSONResponse:
     """
     if not isinstance(exc, ApiError):
         raise TypeError(f"api_error_handler received {type(exc).__name__}, not ApiError")
-    return JSONResponse(status_code=exc.status_code, content=exc.body.model_dump(mode="json"))
+    request_id = error_request_id(request)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=api_error_content(
+            code=exc.body.code,
+            message=exc.body.message,
+            details=exc.body.details,
+            request_id=request_id,
+        ),
+        headers={"X-Request-ID": request_id},
+    )
 
 
-async def request_validation_error_handler(_request: Request, exc: Exception) -> JSONResponse:
+async def request_validation_error_handler(request: Request, exc: Exception) -> JSONResponse:
     """Render a ``RequestValidationError`` as a 422 ``request_invalid`` ``ApiErrorBody``.
 
     ``details.errors`` holds one ``{loc, msg, type}`` per field error. The submitted ``input`` and pydantic's
@@ -55,8 +101,17 @@ async def request_validation_error_handler(_request: Request, exc: Exception) ->
     errors: list[JsonValue] = [
         {"loc": list(error["loc"]), "msg": error["msg"], "type": error["type"]} for error in exc.errors()
     ]
-    body = ApiErrorBody(code="request_invalid", message="Request validation failed.", details={"errors": errors})
-    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content=body.model_dump(mode="json"))
+    request_id = error_request_id(request)
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content=api_error_content(
+            code="request_invalid",
+            message="Request validation failed.",
+            details={"errors": errors},
+            request_id=request_id,
+        ),
+        headers={"X-Request-ID": request_id},
+    )
 
 
 _API_ERROR_BODY_REF = "#/components/schemas/ApiErrorBody"

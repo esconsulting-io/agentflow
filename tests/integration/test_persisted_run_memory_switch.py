@@ -18,7 +18,7 @@ from framework.batch import job_store
 from framework.database.connection import get_database
 from framework.services import background_follow_up_jobs
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def _rewrite_child_request_context(job_id: str, request_context: dict[str, Any] | None) -> None:

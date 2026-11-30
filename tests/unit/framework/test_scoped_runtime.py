@@ -1111,6 +1111,33 @@ def test_runtime_scoped_resources_safely_reduce_legacy_short_lived_token_binding
     assert runtime_effective_resources(principal).knowledge_bases == []
 
 
+@pytest.mark.parametrize(
+    "binding",
+    [
+        None,
+        {"resource_type": "knowledge_base", "binding_action": "remove"},
+        {"resource_type": "knowledge_base", "resource_id": "kb-inherited", "binding_action": "unknown"},
+    ],
+)
+def test_malformed_legacy_binding_cannot_leave_inherited_resource_enabled(binding) -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_config={"resources": {"knowledge_bases": ["kb-from-config"]}},
+        resource_bindings=[
+            {"resource_type": "knowledge_base", "resource_id": "kb-inherited", "binding_action": "add"},
+        ],
+    )
+    detail = principal.runtime_context["effectiveConfigDetail"]
+    detail["resourceBindings"] = [
+        {"resource_type": "knowledge_base", "resource_id": "kb-inherited", "binding_action": "add"},
+        binding,
+    ]
+    detail.pop("effectiveResourceBindings")
+    detail.pop("governedResourceTypes")
+    with pytest.raises(ValueError, match="Runtime resource binding"):
+        runtime_effective_resources(principal)
+
+
 def test_runtime_scoped_config_is_noop_for_default_provider() -> None:
     principal = _principal(
         scope_path=[{"provider": "default", "scopeType": "tenant", "scopeId": "tenant-a"}],

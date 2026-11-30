@@ -1,6 +1,7 @@
 """Live MainAgent journeys for the agent-orchestration tools, and the selection traps between them.
 
-Requires a running AgentFlow API with a real LLM, ``WORKER_MODE=both`` and ``INTERNAL_API_TOKEN``. The server is
+Requires a running AgentFlow API with a real LLM, ``WORKER_MODE=both`` and configured internal proxy
+authentication. The server is
 ``AGENTFLOW_E2E_BASE_URL`` (default ``http://localhost:8000``). Requests authenticate with
 ``AGENTFLOW_E2E_BEARER_TOKEN`` when set; otherwise the server must run with ``DEV_AUTH_BYPASS=true``.
 

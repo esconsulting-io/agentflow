@@ -9,11 +9,12 @@ stable AgentFlow error fields.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.api_errors import api_error_content
+from config.settings import DEFAULT_MAX_REQUEST_BODY_BYTES, settings
 from framework.logging.enhanced_logger import request_id_var
 
 # Keep this above endpoint file-size caps so multipart metadata does not make a
@@ -24,8 +25,6 @@ from framework.logging.enhanced_logger import request_id_var
 # error shape before the file validator ever ran. 104MB = 100MB file + slack
 # for multipart boundaries and form fields. Operators can lower it via
 # AGENTFLOW_MAX_REQUEST_BODY_BYTES.
-DEFAULT_MAX_REQUEST_BODY_BYTES = 104 * 1024 * 1024
-MAX_REQUEST_BODY_BYTES_ENV = "AGENTFLOW_MAX_REQUEST_BODY_BYTES"
 
 
 class RequestBodyTooLargeError(Exception):
@@ -38,16 +37,7 @@ def get_max_request_body_bytes() -> int:
     ``0`` disables the guard. Invalid or negative values fail at startup so
     operators discover configuration mistakes before serving traffic.
     """
-    raw = os.getenv(MAX_REQUEST_BODY_BYTES_ENV)
-    if raw is None or not raw.strip():
-        return DEFAULT_MAX_REQUEST_BODY_BYTES
-    try:
-        value = int(raw.strip())
-    except ValueError as exc:
-        raise RuntimeError(f"{MAX_REQUEST_BODY_BYTES_ENV} must be an integer byte count") from exc
-    if value < 0:
-        raise RuntimeError(f"{MAX_REQUEST_BODY_BYTES_ENV} must be >= 0")
-    return value
+    return settings.AGENTFLOW_MAX_REQUEST_BODY_BYTES
 
 
 class RequestSizeLimitMiddleware:
@@ -66,6 +56,7 @@ class RequestSizeLimitMiddleware:
         # source that creates/sets request_id_var. TracingMiddleware adopts
         # this value, which is also what a 413 from this guard reports.
         request_id = request_id_from_headers(scope) or str(uuid.uuid4())
+        scope.setdefault("state", {})["request_id"] = request_id
         token = request_id_var.set(request_id)
         try:
             await self._guard(scope, receive, send, request_id=request_id)
@@ -139,10 +130,12 @@ async def _send_oversized_response(send: Send, *, request_id: str, max_body_byte
     body = json.dumps(
         {
             "detail": detail,
-            "code": "request_too_large",
-            "message": detail,
-            "request_id": request_id,
-            "details": {"max_body_bytes": max_body_bytes},
+            **api_error_content(
+                code="request_too_large",
+                message=detail,
+                request_id=request_id,
+                details={"max_body_bytes": max_body_bytes},
+            ),
         }
     ).encode("utf-8")
     headers = [

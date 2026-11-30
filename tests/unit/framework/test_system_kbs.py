@@ -117,7 +117,6 @@ def test_system_kb_preserves_exact_tags() -> None:
         SYSTEM_KB_SPECS.pop("Exact Tags", None)
 
 
-@pytest.mark.asyncio
 async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
     db = _DB()
     spec = SystemKBSpec(
@@ -171,7 +170,6 @@ async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
     assert db.session.rollbacks == 0
 
 
-@pytest.mark.asyncio
 async def test_sync_system_kbs_deactivates_removed_managed_kbs():
     db = _DB()
     spec = SystemKBSpec(
@@ -196,7 +194,6 @@ async def test_sync_system_kbs_deactivates_removed_managed_kbs():
     assert stats["kbs_deactivated"] == 1
 
 
-@pytest.mark.asyncio
 async def test_sync_system_kbs_empty_catalog_deactivates_all_managed_rows_and_assignments():
     db = _DB()
 
@@ -225,7 +222,6 @@ async def test_sync_system_kbs_empty_catalog_deactivates_all_managed_rows_and_as
     assert stats["kb_assignments_pruned"] == 1
 
 
-@pytest.mark.asyncio
 async def test_sync_system_kbs_with_sources_stays_catalog_only(monkeypatch: pytest.MonkeyPatch):
     db = _DB()
     spec = SystemKBSpec(
@@ -251,7 +247,6 @@ async def test_sync_system_kbs_with_sources_stays_catalog_only(monkeypatch: pyte
     assert not any("kb_documents" in statement for statement, _params in db.session.executed)
 
 
-@pytest.mark.asyncio
 async def test_reindex_system_kb_sources_is_explicit_effectful_path(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -312,7 +307,6 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
     ]
 
 
-@pytest.mark.asyncio
 async def test_reindex_system_kb_sources_aborts_when_catalog_sync_is_locked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -328,7 +322,6 @@ async def test_reindex_system_kb_sources_aborts_when_catalog_sync_is_locked(
         await reindex_system_kb_sources(_DB(), specs=[], tenant="contoso")
 
 
-@pytest.mark.asyncio
 async def test_reindex_system_website_does_not_count_preserved_old_index_as_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -12,7 +12,6 @@ from typing import Any
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app import asgi
 from app.asgi import app
 from app.endpoints import cancellation as cancellation_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
@@ -204,6 +203,13 @@ def cancellation_harness(monkeypatch):
         return [SimpleNamespace(id=f"part_{call_id}", conversation_id=conversation_id, root_call_id=root_call_id)]
 
     class _FakeDb:
+        async def get_cancelled_call_roots(self, call_ids: list[str]):
+            return {
+                call_id: (part.conversation_id, part.root_call_id)
+                for call_id in call_ids
+                for part in await _get_parts_by_call_id(call_id)
+            }
+
         async def get_parts_by_call_id(self, call_id: str):
             return await _get_parts_by_call_id(call_id)
 
@@ -385,9 +391,10 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
             assert call_id == root_call_id
             return [execution_parts[0]]
 
-        async def get_conversation_parts(self, requested_conversation_id: str, **_kwargs):
+        async def get_conversation_parts(self, requested_conversation_id: str, *, root_call_id, include_replaced):
             assert requested_conversation_id == conversation_id
-            return execution_parts
+            assert include_replaced
+            return [part for part in execution_parts if part.root_call_id == root_call_id]
 
     async def _get_database():
         return _FakeDb()
@@ -533,7 +540,8 @@ async def test_cancel_execution_returns_not_found_when_call_missing(api_client: 
     assert response.json()["detail"] == "Active call with ID 'call-missing' not found"
 
 
-async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncClient, cancellation_harness):
+@pytest.mark.parametrize("path", ["/api/v1/cancel/run/run-other-user", "/api/v1/runs/run-other-user/cancel"])
+async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncClient, cancellation_harness, path):
     cancellation_harness["runs"]["run-other-user"] = SimpleNamespace(
         id="run-other-user",
         conversation_id="conv-3",
@@ -543,7 +551,7 @@ async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncC
         status="running",
     )
 
-    response = await api_client.post("/api/v1/cancel/run/run-other-user")
+    response = await api_client.post(path)
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Not authorized to cancel this conversation run"
@@ -979,7 +987,7 @@ async def test_chat_stop_retry_stays_pending_after_registry_deregistration(
     cancellation_harness["runs"][run.id] = run
     cancellation_harness["runs_by_root_call_id"][run.root_call_id] = run
     cancellation_harness["cancel_call_map"][run.root_call_id] = False
-    path = f"/api/v1/cancel/run/{run.id}" if route == "run" else f"/api/v1/cancel/{run.root_call_id}"
+    path = f"/api/v1/runs/{run.id}/cancel" if route == "run" else f"/api/v1/cancel/{run.root_call_id}"
 
     response = await api_client.post(path)
 
@@ -1013,13 +1021,8 @@ async def test_root_call_cancel_returns_unavailable_when_no_delivery_can_be_conf
     api_client: AsyncClient, cancellation_harness, monkeypatch: pytest.MonkeyPatch
 ):
     cancellation_harness["run_by_root_lookup_error"] = RuntimeError("database unavailable")
-    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
-    asgi._structured_errors_enabled.cache_clear()
 
-    try:
-        response = await api_client.post("/api/v1/cancel/call-db-and-registry-outage")
-    finally:
-        asgi._structured_errors_enabled.cache_clear()
+    response = await api_client.post("/api/v1/cancel/call-db-and-registry-outage")
 
     assert response.status_code == 503
     assert response.json()["code"] == "service_unavailable"

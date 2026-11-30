@@ -27,11 +27,13 @@ from framework.artifacts.custom_renderer import (
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
+from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
+from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_ownership import require_catalog_writes_available
 from framework.services.catalog_scope_policy import catalog_owner_path
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -229,6 +231,7 @@ async def finalize_custom_artifact_draft(
     draft_id: str,
     *,
     user_id: str,
+    principal: AuthenticatedPrincipal | None = None,
     authoring_context: CustomArtifactAuthoringContext | None = None,
     creation_scope_path: tuple[ScopeRef, ...] = (),
     agent_ids: Sequence[str] = (),
@@ -237,6 +240,8 @@ async def finalize_custom_artifact_draft(
 
     An already-saved draft returns its catalog id unchanged; ``agent_ids`` apply to the first save only.
     """
+    if principal is not None and principal.user_id != user_id:
+        raise ValueError("Artifact author principal does not match the creator")
     async with get_async_session() as session, session.begin():
         draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
         if draft is None or cast(str, draft.artifact_type) != CUSTOM_ARTIFACT_DRAFT_TYPE:
@@ -333,8 +338,6 @@ async def finalize_custom_artifact_draft(
                 review_resolves_on=[],
                 supports_streaming=False,
                 display_mode="panel",
-                render_spec=None,
-                example_content=None,
                 mdx_source=definition.mdx.source,
                 example_data=dict(definition.example_data),
                 created_by_user_id=user_id,
@@ -403,6 +406,26 @@ async def finalize_custom_artifact_draft(
             .values(state="resolved", resolved_at=marker_now, updated_at=marker_now)
         )
 
+        if principal is not None:
+            await record_catalog_mutation(
+                session,
+                principal,
+                action="artifact_type.create",
+                kind="artifact_type",
+                resource_id=str(catalog_id),
+                before=None,
+                after={
+                    "name": artifact_name,
+                    "label": context.label,
+                    "description": context.description,
+                    "body": body,
+                    "mdx_source": definition.mdx.source,
+                    "example_data": dict(definition.example_data),
+                    "agent_ids": list(agent_ids),
+                    "available": True,
+                },
+                origin_draft=draft,
+            )
         return catalog_id
 
 

@@ -12,12 +12,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
-import pytest
-
 from framework.services.conversation_service import ConversationService
 
 
-@pytest.mark.asyncio
 async def test_mark_read_returns_timestamp_on_success():
     stamped = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
     mock_db = AsyncMock()
@@ -33,7 +30,6 @@ async def test_mark_read_returns_timestamp_on_success():
     mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_a", scope_partition_key=None)
 
 
-@pytest.mark.asyncio
 async def test_mark_read_returns_none_when_not_owned():
     mock_db = AsyncMock()
     mock_db.mark_conversation_read = AsyncMock(return_value=None)
@@ -48,7 +44,6 @@ async def test_mark_read_returns_none_when_not_owned():
     mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_b", scope_partition_key=None)
 
 
-@pytest.mark.asyncio
 async def test_mark_read_returns_none_when_missing():
     mock_db = AsyncMock()
     mock_db.mark_conversation_read = AsyncMock(return_value=None)

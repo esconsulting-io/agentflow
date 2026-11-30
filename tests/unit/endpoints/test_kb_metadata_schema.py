@@ -10,7 +10,6 @@ import pytest
 from app.endpoints.knowledge_bases import filter as endpoint
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = pytest.mark.unit
 KB_ID = "11111111-1111-1111-1111-111111111111"
 
 
@@ -44,7 +43,6 @@ async def schema(monkeypatch, metadata):
     return result.model_dump(mode="json") if hasattr(result, "model_dump") else result
 
 
-@pytest.mark.asyncio
 async def test_scalar_values_are_typed_and_false_zero_remain_observed(monkeypatch):
     result = await schema(monkeypatch, [{"approved": False, "amount": 0}, {"approved": True, "amount": 3}])
     fields = {f["value"]: f for f in result["fields"]}
@@ -54,7 +52,6 @@ async def test_scalar_values_are_typed_and_false_zero_remain_observed(monkeypatc
     assert all(type(value) is int for value in fields["amount"]["sample_values"])
 
 
-@pytest.mark.asyncio
 async def test_inference_is_order_independent_and_does_not_guess_dates_from_names(monkeypatch):
     docs = [
         {
@@ -84,7 +81,6 @@ async def test_inference_is_order_independent_and_does_not_guess_dates_from_name
     assert fields["mixed"]["type"] == "unsupported"
 
 
-@pytest.mark.asyncio
 async def test_arbitrary_json_keys_are_available_but_reserved_names_are_not(monkeypatch):
     result = await schema(
         monkeypatch,
@@ -98,7 +94,6 @@ async def test_arbitrary_json_keys_are_available_but_reserved_names_are_not(monk
     assert fields["$reserved"]["unsupported_reason"] == "This field name is not supported by metadata filters."
 
 
-@pytest.mark.asyncio
 async def test_date_controls_require_canonical_calendar_dates_without_truncation(monkeypatch):
     result = await schema(
         monkeypatch,
@@ -120,7 +115,6 @@ async def test_date_controls_require_canonical_calendar_dates_without_truncation
     assert fields["invoice_date"]["sample_values"] == ["2024-02-29", "2024-03-01"]
 
 
-@pytest.mark.asyncio
 async def test_high_cardinality_text_never_becomes_a_truncated_select(monkeypatch):
     values = [f"customer-{i:02d}" for i in range(25)]
     first = await schema(monkeypatch, [{"customer": v} for v in values])
@@ -129,7 +123,6 @@ async def test_high_cardinality_text_never_becomes_a_truncated_select(monkeypatc
     assert first["fields"] == (await schema(monkeypatch, [{"customer": v} for v in reversed(values)]))["fields"]
 
 
-@pytest.mark.asyncio
 async def test_empty_schema_retains_identity_and_explicit_sample_contract(monkeypatch):
     result = await schema(monkeypatch, [])
     assert result["fields"] == []
@@ -138,7 +131,6 @@ async def test_empty_schema_retains_identity_and_explicit_sample_contract(monkey
     assert result["analysis_metadata"]["sample_size"] == 100
 
 
-@pytest.mark.asyncio
 async def test_complex_and_array_values_are_not_silently_converted_to_strings(monkeypatch):
     result = await schema(
         monkeypatch, [{"flags": [False, 0, "approved"], "object": {"tag": "private"}, "constant": "pdf"}]
@@ -150,7 +142,6 @@ async def test_complex_and_array_values_are_not_silently_converted_to_strings(mo
     assert "unsupported_reason" in fields["flags"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("bad_id", ["not-a-uuid", " kb-id "])
 async def test_metadata_route_rejects_malformed_ids_before_read(monkeypatch, bad_id):
     from fastapi import FastAPI
@@ -167,7 +158,6 @@ async def test_metadata_route_rejects_malformed_ids_before_read(monkeypatch, bad
     read.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_metadata_route_propagates_access_denial_without_reading_chunks(monkeypatch):
     from fastapi import HTTPException
 
@@ -183,7 +173,6 @@ async def test_metadata_route_propagates_access_denial_without_reading_chunks(mo
     assert error.value.status_code == 404
 
 
-@pytest.mark.asyncio
 async def test_metadata_sample_passes_signed_file_denials_to_storage(monkeypatch):
     kb = SimpleNamespace(id=KB_ID, name="Public source", enrichment_schema=None)
     sample = _patch_sample(monkeypatch, [])

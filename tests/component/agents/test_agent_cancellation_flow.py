@@ -195,7 +195,6 @@ async def test_root_agent_run_stops_promptly_during_silent_blocking_tool():
             description="Hanging search tool",
             func=search_web,
             secure_execution=False,
-            strict_runtime_contract=True,
         )
     )
     token = asyncio.Event()
@@ -268,7 +267,6 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
             description="Sync hanging search tool",
             func=search_web,
             secure_execution=False,
-            strict_runtime_contract=True,
         )
     )
     token = asyncio.Event()
@@ -315,12 +313,13 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
 
 
 class _RaisingExecutor:
-    """Executor stub whose ``execute`` emits a tool ERROR event (the tool
-    raised) so ``_dispatch_tool_calls`` exits its stream normally — exercising
-    the deferred pre-tool persistence gather under a failing tool turn.
-    """
+    """A tool body that records dispatch and emits its ordinary error event."""
+
+    def __init__(self):
+        self.started = False
 
     async def execute(self, *, tool_calls, context, **_kwargs):
+        self.started = True
         yield Event.error(
             call_id=tool_calls[0]["id"],
             parent_call_id=context.call_id,
@@ -330,21 +329,22 @@ class _RaisingExecutor:
         )
 
 
-@pytest.mark.asyncio
-async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
-    """Item 4: the pre-tool reasoning/text writes are deferred to overlap with
-    tool execution but must still be awaited (and recorded) on every exit path
-    — including a tool turn that ends in a tool ERROR.
-    """
-    agent = Agent(name="DeferPersistAgent", llm_config={"model": "openai/gpt-5.4"})
+@pytest.mark.parametrize("failed_write", [None, "text", "reasoning"])
+async def test_pre_tool_transcript_is_required_before_tool_dispatch(monkeypatch, failed_write):
+    from framework.agents import agent as agent_module
+
+    agent = Agent(name="RequiredPersistAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
-        call_id="agent_root_defer",
-        root_call_id="agent_root_defer",
-        conversation_id="conv_defer",
+        call_id="agent_root_persist",
+        root_call_id="agent_root_persist",
+        conversation_id="conv_persist",
+        initial_seq=101,
+        seq_block_end=65536,
     )
+    executor = _RaisingExecutor()
     run_state = _RunState(
         request_context=RuntimeContext(memory_enabled=True),
-        executor=_RaisingExecutor(),  # type: ignore[arg-type]
+        executor=executor,
         params=LLMCallOverrides(),
         system_messages=[],
         tools=[],
@@ -356,42 +356,44 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
     )
     turn_result = ChatTurnResult(
         content="Calling the tool now.",
-        tool_calls=[
-            {
-                "id": "tool_call_x",
-                "type": "function",
-                "function": {"name": "search_web", "arguments": "{}"},
-            }
-        ],
-        reasoning="",
-        content_start_seq=0,
+        tool_calls=[{"id": "tool_call_x", "type": "function", "function": {"name": "write_record", "arguments": "{}"}}],
+        reasoning="A terminal-only reasoning summary.",
+        content_start_seq=100,
         reasoning_start_seq=None,
         durable_text_part_id=None,
     )
+    persisted = {}
 
-    persisted = asyncio.Event()
-
-    async def _record_turn_text(**_kwargs):
-        # Simulate a DB round-trip so a non-awaited task would be detectable.
+    async def enqueue(handler, payload):
+        kind = "reasoning" if handler == agent_module.HANDLER_RECORD_AGENT_REASONING_SEGMENT else "text"
         await asyncio.sleep(0)
-        persisted.set()
+        if kind == failed_write:
+            raise RuntimeError(f"{kind} transcript unavailable")
+        persisted[kind] = payload
 
-    monkeypatch.setattr(agent, "_complete_or_record_turn_text", _record_turn_text)
+    monkeypatch.setattr(agent_module, "enqueue_outbox", enqueue)
 
-    events = [
-        event
-        async for event in agent._dispatch_tool_calls(
-            context=context,
-            run_state=run_state,
-            turn_result=turn_result,
-            buffered_events=[],
-        )
-    ]
+    async def dispatch():
+        return [
+            event
+            async for event in agent._dispatch_tool_calls(
+                context=context, run_state=run_state, turn_result=turn_result, buffered_events=[]
+            )
+        ]
 
-    # The tool ERROR reached the consumer and the deferred pre-tool text write
-    # was awaited to completion before _dispatch_tool_calls returned.
-    assert any(event.type == EventType.ERROR and event.call_id == "tool_call_x" for event in events)
-    assert persisted.is_set()
+    if failed_write is not None:
+        with pytest.raises(RuntimeError, match=f"{failed_write} transcript unavailable"):
+            await dispatch()
+        assert executor.started is False
+        assert set(persisted) == ({"text", "reasoning"} - {failed_write})
+    else:
+        events = await dispatch()
+        assert executor.started is True
+        assert any(event.type == EventType.ERROR and event.call_id == "tool_call_x" for event in events)
+        assert set(persisted) == {"text", "reasoning"}
+        assert persisted["text"]["seq"] == 100
+        assert persisted["reasoning"]["seq"] == 101
+        assert "fallback_content_seq" not in persisted["reasoning"]
 
 
 class _CancelledSubAgentTerminalExecutor:

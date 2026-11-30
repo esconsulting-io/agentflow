@@ -54,6 +54,16 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             ),
         ),
         EvalEnvironmentContribution(
+            name="tool_selection",
+            interaction_mode="generic_v1",
+            environment_root=environment_root / "tool_selection",
+            datasets=(
+                EvalEnvironmentDataset(
+                    id="bundled_tool_selection", scenario_file=dataset_root / "bundled_tool_selection.json"
+                ),
+            ),
+        ),
+        EvalEnvironmentContribution(
             name="generic",
             environment_root=environment_root / "generic",
             datasets=(

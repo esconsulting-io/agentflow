@@ -22,10 +22,7 @@ from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kb_count", [1, 3])
 @pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])
 async def test_search_provider_uses_verified_funder_not_generic_authentication(
@@ -111,7 +108,6 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
         resolve.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         authorization, "_verified_header_scope", AsyncMock(side_effect=HTTPException(403, "Scope denied"))
@@ -130,7 +126,6 @@ async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest
     load.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
     context = BudgetContext(
         provider="fabrikam", funderSubject=BudgetSubject(provider="fabrikam", subjectType="hq_pool", subjectId="hq-a")

@@ -224,7 +224,6 @@ class _Store:
                 agent_id=self.scope.scope_id,
                 agent_name="Guard",
                 block_ids=[block["block_id"] for block in snapshots],
-                custom_instructions=None,
                 actor_user_id="writer",
                 expected_revision=1,
                 block_mutations=[{**block, "action": "upsert", "available": False} for block in snapshots],
@@ -373,6 +372,7 @@ async def store(monkeypatch: pytest.MonkeyPatch):
         await engine.dispose()
 
 
+@pytest.mark.protected_behavior("security-0066")
 @pytest.mark.parametrize("kind", _REFERENCE_WRITERS)
 async def test_archived_scope_rejects_each_reference_writer(store: _Store, kind: str) -> None:
     async with store.sessions.begin() as session:
@@ -386,6 +386,7 @@ async def test_archived_scope_rejects_each_reference_writer(store: _Store, kind:
         assert not await store.has_reference(session)
 
 
+@pytest.mark.protected_behavior("security-0089")
 @pytest.mark.parametrize("kind", ["override", "patch", "binding", "mapping"])
 async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str) -> None:
     store.guard.release.clear()
@@ -406,6 +407,7 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
         await asyncio.gather(writer, return_exceptions=True)
 
 
+@pytest.mark.protected_behavior("security-0078")
 @pytest.mark.parametrize(
     "kind",
     [
@@ -454,6 +456,7 @@ async def test_guard_remains_until_the_owning_write_commits(
         await asyncio.gather(writer, return_exceptions=True)
 
 
+@pytest.mark.protected_behavior("security-0064")
 @pytest.mark.parametrize("kind", _REFERENCE_WRITERS)
 async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str) -> None:
     async with store.sessions.begin() as archive:
@@ -469,6 +472,7 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
         assert not await store.has_reference(session)
 
 
+@pytest.mark.protected_behavior("security-0073")
 @pytest.mark.parametrize(
     "kind",
     [
@@ -493,6 +497,7 @@ async def test_cancelled_writer_rolls_back_and_releases_guard(store: _Store, kin
         assert not await store.has_reference(archive)
 
 
+@pytest.mark.protected_behavior("security-0071")
 async def test_caller_owned_binding_does_not_commit_or_release_guard(store: _Store) -> None:
     async with store.sessions() as caller:
         await upsert_scoped_resource_binding_in_session(
@@ -512,6 +517,7 @@ async def test_caller_owned_binding_does_not_commit_or_release_guard(store: _Sto
         assert not await store.has_reference(archive)
 
 
+@pytest.mark.protected_behavior("security-0070")
 @pytest.mark.parametrize("relation", ["included", "excluded"])
 async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: str) -> None:
     other = str(uuid.uuid4())
@@ -531,6 +537,7 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
         assert not await store.has_reference(session)
 
 
+@pytest.mark.protected_behavior("security-0087")
 @pytest.mark.parametrize(
     "kind",
     [
@@ -559,6 +566,7 @@ async def test_unavailable_guard_cannot_allow_a_reference(
         assert not await store.has_reference(session)
 
 
+@pytest.mark.protected_behavior("security-0067")
 @pytest.mark.parametrize("legacy_owner", [False, True])
 async def test_artifact_creation_preserves_unscoped_and_optional_guard_providers(
     store: _Store, legacy_owner: bool
@@ -578,6 +586,7 @@ async def test_artifact_creation_preserves_unscoped_and_optional_guard_providers
     assert store.guard.calls == 0
 
 
+@pytest.mark.protected_behavior("security-0077")
 @pytest.mark.parametrize("kind", ["skill", "artifact_type"])
 async def test_catalog_receipt_guards_both_binding_and_definition_owner(store: _Store, kind: str) -> None:
     await store.receipt(kind)
@@ -588,6 +597,7 @@ async def test_catalog_receipt_guards_both_binding_and_definition_owner(store: _
     }
 
 
+@pytest.mark.protected_behavior("security-0079")
 @pytest.mark.parametrize(
     "changes",
     [{"scoped_creation_scope_type": None}, {"scoped_creation_scope_id": 17}, {"scoped_creation_scope_id": ""}],
@@ -599,6 +609,7 @@ async def test_malformed_catalog_receipt_cannot_persist_ownership(store: _Store,
         assert not await store.has_reference(session)
 
 
+@pytest.mark.protected_behavior("security-0088")
 async def test_unrecognized_catalog_document_does_not_invent_an_owner(store: _Store) -> None:
     async with store.sessions.begin() as session:
         await session.execute(
@@ -622,6 +633,7 @@ async def legacy_catalogs(store: _Store):
     return [(SkillModel, skill["id"], store.scope), (ArtifactModel, artifact["id"], other)]
 
 
+@pytest.mark.protected_behavior("security-0075")
 @pytest.mark.parametrize("failure", ["archived", "unavailable"])
 async def test_catalog_activation_rejection_preserves_every_owner_and_activation_state(
     store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -657,6 +669,7 @@ async def test_catalog_activation_rejection_preserves_every_owner_and_activation
             assert await observer.scalar(sa.select(model.owner_scope).where(model.id == catalog_id)) is None
 
 
+@pytest.mark.protected_behavior("security-0074")
 async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
     store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -718,6 +731,7 @@ async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
         await asyncio.gather(writer, return_exceptions=True)
 
 
+@pytest.mark.protected_behavior("security-0072")
 async def test_cancelled_catalog_activation_releases_guard_without_backfill(store: _Store, legacy_catalogs) -> None:
     store.guard.release.clear()
 
@@ -741,6 +755,7 @@ async def test_cancelled_catalog_activation_releases_guard_without_backfill(stor
         await asyncio.gather(writer, return_exceptions=True)
 
 
+@pytest.mark.protected_behavior("security-0076")
 @pytest.mark.parametrize("action", ["dry-run", "deactivate"])
 async def test_catalog_inspection_and_deactivation_do_not_require_owner_admission(
     store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, action: str
@@ -764,6 +779,7 @@ async def test_catalog_inspection_and_deactivation_do_not_require_owner_admissio
     guard.assert_not_awaited()
 
 
+@pytest.mark.protected_behavior("security-0068")
 @pytest.mark.parametrize(
     ("failure", "expected_status", "expected_code", "expected_message"),
     [
@@ -831,13 +847,19 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
         )
     assert guard.await_count == 1, (response.status_code, response.text)
     assert response.status_code == expected_status, response.text
-    assert response.json() == {"code": expected_code, "message": expected_message, "details": None}
+    assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
+        "code": expected_code,
+        "message": expected_message,
+        "details": None,
+    }
     assert "private-provider-token" not in caplog.text
     invalidate.assert_not_called()
     async with store.sessions() as session:
         assert not await store.has_reference(session)
 
 
+@pytest.mark.protected_behavior("security-0065")
 async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:
     await store.write("kb-save")
     async with store.sessions.begin() as session:
@@ -864,6 +886,7 @@ async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:
         )
 
 
+@pytest.mark.protected_behavior("security-0080")
 async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(store: _Store) -> None:
     import psycopg
     from psycopg.rows import dict_row
@@ -944,6 +967,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
             await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id.in_(ids)))
 
 
+@pytest.mark.protected_behavior("security-0081")
 @pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
 async def test_prompt_batch_checks_every_owner_before_any_mutation(store: _Store, kind: str) -> None:
     other = ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
@@ -963,6 +987,7 @@ async def test_prompt_batch_checks_every_owner_before_any_mutation(store: _Store
             assert (config.block_ids, config.revision) == ([], 1)
 
 
+@pytest.mark.protected_behavior("security-0083")
 @pytest.mark.parametrize("kind", ["prompt-create", "prompt-publish"])
 async def test_prompt_legacy_none_owner_remains_usable(store: _Store, kind: str) -> None:
     name = f"legacy_{uuid.uuid4().hex}"
@@ -1003,6 +1028,7 @@ async def test_prompt_legacy_none_owner_remains_usable(store: _Store, kind: str)
             await session.execute(sa.delete(PromptBlock).where(PromptBlock.name == name))
 
 
+@pytest.mark.protected_behavior("security-0085")
 async def test_prompt_seed_returns_with_guard_and_rows_owned_by_caller_transaction(store: _Store) -> None:
     await store.prepare_prompt("prompt-seed")
     snapshots = store.prompt_snapshots([store.scope.model_dump()])
@@ -1024,6 +1050,7 @@ async def test_prompt_seed_returns_with_guard_and_rows_owned_by_caller_transacti
         assert not await archive.scalar(sa.select(sa.exists().where(PromptConfig.agent_id == store.scope.scope_id)))
 
 
+@pytest.mark.protected_behavior("security-0086")
 @pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
 async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_none(store: _Store, kind: str) -> None:
     await store.prepare_prompt("prompt-seed")
@@ -1048,7 +1075,6 @@ async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_n
                 agent_id=store.scope.scope_id,
                 agent_name="Guard",
                 block_ids=["guard_0"],
-                custom_instructions=None,
                 actor_user_id="writer",
                 expected_revision=1,
                 block_mutations=[{**snapshots[0], "action": "upsert", "expected_revision": 1, "available": False}],
@@ -1064,6 +1090,7 @@ async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_n
         )
 
 
+@pytest.mark.protected_behavior("security-0082")
 @pytest.mark.parametrize("kind", ["reset", "delete"])
 async def test_prompt_history_release_does_not_require_an_active_owner(store: _Store, kind: str) -> None:
     if kind == "reset":
@@ -1078,7 +1105,6 @@ async def test_prompt_history_release_does_not_require_an_active_owner(store: _S
             agent_id=store.scope.scope_id,
             agent_name="Guard",
             block_ids=[],
-            custom_instructions=None,
             actor_user_id="writer",
             expected_revision=1,
             block_mutations=[{"action": "reset", "block_id": "guard_0", "expected_revision": 1}],
@@ -1099,6 +1125,7 @@ async def test_prompt_history_release_does_not_require_an_active_owner(store: _S
         )
 
 
+@pytest.mark.protected_behavior("security-0084")
 @pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
 @pytest.mark.parametrize("size", [1, 64])
 async def test_prompt_owner_validation_has_bounded_queries_and_one_complete_provider_batch(
@@ -1139,6 +1166,7 @@ async def test_prompt_owner_validation_has_bounded_queries_and_one_complete_prov
         )
 
 
+@pytest.mark.protected_behavior("security-0069")
 async def test_batch_guard_receives_all_references_once(store: _Store) -> None:
     archived = ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
     async with store.sessions.begin() as session:

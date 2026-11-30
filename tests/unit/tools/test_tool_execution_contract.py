@@ -63,7 +63,6 @@ def _placeholder_schema_paths(value: object, path: str) -> list[str]:
     return []
 
 
-@pytest.mark.asyncio
 async def test_openai_schema_dict_is_converted_and_validated():
     schema = {
         "type": "object",
@@ -101,7 +100,6 @@ async def test_openai_schema_dict_is_converted_and_validated():
     assert isinstance(err.content.get("error_info"), dict)
 
 
-@pytest.mark.asyncio
 async def test_openai_schema_rejects_extra_arguments():
     schema = {
         "type": "object",
@@ -190,8 +188,7 @@ def test_openai_schema_without_descriptions_does_not_emit_parameter_placeholders
 
 def test_signature_schema_prefers_docstring_then_annotated_descriptions():
     RichText = Annotated[
-        str,
-        Field(min_length=1, description="Annotated description should be used only when docstring is silent."),
+        str, Field(min_length=1, description="Annotated description should be used only when docstring is silent.")
     ]
     RichCount = Annotated[int, Field(ge=1, description="Annotated count description survives without docstring.")]
 
@@ -275,7 +272,7 @@ def test_signature_schema_rejects_conflicting_union_descriptions():
 
 
 def test_registered_tool_schemas_do_not_emit_parameter_placeholders():
-    discovery = import_tool_modules("tools")
+    discovery = import_tool_modules()
     registered_tools = tool_registry.list_all_tools()
 
     assert discovery.loaded_modules, "Expected tool discovery to import tool modules"
@@ -289,7 +286,6 @@ def test_registered_tool_schemas_do_not_emit_parameter_placeholders():
     assert placeholders == [], f"Found placeholders: {placeholders}"
 
 
-@pytest.mark.asyncio
 async def test_signature_schema_rejects_extra_arguments():
     def echo_x(x: int) -> int:
         return x
@@ -355,7 +351,6 @@ def test_tool_registration_rejects_empty_schema_for_public_parameters():
         )
 
 
-@pytest.mark.asyncio
 async def test_schema_parameter_round_trips_to_function_kwarg():
     seen: dict[str, str] = {}
 
@@ -377,7 +372,6 @@ async def test_schema_parameter_round_trips_to_function_kwarg():
     assert not any(e.type == EventType.ERROR for e in events)
 
 
-@pytest.mark.asyncio
 async def test_domain_specific_context_filter_remains_model_supplied():
     seen: dict[str, str] = {}
 
@@ -428,7 +422,6 @@ def test_ask_question_tool_is_scoped_to_user_facing_agents():
     assert "ModelCouncilAgent" not in target_agents
 
 
-@pytest.mark.asyncio
 async def test_always_cache_serializes_once_off_loop(monkeypatch):
     """cache='always' tools serialize the payload exactly once, that single
     encode is offloaded via ``asyncio.to_thread`` (H2: keep multi-MB
@@ -506,7 +499,6 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
         result_summarizers._REGISTRY.pop(tool_name, None)
 
 
-@pytest.mark.asyncio
 async def test_cancelled_error_propagates_out_of_run():
     def cancel_now() -> None:
         raise asyncio.CancelledError()
@@ -530,7 +522,6 @@ async def test_cancelled_error_propagates_out_of_run():
         await consume()
 
 
-@pytest.mark.asyncio
 async def test_sync_tool_cancellation_does_not_wait_for_blocking_function():
     started = threading.Event()
     release = threading.Event()
@@ -583,7 +574,6 @@ async def test_sync_tool_cancellation_does_not_wait_for_blocking_function():
     assert cancelled_end.metadata.additional_data["execution_status"] == "cancelled"
 
 
-@pytest.mark.asyncio
 async def test_sync_tool_thread_receives_caller_contextvars():
     marker = contextvars.ContextVar("sync_tool_marker", default="unset")
 
@@ -615,7 +605,6 @@ async def test_sync_tool_thread_receives_caller_contextvars():
     )
 
 
-@pytest.mark.asyncio
 async def test_sync_tool_thread_preserves_request_cache_mutations():
     clear_context()
     request_cache = ensure_request_cache()
@@ -653,7 +642,6 @@ async def test_sync_tool_thread_preserves_request_cache_mutations():
     )
 
 
-@pytest.mark.asyncio
 async def test_async_generator_tool_forwards_event_chunks_directly():
     async def question_stream():
         yield Event(
@@ -689,7 +677,6 @@ async def test_async_generator_tool_forwards_event_chunks_directly():
     )
 
 
-@pytest.mark.asyncio
 async def test_async_generator_tool_rejects_multiple_terminal_chunks():
     async def multi_terminal_stream():
         yield {"first": True}
@@ -711,7 +698,6 @@ async def test_async_generator_tool_rejects_multiple_terminal_chunks():
     assert [event.content for event in events if event.type == EventType.DELTA] == [{"first": True}]
 
 
-@pytest.mark.asyncio
 async def test_event_only_generator_own_end_result_is_reflected_in_parent_end():
     async def event_only_stream():
         yield Event.end(
@@ -741,7 +727,6 @@ async def test_event_only_generator_own_end_result_is_reflected_in_parent_end():
     assert events[-1].content.get("result") == {"status": "ok", "value": 42}
 
 
-@pytest.mark.asyncio
 async def test_async_generator_tool_forwards_nested_end_events():
     async def nested_event_stream():
         yield Event.start(
@@ -796,7 +781,6 @@ async def test_async_generator_tool_forwards_nested_end_events():
     assert tool_ends[0].content.get("result") == {"tool": "done"}
 
 
-@pytest.mark.asyncio
 async def test_async_generator_skips_none_raw_chunks():
     async def stream_with_none():
         yield None
@@ -822,7 +806,6 @@ async def test_async_generator_skips_none_raw_chunks():
     assert "ok" in delta_contents
 
 
-@pytest.mark.asyncio
 async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -893,7 +876,6 @@ async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
     assert not any(e.type == EventType.ERROR for e in events)
 
 
-@pytest.mark.asyncio
 async def test_user_interaction_generator_timeout_resumes_after_interaction_completion():
     async def interaction_then_hangs_after_answer():
         yield Event(
@@ -938,7 +920,6 @@ async def test_user_interaction_generator_timeout_resumes_after_interaction_comp
     assert "timed out" in str(content.get("error_message", "")).lower()
 
 
-@pytest.mark.asyncio
 async def test_ask_question_tool_populates_request_owner_from_request_context(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1132,7 +1113,6 @@ def test_get_parameter_schema_clean_rejects_malformed_required_metadata(monkeypa
         get_parameter_schema_clean(model)
 
 
-@pytest.mark.asyncio
 async def test_async_generator_tool_timeout_is_enforced():
     async def slow_stream():
         await asyncio.sleep(0.2)
@@ -1162,7 +1142,6 @@ async def test_async_generator_tool_timeout_is_enforced():
     assert "timed out" in str(content.get("error_message", "")).lower()
 
 
-@pytest.mark.asyncio
 async def test_async_generator_uses_remaining_timeout_after_execution_phase():
     async def staged_stream():
         await asyncio.sleep(0.03)

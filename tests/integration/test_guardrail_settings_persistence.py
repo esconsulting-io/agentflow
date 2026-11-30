@@ -8,6 +8,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
 from framework.database.connection import get_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
@@ -25,13 +26,11 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
-from framework.services.subagent_service import SubAgentService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.regression,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
@@ -332,7 +331,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
         guardrail = await db.get_db_guardrail(PII_GUARDRAIL_ID)
         assert guardrail is not None
         agent_a = (await db.list_agents(limit=1))[0].id
-        agent_b = await SubAgentService.create_agent(
+        agent_b = await AgentConfigurationService.create_agent(
             user_id="guardrail-disposable-test",
             name=f"Guardrail Isolation {uuid.uuid4().hex}",
             description="disposable isolation test agent",
@@ -373,7 +372,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
             updated_by="catalog-test",
         )
 
-        agent_c = await SubAgentService.create_agent(
+        agent_c = await AgentConfigurationService.create_agent(
             user_id="guardrail-disposable-test",
             name=f"Guardrail Catalog {uuid.uuid4().hex}",
             description="disposable catalog snapshot test agent",

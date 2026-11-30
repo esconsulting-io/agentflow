@@ -14,7 +14,6 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
 import os
-import sys
 import time
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 import uuid
@@ -26,9 +25,11 @@ from framework.cancellation import OperationCancelled, deregister_call, register
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
+from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.delegation_events import DelegationParked
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_error_classifier import (
@@ -38,6 +39,7 @@ from framework.services.agent_chat_error_classifier import (
 )
 from framework.services.execution_contract import (
     TERMINAL_DETAIL_KEYS,
+    build_terminal_agent_text_part_id,
     execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
     validate_terminal_outcome,
@@ -261,6 +263,7 @@ class ExecutionContext:
     guardrail_dialogue: tuple[dict[str, str], ...] = field(default=(), repr=False)
     # The result a run reports when it completes without producing new text.
     final_result_override: str | None = None
+    saved_agent_definition: SavedAgentDefinition | None = field(default=None, repr=False, kw_only=True)
     citation_invocation: "CitationInvocation | None" = field(default=None, repr=False)
     cancellation_token: asyncio.Event | None = None
     bearer_token: str | None = None
@@ -315,6 +318,7 @@ class ExecutionContext:
     # ``next_seq`` hands out must come from that block; ``None`` means the
     # context's range is not bounded by a reservation it tracks.
     seq_block_end: int | None = field(default=None)
+    _seq_rollover_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     # The resolved LLM model for this run, set by the owning Agent before tool
     # execution. Tool-executor compaction reads this so the per-call token
     # ceiling applies even when no per-execute ``model`` override is passed.
@@ -451,6 +455,26 @@ async def adopt_owned_seq_block(context: ExecutionContext, *, child_block_size: 
         context.seq_counter = owned_start
         context.seq_block_end = owned_start + block_size
     return reservation_start
+
+
+async def ensure_owned_seq_capacity(context: ExecutionContext) -> None:
+    """Renew a bounded producer's range before its next event/phase burst.
+
+    Allocation is asynchronous; synchronous builders still refuse an unowned
+    seq. The half-block reserve covers queued progress and concurrent phase
+    finalizers while a reservation is in flight. Only one rollover per context
+    queries at a time, and child adoption retains its monotonic-range check.
+    """
+    if context.conversation_id is None or context.seq_block_end is None:
+        return
+    from framework.services.conversation_service import ConversationService
+
+    reserve = max(1, ConversationService.DEFAULT_SEQ_BLOCK_SIZE // 2)
+    if context.seq_block_end - context.seq_counter >= reserve:
+        return
+    async with context._seq_rollover_lock:
+        while context.seq_block_end - context.seq_counter < reserve:
+            await adopt_owned_seq_block(context)
 
 
 @dataclass
@@ -886,6 +910,12 @@ class Executable(ABC):
 
         execution_setup_phase = None
         execution_start_event = None
+        try:
+            await ensure_owned_seq_capacity(context)
+        except BaseException:
+            if owns_registration:
+                await deregister_call(call_id)
+            raise
         if verbose or parent_call_id is None:
             # Create the lifecycle event before the first yield. A caller can
             # take an observable amount of time to request the next event from
@@ -978,15 +1008,31 @@ class Executable(ABC):
             annotate_llmobs_span,
             build_llmobs_context_tags,
             mark_llmobs_span_error,
-            sanitize_llmobs_value,
             start_llmobs_span,
         )
         from framework.observability.metrics import MetricsClient
-        from framework.observability.tracing import start_span, tag_span as _tag_span
+        from framework.observability.tracing import start_span
 
-        _obs_span_cm: Any | None = None
-        _obs_span: Any | None = None
-        _obs_span_closed = True
+        trace_span: Any | None = None
+
+        def close_trace_span(succeeded: bool, error_type: str | None = None, error_message: str | None = None) -> None:
+            nonlocal trace_span
+            if trace_span is None:
+                return
+            span, trace_span = trace_span, None
+            try:
+                if error_type:
+                    mark_llmobs_span_error(span=span, error_type=error_type, error_message=error_message)
+                    span.set_tag("error.msg", redact_text(error_message or ""))
+                span.set_tag("success", succeeded)
+                span.set_metric("duration_ms", (time.perf_counter() - start_time) * 1000)
+            except Exception as exc:  # noqa: BLE001 — tag failures must not prevent span closure
+                logger.warning("Execution trace annotation failed", data={"error_type": type(exc).__name__})
+            try:
+                trace_context.__exit__(None, None, None)
+            except Exception as exc:  # noqa: BLE001 — backend teardown must not block terminal events
+                logger.warning("Execution trace closure failed", data={"error_type": type(exc).__name__})
+
         llmobs_handle: LLMObsSpanHandle | None = None
         try:
             request_context = kwargs.get("request_context")
@@ -999,7 +1045,7 @@ class Executable(ABC):
                 request_context=request_context,
             )
 
-            _obs_span_cm = start_span(
+            trace_context = start_span(
                 f"{self.role.value}.execute",
                 resource=self.name,
                 tags={
@@ -1010,8 +1056,7 @@ class Executable(ABC):
                     **span_tags,
                 },
             )
-            _obs_span = _obs_span_cm.__enter__()
-            _obs_span_closed = False
+            trace_span = trace_context.__enter__()
 
             if context.parent_call_id is None:
                 llmobs_kind = "workflow" if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) else "tool"
@@ -1020,7 +1065,7 @@ class Executable(ABC):
                     name=self.name,
                     ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
                     session_id=context.conversation_id or context.root_call_id or context.call_id,
-                    input_data=sanitize_llmobs_value(input),
+                    input_data=input,
                     tags=span_tags,
                 )
         except BaseException as exc:
@@ -1037,9 +1082,13 @@ class Executable(ABC):
                 )
             if llmobs_handle is not None:
                 llmobs_handle.close()
-            if _obs_span_cm is not None and not _obs_span_closed:
-                with contextlib.suppress(Exception):
-                    _obs_span_cm.__exit__(*sys.exc_info())
+            close_trace_span(
+                False,
+                None
+                if isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit))
+                else type(exc).__name__,
+                str(exc),
+            )
             if owns_registration:
                 await deregister_call(call_id)
             raise
@@ -1061,10 +1110,13 @@ class Executable(ABC):
                 )
             if llmobs_handle is not None:
                 llmobs_handle.close()
-            if _obs_span_cm is not None and not _obs_span_closed:
-                with contextlib.suppress(Exception):
-                    _obs_span_cm.__exit__(type(exc), exc, exc.__traceback__)
-                _obs_span_closed = True
+            close_trace_span(
+                False,
+                None
+                if isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit))
+                else type(exc).__name__,
+                str(exc),
+            )
             if owns_registration:
                 await deregister_call(call_id)
             raise
@@ -1084,7 +1136,12 @@ class Executable(ABC):
             # suspended yield, which would kill post-yield persistence
             # nondeterministically.
             async with contextlib.aclosing(self._do(input, context, **kwargs)) as _do_stream:
-                async for event in _do_stream:
+                while True:
+                    await ensure_owned_seq_capacity(context)
+                    try:
+                        event = await anext(_do_stream)
+                    except StopAsyncIteration:
+                        break
                     setup_end_event = close_execution_setup_phase()
                     if setup_end_event is not None:
                         yield setup_end_event
@@ -1264,39 +1321,14 @@ class Executable(ABC):
             if setup_end_event is not None:
                 yield setup_end_event
 
-            try:
-                _obs_span_cm.__exit__(*sys.exc_info())
-                _obs_span_closed = True
-            except Exception:  # noqa: BLE001 — observability teardown must not block cancellation events
-                pass
+            close_trace_span(False)
 
-            # Persist a root-level cancelled assistant segment so timeline reconstruction
-            # preserves the assistant turn across page refreshes.
-            if (
-                context.conversation_id
-                and self.role == ExecutionType.AGENT
-                and parent_call_id is None
-                and not _has_durable_assistant_message_state(context)
-            ):
-                try:
-                    from framework.services.execution_service import ExecutionService
-
-                    await ExecutionService.record_agent_text_segment(
-                        conversation_id=context.conversation_id,
-                        call_id=call_id,
-                        parent_call_id=None,
-                        root_call_id=context.root_call_id,
-                        content="",
-                        seq=context.next_seq(),
-                        extra_metadata={
-                            "cancelled": True,
-                            "terminal_outcome": cancel_outcome,
-                        },
-                        status="cancelled",
-                    )
-                except (ValueError, TypeError, RuntimeError):
-                    # Never block cancellation event streaming on persistence failures.
-                    pass
+            await self._persist_terminal_marker(
+                context,
+                content="",
+                status="cancelled",
+                metadata={"cancelled": True, "terminal_outcome": cancel_outcome},
+            )
 
             yield Event.end(
                 call_id=call_id,
@@ -1314,7 +1346,7 @@ class Executable(ABC):
             )
             return
 
-        except DelegationParked:
+        except (DelegationParked, ApprovalDispatchParked):
             success = False
             execution_status = "waiting"
             # Usage is already recorded per actual provider call. This attempt
@@ -1323,6 +1355,12 @@ class Executable(ABC):
 
         except asyncio.CancelledError:
             # Preserve cooperative cancellation semantics end-to-end.
+            from framework.services.foreground_continuations import preserve_interrupted_foreground_join
+
+            if await preserve_interrupted_foreground_join(context):
+                success = False
+                execution_status = "waiting"
+                raise
             success = False
             execution_status = "cancelled"
             final_result = None
@@ -1377,11 +1415,7 @@ class Executable(ABC):
             if setup_end_event is not None:
                 yield setup_end_event
 
-            try:
-                _obs_span_cm.__exit__(*sys.exc_info())
-                _obs_span_closed = True
-            except Exception:  # noqa: BLE001 — observability teardown must not block error events
-                pass
+            close_trace_span(False, terminal_error_type, terminal_error_message)
 
             error_info = None
             if isinstance(e, FrameworkError):
@@ -1413,9 +1447,9 @@ class Executable(ABC):
             )
             # The classifier owns the user-facing wording for the error
             # categories it can phrase actionably (e.g. context-window
-            # overflow). Prefer it over the raw provider string so a provider
-            # ContextWindowExceededError reaches the user with the same
-            # guidance the inline HistoryBudgetExceeded path emits.
+            # overflow). Prefer it over the raw provider string so a
+            # post-recovery ContextWindowExceededError reaches the user with
+            # actionable guidance alongside the recorded failure category.
             classifier_user_message = error_classification.pop("user_message", None)
             if isinstance(classifier_user_message, str) and classifier_user_message:
                 safe_error_message = classifier_user_message
@@ -1428,41 +1462,17 @@ class Executable(ABC):
                 key: base_error_info[key] for key in STRUCTURED_ERROR_INFO_KEYS if base_error_info.get(key)
             }
 
-            # Persist error as agent text part for root-level agent executions only.
-            # This ensures errors are visible on page refresh.
-            if (
-                context.conversation_id
-                and self.role == ExecutionType.AGENT
-                and parent_call_id is None  # Only root agent, not nested
-                and not _has_durable_assistant_message_state(context)
-            ):
-                try:
-                    from framework.services.execution_service import ExecutionService
-
-                    error_content = "**Error**: Agent run failed."
-                    await ExecutionService.record_agent_text_segment(
-                        conversation_id=context.conversation_id,
-                        call_id=call_id,
-                        parent_call_id=parent_call_id,
-                        root_call_id=call_id,
-                        content=error_content,
-                        seq=context.next_seq(),
-                        extra_metadata=error_part_extra_metadata(
-                            error_type=safe_error_type,
-                            error_message=safe_error_message,
-                            classification=error_classification,
-                            structured_extras=structured_error_info,
-                        ),
-                    )
-                except (ValueError, TypeError, RuntimeError) as persist_err:
-                    logger.error(
-                        "Failed to persist error text",
-                        data={
-                            "conversation_id": context.conversation_id,
-                            "call_id": call_id,
-                            "error": str(persist_err),
-                        },
-                    )
+            await self._persist_terminal_marker(
+                context,
+                content="**Error**: Agent run failed.",
+                status="failed",
+                metadata=error_part_extra_metadata(
+                    error_type=safe_error_type,
+                    error_message=safe_error_message,
+                    classification=error_classification,
+                    structured_extras=structured_error_info,
+                ),
+            )
 
             # Preserve stable keys (error_message/error_type) while adding minimal context
             # for debugging and downstream handling.
@@ -1527,16 +1537,14 @@ class Executable(ABC):
                     else None
                 )
                 llmobs_output = (
-                    sanitize_llmobs_value(final_result)
+                    final_result
                     if success
-                    else sanitize_llmobs_value(
-                        {
-                            "status": llmobs_status,
-                            "error_type": safe_terminal_error_type,
-                            "error_message": safe_terminal_error_message,
-                            "result": final_result,
-                        }
-                    )
+                    else {
+                        "status": llmobs_status,
+                        "error_type": safe_terminal_error_type,
+                        "error_message": safe_terminal_error_message,
+                        "result": final_result,
+                    }
                 )
                 if execution_status == "failed":
                     mark_llmobs_span_error(
@@ -1554,26 +1562,9 @@ class Executable(ABC):
                 with contextlib.suppress(Exception):
                     llmobs_handle.close()
 
-            # Close observability span and emit metrics
-            try:
-                if execution_status == "failed":
-                    mark_llmobs_span_error(
-                        span=_obs_span,
-                        error_type=terminal_error_type,
-                        error_message=terminal_error_message,
-                    )
-                _tag_span("success", success)
-                if hasattr(_obs_span, "set_metric"):
-                    _obs_span.set_metric("duration_ms", duration * 1000)
-                else:
-                    _tag_span("duration_ms", duration * 1000)
-                if execution_status == "failed" and terminal_error_type:
-                    _tag_span("error.type", redact_text(terminal_error_type, max_chars=256))
-                    _tag_span("error.msg", redact_text(terminal_error_message or ""))
-                if not _obs_span_closed:
-                    _obs_span_cm.__exit__(None, None, None)
-            except Exception:  # noqa: BLE001 — observability teardown must not block terminal events
-                pass
+            close_trace_span(
+                success, terminal_error_type if execution_status == "failed" else None, terminal_error_message
+            )
 
             try:
                 _obs_metrics = MetricsClient.get()
@@ -1772,6 +1763,7 @@ class Executable(ABC):
                 )
             if terminal_details:
                 end_metadata.additional_data.update(terminal_details)
+            await ensure_owned_seq_capacity(context)
             end_event = Event.end(
                 call_id=call_id,
                 result=final_result,
@@ -1784,6 +1776,48 @@ class Executable(ABC):
             if final_reasoning_result is not None and isinstance(end_event.content, dict):
                 end_event.content["reasoning_summary"] = final_reasoning_result
             yield end_event
+
+    async def _persist_terminal_marker(
+        self,
+        context: ExecutionContext,
+        *,
+        content: str,
+        status: Literal["cancelled", "failed"],
+        metadata: dict[str, Any],
+    ) -> None:
+        if (
+            not context.conversation_id
+            or self.role != ExecutionType.AGENT
+            or context.parent_call_id is not None
+            or _has_durable_assistant_message_state(context)
+        ):
+            return
+        from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
+        from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+        from framework.services.outbox_service import enqueue_outbox
+
+        # Stable across an uncertain commit/replay; ordinary response parts remain untouched.
+        part_id = build_terminal_agent_text_part_id(context.conversation_id, context.call_id, status)
+        try:
+            await ensure_owned_seq_capacity(context)
+            await enqueue_outbox(
+                HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                {
+                    "conversation_id": context.conversation_id,
+                    "call_id": context.call_id,
+                    "parent_call_id": None,
+                    "root_call_id": context.root_call_id,
+                    "part_id": part_id,
+                    "content": content,
+                    "seq": context.next_seq(),
+                    "status": status,
+                    "extra_metadata": metadata,
+                },
+            )
+        except RootTurnAuthorityLost:
+            # A replaced producer cannot register new transcript writes. Its
+            # durable run outcome belongs to the current owner/recovery path.
+            return
 
     def get_performance_stats(self) -> dict[str, Any]:
         """Get performance statistics."""

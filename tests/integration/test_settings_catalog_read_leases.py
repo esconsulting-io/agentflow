@@ -20,7 +20,7 @@ from framework.mcp import service as mcp_service
 from framework.skills import get_skill_by_id, list_skills
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @asynccontextmanager
@@ -43,7 +43,6 @@ async def catalog_fixture(monkeypatch, count):
 
     for module in (skills, artifact_types, mcp_servers, mcp_service):
         monkeypatch.setattr(module, "get_database", database)
-    monkeypatch.setattr(skills, "is_tenant_admin_principal", permitted)
     monkeypatch.setattr(skills, "_require_skill_admin", permitted)
     monkeypatch.setattr(artifact_types, "is_tenant_admin_principal", permitted)
     monkeypatch.setattr(mcp_servers, "_require_mcp_admin", permitted)
@@ -397,8 +396,8 @@ async def test_artifact_type_list_carries_renderer_fields_and_detail_adds_the_bo
 
 
 async def test_artifact_type_renderer_flag_matches_every_definition_shape(monkeypatch):
-    async with catalog_fixture(monkeypatch, 4) as (db, ids, _body, principal, _name):
-        none_id, empty_mdx_id, mdx_id, render_spec_id = ids
+    async with catalog_fixture(monkeypatch, 3) as (db, ids, _body, principal, _name):
+        none_id, empty_mdx_id, mdx_id = ids
         example = json.dumps({"title": "x"})
         async with db.async_session_factory() as session:
             for ident, source in ((empty_mdx_id, ""), (mdx_id, "<p>x</p>")):
@@ -409,14 +408,7 @@ async def test_artifact_type_renderer_flag_matches_every_definition_shape(monkey
                     ),
                     {"source": source, "example": example, "id": UUID(ident)},
                 )
-            await session.execute(
-                text(
-                    "UPDATE artifacts SET render_spec=CAST(:spec AS jsonb), example_content=CAST(:example AS jsonb), "
-                    "supports_streaming=false WHERE id=:id"
-                ),
-                {"spec": json.dumps({"sections": []}), "example": example, "id": UUID(render_spec_id)},
-            )
             await session.commit()
         summaries = await artifact_types.list_artifact_types(include_unavailable=True, current_user=principal)
         flags = {item.id: item.has_custom_renderer for item in summaries if item.id in ids}
-        assert flags == {none_id: False, empty_mdx_id: False, mdx_id: True, render_spec_id: True}
+        assert flags == {none_id: False, empty_mdx_id: False, mdx_id: True}

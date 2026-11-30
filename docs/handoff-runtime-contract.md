@@ -60,6 +60,50 @@ user-interaction events or explicitly live progress. Every pending approval or
 question event must project exactly one active conversation marker, including
 background sub-agent execution.
 
+### Chat stream transport
+
+The OpenAPI responses for chat and run replay identify the decoded SSE data
+object with `text/event-stream.x-sse-data-schema`. The referenced
+`RunStreamEvent` schema distinguishes execution events, acceptance, run start,
+subscriber detach, duplicate-submit recovery and cancellation. Execution
+content stays specific to the producing agent or tool.
+
+Use the run event URL in the acceptance or start payload to follow the same run.
+Send its last SSE `id` as `Last-Event-ID` on reconnect. The producer's `seq`
+orders execution events and can differ from the journal position.
+On HTTP 410 or subscriber detach, reload the conversation snapshot. The journal
+retains up to 8,192 frames for one hour after the latest write.
+
+The retained stream carries the run and conversation IDs on every replayed frame, including
+when reconnecting after admission. The live journal adds the run ID once the run is assigned.
+The SPA consumes `RunStreamEvent` from its generated public HTTP component types. Refresh it
+with the [HTTP consumer contract workflow](operations/http-consumer-contracts.md).
+
+### Durable conversation recovery transport
+
+`GET /conversations/{conversation_id}/stream` publishes its decoded data as the
+`ConversationStreamEvent` discriminated schema through the same `x-sse-data-schema`
+media extension. The route emits only snapshot, update and complete envelopes;
+HTTP remains `text/event-stream`, not a second JSON response format. The HTTP
+handoff validates/serializes these models and closes the underlying observer on
+teardown. Metadata, runs and markers reuse the canonical JSON DTOs; rendered
+message and tool content keeps the timeline's flexible JSON contract.
+
+Reconnect always starts with a current full snapshot. Updates carry changed
+messages plus a `ConversationStreamPartDelta` status/feedback patch, not a full
+conversation part; a patch need not include `conversation_id` or execution input.
+Readers must merge patches into retained part fields, not discard prior content.
+The SDK continues decoding historical full parts when that older producer shape
+is present. `seq` is the durable maximum part sequence and can stay unchanged
+across snapshot/update/complete. Deduplicate by the opaque `event_id` (also the
+SSE `id`); the complete sentinel has its own `:complete` suffix.
+
+The real PostgreSQL HTTP/SSE regression in
+`tests/integration/test_conversation_stream_wire.py` qualifies every emitted
+frame against the exported schema and preserves deeply nested tool input. The
+SDK's recovery reducer test covers same-sequence distinct frames, minimal
+patches, existing content retention and historical full-part/date decoding.
+
 ## Attachments
 
 Attachment access requires tenant scope plus one of:
@@ -81,3 +125,17 @@ Provider adapters must not silently repair invalid persisted or per-call
 settings. Agent Lab, main chat, and sub-agent execution share the same defaults,
 and regression coverage must follow those defaults through agent request
 assembly rather than assert a provider mock in isolation.
+
+
+## Reading and stopping a run
+
+Use the server-issued run ID from the start event to read the lifecycle row with
+`GET /api/v1/runs/{run_id}` or request a stop with
+`POST /api/v1/runs/{run_id}/cancel`. Follow the event's `run_events_url` to
+reconnect. Sending the last received SSE ID in `Last-Event-ID` resumes the
+same execution. If the journal returns 410, read the conversation snapshot.
+
+A workflow that needs to cancel before receiving a run ID can prepare its
+client request with `POST /api/v1/runs/client-request/prepare`. Submit the
+returned scope and execution identity to `POST /api/v1/runs/client-request/cancel`.
+The cancellation receipt records whether producer draining has finished.

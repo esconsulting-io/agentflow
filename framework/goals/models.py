@@ -13,9 +13,8 @@ from typing import Annotated, Any, Literal, TypeAlias, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
-from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
-from framework.utils.datetime_utils import utc_now_naive
+GOAL_BUDGET_CONTEXT_METADATA_KEY = "agentflow_budget_context"
+GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY = "agentflow_knowledge_base_scope"
 
 JsonObject: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
 StrictPositiveInt: TypeAlias = Annotated[int, Field(strict=True, ge=1)]
@@ -125,13 +124,11 @@ def _validate_optional_canonical_string(
     return _validate_canonical_string(value, field_name, max_chars=max_chars)
 
 
-def _validate_future_utc_naive(value: datetime | None, field_name: str) -> datetime | None:
+def _validate_utc_naive(value: datetime | None, field_name: str) -> datetime | None:
     if value is None:
         return None
     if value.tzinfo is not None:
         raise ValueError(f"{field_name} must be UTC-naive without timezone info")
-    if value <= utc_now_naive():
-        raise ValueError(f"{field_name} must be in the future")
     return value
 
 
@@ -259,7 +256,7 @@ class GoalCreate(_StrictGoalModel):
     @field_validator("deadline_at")
     @classmethod
     def _validate_deadline_at(cls, value: datetime | None) -> datetime | None:
-        return _validate_future_utc_naive(value, "deadline_at")
+        return _validate_utc_naive(value, "deadline_at")
 
     @model_validator(mode="after")
     def _require_attributable_actor(self) -> GoalCreate:
@@ -307,7 +304,7 @@ class GoalDetailsUpdate(_StrictGoalModel):
     @field_validator("deadline_at")
     @classmethod
     def _validate_deadline_at(cls, value: datetime | None) -> datetime | None:
-        return _validate_future_utc_naive(value, "deadline_at")
+        return _validate_utc_naive(value, "deadline_at")
 
     @field_validator("idempotency_key")
     @classmethod
@@ -472,6 +469,7 @@ class GoalRunData(_StrictGoalModel):
     objective: str
     status: GoalRunStatus
     version: StrictPositiveInt
+    transition_event_part_id: str | None = Field(default=None, exclude=True)
     created_by_user_id: str | None = None
     current_summary: str | None = None
     current_status_message: str | None = None

@@ -5,8 +5,6 @@ import pytest
 from app.api_errors import ApiError
 from app.endpoints import artifact_types
 
-pytestmark = [pytest.mark.unit]
-
 
 def test_review_metadata_accepts_declared_resolver_action() -> None:
     artifact_types._validate_review_metadata(

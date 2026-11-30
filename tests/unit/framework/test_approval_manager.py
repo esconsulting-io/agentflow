@@ -1,18 +1,19 @@
 import asyncio
 import contextlib
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from framework.database.connection import tenant_context
+from framework.database.connection import require_resolved_tenant_name, set_current_tenant, tenant_context
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalDecisionOutcome,
     ApprovalInvalidStatusError,
+    ApprovalNotFoundError,
     ApprovalOrphanedError,
     ApprovalRequest,
     ApprovalResponse,
-    ApprovalStats,
     ApprovalStatus,
 )
 from framework.services import (
@@ -21,9 +22,14 @@ from framework.services import (
 )
 from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
+from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 from tests.utils.approval_artifacts import install_approval_artifact_store
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+@pytest.fixture(autouse=True)
+async def _bound_approval_tenant():
+    async with tenant_context("approval-unit-tenant"):
+        yield
 
 
 def _approval_request(*, timeout_seconds: int | None = None) -> ApprovalRequest:
@@ -47,8 +53,8 @@ def _approval_response() -> ApprovalResponse:
 
 
 def _disable_distributed_coordination(monkeypatch) -> None:
-    for variable in ("REDIS_URL", "UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS"):
-        monkeypatch.delenv(variable, raising=False)
+    reset_process_settings(monkeypatch, "UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS")
+    monkeypatch.setattr(approval_manager_module.config_settings, "REDIS_URL", None)
 
 
 def test_approval_defaults_never_expire() -> None:
@@ -223,91 +229,6 @@ class _FakeApprovalRedis:
 
 
 @pytest.mark.asyncio
-async def test_update_statistics_concurrent_updates_are_consistent():
-    manager = ApprovalManager()
-    request = _approval_request()
-
-    count = 100
-    await asyncio.gather(*(manager._update_statistics(request, _approval_response(), 2.0) for _ in range(count)))
-
-    stats = manager.approval_stats[request.tool_id]
-    assert stats.total_requests == count
-    assert stats.approved_count == count
-    # Running average of a constant 2.0 must stay exactly 2.0 — a torn
-    # read-modify-write of total_requests would corrupt the divisor.
-    assert stats.avg_response_time == pytest.approx(2.0)
-    assert stats.success_rate == pytest.approx(1.0)
-
-
-@pytest.mark.asyncio
-async def test_update_statistics_holds_stats_lock_during_mutation(monkeypatch):
-    manager = ApprovalManager()
-    request = _approval_request()
-
-    # The mutation of the shared per-tool stats must run while _stats_lock is
-    # held so concurrent updates cannot interleave the read-modify-write.
-    locked_during_mutation = False
-    original_calculate = ApprovalStats.calculate_success_rate
-
-    def _probe(self):
-        nonlocal locked_during_mutation
-        locked_during_mutation = manager._stats_lock.locked()
-        return original_calculate(self)
-
-    monkeypatch.setattr(ApprovalStats, "calculate_success_rate", _probe)
-
-    await manager._update_statistics(request, _approval_response(), 1.0)
-
-    assert locked_during_mutation is True
-
-
-@pytest.mark.asyncio
-async def test_update_statistics_tracks_orphaned_terminal_state():
-    manager = ApprovalManager()
-    request = _approval_request()
-
-    orphaned = ApprovalResponse(
-        request_id="approval_1",
-        status=ApprovalStatus.ORPHANED,
-        approver="system",
-    )
-    await manager._update_statistics(request, orphaned, 1.0)
-
-    stats = manager.approval_stats[request.tool_id]
-    assert stats.total_requests == 1
-    assert stats.orphaned_count == 1
-    assert stats.success_rate == pytest.approx(0.0)
-
-
-@pytest.mark.asyncio
-async def test_durable_statistics_include_response_time_average(monkeypatch):
-    manager = ApprovalManager()
-    store = install_approval_artifact_store(monkeypatch)
-    first_request = _approval_request()
-    second_request = _approval_request().model_copy(update={"id": "approval_2"})
-
-    await manager._ensure_persisted_request(first_request)
-    first_response = _approval_response()
-    first_response.timestamp = first_request.timestamp + timedelta(seconds=3)
-    await manager._persist_response_state(first_request, first_response)
-
-    await manager._ensure_persisted_request(second_request)
-    second_response = _approval_response().model_copy(update={"request_id": "approval_2", "response_time_seconds": 1.0})
-    second_response.timestamp = second_request.timestamp + timedelta(seconds=1)
-    await manager._persist_response_state(second_request, second_response)
-
-    for artifact in store.values():
-        artifact.state["response_time_seconds"] = 21600.0
-
-    stats = await manager.get_approval_statistics(first_request.tool_id)
-
-    assert stats is not None
-    assert stats.total_requests == 2
-    assert stats.approved_count == 2
-    assert stats.avg_response_time == pytest.approx(2.0)
-
-
-@pytest.mark.asyncio
 async def test_register_pending_request_persists_before_returning_waiter(monkeypatch):
     store = install_approval_artifact_store(monkeypatch)
     manager = ApprovalManager()
@@ -323,7 +244,7 @@ async def test_register_pending_request_persists_before_returning_waiter(monkeyp
 
     assert request.id in store
     assert store[request.id].state["status"] == ApprovalStatus.PENDING.value
-    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, None))
+    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
     assert request.id not in manager.timeout_tasks
     await manager.cleanup_request(request.id)
 
@@ -447,6 +368,7 @@ async def test_redis_coordinator_restarts_when_waiter_arrives_as_task_exits(monk
 
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = require_resolved_tenant_name()
     manager.response_futures[request.id] = future
     manager.redis_coordination.start()
     assert manager.redis_coordination.task is first_task
@@ -502,6 +424,7 @@ async def test_redis_coordinator_restarts_when_waiter_arrives_during_idle_stop(m
 
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = require_resolved_tenant_name()
     manager.response_futures[request.id] = future
     manager.redis_coordination.start()
     assert manager.redis_coordination.task is first_task
@@ -521,6 +444,7 @@ async def test_redis_coordinator_does_not_restart_after_poll_failure(monkeypatch
     request = _approval_request()
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = require_resolved_tenant_name()
     manager.response_futures[request.id] = future
 
     async def _fail():
@@ -544,6 +468,7 @@ async def test_redis_coordinator_backs_off_during_outage(monkeypatch):
     request = _approval_request()
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = require_resolved_tenant_name()
     manager.response_futures[request.id] = future
     sleep_delays: list[float] = []
 
@@ -557,7 +482,7 @@ async def test_redis_coordinator_backs_off_during_outage(monkeypatch):
 
     monkeypatch.setattr(manager.redis_coordination, "read_responses", _unavailable)
     monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.5)
-    monkeypatch.setattr(approval_manager_module.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(approval_redis_module, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": _sleep})))
 
     await manager.redis_coordination.run()
 
@@ -570,6 +495,7 @@ async def test_redis_coordinator_backs_off_failed_durable_response_writes(monkey
     request = _approval_request().model_copy(update={"conversation_id": None})
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = require_resolved_tenant_name()
     manager.response_futures[request.id] = future
     clock = 0.0
     resolution_attempts = 0
@@ -591,8 +517,8 @@ async def test_redis_coordinator_backs_off_failed_durable_response_writes(monkey
     monkeypatch.setattr(manager.redis_coordination, "read_responses", _responses)
     monkeypatch.setattr(manager, "_resolve_request", _fail_resolution)
     monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.5)
-    monkeypatch.setattr(approval_manager_module.time, "monotonic", lambda: clock)
-    monkeypatch.setattr(approval_manager_module.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(approval_redis_module, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(approval_redis_module, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": _sleep})))
 
     await manager.redis_coordination.run()
 
@@ -695,7 +621,7 @@ async def test_redis_response_retries_after_transient_persistence_failure(monkey
     monkeypatch.setattr(manager, "_persist_response_state", _flaky_persist_response_state)
 
     future = await manager.register_pending_request(request)
-    fake_redis.values[manager.redis_coordination.response_key(request.id, None)] = (
+    fake_redis.values[manager.redis_coordination.response_key(request.id, "approval-unit-tenant")] = (
         _approval_response().model_dump_json()
     )
 
@@ -721,7 +647,7 @@ async def test_malformed_redis_response_fails_closed_without_stranding_waiter(mo
     monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
-    fake_redis.values[manager.redis_coordination.response_key(request.id, None)] = '{"request_id":'
+    fake_redis.values[manager.redis_coordination.response_key(request.id, "approval-unit-tenant")] = '{"request_id":'
 
     response = await asyncio.wait_for(future, timeout=1)
 
@@ -737,6 +663,7 @@ async def test_explicit_timeout_poll_recovers_after_redis_is_available(monkeypat
     request = _approval_request(timeout_seconds=30)
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = require_resolved_tenant_name()
     manager.response_futures[request.id] = future
     poll_count = 0
 
@@ -772,7 +699,7 @@ async def test_multi_worker_registration_fails_closed_when_owner_lease_cannot_be
     async def _redis():
         return _FailingRedis()
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
 
     with pytest.raises(ApprovalOrphanedError):
@@ -794,16 +721,16 @@ async def test_multi_worker_owner_restores_missing_liveness_lease(monkeypatch):
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
     monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
-    await fake_redis.delete(manager.redis_coordination.request_key(request.id, None))
+    await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
     await asyncio.wait_for(fake_redis.set_event.wait(), timeout=1)
 
-    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, None))
+    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
     assert future.done() is False
     assert store[request.id].state["status"] == ApprovalStatus.PENDING.value
     await manager.cleanup_request(request.id)
@@ -820,18 +747,17 @@ async def test_single_worker_replica_restores_missing_liveness_lease(monkeypatch
     async def _redis():
         return fake_redis
 
-    for variable in ("UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS"):
-        monkeypatch.delenv(variable, raising=False)
-    monkeypatch.setenv("REDIS_URL", "redis://approval-coordination")
+    reset_process_settings(monkeypatch, "UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS")
+    monkeypatch.setattr(approval_manager_module.config_settings, "REDIS_URL", "redis://approval-coordination")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
     monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
-    await fake_redis.delete(manager.redis_coordination.request_key(request.id, None))
+    await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
     await asyncio.wait_for(fake_redis.set_event.wait(), timeout=1)
 
-    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, None))
+    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
     assert future.done() is False
     assert store[request.id].state["status"] == ApprovalStatus.PENDING.value
     await manager.cleanup_request(request.id)
@@ -847,7 +773,9 @@ async def test_redis_refresh_error_is_not_treated_as_confirmed_lease_loss(monkey
             raise ConnectionError("redis unavailable")
 
     fake_redis = _RefreshFailingRedis()
-    await fake_redis.setex(manager.redis_coordination.request_key(request.id, None), 300, request.model_dump_json())
+    await fake_redis.setex(
+        manager.redis_coordination.request_key(request.id, "approval-unit-tenant"), 300, request.model_dump_json()
+    )
 
     async def _redis():
         return fake_redis
@@ -857,7 +785,7 @@ async def test_redis_refresh_error_is_not_treated_as_confirmed_lease_loss(monkey
     refreshed = await manager.redis_coordination.heartbeat_liveness_batch([request])
 
     assert refreshed == {request.id: None}
-    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, None))
+    assert await fake_redis.exists(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
 
 
 @pytest.mark.asyncio
@@ -866,7 +794,7 @@ async def test_liveness_restore_does_not_overwrite_a_concurrent_lease(monkeypatc
     request = _approval_request()
     concurrent_request = request.model_copy(update={"arguments": {"to": "winner@example.com"}})
     fake_redis = _FakeApprovalRedis()
-    request_key = manager.redis_coordination.request_key(request.id, None)
+    request_key = manager.redis_coordination.request_key(request.id, "approval-unit-tenant")
     await fake_redis.setex(request_key, 300, concurrent_request.model_dump_json())
 
     async def _redis():
@@ -913,6 +841,7 @@ async def test_orphan_claim_fences_owner_restore_and_remote_decision(monkeypatch
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     await owner._ensure_persisted_request(request)
     owner.pending_requests[request.id] = request
+    owner.request_tenants[request.id] = require_resolved_tenant_name()
     owner.response_futures[request.id] = future
 
     claimed = await cleanup.redis_coordination.claim_missing_for_orphan_batch([request])
@@ -956,14 +885,14 @@ async def test_restored_lease_retries_failed_durable_reconciliation(monkeypatch)
         reconciled.set()
         return False
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     monkeypatch.setattr(manager, "_settle_waiter_from_durable_terminal", _reconcile)
     monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
     monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
-    await fake_redis.delete(manager.redis_coordination.request_key(request.id, None))
+    await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
     await asyncio.wait_for(reconciled.wait(), timeout=1)
 
     assert reconciliation_calls == 2
@@ -984,13 +913,13 @@ async def test_live_waiter_stays_pending_when_missing_lease_cannot_be_restored(m
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
     monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
-    await fake_redis.delete(manager.redis_coordination.request_key(request.id, None))
+    await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
     await asyncio.wait_for(fake_redis.set_event.wait(), timeout=1)
 
     assert future.done() is False
@@ -1033,6 +962,7 @@ async def test_get_pending_approvals_merges_durable_requests_even_with_local_non
         }
     )
     manager.pending_requests[local_request.id] = local_request
+    manager.request_tenants[local_request.id] = require_resolved_tenant_name()
 
     await manager._ensure_persisted_request(durable_request)
 
@@ -1075,7 +1005,6 @@ async def test_concurrent_terminal_responses_persist_and_release_only_the_first_
     persistence_started = asyncio.Event()
     allow_persistence = asyncio.Event()
     persisted_responses: list[ApprovalResponse] = []
-    statistics_responses: list[ApprovalResponse] = []
 
     async def _persist_response_state(_request, response):
         persisted_responses.append(response)
@@ -1083,11 +1012,7 @@ async def test_concurrent_terminal_responses_persist_and_release_only_the_first_
         await allow_persistence.wait()
         return True
 
-    async def _update_statistics(_request, response, _response_time):
-        statistics_responses.append(response)
-
     monkeypatch.setattr(manager, "_persist_response_state", _persist_response_state)
-    monkeypatch.setattr(manager, "_update_statistics", _update_statistics)
 
     winning_resolution = asyncio.create_task(manager._resolve_request(request, approved))
     await persistence_started.wait()
@@ -1098,7 +1023,6 @@ async def test_concurrent_terminal_responses_persist_and_release_only_the_first_
     assert competing_resolution is None
     assert winner is approved
     assert persisted_responses == [approved]
-    assert statistics_responses == [approved]
     assert future.result() is approved
     assert request.id not in manager.resolving_requests
 
@@ -1213,7 +1137,7 @@ async def test_multi_worker_response_marks_stale_request_orphaned_when_owner_lea
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
 
     await manager._ensure_persisted_request(request)
@@ -1241,7 +1165,7 @@ async def test_remote_missing_lease_cannot_orphan_after_owner_restores_it(monkey
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     await owner._ensure_persisted_request(request)
 
@@ -1272,7 +1196,7 @@ async def test_multi_worker_response_does_not_orphan_fresh_request_during_lease_
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
 
     await manager._ensure_persisted_request(request)
@@ -1327,11 +1251,12 @@ async def test_competing_remote_decisions_atomically_claim_one_durable_winner(mo
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     await owner._ensure_persisted_request(request)
     await owner.redis_coordination.store_request(request, ttl_seconds=60)
     owner.pending_requests[request.id] = request
+    owner.request_tenants[request.id] = require_resolved_tenant_name()
     owner.response_futures[request.id] = future
 
     outcomes = await asyncio.gather(
@@ -1349,7 +1274,7 @@ async def test_competing_remote_decisions_atomically_claim_one_durable_winner(mo
 
     assert outcomes.count(ApprovalDecisionOutcome.ACCEPTED) == 1
     assert outcomes.count(ApprovalDecisionOutcome.REJECTED) == 1
-    raw_winner = fake_redis.values[owner.redis_coordination.response_key(request.id, None)]
+    raw_winner = fake_redis.values[owner.redis_coordination.response_key(request.id, "approval-unit-tenant")]
     winning_response = owner.redis_coordination.decode_response(request.id, raw_winner)
 
     await owner._resolve_request(request, winning_response)
@@ -1450,7 +1375,7 @@ async def test_remote_cancel_uses_redis_and_wakes_owner(monkeypatch):
     assert coordinator_task is not None
     try:
         for _ in range(20):
-            if await fake_redis.exists(owner.redis_coordination.request_key(request.id, None)):
+            if await fake_redis.exists(owner.redis_coordination.request_key(request.id, "approval-unit-tenant")):
                 break
             await asyncio.sleep(0.001)
         else:
@@ -1504,7 +1429,7 @@ async def test_cancel_without_live_waiter_marks_durable_request_orphaned(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_request_approval_task_cancellation_updates_fallback_stats(monkeypatch):
+async def test_request_approval_task_cancellation_cleans_up_non_durable_waiter(monkeypatch):
     manager = ApprovalManager()
     request = _approval_request().model_copy(update={"conversation_id": None})
 
@@ -1522,13 +1447,13 @@ async def test_request_approval_task_cancellation_updates_fallback_stats(monkeyp
     else:
         raise AssertionError("approval request was not registered as pending")
 
+    waiter = manager.response_futures[request.id]
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    stats = manager.approval_stats[request.tool_id]
-    assert stats.total_requests == 1
-    assert stats.cancelled_count == 1
+    assert waiter.cancelled()
+    assert request.id not in manager.response_futures
     assert request.id not in manager.pending_requests
 
 
@@ -1545,6 +1470,7 @@ async def test_cleanup_expired_requests_ignores_in_memory_requests_from_other_te
     )
     future = asyncio.get_running_loop().create_future()
     manager.pending_requests[request.id] = request
+    manager.request_tenants[request.id] = require_resolved_tenant_name()
     manager.response_futures[request.id] = future
     manager.request_tenants[request.id] = "tenant_b"
 
@@ -1599,12 +1525,12 @@ async def test_cleanup_orphaned_requests_batches_lease_checks_and_orphan_claims(
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     await manager._ensure_persisted_request(live_request)
     await manager._ensure_persisted_request(orphaned_request)
     await fake_redis.setex(
-        manager.redis_coordination.request_key(live_request.id, None),
+        manager.redis_coordination.request_key(live_request.id, "approval-unit-tenant"),
         300,
         live_request.model_dump_json(),
     )
@@ -1626,7 +1552,7 @@ async def test_cleanup_orphaned_requests_skips_when_configured_redis_is_unavaila
     async def _no_redis():
         return None
 
-    monkeypatch.setenv("REDIS_URL", "redis://redis.example.test:6379/0")
+    monkeypatch.setattr(approval_manager_module.config_settings, "REDIS_URL", "redis://redis.example.test:6379/0")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _no_redis)
 
     await manager._ensure_persisted_request(request)
@@ -1647,7 +1573,7 @@ async def test_multi_worker_cleanup_orphans_stale_request_after_owner_lease_expi
     async def _redis():
         return fake_redis
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
 
     await manager._ensure_persisted_request(request)
@@ -1671,7 +1597,7 @@ async def test_orphan_cleanup_does_not_overwrite_completed_decision(monkeypatch)
     async def _stale_pending_snapshot(*, include_expired=False):  # noqa: ARG001
         return [request]
 
-    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     monkeypatch.setattr(manager, "get_pending_approvals", _stale_pending_snapshot)
 
@@ -1710,3 +1636,95 @@ async def test_delayed_cleanup_does_not_persist_discovery_time_as_approval_wait(
     await manager._resolve_request(request, response)
     assert store[request.id].state["response_time_seconds"] == expected
     assert (await ArtifactService.get_approval_response(request.id)).response_time_seconds == expected
+
+
+async def test_local_approval_lookup_requires_canonical_tenant_and_preserves_standalone(monkeypatch):
+    from config.settings import settings
+
+    store = install_approval_artifact_store(monkeypatch)
+    manager = ApprovalManager()
+    _disable_distributed_coordination(monkeypatch)
+
+    async def no_redis():
+        return None
+
+    monkeypatch.setattr(approval_manager_module, "get_shared_redis", no_redis)
+    request = _approval_request()
+    async with tenant_context("tenant_b"):
+        future = await manager.register_pending_request(request)
+    # A standalone operator's configured database is tenant_a, not a wildcard over cached waiters.
+    set_current_tenant(None)
+    monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "configured")
+    monkeypatch.setenv("TENANT", "tenant_a")
+    with pytest.raises(ValueError, match="already bound to another tenant"):
+        await manager.register_pending_request(request)
+    with pytest.raises(ApprovalNotFoundError):
+        await manager.cleanup_request(request.id)
+
+    # Isolate the actual in-process fast path from the fixture's durable store.
+    async def absent(*args, **kwargs):
+        return None
+
+    async def no_requests(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(ArtifactService, "get_approval_request", absent)
+    monkeypatch.setattr(ArtifactService, "list_approval_requests", no_requests)
+    assert await manager.get_approval_request(request.id) is None
+    assert await manager.get_pending_approvals() == []
+    assert not future.done()
+    monkeypatch.setenv("TENANT", "tenant_b")
+    assert await manager.get_approval_request(request.id) is request
+    assert await manager.get_pending_approvals() == [request]
+    monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
+    with pytest.raises(RuntimeError, match="tenant"):
+        await manager.get_approval_request(request.id)
+    assert store[request.id].state["status"] == "pending"
+    async with tenant_context("tenant_b"):
+        await manager.cleanup_request(request.id)
+
+
+async def test_shared_approval_poller_settles_each_request_under_its_own_tenant(monkeypatch):
+    from framework.context.tool_context import get_auth_principal, service_principal_context
+
+    store = install_approval_artifact_store(monkeypatch)
+    manager = ApprovalManager()
+    redis = _FakeApprovalRedis()
+
+    async def get_redis():
+        return redis
+
+    monkeypatch.setattr(approval_manager_module, "get_shared_redis", get_redis)
+    monkeypatch.setattr(manager.redis_coordination, "start", lambda: None)
+    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    requests = [
+        (_approval_request().model_copy(update={"id": "approval_" + tenant}), tenant)
+        for tenant in ("tenant_a", "tenant_b")
+    ]
+    futures = []
+    for request, tenant in requests:
+        async with tenant_context(tenant):
+            with service_principal_context(tenant):
+                futures.append(await manager.register_pending_request(request))
+        response = _approval_response().model_copy(update={"request_id": request.id})
+        redis.values[manager.redis_coordination.response_key(request.id, tenant)] = response.model_dump_json()
+
+    seen = []
+    persist = manager._persist_response_state
+
+    async def persist_in_bound_tenant(request, response):
+        principal = get_auth_principal()
+        seen.append((request.id, require_resolved_tenant_name(), principal.tenant_name))
+        return await persist(request, response)
+
+    monkeypatch.setattr(manager, "_persist_response_state", persist_in_bound_tenant)
+    async with tenant_context("tenant_a"):
+        with service_principal_context("tenant_a"):
+            await asyncio.wait_for(manager.redis_coordination.run(), timeout=1)
+            assert require_resolved_tenant_name() == get_auth_principal().tenant_name == "tenant_a"
+    assert seen == [(request.id, tenant, tenant) for request, tenant in requests]
+    assert [future.result().status for future in futures] == [ApprovalStatus.APPROVED] * 2
+    for request, tenant in requests:
+        assert store[request.id].state["status"] == "approved"
+        async with tenant_context(tenant):
+            await manager.cleanup_request(request.id)

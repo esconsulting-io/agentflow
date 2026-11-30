@@ -11,8 +11,10 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
+from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
+    require_artifact as _require_artifact,
     try_queue_goal_progress_after_artifact_action as _try_queue_goal_progress_after_artifact_action,
 )
 from app.endpoints._artifact_response import (
@@ -21,6 +23,7 @@ from app.endpoints._artifact_response import (
     artifacts_to_responses,
 )
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
+from app.endpoints.download_headers import download_responses
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.request_context import (
@@ -36,6 +39,12 @@ from framework.artifacts.follow_up import (
     KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
     artifact_action_follow_up_part_id,
 )
+from framework.artifacts.plans import (
+    MAX_PLAN_UPDATES,
+    PlanStepNotFoundError,
+    UserPlanOpError,
+    UserStepUpdate,
+)
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
@@ -44,14 +53,13 @@ from framework.artifacts.specs import (
     get_event_schema,
 )
 from framework.context.tool_context import get_knowledge_base_scope
-from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict, ArtifactData
+from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict
 from framework.database.connection import get_database
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import (
     ARTIFACT_WRITE_ACCESS_LEVEL,
@@ -62,21 +70,8 @@ from framework.services.artifact_service import (
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
 )
-from tools.internal.plan_update import (
-    MAX_PLAN_UPDATES,
-    PlanStepNotFoundError,
-    UserPlanOpError,
-    UserStepUpdate,
-)
 
 logger = get_logger()
-
-
-async def _require_artifact(artifact_id: str) -> ArtifactData:
-    artifact = await ArtifactService.get_artifact(artifact_id)
-    if artifact is None:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    return artifact
 
 
 router = APIRouter(
@@ -672,7 +667,16 @@ async def update_artifact_content(
     return await _artifact_to_response(updated)
 
 
-@router.get("/{artifact_id}/download")
+@router.get(
+    "/{artifact_id}/download",
+    response_class=Response,
+    responses=download_responses(
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "text/csv",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+)
 async def download_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     output_format: Annotated[
@@ -741,7 +745,7 @@ async def download_artifact(
                 conversation_id=artifact.conversation_id,
             )
             media_type = "application/pdf"
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - convert arbitrary converter failures to the correlated HTTP error boundary
         logger.error(f"Failed to convert artifact {artifact_id} to {output_format.upper()}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to convert artifact to {output_format.upper()}") from e
 

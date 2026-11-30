@@ -57,6 +57,7 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
     from pptx import Presentation
     from pptx.util import Inches
 
+    from framework.document_parsing import slide_archive
     from framework.knowledge import source_text
     from framework.knowledge.source_text import SourceTextReference
     from framework.knowledge.sources import slide_deck
@@ -124,7 +125,7 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
         lambda name: "/test/tesseract" if name == "tesseract" else find_executable(name),
     )
     monkeypatch.setattr(
-        slide_deck.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(stdout=f"{image_text}\n".encode())
+        slide_archive.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(stdout=f"{image_text}\n".encode())
     )
     native, _metadata = await read_powerpoint(str(original))
     checksum = hashlib.sha256(payload).hexdigest()
@@ -151,7 +152,9 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
             assert len(objects[key]) <= max_bytes
             return objects[key]
 
-        async def upload_bytes(self, content, file_type, *parts, metadata=None, content_type=None):
+        async def upload_bytes(
+            self, content, file_type, *parts, metadata=None, content_type=None, expected_kb_created_at=None
+        ):
             key = "/".join((file_type, *parts))
             objects[key] = content
             extraction_keys.append(key)

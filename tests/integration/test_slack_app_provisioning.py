@@ -19,7 +19,9 @@ import sqlalchemy as sa
 from config.settings import settings
 from framework.database.connection import get_async_session
 from framework.database.migration_models import Agent, SlackBot, SlackInstallation, TenantIntegrationModel
-from framework.services.slack_app_provisioning_service import (
+from framework.services.slack_integration_service import SlackIntegrationService
+from framework.services.tenant_config_service import set_agent_display_name_override
+from framework.slack.app_provisioning import (
     AUTHORIZATION_FIELD,
     AUTHORIZATION_INTEGRATION_ID,
     SlackAppCreationUncertainError,
@@ -29,8 +31,6 @@ from framework.services.slack_app_provisioning_service import (
     SlackProvisioningError,
     SlackProvisioningNotConfiguredError,
 )
-from framework.services.slack_integration_service import SlackIntegrationService
-from framework.services.tenant_config_service import set_agent_display_name_override
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 

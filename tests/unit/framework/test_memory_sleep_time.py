@@ -33,8 +33,6 @@ from framework.memory.sleep_time import (
 )
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = [pytest.mark.unit]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,7 +213,7 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
 
 
 def test_count_transcript_tokens_surfaces_unavailable_counter(monkeypatch):
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_token_counter", lambda **_kwargs: 0)
+    monkeypatch.setattr("framework.llm.usage_helpers.count_local_tokens", lambda **_kwargs: 0)
 
     with pytest.raises(RuntimeError, match="token counting is unavailable"):
         sleep_time._count_transcript_tokens("important transcript")
@@ -1271,12 +1269,13 @@ async def test_remote_suppression_is_consumed_once_across_workers(monkeypatch, u
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=redis))
     writer_state = OrderedDict()
     monkeypatch.setattr(sleep_time, "_suppressed_conversations", writer_state)
-    await sleep_time.suppress_memory_creation("conversation-with-explicit-save")
+    await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")
 
     monkeypatch.setattr(sleep_time, "_suppressed_conversations", OrderedDict())
-    assert await sleep_time._consume_memory_suppression("conversation-with-explicit-save") is True
+    assert await sleep_time._consume_memory_suppression("tenant-b", "shared-conversation") is False
+    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is True
     monkeypatch.setattr(sleep_time, "_suppressed_conversations", writer_state)
-    assert await sleep_time._consume_memory_suppression("conversation-with-explicit-save") is False
+    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is False
 
 
 @pytest.mark.asyncio
@@ -1284,24 +1283,40 @@ async def test_local_suppression_cannot_survive_redis_recovery_and_a_later_outag
     monkeypatch.setattr(sleep_time, "_suppressed_conversations", OrderedDict())
     get_redis = AsyncMock(return_value=None)
     monkeypatch.setattr(sleep_time, "_get_redis", get_redis)
-    await sleep_time.suppress_memory_creation("offline-save")
+    await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")
+    assert await sleep_time._consume_memory_suppression("tenant-b", "shared-conversation") is False
 
     # After recovery Redis is authoritative, even when it has no suppression for this conversation.
     get_redis.return_value = SimpleNamespace(getdel=AsyncMock(return_value=None))
-    assert await sleep_time._consume_memory_suppression("offline-save") is False
+    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is False
     get_redis.return_value = None
-    assert await sleep_time._consume_memory_suppression("offline-save") is False
+    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is False
 
 
 @pytest.mark.asyncio
-async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypatch):
+@pytest.mark.parametrize("difference", ["same", "cursor", "partition"])
+async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypatch, difference):
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
     wiki_mock = AsyncMock()
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
-    _suppressed_conversations["conv-suppressed-wiki"] = True
+    await sleep_time.suppress_memory_creation("tenant-1", "conv-suppressed-wiki")
+    original_claim = sleep_time.claim_maintenance
+    wiki_partition = "scope:v1:sha256:" + "b" * 64 if difference == "partition" else None
 
-    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    async def claim_with_independent_bounds(*args, **kwargs):
+        from dataclasses import replace
+
+        claim = await original_claim(*args, **kwargs)
+        if claim.operation == "wiki":
+            return replace(claim, after_seq=2 if difference == "cursor" else -1, scope_partition_key=wiki_partition)
+        return claim
+
+    async def get_parts(*_args, min_seq=None, **_kwargs):
+        return [part for part in _conversation_parts(6) if min_seq is None or part.seq > min_seq]
+
+    monkeypatch.setattr(sleep_time, "claim_maintenance", claim_with_independent_bounds)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(side_effect=get_parts))
 
     async def _fake_get_db():
         return fake_db
@@ -1311,9 +1326,12 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
         await captured[0]
 
     wiki_mock.assert_awaited_once()
-    assert wiki_mock.await_args.kwargs["scope_partition_key"] is None
+    assert wiki_mock.await_args.kwargs["scope_partition_key"] == wiki_partition
+    assert ("msg 0" in wiki_mock.await_args.kwargs["conversation_text"]) is (difference != "cursor")
     assert _last_creation_seq["conv-suppressed-wiki"] == 5
-    assert "conv-suppressed-wiki" not in _suppressed_conversations
+    assert not await sleep_time._consume_memory_suppression("tenant-1", "conv-suppressed-wiki")
+    # Only identical owner/visibility/cursor bounds share a load; distinct claims keep independent inputs.
+    assert fake_db.get_conversation_parts.await_count == (1 if difference == "same" else 2)
 
 
 @pytest.mark.asyncio

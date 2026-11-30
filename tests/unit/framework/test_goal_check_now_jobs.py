@@ -19,8 +19,6 @@ from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 GOAL_ID = RealTestDataFactory.create_unique_id("goal")
 CONVERSATION_ID = RealTestDataFactory.create_unique_id("conversation")
 TENANT_ID = RealTestDataFactory.create_unique_id("tenant")
@@ -138,6 +136,8 @@ async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
     await worker._async_job_tasks[f"goal_check_now_{GOAL_ID}_3"]  # noqa: SLF001
 
     process_job.assert_awaited_once_with(
+        tenant_id=TENANT_ID,
+        user_id=user_id,
         job_id=f"goal_check_now_{GOAL_ID}_3",
         goal_id=GOAL_ID,
         expected_goal_version=3,

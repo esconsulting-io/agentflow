@@ -430,11 +430,8 @@ class ToolManager:
 
         The cached list and its nested schema dicts are read-only for every
         consumer (the LLM request path passes them through unchanged). Returning
-        a stable object identity across calls also lets the identity-keyed tool
-        caches in ``litellm_service`` (``_tools_to_responses_format`` and
-        ``_apply_anthropic_tool_cache``, both keyed on ``id(tools)``) hit
-        instead of rebuilding the multi-KB tools array every turn. The cache is
-        invalidated on register/remove.
+        a stable object lets the Responses and Anthropic adapters reuse their
+        converted schemas across turns. Registration and removal invalidate the cache.
         """
         if self._tools_cache is not None:
             return self._tools_cache

@@ -15,7 +15,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.billing import provider_dispatch_attempt as dispatch
+from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch, usage_recording
 from framework.billing.attempt_evidence import transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
@@ -31,8 +31,15 @@ from framework.services.outbox_service import enqueue_outbox_in_session
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
+def upgrade_opening_ledger(sync):
+    with Operations.context(MigrationContext.configure(sync)):
+        importlib.import_module("migrations.versions.0388_budget_opening_ledger").upgrade()
+
+
 @asynccontextmanager
-async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutoff=True):
+async def isolated_attempts(
+    monkeypatch, *, link=True, pool_size=3, legacy_cutoff=True, opening_ledger=False, retirement_certificates=True
+):
     url = (os.environ.get("BUDGET_TEST_DATABASE_URL") or os.environ["DATABASE_URL"]).replace(
         "postgresql://", "postgresql+asyncpg://", 1
     )
@@ -118,6 +125,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
         def upgrade_hold_expiry(sync):
             with Operations.context(MigrationContext.configure(sync)):
                 importlib.import_module("migrations.versions.0291_funder_hold_expiry").upgrade()
+                importlib.import_module("migrations.versions.0385_estimated_budget_expiry").upgrade()
 
         await conn.run_sync(upgrade_hold_expiry)
 
@@ -142,6 +150,12 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
                 importlib.import_module("migrations.versions.0258_funder_enrollment_requests").upgrade()
 
         await conn.run_sync(upgrade_enrollment_requests)
+        # Current recovery also inspects retirement certificates, even when this
+        # fixture deliberately leaves the historical opening-ledger cutover unapplied.
+        if retirement_certificates:
+            await conn.run_sync(lambda sync: LLMUsageEvent.metadata.tables["funder_period_retirements"].create(sync))
+        if opening_ledger:
+            await conn.run_sync(upgrade_opening_ledger)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
     class TestDatabase:
@@ -158,7 +172,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
     # Patch the registry lookup, not the imported get_database function: lazy
     # imports in application modules must not retain a disposed test engine.
     monkeypatch.setattr(connection._tenant_database_registry, "get_or_create", database)
-    monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
     try:
         async with connection.tenant_context("budget-disposable"):
             yield sessions, engine
@@ -180,7 +194,21 @@ def scope(account, *, independent=False):
     )
 
 
-async def arm(context, *, ceiling=None):
+async def mark_historical_dispatch(attempt):
+    """Seed the old dispatch transition only for populated database migration tests."""
+    db = await connection.get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await transition_attempt_in_session(
+            session,
+            attempt_id=attempt.attempt_id,
+            tenant_id=attempt.tenant_id,
+            usage_event_key=attempt.usage_event_key,
+            phase="dispatchable",
+            payload={},
+        )
+
+
+async def arm(context, *, ceiling=None, dispatchable=True):
     # This fixture exercises retained evidence/recovery below admission. Live
     # dispatch admission is covered separately by test_funder_dispatch_wiring.
     funding = AttemptFundingEvidence(
@@ -190,10 +218,9 @@ async def arm(context, *, ceiling=None):
         user_id=None,
         principal_type="system",
     )
-    return await llm.arm_provider_dispatch_attempt(
+    attempt = await dispatch_admission.arm_provider_dispatch_attempt(
         tenant_id="budget-disposable",
         usage_event_key=uuid.uuid4().hex,
-        dispatchable=True,
         dispatch_evidence={
             "funding": funding.model_dump(mode="json", by_alias=True),
             "provider": "openai",
@@ -207,6 +234,9 @@ async def arm(context, *, ceiling=None):
             "reservation_ceiling_usd": str(ceiling) if ceiling is not None else None,
         },
     )
+    if dispatchable:
+        await mark_historical_dispatch(attempt)
+    return attempt
 
 
 async def record(attempt, *, context=None, model="openai/gpt-5.4-mini"):
@@ -225,7 +255,7 @@ async def record(attempt, *, context=None, model="openai/gpt-5.4-mini"):
         ),
         total=Decimal("0.25"),
     )
-    return await llm.record_llm_usage_event(
+    return await usage_recording.record_llm_usage_event(
         tenant_id=attempt.tenant_id,
         context=LLMUsageContext(budget_context=context),
         model=model,
@@ -453,7 +483,6 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
         attempt = await dispatch.arm_provider_dispatch_attempt(
             tenant_id="budget-disposable",
             usage_event_key=event_key,
-            dispatchable=True,
             dispatch_evidence={
                 "funding": funding.model_dump(mode="json", by_alias=True),
                 "provider": "bedrock",
@@ -467,12 +496,13 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
                 "rate_card_id": plan.rate_card_id,
             },
         )
+        await mark_historical_dispatch(attempt)
         semaphore = asyncio.BoundedSemaphore(1)
         await semaphore.acquire()
         provider = ProviderStream()
         service = llm.LiteLLMService()
         wrapped = service._wrap_stream_with_metrics(
-            stream_generator=llm._LLMSlotStream(provider, semaphore),
+            stream_generator=llm._LLMSlotStream(provider, semaphore.release),
             messages=[],
             model=model,
             context=context,
@@ -606,6 +636,11 @@ async def test_usage_delivery_recovers_after_commit_before_acknowledgement(monke
 async def test_tenant_mismatch_and_evidence_mutation_are_rejected(monkeypatch):
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
         attempt = await arm(scope("a"))
+        async with connection.tenant_context("another-tenant"):
+            with pytest.raises(ValueError, match="active tenant"):
+                await dispatch.record_provider_dispatch_unknown(attempt, reason="stream_interrupted")
+            with pytest.raises(ValueError, match="active tenant"):
+                await dispatch.provider_charge_outstanding([attempt])
         async with sessions() as session:
             with pytest.raises(ValueError, match="active tenant"):
                 await transition_attempt_in_session(
@@ -629,7 +664,7 @@ async def test_tenant_mismatch_and_evidence_mutation_are_rejected(monkeypatch):
 async def test_estimated_spend_remains_unknown_without_a_usage_row(monkeypatch):
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
         uncertain = await arm(None)
-        assert not await llm.record_llm_usage_event(
+        assert not await usage_recording.record_llm_usage_event(
             tenant_id=uncertain.tenant_id,
             context=None,
             model="openai/gpt-5.4-mini",

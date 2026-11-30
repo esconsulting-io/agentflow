@@ -1,7 +1,7 @@
-"""Billing: per-call USD cost computation for LLM usage.
+"""Provider receipts, immutable rate cards and settlement for paid operations.
 
-Rate data lives on ``framework.llm.model_registry.ModelSpec.cost_per_1k_tokens``
-— the same source that feeds the ``/api/v1/models`` UI endpoint.
+Admitted calls use the rate schedule captured at dispatch or the provider's
+exact receipt. The legacy compute_cost API reads the current model catalog.
 """
 
 from framework.billing.pricing import (

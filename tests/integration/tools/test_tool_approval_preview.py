@@ -22,9 +22,15 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import ArtifactInstance
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval, ToolApprovalEvidence
+from framework.models.approval_models import (
+    ApprovalArgumentsLockedError,
+    ApprovalConfig,
+    ApprovalStatus,
+    RequiredApproval,
+    ToolApprovalEvidence,
+)
 from framework.models.executable import EventType
-from framework.services.approval_manager import get_approval_manager
+from framework.services.approval_manager import ApprovalManager, get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
@@ -73,7 +79,7 @@ def _reply_tool(preview: Any, executed: list[dict[str, Any]]) -> Tool:
 
 async def _run(tool: Tool, decision: ApprovalStatus, **run_kwargs: Any) -> list[Any]:
     request_context = run_kwargs.pop("request_context", None)
-    modified_arguments = run_kwargs.pop("modified_arguments", None)
+    before_decision = run_kwargs.pop("before_decision", None)
     after_decision = run_kwargs.pop("after_decision", None)
     inherited_evidence = run_kwargs.pop("inherited_evidence", None)
     conversation = await ConversationService.create_conversation(owner_user_id=_TEST_USER_ID, title="preview")
@@ -95,12 +101,13 @@ async def _run(tool: Tool, decision: ApprovalStatus, **run_kwargs: Any) -> list[
     ):
         events.append(event)
         if event.type == EventType.APPROVAL_REQUIRED:
+            if before_decision is not None:
+                await before_decision(event)
             await get_approval_manager().respond_to_approval(
                 event.content["id"],
                 status=decision,
                 approver_id=_TEST_USER_ID,
                 reason="approval preview test",
-                modified_arguments=modified_arguments,
             )
             if after_decision is not None:
                 await after_decision(event.content["id"])
@@ -178,7 +185,6 @@ def _external_send_tool(
         name="external_send_probe",
         description="Sends a message.",
         func=external_send_probe,
-        strict_runtime_contract=True,
     )
     tool.pre_approval_check = _classify
     return tool
@@ -224,16 +230,29 @@ async def test_a_required_approval_asks_the_user_even_when_policy_and_override_w
 
 
 @pytest.mark.asyncio
-async def test_edited_arguments_require_new_evidence_and_approval_before_execution() -> None:
+@pytest.mark.parametrize("server_evidence", [None, {"revision": "7"}])
+async def test_preflight_approval_rejects_edits_and_remains_pending_for_the_original_call(server_evidence) -> None:
     executed: list[bool] = []
+
+    async def try_edit(event):
+        assert event.content["arguments_editable"] is False
+        request_id = event.content["id"]
+        for manager in (get_approval_manager(), ApprovalManager()):
+            with pytest.raises(ApprovalArgumentsLockedError):
+                await manager.respond_to_approval(
+                    request_id, ApprovalStatus.APPROVED, _TEST_USER_ID, modified_arguments={"body": "A new commitment."}
+                )
+        retained = await ArtifactService.get_approval_request(request_id)
+        assert retained is not None and retained.status == ApprovalStatus.PENDING and not retained.arguments_editable
+        assert executed == []
+
     events = await _run(
-        _external_send_tool(True, executed, server_evidence={"revision": "7"}),
+        _external_send_tool(True, executed, server_evidence=server_evidence),
         ApprovalStatus.APPROVED,
-        modified_arguments={"body": "A different commitment."},
+        before_decision=try_edit,
     )
-    [error] = [event for event in events if event.type == EventType.ERROR]
-    assert error.content["error_type"] == "APPROVAL_ARGUMENTS_CHANGED"
-    assert executed == []
+    assert [event for event in events if event.type == EventType.ERROR] == []
+    assert len(executed) == 1
 
 
 @pytest.mark.asyncio

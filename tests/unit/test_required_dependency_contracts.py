@@ -6,8 +6,6 @@ import tomllib
 
 import pytest
 
-pytestmark = pytest.mark.unit
-
 
 def _project_dependencies() -> set[str]:
     repo_root = Path(__file__).resolve().parents[2]

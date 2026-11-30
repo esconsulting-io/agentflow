@@ -31,14 +31,14 @@ from framework.extensions.budget_context import (
 )
 from framework.plugins.contracts import ScopeRef
 from scripts import recover_funder_authority as cli
-from tests.integration.test_durable_attempt_evidence import arm
-from tests.integration.test_funder_cutover import cutover_stack, historical_event
+from tests.integration.test_funder_admission import prepared
+from tests.integration.test_funder_enrollment import enrollment_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @asynccontextmanager
-async def operator_stack(monkeypatch):
+async def operator_stack(monkeypatch, *, opening_amounts=(), opening_ledger=True):
     snapshot = snapshot_budget_contributions()
     # Own the tested composition instead of inheriting another test's providers.
     restore_budget_contributions(
@@ -54,7 +54,15 @@ async def operator_stack(monkeypatch):
         )
     )
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    async with cutover_stack(monkeypatch) as (sessions, database, _, original, authority):
+    async with enrollment_stack(
+        monkeypatch, opening_amounts=opening_amounts, opening_ledger=opening_ledger, tenant_funder=True
+    ) as (
+        sessions,
+        database,
+        _,
+        original,
+        authority,
+    ):
         context = tenant_budget_context("budget-disposable")
         fence = replace(original, subject_key=canonical_budget_subject_key(context))
         target = InventoryTarget("budget-disposable", "test", fence.period_start)
@@ -71,7 +79,7 @@ async def operator_stack(monkeypatch):
             restore_budget_contributions(snapshot)
 
 
-async def snapshot_state(sessions, authority):
+async def snapshot_state(sessions, authority, fence):
     tables = (
         "budget_policy_active",
         "budget_policy_versions",
@@ -93,8 +101,12 @@ async def snapshot_state(sessions, authority):
             )
             for table in tables
         }
-    keys = sorted([key async for key in authority.redis.scan_iter()])
-    redis = {key: (await authority.redis.dump(key), await authority.redis.pexpiretime(key)) for key in keys}
+        authority_rows = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().all()
+    prefixes = {fence.prefix, *(fence_from_row(row).prefix for row in authority_rows)}
+    keys = set()
+    for prefix in prefixes:
+        keys.update([key async for key in authority.redis.scan_iter(match=f"{prefix}:*")])
+    redis = {key: (await authority.redis.dump(key), await authority.redis.pexpiretime(key)) for key in sorted(keys)}
     return rows, redis
 
 
@@ -104,11 +116,11 @@ async def test_financial_snapshot_distinguishes_expiry_changes_from_elapsed_time
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, _):
         key = f"{fence.prefix}:qa-expiring-counter"
         await authority.redis.set(key, "retained", px=60000)
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         await asyncio.sleep(0.02)
-        assert await snapshot_state(sessions, authority) == before
+        assert await snapshot_state(sessions, authority, fence) == before
         await authority.redis.pexpireat(key, before[1][key][1] + 10000)
-        assert await snapshot_state(sessions, authority) != before
+        assert await snapshot_state(sessions, authority, fence) != before
 
 
 async def apply(sessions, authority, target, fence, **kwargs):
@@ -129,7 +141,7 @@ async def test_empty_inventory_includes_canonical_context_and_never_initializes(
             await session.execute(sa.text("DELETE FROM budget_policy_active"))
             await session.execute(sa.text("DELETE FROM budget_policy_versions"))
             await session.commit()
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         result = await inventory_budget(sessions, authority, target)
         assert len(result["contexts"]) == 1
         item = result["contexts"][0]
@@ -139,44 +151,50 @@ async def test_empty_inventory_includes_canonical_context_and_never_initializes(
         assert item["diagnostic"]["live_verification"] == "not_checked"
         assert result["next_cursor"] is None
         assert result["coverage_gaps"] == ["external_accounts_not_discovered"]
-        assert await snapshot_state(sessions, authority) == before
+        assert await snapshot_state(sessions, authority, fence) == before
 
 
 async def test_inventory_then_repair_then_repeat_preserves_saved_cap_and_charges(monkeypatch):
-    async with operator_stack(monkeypatch) as (sessions, database, _, fence, authority, target):
-        await historical_event(sessions, fence, "7.125000001")
-        before = await snapshot_state(sessions, authority)
+    async with operator_stack(monkeypatch, opening_amounts=("7.125000001",)) as (
+        sessions,
+        database,
+        _,
+        fence,
+        authority,
+        target,
+    ):
+        before = await snapshot_state(sessions, authority, fence)
         assert not (await inventory_budget(sessions, authority, target))["contexts"][0]["diagnostic"]["ready"]
-        assert await snapshot_state(sessions, authority) == before
-        result = await apply(sessions, authority, target, fence, writers_quiesced=True)
+        assert await snapshot_state(sessions, authority, fence) == before
+        result = await apply(sessions, authority, target, fence)
         assert result["status"] == "complete" and Decimal(result["settled_usd"]) == Decimal("7.12500001")
         inventory = await inventory_budget(sessions, authority, target)
         assert inventory["contexts"][0]["diagnostic"]["ready"]
-        after = await snapshot_state(sessions, authority)
+        after = await snapshot_state(sessions, authority, fence)
         assert after[0]["llm_usage_events"] == before[0]["llm_usage_events"]
         assert after[0]["budget_policy_versions"] == before[0]["budget_policy_versions"]
         assert after[0]["funder_authorities"][0]["cap_usd"] == 100
         assert (await apply(sessions, authority, target, fence))["status"] == "no_op"
-        assert await snapshot_state(sessions, authority) == after
+        assert await snapshot_state(sessions, authority, fence) == after
         assert database.pool.checkedout() == 0
 
 
-async def test_missing_policy_uses_saved_default_cap_without_resetting_it(monkeypatch):
+async def test_missing_policy_uses_registered_default_cap_without_resetting_it(monkeypatch):
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.extensions.budget_context import register_budget_policy_template_default
+
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
         async with sessions() as session:
             await session.execute(sa.text("DELETE FROM budget_policy_active"))
             await session.execute(sa.text("DELETE FROM budget_policy_versions"))
-            await session.execute(
-                sa.text(
-                    "INSERT INTO tenant_config(id,monthly_budget_usd) VALUES('00000000-0000-0000-0000-000000000001',73)"
-                )
-            )
             await session.commit()
-        result = await apply(sessions, authority, target, fence, writers_quiesced=True)
+        register_budget_policy_template_default("default", BudgetPolicyDocument(monthly_cap_usd="73"))
+        result = await apply(sessions, authority, target, fence)
         assert result["status"] == "complete"
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT cap_usd FROM funder_authorities")) == 73
-            assert await session.scalar(sa.text("SELECT monthly_budget_usd FROM tenant_config")) == 73
+            document = await session.scalar(sa.text("SELECT policy_document FROM budget_policy_versions"))
+            assert Decimal(document["monthly_cap_usd"]) == Decimal("73")
             assert await session.scalar(sa.text("SELECT count(*) FROM budget_policy_versions")) == 1
 
 
@@ -225,12 +243,12 @@ async def test_paginated_inventory_batches_sql_and_reports_unverifiable_scopes(m
 
 @pytest.mark.parametrize(
     "mutation",
-    ["environment", "tenant", "inconsistent_policy", "wrong_shard", "retired", "unquiesced", "foreign_resume"],
+    ["environment", "tenant", "inconsistent_policy", "wrong_shard", "retired", "foreign_resume"],
 )
 async def test_refusal_does_not_mutate_financial_state(monkeypatch, mutation):
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
         if mutation in {"wrong_shard", "retired", "foreign_resume"}:
-            await apply(sessions, authority, target, fence, writers_quiesced=True)
+            await apply(sessions, authority, target, fence)
         async with sessions() as session:
             if mutation == "inconsistent_policy":
                 await session.execute(sa.text("DELETE FROM budget_policy_active"))
@@ -239,7 +257,7 @@ async def test_refusal_does_not_mutate_financial_state(monkeypatch, mutation):
             elif mutation == "retired":
                 await session.execute(sa.text("UPDATE funder_authorities SET status='retired'"))
             await session.commit()
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         candidate = (
             replace(target, environment="other")
             if mutation == "environment"
@@ -251,42 +269,9 @@ async def test_refusal_does_not_mutate_financial_state(monkeypatch, mutation):
                 authority,
                 candidate,
                 fence,
-                writers_quiesced=mutation != "unquiesced",
                 resume_run_id=uuid.uuid4() if mutation == "foreign_resume" else None,
             )
-        assert await snapshot_state(sessions, authority) == before
-
-
-async def test_unresolved_provider_history_refuses_before_policy_creation(monkeypatch):
-    async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, target):
-        await arm(context)
-        async with sessions() as session:
-            await session.execute(sa.text("DELETE FROM budget_policy_active"))
-            await session.execute(sa.text("DELETE FROM budget_policy_versions"))
-            await session.commit()
-        before = await snapshot_state(sessions, authority)
-        with pytest.raises(AuthorityUnavailable, match="unresolved"):
-            await apply(sessions, authority, target, fence, writers_quiesced=True)
-        assert await snapshot_state(sessions, authority) == before
-
-
-async def test_approved_exposure_recovers_expired_rebuilding_authority_without_run_id(monkeypatch):
-    from framework.budget.operator_repair import historical_recovery_fence
-    from tests.integration.test_historical_exposure import apply_hold, stuck_attempt
-
-    async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, target):
-        await historical_event(sessions, fence, "7")
-        attempt = await stuck_attempt(sessions, context, fence)
-        inspected = await historical_recovery_fence(sessions, target, subject=fence.subject_key)
-        assert inspected == fence
-        await apply_hold(sessions, inspected, attempt)
-        # Existing MT-style rebuilding state has no live owner to resume.
-        result = await apply(sessions, authority, target, fence)
-        assert result["status"] == "complete"
-        assert Decimal(result["settled_usd"]) == Decimal("7")
-        assert Decimal(result["reserved_usd"]) == Decimal("0.1")
-        row = (await snapshot_state(sessions, authority))[0]["funder_authorities"][0]
-        assert row["cap_usd"] == 100
+        assert await snapshot_state(sessions, authority, fence) == before
 
 
 async def test_cli_inventory_json_and_real_database_binding(monkeypatch, capsys):
@@ -389,33 +374,33 @@ async def test_absent_scoped_authority_requires_verified_manifest_and_owner(monk
         context = scoped_context()
         await setup_scope(sessions, database, context)
         scoped_fence = replace(fence, subject_key=canonical_budget_subject_key(context))
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         with pytest.raises(RepairRefused, match="context_unverifiable"):
-            await apply(sessions, authority, target, scoped_fence, writers_quiesced=True)
+            await apply(sessions, authority, target, scoped_fence)
         for invalid in (
             context.model_copy(update={"allowance_source_version": "stale"}),
             context.model_copy(update={"allowance_override_usd": Decimal("50")}),
         ):
             with pytest.raises(RepairRefused, match="stale_or_unverified_context"):
-                await apply(sessions, authority, target, scoped_fence, context=invalid, writers_quiesced=True)
-        assert await snapshot_state(sessions, authority) == before
-        result = await apply(sessions, authority, target, scoped_fence, context=context, writers_quiesced=True)
+                await apply(sessions, authority, target, scoped_fence, context=invalid)
+        assert await snapshot_state(sessions, authority, fence) == before
+        result = await apply(sessions, authority, target, scoped_fence, context=context)
         assert result["status"] == "complete"
         page = await inventory_budget(sessions, authority, target, subject=scoped_fence.subject_key)
         assert page["contexts"][0]["diagnostic"]["ready"]
-        after = await snapshot_state(sessions, authority)
+        after = await snapshot_state(sessions, authority, fence)
         assert (await apply(sessions, authority, target, scoped_fence))["status"] == "no_op"
-        assert await snapshot_state(sessions, authority) == after
+        assert await snapshot_state(sessions, authority, fence) == after
 
 
-async def test_scope_drift_between_inspection_and_cutover_refuses(monkeypatch):
+async def test_scope_drift_between_inspection_and_enrollment_refuses(monkeypatch):
     from framework.budget import operator_repair
 
     async with operator_stack(monkeypatch) as (sessions, database, _, fence, authority, target):
         context = scoped_context()
         await setup_scope(sessions, database, context)
         scoped_fence = replace(fence, subject_key=canonical_budget_subject_key(context))
-        original = operator_repair.cutover_funder
+        original = operator_repair.enroll_funder
 
         async def drift(*args, **kwargs):
             async with sessions() as session:
@@ -428,9 +413,9 @@ async def test_scope_drift_between_inspection_and_cutover_refuses(monkeypatch):
                 await session.commit()
             return await original(*args, **kwargs)
 
-        monkeypatch.setattr(operator_repair, "cutover_funder", drift)
+        monkeypatch.setattr(operator_repair, "enroll_funder", drift)
         with pytest.raises(AuthorityUnavailable, match="cap owner changed"):
-            await apply(sessions, authority, target, scoped_fence, context=context, writers_quiesced=True)
+            await apply(sessions, authority, target, scoped_fence, context=context)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_rebuild_runs")) == 0
@@ -439,27 +424,31 @@ async def test_scope_drift_between_inspection_and_cutover_refuses(monkeypatch):
 async def test_checkpoint_resume_preserves_ownership_generation_and_charge(monkeypatch):
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
     from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
-    from framework.budget.funder_delivery import deliver_funder_events, enroll_funder_attempt_in_session
+    from framework.budget.funder_admission import admit_prepared_attempt
+    from framework.budget.funder_delivery import deliver_funder_events
     from tests.integration.test_durable_attempt_evidence import record
     from tests.integration.test_funder_recovery import expire_operator_lease
 
     async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, target):
-        from framework.budget.funder_rebuild import initialize_funder
+        from framework.budget.funder_enrollment import enroll_funder
 
-        await initialize_funder(sessions, authority, fence, actor="qa-operator", reason="clean fixture seed")
+        await enroll_funder(
+            sessions,
+            authority,
+            fence,
+            context=context,
+            actor="qa-operator",
+            reason="clean fixture seed",
+            include_unscoped=True,
+        )
         async with sessions() as session:
             live_fence = fence_from_row(
                 (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
             )
         await expire_operator_lease(sessions)
-        attempt = await arm(context, ceiling=Decimal("1"))
-        async with sessions() as session:
-            digest = await enroll_funder_attempt_in_session(
-                session, tenant_id=target.tenant, attempt_id=uuid.UUID(attempt.attempt_id), fence=live_fence
-            )
-            await session.commit()
-        await authority.reserve(live_fence, uuid.UUID(attempt.attempt_id), digest, Decimal("1"))
-        await record(attempt)
+        attempt = await prepared(context, ceiling=Decimal("1"))
+        await admit_prepared_attempt(sessions, authority, attempt, live_fence)
+        assert await record(attempt)
         async with sessions() as session:
             payload = await session.scalar(
                 sa.text("SELECT payload FROM persistence_outbox WHERE handler='record_llm_usage'")
@@ -469,7 +458,7 @@ async def test_checkpoint_resume_preserves_ownership_generation_and_charge(monke
             # implementation must never drain/delete accounting outbox rows.
             await session.execute(sa.text("DELETE FROM persistence_outbox WHERE handler='record_llm_usage'"))
             await session.commit()
-        assert await deliver_funder_events(sessions, authority, tenant_id=target.tenant) == 1
+        await deliver_funder_events(sessions, authority, tenant_id=target.tenant)
         await expire_operator_lease(sessions)
         # Simulate Redis loss at this exact owned key, while retaining durable accounting.
         await authority.redis.delete(live_fence.state_key)
@@ -478,7 +467,7 @@ async def test_checkpoint_resume_preserves_ownership_generation_and_charge(monke
         page = await inventory_budget(sessions, authority, target, subject=live_fence.subject_key)
         assert page["contexts"][0]["resume_run_id"] == str(pending.value.run_id)
         assert page["contexts"][0]["diagnostic"]["authority_state"] == "rebuilding"
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         with pytest.raises(RepairRefused, match="resume_ownership"):
             await repair_budget(
                 sessions,
@@ -489,13 +478,13 @@ async def test_checkpoint_resume_preserves_ownership_generation_and_charge(monke
                 reason="cannot steal",
                 resume_run_id=pending.value.run_id,
             )
-        assert await snapshot_state(sessions, authority) == before
+        assert await snapshot_state(sessions, authority, fence) == before
         result = await apply(sessions, authority, target, live_fence, resume_run_id=pending.value.run_id)
         assert result["status"] == "complete" and Decimal(result["settled_usd"]) == Decimal("0.25")
-        after = await snapshot_state(sessions, authority)
+        after = await snapshot_state(sessions, authority, fence)
         assert after[0]["llm_usage_events"] == before[0]["llm_usage_events"]
         assert (await apply(sessions, authority, target, live_fence))["status"] == "no_op"
-        assert await snapshot_state(sessions, authority) == after
+        assert await snapshot_state(sessions, authority, fence) == after
 
 
 async def test_inventory_works_without_recovery_role_but_repair_refuses(monkeypatch):
@@ -520,12 +509,12 @@ async def test_inventory_works_without_recovery_role_but_repair_refuses(monkeypa
                     await session.commit()
 
         try:
-            before = await snapshot_state(sessions, authority)
+            before = await snapshot_state(sessions, authority, fence)
             inventory = await inventory_budget(unprivileged_sessions, authority, target)
             assert inventory["contexts"][0]["diagnostic"]["reason"] == "authority_absent"
             with pytest.raises(PermissionError, match="recovery role"):
-                await apply(unprivileged_sessions, authority, target, fence, writers_quiesced=True)
-            assert await snapshot_state(sessions, authority) == before
+                await apply(unprivileged_sessions, authority, target, fence)
+            assert await snapshot_state(sessions, authority, fence) == before
         finally:
             async with database.begin() as connection:
                 await connection.execute(sa.text(f'DROP OWNED BY "{role}"'))
@@ -540,14 +529,14 @@ async def test_existing_rebuild_rechecks_owner_under_lock_before_claiming_lease(
         context = scoped_context()
         await setup_scope(sessions, database, context)
         scoped_fence = replace(fence, subject_key=canonical_budget_subject_key(context))
-        await apply(sessions, authority, target, scoped_fence, context=context, writers_quiesced=True)
+        await apply(sessions, authority, target, scoped_fence, context=context)
         async with sessions() as session:
             current = fence_from_row(
                 (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
             )
         await expire_operator_lease(sessions)
         await authority.redis.delete(current.state_key)
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         original = operator_repair.rebuild_funder
 
         async def drift(*args, **kwargs):
@@ -565,15 +554,22 @@ async def test_existing_rebuild_rechecks_owner_under_lock_before_claiming_lease(
         monkeypatch.setattr(operator_repair, "rebuild_funder", drift)
         with pytest.raises(AuthorityUnavailable, match="cap owner changed"):
             await apply(sessions, authority, target, scoped_fence)
-        assert await snapshot_state(sessions, authority) == before
+        assert await snapshot_state(sessions, authority, fence) == before
 
 
 async def test_pending_accounting_is_not_drained_or_bypassed(monkeypatch):
+    from framework.budget.funder_admission import admit_prepared_attempt
     from tests.integration.test_durable_attempt_evidence import record
 
     async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, target):
-        attempt = await arm(context)
-        await record(attempt)
+        await apply(sessions, authority, target, fence)
+        async with sessions() as session:
+            current = fence_from_row(
+                (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+            )
+        attempt = await prepared(context)
+        await admit_prepared_attempt(sessions, authority, attempt, current)
+        assert await record(attempt)
         from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
         from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 
@@ -583,10 +579,11 @@ async def test_pending_accounting_is_not_drained_or_bypassed(monkeypatch):
             )
             await insert_llm_usage_event_in_session(session, LlmUsageOutboxPayload.decode(payload))
             await session.commit()
-        before = await snapshot_state(sessions, authority)
+        await authority.redis.delete(current.state_key)
+        before = await snapshot_state(sessions, authority, fence)
         with pytest.raises(RepairRefused, match="pending_accounting"):
-            await apply(sessions, authority, target, fence, writers_quiesced=True)
-        assert await snapshot_state(sessions, authority) == before
+            await apply(sessions, authority, target, fence)
+        assert await snapshot_state(sessions, authority, fence) == before
 
 
 async def test_missing_schema_never_becomes_healthy_empty_inventory(monkeypatch):
@@ -617,16 +614,16 @@ async def test_lost_open_reply_reports_owned_resume_and_never_republishes(monkey
 
         monkeypatch.setattr(funder_rebuild, "_run_script", lose_open)
         with pytest.raises(AuthorityUnavailable, match="OPEN"):
-            await apply(sessions, authority, target, fence, writers_quiesced=True)
+            await apply(sessions, authority, target, fence)
         inventory = await inventory_budget(sessions, authority, target)
         item = inventory["contexts"][0]
         assert item["diagnostic"]["authority_state"] == "active" and not item["diagnostic"]["ready"]
         run_id = uuid.UUID(item["resume_run_id"])
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         monkeypatch.setattr(funder_rebuild, "_run_script", original)
         result = await apply(sessions, authority, target, fence, resume_run_id=run_id)
         assert result["status"] == "complete" and result["generation"] == item["generation"]
-        after = await snapshot_state(sessions, authority)
+        after = await snapshot_state(sessions, authority, fence)
         assert after[0]["funder_rebuild_runs"] == before[0]["funder_rebuild_runs"]
         assert after[0]["funder_authorities"] == before[0]["funder_authorities"]
         assert (await inventory_budget(sessions, authority, target))["contexts"][0]["diagnostic"]["ready"]
@@ -636,7 +633,7 @@ async def test_operator_cannot_create_work_owned_by_automatic_reconciler(monkeyp
     from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         with pytest.raises(RepairRefused, match="reserved_worker_actor"):
             await repair_budget(
                 sessions,
@@ -645,9 +642,8 @@ async def test_operator_cannot_create_work_owned_by_automatic_reconciler(monkeyp
                 subject=fence.subject_key,
                 actor=RECONCILIATION_ACTOR,
                 reason="cannot transfer ownership",
-                writers_quiesced=True,
             )
-        assert await snapshot_state(sessions, authority) == before
+        assert await snapshot_state(sessions, authority, fence) == before
 
 
 @pytest.mark.parametrize("budget", [[], "malformed", None, {"cap": []}, {}])
@@ -656,15 +652,15 @@ async def test_malformed_saved_owner_is_a_blocker_not_an_inventory_crash(monkeyp
         context = scoped_context()
         await setup_scope(sessions, database, context)
         scoped_fence = replace(fence, subject_key=canonical_budget_subject_key(context))
-        await apply(sessions, authority, target, scoped_fence, context=context, writers_quiesced=True)
+        await apply(sessions, authority, target, scoped_fence, context=context)
         async with sessions() as session:
             await session.execute(sa.update(ScopedConfigOverrideModel).values(override_document={"budget": budget}))
             await session.commit()
-        before = await snapshot_state(sessions, authority)
+        before = await snapshot_state(sessions, authority, fence)
         result = await inventory_budget(sessions, authority, target, subject=scoped_fence.subject_key)
         assert result["contexts"][0]["diagnostic"] is None
         assert result["contexts"][0]["blocker"] == "context_unverifiable"
         assert "unverifiable_local_contexts" in result["coverage_gaps"]
         with pytest.raises(RepairRefused, match="context_unverifiable"):
             await apply(sessions, authority, target, scoped_fence)
-        assert await snapshot_state(sessions, authority) == before
+        assert await snapshot_state(sessions, authority, fence) == before

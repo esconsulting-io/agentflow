@@ -9,7 +9,7 @@ from framework.services.artifact_service import (
     ArtifactService,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _artifact(artifact_id: str, artifact_type: str) -> ArtifactData:

@@ -106,6 +106,10 @@ Successful discovery and credential reconnects import new tools into the tenant 
 those tools to MainAgent or any other agent. Administrators choose the tools each agent can use. Existing
 assignments are preserved; this change does not revoke tools assigned by previous discovery runs.
 
+Auto-import locks the server and reads its latest stored catalog, then inserts all new definitions in one
+transaction. Concurrent imports recheck saved rows; disabled and archived imports keep the administrator's
+choices. Unrelated name collisions fail the entire import instead of silently skipping part of the catalog.
+
 The Responses API adapter explicitly sends `strict: false` for function tools unless the caller opts into
 strict mode. This preserves optional fields in remote MCP schemas. Omitted date, ID, and pagination arguments
 stay omitted rather than being forced into empty placeholders. MCP still validates supplied arguments against
@@ -149,3 +153,11 @@ Of the catalog servers, Notion documents static reference resources (for example
 Metabase and PostHog also document resources. Linear, Datadog, Atlassian, Amplitude, Asana, and HubSpot document
 tools only. An authenticated `initialize` call is the authoritative check: it reports whether a server advertises
 the `resources` capability.
+
+## Runtime sessions
+
+Each API worker can keep up to 128 initialized MCP transports. Tool calls and resource reads in the same tenant,
+user, conversation, agent and server scope share a session for up to 60 seconds after the last call. The worker
+checks server access and resolves current credentials before every operation. A changed endpoint or credential
+opens a fresh session. Failed requests surface to the caller without automatic replay. Catalog discovery and
+calls without an identified conversation use a single-operation session.

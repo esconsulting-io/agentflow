@@ -6,14 +6,14 @@ from contextlib import asynccontextmanager
 from datetime import timedelta, timezone
 from typing import Any
 import uuid
+from weakref import WeakValueDictionary
 
 import httpx
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_current_tenant, get_database
-from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import McpCredentialRecord
 from framework.mcp.models import McpServerRecord, parse_oauth_expires_at
@@ -27,6 +27,7 @@ from framework.oauth.protocol import (
     safe_oauth_error_code,
 )
 from framework.security.redaction import redact_text
+from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
@@ -35,7 +36,7 @@ _REFRESH_LOCK_TTL_SECONDS = 30.0
 _HTTP_TIMEOUT_SECONDS = 15.0
 _DEFAULT_SKEW_SECONDS = 60
 
-_local_locks: dict[str, asyncio.Lock] = {}
+_local_locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = WeakValueDictionary()
 
 
 class McpReauthRequiredError(RuntimeError):
@@ -84,7 +85,7 @@ def oauth_token_needs_refresh(
 
 
 def _refresh_lock_key(credential: McpCredentialRecord) -> str:
-    tenant = get_current_tenant() or "_"
+    tenant = require_resolved_tenant_name()
     return f"agentflow_mcp_token_refresh:{tenant}:{credential.id}"
 
 
@@ -444,7 +445,7 @@ async def refresh_oauth_credential(
             finally:
                 await _release_redis_lock(redis_client, key, owner_token)
 
-    lock = _local_locks.setdefault(key, asyncio.Lock())
+    lock = _local_locks.setdefault((asyncio.get_running_loop(), key), asyncio.Lock())
     async with lock:
         return await _perform_refresh(
             server=server,

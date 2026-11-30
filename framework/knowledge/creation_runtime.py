@@ -156,8 +156,6 @@ def create_kb_instance(
         settings["default_field_alphas"] = {
             field: alpha for field, alpha in default_field_alphas_map.items() if field in fields
         }
-    elif "description" in fields:
-        settings["default_field_alphas"] = {"description": 0.05}
     return KnowledgeBase(
         name=name,
         description=description,

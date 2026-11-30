@@ -17,8 +17,6 @@ from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.errors import PromptBlockContractError
 
-pytestmark = pytest.mark.unit
-
 _OPTIONS = resolve_agent_retrieval_options(KBRetrievalOptions(), None)
 
 
@@ -32,7 +30,6 @@ def _request(*, knowledge_bases: list[str] | None) -> Any:
     )
 
 
-@pytest.mark.asyncio
 async def test_agent_default_kb_search_failure_warns(monkeypatch):
     """A KB search failure warns even when the KBs were the agent's own defaults
     (``request.knowledge_bases is None``), not an explicit per-call selection."""
@@ -59,7 +56,6 @@ async def test_agent_default_kb_search_failure_warns(monkeypatch):
     assert warning.requested_count == 1
 
 
-@pytest.mark.asyncio
 async def test_kb_search_http_exception_still_surfaces(monkeypatch):
     """User-facing KB HTTP errors are not swallowed into a warning."""
     from fastapi import HTTPException
@@ -112,7 +108,6 @@ def test_system_prompt_degradation_warnings_render():
     assert blocks_warning.as_payload()["code"] == "prompt_blocks_degraded"
 
 
-@pytest.mark.asyncio
 async def test_with_timeout_tracked_reports_timeout_degradation():
     async def _ok():
         return {"a": 1}
@@ -131,7 +126,6 @@ async def test_with_timeout_tracked_reports_timeout_degradation():
     assert timed_out.degraded is True
 
 
-@pytest.mark.asyncio
 async def test_with_timeout_tracked_propagates_non_timeout_failures():
     """A hard failure of a pre-LLM gather task fails the turn loudly rather than
     silently degrading — matching ``_with_timeout``."""
@@ -143,7 +137,6 @@ async def test_with_timeout_tracked_propagates_non_timeout_failures():
         await exec_mod._with_timeout_tracked(_raise(), 1.0, {}, "raise")
 
 
-@pytest.mark.asyncio
 async def test_with_required_timeout_raises_http_504():
     async def _slow():
         import asyncio
@@ -157,7 +150,6 @@ async def test_with_required_timeout_raises_http_504():
     assert "prompt_configs" in exc_info.value.detail
 
 
-@pytest.mark.asyncio
 async def test_prompt_block_contract_error_does_not_degrade(monkeypatch):
     async def _raise_contract_error(*_args, **_kwargs):
         raise PromptBlockContractError("block_ids must be a list")
@@ -175,7 +167,6 @@ async def test_prompt_block_contract_error_does_not_degrade(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
 async def test_prompt_block_builder_value_error_degrades(monkeypatch):
     async def _raise_builder_error(*_args, **_kwargs):
         raise ValueError("builder failed")
@@ -195,7 +186,6 @@ async def test_prompt_block_builder_value_error_degrades(monkeypatch):
     assert rows == []
 
 
-@pytest.mark.asyncio
 async def test_prompt_block_build_binds_fixture_catalog_scope(monkeypatch):
     from framework.evals.context import active_prompt_eval_environment
 

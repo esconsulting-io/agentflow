@@ -13,14 +13,12 @@ from app.endpoints import agent_assignment_routes, knowledge_bases_catalog as ca
 from app.endpoints.knowledge_bases import authorization
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.knowledge_bases import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from framework.services.agent_tool_requirements import RequiredResourceError
 from framework.services.catalog_agent_associations import AgentRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = pytest.mark.unit
 
 KB_ID = UUID("00000000-0000-4000-8000-0000000000a1")
 AGENT = AgentRef(id="agent-db-id", name="MainAgent")
@@ -72,13 +70,12 @@ def summaries(monkeypatch) -> AsyncMock:
     return summaries
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_listing_reads_the_agents_assignments_under_the_read_policy(monkeypatch, summaries):
     captured: dict[str, object] = {}
 
     async def _list_knowledge_bases(**kwargs):
         captured.update(kwargs)
-        return [KnowledgeBase(id="kb-1", name="Knowledge", description="Assigned KB")]
+        return [KnowledgeBaseCatalogEntry(id="kb-1", name="Knowledge", description="Assigned KB")]
 
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(catalog, "list_knowledge_bases", _list_knowledge_bases)
@@ -94,13 +91,12 @@ async def test_agent_kb_listing_reads_the_agents_assignments_under_the_read_poli
     assert summaries.await_args.kwargs["session"] is session
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch, summaries) -> None:
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
         catalog,
         "list_knowledge_bases",
-        AsyncMock(return_value=[KnowledgeBase(id="kb-denied", name="Denied", description=None)]),
+        AsyncMock(return_value=[KnowledgeBaseCatalogEntry(id="kb-denied", name="Denied", description=None)]),
     )
 
     result = await catalog._list_agent_knowledge_bases(AGENT, _scoped_user(), False, object(), request=_request())
@@ -109,14 +105,15 @@ async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch, summarie
     summaries.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(monkeypatch, summaries) -> None:
     owner = ScopeRef(provider="external", scope_type="account", scope_id="account-1")
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
         catalog,
         "list_knowledge_bases",
-        AsyncMock(return_value=[KnowledgeBase(id="kb-owned", name="Owned", description=None, owner_scope=owner)]),
+        AsyncMock(
+            return_value=[KnowledgeBaseCatalogEntry(id="kb-owned", name="Owned", description=None, owner_scope=owner)]
+        ),
     )
     context = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority((owner,)),
@@ -131,7 +128,6 @@ async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(monkeypatch, su
     assert result == ["summary:kb-owned"]
 
 
-@pytest.mark.asyncio
 async def test_summaries_keep_the_assignment_order(monkeypatch) -> None:
     rows = [{"id": "kb-2"}, {"id": "kb-1"}]
     monkeypatch.setattr(catalog, "knowledge_base_owner_scope_path", AsyncMock(return_value=None))
@@ -146,11 +142,10 @@ async def test_summaries_keep_the_assignment_order(monkeypatch) -> None:
     assert result == ["kb-1", "kb-2"]
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(monkeypatch, summaries):
     db = object()
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
-    authorize = AsyncMock(return_value=KnowledgeBase(id=str(KB_ID), name="Knowledge", description=None))
+    authorize = AsyncMock(return_value=KnowledgeBaseCatalogEntry(id=str(KB_ID), name="Knowledge", description=None))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
     attach = AsyncMock()
     monkeypatch.setattr(catalog, "attach_agent_resource_with_required_tools", attach)
@@ -172,7 +167,6 @@ async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(mon
     runtime_cache.assert_awaited_once_with("agent-db-id", tools=True, operation="knowledge base attachment")
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_assignment_rejects_unreadable_or_unavailable_kb_as_not_found(monkeypatch):
     monkeypatch.setattr(
         catalog,
@@ -191,13 +185,12 @@ async def test_agent_kb_assignment_rejects_unreadable_or_unavailable_kb_as_not_f
 
 
 @pytest.mark.parametrize("operation", ["assign", "unassign"])
-@pytest.mark.asyncio
 async def test_signed_scope_denial_is_not_found_without_mutation(monkeypatch, operation: str) -> None:
     # The real authorization helper runs; only the row load is stubbed.
     monkeypatch.setattr(
         authorization,
         "load_knowledge_base_for_runtime",
-        AsyncMock(return_value=KnowledgeBase(id=str(KB_ID), name="Denied", description=None)),
+        AsyncMock(return_value=KnowledgeBaseCatalogEntry(id=str(KB_ID), name="Denied", description=None)),
     )
     database = AsyncMock(side_effect=AssertionError("must not touch assignments outside signed KB scope"))
     monkeypatch.setattr(catalog, "get_database", database)
@@ -211,11 +204,10 @@ async def test_signed_scope_denial_is_not_found_without_mutation(monkeypatch, op
     database.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_unassignment_allows_an_unavailable_assigned_kb(monkeypatch) -> None:
     db = SimpleNamespace(unassign_knowledge_base=AsyncMock(return_value=True))
     authorize = AsyncMock(
-        return_value=KnowledgeBase(id=str(KB_ID), name="Unavailable", description=None, available=False)
+        return_value=KnowledgeBaseCatalogEntry(id=str(KB_ID), name="Unavailable", description=None, available=False)
     )
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
@@ -230,7 +222,6 @@ async def test_agent_kb_unassignment_allows_an_unavailable_assigned_kb(monkeypat
     runtime_cache.assert_awaited_once_with("agent-db-id", tools=False, operation="knowledge base detachment")
 
 
-@pytest.mark.asyncio
 async def test_unassigning_a_kb_that_is_not_assigned_is_a_no_op(monkeypatch) -> None:
     db = SimpleNamespace(unassign_knowledge_base=AsyncMock(return_value=False))
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
@@ -243,7 +234,6 @@ async def test_unassigning_a_kb_that_is_not_assigned_is_a_no_op(monkeypatch) -> 
     runtime_cache.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_unassigning_a_kb_another_selection_requires_is_a_conflict(monkeypatch) -> None:
     db = SimpleNamespace(
         unassign_knowledge_base=AsyncMock(side_effect=RequiredResourceError("Required by tool 'retrieval'"))
@@ -261,7 +251,6 @@ async def test_unassigning_a_kb_another_selection_requires_is_a_conflict(monkeyp
     runtime_cache.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_assignment_409_leaves_caches_untouched(monkeypatch):
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", AsyncMock())

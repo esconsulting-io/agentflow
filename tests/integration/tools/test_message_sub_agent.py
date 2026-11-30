@@ -24,7 +24,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 _SEND_NOTE = "Message saved; the agent reads it at its next turn boundary."
 
@@ -224,7 +224,7 @@ async def test_a_failed_child_delivers_one_failed_notice_with_its_error(children
                 call.agent == "MainAgent"
                 and task_id in call.all_text()
                 and "- status: failed" in call.all_text()
-                and "scripted provider rejection" in call.all_text()
+                and "We couldn't complete your request. Please try again." in call.all_text()
                 for call in harness.provider.calls
             ),
             "the parent to receive the failure and its error",

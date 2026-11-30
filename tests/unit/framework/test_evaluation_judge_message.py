@@ -14,8 +14,6 @@ from framework.evals.judge_input import (
     tool_requirement_failures,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_tool_contracts_use_their_own_turn_and_include_delegated_calls() -> None:
     """An earlier read cannot satisfy a later read requirement; child writes cannot escape forbidden checks."""
@@ -138,6 +136,12 @@ def test_two_turn_judge_input_lists_both_turns_in_order_and_marks_each_turn_in_t
     )
 
     assert sections["Turns"] == turns
+    assert sections["Context"] == {}
+    judge_trace = sections["Candidate trace"]
+    assert set(judge_trace) == {"events"}
+    assert {event["agent"] for event in judge_trace["events"] if "agent" in event} == {"Agent 1"}
+    assert all("duration_ms" not in event and "cost_usd" not in event for event in judge_trace["events"])
+    assert trace["calls"][0]["usage"]["model_name"] == "openai/gpt-5.4-mini"
     assert [
         (event["kind"], event.get("turn"), event.get("text")) for event in sections["Candidate trace"]["events"]
     ] == [

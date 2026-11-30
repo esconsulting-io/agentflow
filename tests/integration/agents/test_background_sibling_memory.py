@@ -43,12 +43,10 @@ from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.sub_agents,
-]
+pytestmark = [pytest.mark.integration]
 
 _TASK_A = "Task A: summarize the BLUEFIN quarterly filing."
 _ANSWER_A = "BLUEFIN filing summarized."
@@ -204,7 +202,7 @@ async def _wait_for_status(conversation_id: str, call_id: str, status: str) -> N
 
 @pytest.fixture
 async def _background_identity(processing_tenant: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "sibling-memory-test")
+    configure_test_internal_proxy(monkeypatch)
     set_tenant_context(processing_tenant)
     user_id = canonical_principal_id(
         provider="default",

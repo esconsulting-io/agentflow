@@ -59,7 +59,6 @@ class _FakeSessionContext:
         return False
 
 
-@pytest.mark.asyncio
 async def test_find_catalog_drift_reports_missing_and_inactive(monkeypatch):
     session = _FakeSession(
         [
@@ -70,7 +69,7 @@ async def test_find_catalog_drift_reports_missing_and_inactive(monkeypatch):
     monkeypatch.setattr(
         scheduled_job_service,
         "get_scheduled_job_specs",
-        lambda: DEFAULT_SCHEDULED_JOBS + (_EXTENSION_JOB,),
+        lambda _tenant=None: DEFAULT_SCHEDULED_JOBS + (_EXTENSION_JOB,),
     )
     monkeypatch.setattr(scheduled_job_service, "get_async_session", lambda: _FakeSessionContext(session))
 
@@ -83,7 +82,6 @@ async def test_find_catalog_drift_reports_missing_and_inactive(monkeypatch):
     assert _ACTIVE_JOB["job_type"] not in reasons
 
 
-@pytest.mark.asyncio
 async def test_activate_scheduled_job_upserts_catalog_defaults(monkeypatch):
     next_run = datetime(2026, 7, 25, 8, 0, tzinfo=timezone.utc)
     returned = {
@@ -117,7 +115,6 @@ async def test_activate_scheduled_job_upserts_catalog_defaults(monkeypatch):
     assert params["next_run_at"] == next_run
 
 
-@pytest.mark.asyncio
 async def test_activate_scheduled_job_accepts_extension_catalog_job(monkeypatch):
     next_run = datetime(2026, 7, 25, 8, 0, tzinfo=timezone.utc)
     returned = {
@@ -137,7 +134,7 @@ async def test_activate_scheduled_job_accepts_extension_catalog_job(monkeypatch)
     monkeypatch.setattr(
         scheduled_job_service,
         "get_scheduled_job_specs",
-        lambda: DEFAULT_SCHEDULED_JOBS + (_EXTENSION_JOB,),
+        lambda _tenant=None: DEFAULT_SCHEDULED_JOBS + (_EXTENSION_JOB,),
     )
     monkeypatch.setattr(scheduled_job_service, "get_async_session", lambda: _FakeSessionContext(session))
     monkeypatch.setattr(scheduled_job_service, "get_current_tenant", lambda: "tenant-a")
@@ -149,21 +146,18 @@ async def test_activate_scheduled_job_accepts_extension_catalog_job(monkeypatch)
     assert session.committed is True
 
 
-@pytest.mark.asyncio
 async def test_activate_scheduled_job_rejects_unknown_type(monkeypatch):
     monkeypatch.setattr(scheduled_job_service, "get_current_tenant", lambda: "tenant-a")
     with pytest.raises(scheduled_job_service.UnknownScheduledJobTypeError):
         await scheduled_job_service.activate_scheduled_job("not_a_real_job")
 
 
-@pytest.mark.asyncio
 async def test_activate_scheduled_job_rejects_noncanonical_type(monkeypatch):
     monkeypatch.setattr(scheduled_job_service, "get_current_tenant", lambda: "tenant-a")
     with pytest.raises(scheduled_job_service.UnknownScheduledJobTypeError):
         await scheduled_job_service.activate_scheduled_job(" recommendation_generation ")
 
 
-@pytest.mark.asyncio
 async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
     import importlib.util
     from pathlib import Path

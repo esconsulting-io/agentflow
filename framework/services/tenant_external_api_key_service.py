@@ -30,8 +30,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_tenant_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-from framework.database.connection import get_current_tenant, get_database, tenant_context
+from framework.database.connection import (
+    get_database,
+    require_matching_tenant_identity,
+    resolved_tenant_name,
+    tenant_context,
+)
 from framework.database.migration_models import TenantIntegrationModel
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.credentials import (
     CredentialFallbackPolicy,
     CredentialKind,
@@ -52,6 +58,7 @@ from framework.integrations.manifests import (
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import redact_text
+from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()
@@ -130,7 +137,7 @@ def _platform_configured(key_id: str) -> bool:
 
 
 def _current_tenant() -> str | None:
-    return get_tenant_id() or get_current_tenant()
+    return get_tenant_id() or resolved_tenant_name()
 
 
 class TenantExternalApiKeyService:
@@ -155,6 +162,7 @@ class TenantExternalApiKeyService:
 
     @contextlib.asynccontextmanager
     async def _database_for_tenant(self, tenant_id: str):
+        require_matching_tenant_identity(tenant_id)
         async with tenant_context(tenant_id):
             yield await get_database()
 
@@ -282,6 +290,7 @@ class TenantExternalApiKeyService:
         integration_id: str,
         credentials: dict[str, str],
         user_id: str,
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> TenantIntegrationModel:
         """Replace the active integration row's credentials.
 
@@ -303,6 +312,7 @@ class TenantExternalApiKeyService:
             credentials=credentials,
             valid_field_ids=valid_field_ids,
             user_id=user_id,
+            audit_principal=audit_principal,
             cache_key_ids=integration_key_ids_for_provider(integration_id),
         )
 
@@ -316,6 +326,7 @@ class TenantExternalApiKeyService:
         user_id: str,
         cache_key_ids: tuple[str, ...] = (),
         session: AsyncSession | None = None,
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> TenantIntegrationModel:
         """Persist encrypted credentials for a validated integration descriptor.
 
@@ -323,6 +334,10 @@ class TenantExternalApiKeyService:
         storage primitive. Callers remain responsible for validating the
         integration id and its allowed field ids before invoking it.
         """
+        if audit_principal is not None and (
+            audit_principal.tenant_name != tenant_id or audit_principal.user_id != user_id
+        ):
+            raise ValueError("Credential audit principal does not match the requested actor and tenant")
         if not credentials:
             raise ValueError(f"No credentials provided for integration {integration_id!r}.")
         encryption = self._get_encryption()
@@ -349,6 +364,14 @@ class TenantExternalApiKeyService:
                 )
             )
             existing = result.scalar_one_or_none()
+            before = (
+                None
+                if existing is None or audit_principal is None
+                else {
+                    "configured": existing.is_active,
+                    "field_ids": sorted(existing.encrypted_credentials),
+                }
+            )
 
             if existing:
                 existing.encrypted_credentials = encrypted_credentials
@@ -369,6 +392,18 @@ class TenantExternalApiKeyService:
                 )
                 write_session.add(existing)
                 logger.info(f"Created integration credentials for {tenant_id}/{integration_id}")
+            if audit_principal is not None:
+                await record_audit_event_in_session(
+                    write_session,
+                    tenant_name=tenant_id,
+                    actor_user_id=user_id,
+                    actor_principal_kind=audit_principal.principal_kind,
+                    action="integration.credentials.replace",
+                    resource_type="integration",
+                    resource_id=integration_id,
+                    before=before,
+                    after={"configured": True, "field_ids": sorted(credentials)},
+                )
             return existing
 
         if session is not None:
@@ -424,8 +459,13 @@ class TenantExternalApiKeyService:
         tenant_id: str,
         integration_id: str,
         user_id: str,
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> bool:
         """Soft-delete the active integration row. Returns False when absent."""
+        if audit_principal is not None and (
+            audit_principal.tenant_name != tenant_id or audit_principal.user_id != user_id
+        ):
+            raise ValueError("Credential audit principal does not match the requested actor and tenant")
         self._require_external_api_key_integration(integration_id)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
@@ -441,9 +481,22 @@ class TenantExternalApiKeyService:
             if existing is None:
                 return False
 
+            before = {"configured": existing.is_active, "field_ids": sorted(existing.encrypted_credentials)}
             existing.deleted_at = sa.func.now()
             existing.is_active = False
             existing.updated_by_user_id = user_id
+            if audit_principal is not None:
+                await record_audit_event_in_session(
+                    session,
+                    tenant_name=tenant_id,
+                    actor_user_id=user_id,
+                    actor_principal_kind=audit_principal.principal_kind,
+                    action="integration.credentials.delete",
+                    resource_type="integration",
+                    resource_id=integration_id,
+                    before=before,
+                    after={"configured": False, "deleted": True},
+                )
             await session.commit()
             self._invalidate_integration_cache(tenant_id, integration_id)
             logger.info(f"Soft-deleted integration {tenant_id}/{integration_id}")
@@ -563,6 +616,7 @@ class TenantExternalApiKeyService:
                 raise
 
     async def _get_tenant_key(self, tenant_id: str, key_id: str) -> str | None:
+        require_matching_tenant_identity(tenant_id)
         cache_key = (tenant_id, key_id)
         cached = self._key_cache.get(cache_key)
         if cached is not None:

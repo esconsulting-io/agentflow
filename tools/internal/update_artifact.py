@@ -31,10 +31,11 @@ from framework.services.artifact_service import (
     ArtifactContentPermissionError,
     ArtifactService,
 )
-from framework.tools.draft import ToolDraftGenerationError
+from framework.tools.draft import ToolDraftGenerationError, ToolDraftValidationUnavailableError
 
 
 @tool(
+    side_effects="once",
     label="Update Artifact",
     description=(
         "Edit an existing authored artifact in this conversation, preserving its ID and open panel. "
@@ -130,7 +131,10 @@ async def update_artifact(
                 tool_name="update_artifact",
                 error_type="ArtifactEditInvalid",
             ) from exc
-    assert content is not None
+    if content is None:
+        raise ToolError(
+            "Artifact content is required.", tool_name="update_artifact", error_type="ArtifactContentInvalid"
+        )
     try:
         content = edited_artifact_content(current.artifact_type, current.content, content)
     except ValueError as exc:
@@ -150,6 +154,10 @@ async def update_artifact(
         raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactContentChanged") from exc
     except ArtifactContentPermissionError as exc:
         raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactContentLocked") from exc
+    except ToolDraftValidationUnavailableError as exc:
+        raise ToolError(
+            str(exc), tool_name="update_artifact", error_type="ArtifactValidationUnavailable", is_retryable=True
+        ) from exc
     except (ArtifactContentValidationError, AuthoredArtifactValidationError, ToolDraftGenerationError) as exc:
         raise ToolError(
             artifact_content_error_message(exc),

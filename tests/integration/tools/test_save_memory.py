@@ -92,6 +92,9 @@ async def _unavailable_provider() -> AsyncIterator[UnavailableEmbeddingProvider]
     litellm.in_memory_llm_clients_cache.flush_cache()
     try:
         with pytest.MonkeyPatch.context() as patch:
+            from framework.llm import http_client as provider_http
+
+            patch.setattr(provider_http, "get_shared_http_client", lambda: client)
             patch.setenv("OPENAI_BASE_URL", stub.base_url)
             yield stub
     finally:

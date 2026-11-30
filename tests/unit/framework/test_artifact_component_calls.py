@@ -14,7 +14,6 @@ from framework.artifacts.custom_requests import (
 )
 from framework.database.base import ArtifactContentConflict
 
-pytestmark = pytest.mark.unit
 CALL = "/lookup/{artifact_id}"
 BUTTON = '<Button id="lookup" label="Look up" call="/lookup/{artifact_id}" input="{{/query}}" result="{{/answer}}" />'
 

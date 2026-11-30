@@ -11,8 +11,8 @@ from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.identity import canonical_budget_subject_key_for
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.extensions.budget_context import BudgetReportingEntitlement
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
 pytestmark = pytest.mark.integration
 

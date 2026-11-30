@@ -51,6 +51,7 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
             await session.commit()
 
         created = await service.create_integration(
+            actor_principal_kind="human",
             tenant_id="custom-api-test",
             slug=slug,
             display_name="Orders API",
@@ -87,6 +88,7 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
         assert created.tool_bindings == ((tool_name, agent_a), (tool_name, agent_b))
 
         replaced = await service.replace_operations(
+            actor_principal_kind="human",
             tenant_id="custom-api-test",
             integration_id=integration_id,
             expected_revision=1,
@@ -117,14 +119,20 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
             "auth_header_name": "X-API-Key",
             "user_id": "auth0|custom-api-test",
         }
-        unchanged = await service.update_integration(expected_revision=2, **metadata)
+        unchanged = await service.update_integration(actor_principal_kind="human", expected_revision=2, **metadata)
         assert unchanged is not None and unchanged.test_path == "/health"
-        updated = await service.update_integration(expected_revision=3, test_path="/ready", **metadata)
+        updated = await service.update_integration(
+            actor_principal_kind="human", expected_revision=3, test_path="/ready", **metadata
+        )
         assert updated is not None and updated.test_path == "/ready"
         assert updated.test_method == "HEAD"
         with pytest.raises(ValueError):
-            await service.update_integration(expected_revision=4, test_path="//other.example/health", **metadata)
-        cleared = await service.update_integration(expected_revision=4, test_path=None, **metadata)
+            await service.update_integration(
+                actor_principal_kind="human", expected_revision=4, test_path="//other.example/health", **metadata
+            )
+        cleared = await service.update_integration(
+            actor_principal_kind="human", expected_revision=4, test_path=None, **metadata
+        )
         assert cleared is not None and cleared.test_path is None and cleared.revision == 5
 
         async with database.async_session_factory() as session:
@@ -143,6 +151,7 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
         assert [(row.agent_id, row.is_active) for row in assignments] == [(agent_a, False), (agent_b, True)]
 
         assert await service.delete_integration(
+            actor_principal_kind="human",
             tenant_id="custom-api-test",
             integration_id=integration_id,
             user_id="auth0|custom-api-test",
@@ -216,6 +225,7 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
             await session.commit()
 
         created = await service.create_integration(
+            actor_principal_kind="human",
             tenant_id="custom-api-policy-test",
             slug=slug,
             display_name="Policy API",
@@ -233,6 +243,7 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
 
         with pytest.raises(ValueError, match="unavailable"):
             await service.create_integration(
+                actor_principal_kind="human",
                 tenant_id="custom-api-policy-test",
                 slug=rejected_slug,
                 display_name="Rejected Policy API",
@@ -247,6 +258,7 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
             )
 
         replaced = await service.replace_operations(
+            actor_principal_kind="human",
             tenant_id="custom-api-policy-test",
             integration_id=integration_id,
             expected_revision=1,
@@ -276,6 +288,7 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
 
         with pytest.raises(ValueError, match="unavailable"):
             await service.replace_operations(
+                actor_principal_kind="human",
                 tenant_id="custom-api-policy-test",
                 integration_id=integration_id,
                 expected_revision=2,
@@ -285,6 +298,7 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
             )
         with pytest.raises(ValueError, match="Unknown integration id"):
             await service.delete_integration(
+                actor_principal_kind="human",
                 tenant_id="custom-api-policy-test",
                 integration_id=integration_id,
                 user_id="auth0|custom-api-policy-test",
@@ -332,6 +346,7 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
     integration_id = None
     try:
         created = await service.create_integration(
+            actor_principal_kind="human",
             tenant_id="probe-test",
             slug=slug,
             display_name="Probe API",
@@ -390,14 +405,20 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
             assert "dummy-encrypted-key" not in ciphertext
     finally:
         if integration_id:
-            await service.delete_integration(tenant_id="probe-test", integration_id=integration_id, user_id="test-user")
+            await service.delete_integration(
+                actor_principal_kind="human", tenant_id="probe-test", integration_id=integration_id, user_id="test-user"
+            )
         await database.close()
 
 
 async def test_tool_save_rejects_missing_and_unconfigured_integration_references(monkeypatch):
     """A bad reference cannot create a tool or replace a previously valid one."""
+    from unittest.mock import AsyncMock
+
+    from app.endpoints import tools as tool_routes
     from framework.integrations import custom_api_references
     from framework.services import tool_service
+    from tests.fixtures.principals import authenticated_principal_fixture
 
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
@@ -413,6 +434,7 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
     name = "reference_tool_" + suffix
     service = custom_api_service.CustomApiIntegrationService()
     created = await service.create_integration(
+        actor_principal_kind="human",
         tenant_id="reference-test",
         slug=slug,
         display_name="Reference test",
@@ -433,6 +455,21 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
             "function_code": f"export function {name}() {{ return {{ok:true}}; }}",
             "export_name": name,
         }
+        monkeypatch.setattr(tool_routes, "_require_tool_write", AsyncMock())
+
+        async def preview(reference):
+            return await tool_routes.validate_tool_draft(
+                {
+                    **{key: value for key, value in kwargs.items() if key != "user_id"},
+                    "args_schema": {"type": "object", "properties": {}},
+                    "integration_dependencies": [{"integration_id": reference, "mode": "required"}],
+                },
+                current_user=authenticated_principal_fixture(user_id="test-user", tenant_name="reference-test"),
+            )
+
+        missing_preview = await preview("missing_" + suffix)
+        assert not missing_preview.valid and missing_preview.errors[0].field == "integration_dependencies"
+        assert (await preview(slug)).valid
         with pytest.raises(ValueError, match="does not exist in this tenant"):
             await tool_service.ToolService.create_tool(
                 **kwargs, integration_dependencies=[{"integration_id": "missing_" + suffix, "mode": "required"}]
@@ -459,6 +496,8 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
                 {"id": UUID(created.id)},
             )
             await session.commit()
+        unconfigured_preview = await preview(slug)
+        assert not unconfigured_preview.valid and "not configured" in unconfigured_preview.errors[0].message
         with pytest.raises(ValueError, match="not configured"):
             await tool_service.ToolService.update_tool(tool.id, description="Changed")
     finally:
@@ -486,6 +525,7 @@ async def test_custom_api_parameters_reach_agent_schema_blocking_is_refused_and_
 
     async def create(operation: dict) -> custom_api_service.CustomApiIntegrationRecord:
         return await service.create_integration(
+            actor_principal_kind="human",
             tenant_id="custom-api-params-test",
             slug=slug,
             display_name="Params API",
@@ -554,6 +594,7 @@ async def test_custom_api_parameters_reach_agent_schema_blocking_is_refused_and_
             await session.commit()
         with pytest.raises(ValueError, match="argument 'user_id'"):
             await service.replace_operations(
+                actor_principal_kind="human",
                 tenant_id="custom-api-params-test",
                 integration_id=integration_id,
                 expected_revision=created.revision,

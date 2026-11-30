@@ -1,0 +1,37 @@
+"""Requester-scoped integration availability and credentials for trusted installation code."""
+
+from framework.integrations.availability import (
+    IntegrationAvailability,
+    register_integration_availability_resolver,
+    resolve_request_cached_integration_availability,
+)
+from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
+from framework.integrations.probes import get_registered_integration_probe
+from framework.integrations.shared_grants import (
+    SharedIntegrationGrant,
+    register_shared_integration_requirement,
+    resolve_shared_integration_grant,
+)
+from framework.integrations.shared_provider import (
+    require_shared_integration_provider,
+    validate_shared_integration_grant_result,
+)
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
+from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
+
+__all__ = [
+    "IntegrationAvailability",
+    "SharedIntegrationGrant",
+    "ToolIntegrationDependency",
+    "ToolIntegrationDependencyAvailability",
+    "get_integration_manifest",
+    "get_registered_integration_probe",
+    "is_integration_provider_id",
+    "register_integration_availability_resolver",
+    "resolve_external_api_key",
+    "resolve_request_cached_integration_availability",
+    "register_shared_integration_requirement",
+    "require_shared_integration_provider",
+    "resolve_shared_integration_grant",
+    "validate_shared_integration_grant_result",
+]

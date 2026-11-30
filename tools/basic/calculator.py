@@ -22,6 +22,8 @@ _BINARY_OPS = {
 
 
 @tool(
+    side_effects="none",
+    parallel_safe=True,
     name="calculator",
     label="Calculator",
     description=(

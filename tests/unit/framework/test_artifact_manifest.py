@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-import pytest
-
 from framework.artifacts import EventAction, artifact
 from framework.artifacts.defaults import _DEFAULTS
 from framework.artifacts.manifest import artifact_manifest, artifact_manifests
 from framework.artifacts.specs import _EVENT_ACTIONS, _EVENT_FOLLOW_UP_ACTIONS
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
-
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
 def _teardown(type_name: str) -> None:

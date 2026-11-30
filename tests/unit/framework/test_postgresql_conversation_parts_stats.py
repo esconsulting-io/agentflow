@@ -3,8 +3,6 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-import pytest
-
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
@@ -13,8 +11,6 @@ from framework.database.base import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
-
-pytestmark = pytest.mark.unit
 
 
 class _MappingResult:
@@ -68,7 +64,6 @@ def _db_with_session(session: _Session) -> PostgreSQLDatabase:
     return db
 
 
-@pytest.mark.asyncio
 async def test_get_conversation_parts_stats_uses_single_active_parts_aggregate() -> None:
     latest_time = datetime(2026, 6, 11, 12, 0, 0)
     session = _Session(
@@ -120,7 +115,6 @@ async def test_get_conversation_parts_stats_uses_single_active_parts_aggregate()
     assert stats["pending_execution_signature"] is not None
 
 
-@pytest.mark.asyncio
 async def test_get_conversation_stream_change_token_uses_scalar_conversation_fields() -> None:
     updated_at = datetime(2026, 6, 11, 12, 0, 0)
     session = _Session(
@@ -145,7 +139,8 @@ async def test_get_conversation_stream_change_token_uses_scalar_conversation_fie
     sql, params = session.calls[0]
     normalized_sql = " ".join(sql.split())
     assert "SELECT c.replay_version, c.updated_at" in normalized_sql
-    assert "(SELECT max(cr.updated_at) FROM conversation_runs cr" in normalized_sql
+    assert "(SELECT cr.updated_at FROM conversation_runs cr" in normalized_sql
+    assert "WHERE cr.conversation_id = c.id ORDER BY cr.updated_at DESC, cr.id DESC LIMIT 1)" in normalized_sql
     assert "(SELECT max(cm.updated_at) FROM conversation_markers cm" in normalized_sql
     assert "FROM conversations c WHERE c.id = :conversation_id" in normalized_sql
     assert params == {"conversation_id": "conv_1"}

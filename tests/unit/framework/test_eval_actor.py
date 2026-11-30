@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from framework.evals.actor import (
     DEFAULT_EVAL_ACTOR_EMAIL,
     DEFAULT_EVAL_ACTOR_NAME,
@@ -13,7 +11,6 @@ from framework.evals.actor import (
     eval_guardrails_enabled_from_header,
     eval_guardrails_enabled_from_headers,
     principal_for_eval_environment,
-    principal_for_eval_environment_request,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -83,11 +80,3 @@ def test_eval_guardrails_enabled_from_headers_defaults_off_for_eval_environment(
         is True
     )
     assert eval_guardrails_enabled_from_header("disabled", eval_environment="generic") is False
-
-
-def test_principal_for_eval_environment_request_applies_environment_header():
-    principal = _dev_principal()
-    request = SimpleNamespace(headers={EVAL_ENVIRONMENT_HEADER: "generic"})
-    actor = principal_for_eval_environment_request(principal, request)
-
-    assert actor is principal

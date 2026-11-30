@@ -7,6 +7,7 @@ import uuid
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
@@ -18,6 +19,7 @@ from framework.skills.validation import (
     validate_skill_required_skills,
     validate_skill_required_tools,
 )
+from framework.utils.db_session import session_scope
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 
@@ -70,7 +72,9 @@ async def lock_catalog_resource_assignments(
         )
         missing = set(knowledge_base_ids) - set(result.scalars().all())
         if missing:
-            raise ValueError("Knowledge base ids not found, inactive, or unavailable: " + ", ".join(sorted(missing)))
+            raise AgentConfigurationConflict(
+                "Knowledge base ids not found, inactive, or unavailable: " + ", ".join(sorted(missing))
+            )
     if not (skill_ids or artifact_ids or tool_ids or tool_names):
         return
     graph = resource_dependencies()
@@ -113,7 +117,7 @@ async def lock_catalog_resource_assignments(
         rows = result.mappings().all()
         missing = set(ids) - {row["id"] for row in rows}
         if missing:
-            raise ValueError(f"{kind.title()} ids not found or inactive: {', '.join(sorted(missing))}")
+            raise AgentConfigurationConflict(f"{kind.title()} ids not found or inactive: {', '.join(sorted(missing))}")
         roots.update((kind, row["name"]) for row in rows)
         include(kind, rows)
     while True:
@@ -144,12 +148,14 @@ async def attach_agent_resource_with_required_tools(
     resource_type: AgentResourceType,
     resource_id: str,
     authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
+    session: AsyncSession | None = None,
 ) -> None:
     """Atomically attach one resource root and converge the tools its graph requires.
 
     Derived skills and artifacts are composed at runtime, never persisted here.
     """
-    async with db.async_session_factory() as session:
+    owns_session = session is None
+    async with session_scope(db, session) as session:
         await lock_catalog_resource_assignments(
             session,
             knowledge_base_ids=[resource_id] if resource_type == "knowledge_base" else None,
@@ -177,4 +183,5 @@ async def attach_agent_resource_with_required_tools(
                 # the catalog attach endpoint.
                 raise ValueError("Knowledge base assignment could not be updated.") from exc
             await db.assign_knowledge_base(agent_id, resource_id, session=session)
-        await session.commit()
+        if owns_session:
+            await session.commit()

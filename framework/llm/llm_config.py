@@ -12,6 +12,7 @@ from framework.llm.model_registry import (
     get_model_spec,
     normalize_supported_model_id,
     supports_top_p,
+    temperature_range_error,
     validate_model_response_format,
 )
 from framework.llm.reasoning import (
@@ -20,6 +21,7 @@ from framework.llm.reasoning import (
     resolve_reasoning,
 )
 from framework.llm.response_formats import validate_response_format
+from framework.llm.thinking_history import ThinkingHistory, validate_thinking_history
 
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
     {
@@ -28,6 +30,7 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
         "max_tokens",
         "reasoning",
         "include_reasoning",
+        "thinking_history",
         "top_p",
         "frequency_penalty",
         "presence_penalty",
@@ -52,7 +55,11 @@ def merge_inherited_llm_config(inherited: Mapping[str, Any], overrides: Mapping[
 
 
 def _validate_llm_config_values(
-    config: Mapping[str, Any], field_name: str, *, check_response_format_model: bool = True
+    config: Mapping[str, Any],
+    field_name: str,
+    *,
+    check_response_format_model: bool = True,
+    check_temperature_model: bool = True,
 ) -> None:
     if "model" in config:
         normalize_supported_model_id(
@@ -68,6 +75,12 @@ def _validate_llm_config_values(
         temperature = config["temperature"]
         if isinstance(temperature, bool) or not isinstance(temperature, int | float):
             raise ValueError(f"{field_name}.temperature must be a number")
+        if (
+            check_temperature_model
+            and isinstance(model := config.get("model"), str)
+            and (error := temperature_range_error(model, temperature))
+        ):
+            raise ValueError(f"{field_name}.{error}")
     if "max_tokens" in config:
         max_tokens = config["max_tokens"]
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
@@ -80,6 +93,8 @@ def _validate_llm_config_values(
             raise ValueError(f"{field_name}.max_tokens cannot exceed {model_spec.max_tokens} for model '{model}'")
     if "include_reasoning" in config and not isinstance(config["include_reasoning"], bool):
         raise ValueError(f"{field_name}.include_reasoning must be a boolean")
+    if "thinking_history" in config:
+        validate_thinking_history(config["thinking_history"], config.get("model"))
     if "reasoning" in config:
         reasoning = config["reasoning"]
         try:
@@ -103,6 +118,7 @@ def build_llm_config(
     field_name: str = "llm_config",
     defaults: Mapping[str, Any] | None = None,
     check_response_format_model: bool = True,
+    check_temperature_model: bool = True,
 ) -> dict[str, Any]:
     """Build a newly authored LLM config; a null value (including ``model``) leaves that setting unset."""
     if not isinstance(config, dict):
@@ -113,7 +129,12 @@ def build_llm_config(
         raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
 
     merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
-    _validate_llm_config_values(merged, field_name, check_response_format_model=check_response_format_model)
+    _validate_llm_config_values(
+        merged,
+        field_name,
+        check_response_format_model=check_response_format_model,
+        check_temperature_model=check_temperature_model,
+    )
     if merged.get("top_p") is not None and isinstance(merged.get("model"), str):
         validate_top_p_value(merged["model"], merged["top_p"], field_name=field_name)
     return merged
@@ -152,7 +173,7 @@ def apply_llm_config_update(
             merged.pop(key, None)
         else:
             merged[key] = value
-    return build_llm_config(merged, defaults=defaults)
+    return build_llm_config(merged, defaults=defaults, check_temperature_model=patch.get("temperature") is not None)
 
 
 def _validate_optional_float_range(
@@ -194,6 +215,7 @@ class LLMGenerationConfig(BaseModel):
     # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
     # flag. Supplying it for any other provider's model is rejected at dispatch.
     include_reasoning: bool | None = None
+    thinking_history: ThinkingHistory | None = None
     top_p: float | None = None
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
@@ -219,11 +241,6 @@ class LLMGenerationConfig(BaseModel):
         resolve_reasoning(reasoning_config, spec)
         if self.max_tokens is not None and spec.max_tokens is not None and self.max_tokens > spec.max_tokens:
             raise ValueError(f"llm_config.max_tokens exceeds {spec.max_tokens} for model '{self.model}'")
-        if self.temperature is not None and not spec.min_temperature <= self.temperature <= spec.max_temperature:
-            raise ValueError(
-                f"llm_config.temperature must be between {spec.min_temperature:g} and "
-                f"{spec.max_temperature:g} for model '{self.model}'"
-            )
         sampling_values = {
             "temperature": self.temperature,
             "top_p": self.top_p,

@@ -13,8 +13,6 @@ from framework.batch.provider_batch_recovery import (
     verify_provider_batch_attachment,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _admitted_credential(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
@@ -36,7 +34,6 @@ def _request(model: str) -> CompletionRequest:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "correlation"),
     [("openai", "job-1"), ("xai", "agentflow_job-1"), ("google", "agentflow_job-1")],
@@ -76,7 +73,6 @@ async def test_recovery_verifies_provider_correlation_and_item_count(
     }
 
 
-@pytest.mark.asyncio
 async def test_recovery_rejects_wrong_provider_correlation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         provider_batch_recovery,
@@ -103,7 +99,6 @@ async def test_recovery_rejects_wrong_provider_correlation(monkeypatch: pytest.M
         )
 
 
-@pytest.mark.asyncio
 async def test_recovery_rejects_wrong_provider_item_count(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         provider_batch_recovery,
@@ -130,7 +125,6 @@ async def test_recovery_rejects_wrong_provider_item_count(monkeypatch: pytest.Mo
         )
 
 
-@pytest.mark.asyncio
 async def test_recovery_accepts_openai_batch_request_counts_object(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         provider_batch_recovery,
@@ -158,7 +152,6 @@ async def test_recovery_accepts_openai_batch_request_counts_object(monkeypatch: 
     assert verified["verified_item_count"] == 1
 
 
-@pytest.mark.asyncio
 async def test_recovery_rejects_anthropic_until_results_prove_job_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -191,7 +184,6 @@ async def test_recovery_rejects_anthropic_until_results_prove_job_identity(
         )
 
 
-@pytest.mark.asyncio
 async def test_recovery_polls_with_the_admitted_credential_and_refuses_a_rotated_one(
     _admitted_credential: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,

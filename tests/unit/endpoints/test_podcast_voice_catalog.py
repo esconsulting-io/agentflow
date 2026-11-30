@@ -8,11 +8,9 @@ import pytest
 
 from app.endpoints import _podcast_voice_catalog as voice_catalog
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from artifacts.podcast_episode import audio as podcast_audio
+from framework.artifacts import podcast_audio
 from framework.services import xai_tts_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
 def _test_user() -> AuthenticatedPrincipal:
@@ -50,7 +48,6 @@ def test_voice_catalog_matches_tool_source_of_truth():
     ]
 
 
-@pytest.mark.asyncio
 async def test_preview_rejects_unknown_voice(monkeypatch: pytest.MonkeyPatch):
     synthesize = AsyncMock()
     monkeypatch.setattr(xai_tts_service, "synthesize_xai_tts_segment", synthesize)
@@ -63,7 +60,6 @@ async def test_preview_rejects_unknown_voice(monkeypatch: pytest.MonkeyPatch):
     synthesize.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_preview_returns_audio_and_caches(monkeypatch: pytest.MonkeyPatch):
     synthesize = AsyncMock(return_value=b"preview-mp3")
     execution_plan = SimpleNamespace(api_key="xai-key")
@@ -89,7 +85,6 @@ async def test_preview_returns_audio_and_caches(monkeypatch: pytest.MonkeyPatch)
     assert synthesize.await_args.kwargs["execution_plan"] is execution_plan
 
 
-@pytest.mark.asyncio
 async def test_preview_maps_xai_tool_error_to_status(monkeypatch: pytest.MonkeyPatch):
     from framework.exceptions import ToolError
 

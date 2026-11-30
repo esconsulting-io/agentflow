@@ -15,7 +15,7 @@ from framework.services.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.mark.parametrize("user_scoped", [False, True], ids=["authoritative", "user-projection"])
@@ -117,6 +117,7 @@ async def test_discovery_rejects_server_edits_before_publishing_catalog_or_proje
         get_encryption_service.cache_clear()
 
 
+@pytest.mark.protected_behavior("security-0361")
 @pytest.mark.parametrize("concurrency", [1, 2], ids=["sequential", "concurrent"])
 async def test_same_server_user_projection_batch_preserves_both_users_access(
     processing_tenant, monkeypatch: pytest.MonkeyPatch, concurrency: int
@@ -213,3 +214,75 @@ async def test_discovery_requires_a_matching_connection_snapshot(processing_tena
         assert await McpService.get_server(server.id) == server
     finally:
         await McpService.delete_server(server.id)
+
+
+async def test_catalog_notification_expires_only_bound_user_and_rejects_pre_notification_discovery(
+    processing_tenant, monkeypatch
+):
+    monkeypatch.setenv("ENCRYPTION_KEY", "12" * 32)
+    get_encryption_service.cache_clear()
+    server = await McpService.create_server(
+        name=f"notify_{uuid.uuid4().hex[:12]}",
+        display_name="Notification scopes",
+        endpoint_url="https://notification.example.com/mcp",
+        auth_type="oauth",
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+    )
+    discovery = McpDiscoveryResult("notification", "1", "2025-11-25", [], "a" * 64)
+    users = [canonical_test_user_id(f"notification-owner-{index}") for index in range(2)]
+    credentials = []
+    try:
+        for user in users:
+            credential = await McpService.upsert_credential(
+                server_id=server.id,
+                credential_scope="user",
+                user_id=user,
+                auth_type="oauth",
+                payload={"tokens": {"access_token": "fixture-notification", "token_type": "Bearer"}},
+            )
+            credentials.append(credential)
+            await McpService.replace_user_tool_access(
+                server_id=server.id,
+                user_id=user,
+                credential_grant_id=credential.oauth_grant_id,
+                discovery=discovery,
+            )
+        await McpService.invalidate_notified_catalog(
+            server_id=server.id, credential_id=credentials[0].id, endpoint="https://obsolete.example.com/mcp"
+        )
+        untouched = await McpService.get_runtime_credential(
+            server_id=server.id, credential_scope="user", user_id=users[0]
+        )
+        assert untouched.tool_projection_refreshed_at is not None
+        await McpService.invalidate_notified_catalog(
+            server_id=server.id, credential_id=credentials[0].id, endpoint=server.endpoint_url
+        )
+        expired = await McpService.get_runtime_credential(
+            server_id=server.id, credential_scope="user", user_id=users[0]
+        )
+        other = await McpService.get_runtime_credential(server_id=server.id, credential_scope="user", user_id=users[1])
+        assert expired.tool_projection_refreshed_at is None
+        assert expired.status == other.status == "active"
+        assert other.tool_projection_refreshed_at is not None
+        assert (await McpService.get_server(server.id)).last_catalog is None
+        with pytest.raises(McpServiceError, match="credential changed before its user tool projection was stored"):
+            await McpService.replace_user_tool_access(
+                server_id=server.id,
+                user_id=users[0],
+                credential_grant_id=expired.oauth_grant_id,
+                discovery=discovery,
+                expected_credential_updated_at=untouched.updated_at,
+            )
+        await McpService.replace_user_tool_access(
+            server_id=server.id,
+            user_id=users[0],
+            credential_grant_id=expired.oauth_grant_id,
+            discovery=discovery,
+            expected_credential_updated_at=expired.updated_at,
+        )
+        fresh = await McpService.get_runtime_credential(server_id=server.id, credential_scope="user", user_id=users[0])
+        assert fresh.tool_projection_refreshed_at is not None
+    finally:
+        await McpService.delete_server(server.id)
+        get_encryption_service.cache_clear()

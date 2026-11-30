@@ -37,12 +37,9 @@ from framework.attachments.parsers import (
 )
 from framework.models.enums import FileType
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _LEGACY_XLS_FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "attachments" / "legacy_workbook.xls"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("extension", "src"),
     [
@@ -58,7 +55,6 @@ async def test_text_attachment_parser_preserves_authored_text_and_caption_cues(t
     assert result["summary"] == f"Text file with {len(src.split()):,} words"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("extension", "kind"),
     [(".mp4", "video"), (".webm", "video"), (".mp3", "audio"), (".wav", "audio"), (".ogg", "audio"), (".m4a", "audio")],
@@ -79,7 +75,6 @@ async def test_playable_attachments_produce_metadata_without_reading_binary_as_a
     assert path.read_bytes() == b"\x00\xff\x80binary media"
 
 
-@pytest.mark.asyncio
 async def test_full_text_parser_path_preserves_content_beyond_prompt_preview(tmp_path) -> None:
     src = ("a" * (MAX_TEXT_LENGTH + 10)) + " retrieval tail"
     text_path = tmp_path / "large.txt"
@@ -91,7 +86,6 @@ async def test_full_text_parser_path_preserves_content_beyond_prompt_preview(tmp
     assert len(result["text"]) == len(src)
 
 
-@pytest.mark.asyncio
 async def test_preview_parser_marks_content_truncated(tmp_path) -> None:
     text_path = tmp_path / "large.txt"
     text_path.write_text("x" * (MAX_TEXT_LENGTH + 1), encoding="utf-8")
@@ -101,7 +95,6 @@ async def test_preview_parser_marks_content_truncated(tmp_path) -> None:
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_docx_preview_marks_content_truncated_before_the_preview_is_cut(tmp_path) -> None:
     from docx import Document
 
@@ -115,7 +108,24 @@ async def test_docx_preview_marks_content_truncated_before_the_preview_is_cut(tm
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
+async def test_docx_attachment_preserves_paragraphs_and_tables_in_document_order(tmp_path) -> None:
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("Before pricing")
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Contract price"
+    table.cell(0, 1).text = "$245"
+    document.add_paragraph("After pricing")
+    path = tmp_path / "pricing.docx"
+    document.save(path)
+
+    result = await DocxParser().parse_full(str(path))
+
+    text = result["text"]
+    assert text.index("Before pricing") < text.index("Contract price | $245") < text.index("After pricing")
+
+
 async def test_html_parser_strips_scripts_and_styles(tmp_path) -> None:
     src = (
         "<html><head><title>Sample</title>"
@@ -135,7 +145,6 @@ async def test_html_parser_strips_scripts_and_styles(tmp_path) -> None:
     assert "world" in result["text"]
 
 
-@pytest.mark.asyncio
 async def test_html_preview_marks_truncated_source_even_when_removed_markup_has_no_text(tmp_path) -> None:
     html_path = tmp_path / "large.html"
     html_path.write_text(
@@ -149,7 +158,6 @@ async def test_html_preview_marks_truncated_source_even_when_removed_markup_has_
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "html_input,expected_title",
     [
@@ -178,7 +186,6 @@ async def test_html_parser_title_extraction(tmp_path, html_input, expected_title
         assert result["summary"].endswith(f": {expected_title}")
 
 
-@pytest.mark.asyncio
 async def test_html_parser_title_extraction_rcdata_safe(tmp_path, monkeypatch) -> None:
     """Verify nested-title extraction works when html.parser treats ``<title>``
     as RCDATA. Python 3.11.15+ added 'title' to the RCDATA-like elements list
@@ -195,18 +202,13 @@ async def test_html_parser_title_extraction_rcdata_safe(tmp_path, monkeypatch) -
         original + ("title", "textarea"),
     )
 
-    src = "<title>Hello <b>World</b></title>"
-    html_path = tmp_path / "doc.html"
-    html_path.write_text(src, encoding="utf-8")
+    from bs4 import BeautifulSoup
 
-    parser = HTMLParser()
-    result = await parser.parse(str(html_path))
+    from framework.attachments.parsers import _extract_html_title
 
-    assert result["structured"] == {"title": "Hello World"}
-    assert result["summary"].endswith(": Hello World")
+    assert _extract_html_title(BeautifulSoup("<title>Hello <b>World</b></title>", "html.parser")) == "Hello World"
 
 
-@pytest.mark.asyncio
 async def test_html_parser_summary_without_title(tmp_path) -> None:
     src = "<html><body><p>untitled</p></body></html>"
     html_path = tmp_path / "doc.html"
@@ -220,44 +222,46 @@ async def test_html_parser_summary_without_title(tmp_path) -> None:
     assert result["structured"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("parser", "filename", "content", "expected_text", "expected_worker"),
+    ("parser", "filename", "content", "expected_text"),
     [
-        (TextParser(), "doc.txt", "plain text", "plain text", "_parse_text_file"),
-        (JSONParser(), "doc.json", '{"answer": 42}', '"answer": 42', "_parse_json_file"),
-        (HTMLParser(), "doc.html", "<html><body>Hello</body></html>", "Hello", "_parse_html_file"),
+        (TextParser(), "doc.txt", "plain text", "plain text"),
+        (JSONParser(), "doc.json", '{"answer": 42}', '"answer": 42'),
+        (HTMLParser(), "doc.html", "<html><body>Hello</body></html>", "Hello"),
     ],
 )
-async def test_async_text_like_parsers_offload_file_parsing(
+async def test_async_text_like_parsers_use_owned_native_process(
     tmp_path,
     monkeypatch,
     parser,
     filename,
     content,
     expected_text,
-    expected_worker,
 ) -> None:
     file_path = tmp_path / filename
     file_path.write_text(content, encoding="utf-8")
     calls = []
 
-    async def _to_thread(func, *args, **kwargs):
-        calls.append((func, args, kwargs))
-        return func(*args, **kwargs)
+    import asyncio
+    import os
 
-    monkeypatch.setattr("framework.attachments.parsers.asyncio.to_thread", _to_thread)
+    spawn = asyncio.create_subprocess_exec
+
+    async def tracked_spawn(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        calls.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", tracked_spawn)
 
     result = await parser.parse(str(file_path))
 
     assert expected_text in result["text"]
     assert len(calls) == 1
-    assert calls[0][0].__name__ == expected_worker
-    assert calls[0][1] == (str(file_path), MAX_TEXT_LENGTH)
-    assert calls[0][2] == {}
+    assert calls[0].pid != os.getpid()
+    assert calls[0].returncode == 0
 
 
-@pytest.mark.asyncio
 async def test_json_parser_raises_a_parse_error_for_a_missing_file(tmp_path) -> None:
     with pytest.raises(AttachmentParseError, match="Could not read JSON file"):
         await JSONParser().parse(str(tmp_path / "missing.json"))
@@ -275,7 +279,6 @@ def _write_pdf(path: Path, pages: list[list[str]]) -> bytes:
     return output.getvalue()
 
 
-@pytest.mark.asyncio
 async def test_pdf_parser_joins_page_text_in_page_and_line_order(tmp_path) -> None:
     path = tmp_path / "ordered.pdf"
     _write_pdf(path, [["Alpha heading", "alpha body"], [], ["Gamma heading"]])
@@ -287,7 +290,6 @@ async def test_pdf_parser_joins_page_text_in_page_and_line_order(tmp_path) -> No
     assert result["summary"] == "PDF with 3 pages; page images available with view_file"
 
 
-@pytest.mark.asyncio
 async def test_pdf_parser_raises_a_parse_error_for_encrypted_and_corrupt_pdfs(tmp_path) -> None:
     encrypted = tmp_path / "encrypted.pdf"
     writer = PdfWriter(clone_from=io.BytesIO(_write_pdf(tmp_path / "plain.pdf", [["secret body"]])))
@@ -306,7 +308,6 @@ async def test_pdf_parser_raises_a_parse_error_for_encrypted_and_corrupt_pdfs(tm
     assert (await PDFParser().parse(str(tmp_path / "plain.pdf")))["text"] == "secret body\n"
 
 
-@pytest.mark.asyncio
 async def test_xls_parser_reads_legacy_workbook() -> None:
     result = await get_parser(str(_LEGACY_XLS_FIXTURE)).parse(str(_LEGACY_XLS_FIXTURE))
 
@@ -365,7 +366,6 @@ PIPELINE_CSV_PREVIEW = (
 )
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_is_byte_for_byte_unchanged_for_a_normal_file(tmp_path) -> None:
     csv_path = tmp_path / "pipeline.csv"
     csv_path.write_text(PIPELINE_CSV, encoding="utf-8")
@@ -381,7 +381,6 @@ async def test_csv_preview_is_byte_for_byte_unchanged_for_a_normal_file(tmp_path
     assert "content_preview_truncated" not in result
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_bounds_a_file_with_no_row_boundary(tmp_path) -> None:
     """A row limit reads a row-boundary-free file whole; a byte limit does not."""
     csv_path = tmp_path / "degenerate.csv"
@@ -397,7 +396,6 @@ async def test_csv_preview_bounds_a_file_with_no_row_boundary(tmp_path) -> None:
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_still_reports_row_count_truncation(tmp_path) -> None:
     """The byte bound is added alongside the row bound, not in place of it."""
     rows = "".join(f"{index},row-{index}\n" for index in range(MAX_PREVIEW_ROWS + 5))
@@ -411,7 +409,6 @@ async def test_csv_preview_still_reports_row_count_truncation(tmp_path) -> None:
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_drops_the_row_the_byte_bound_cut_in_half(tmp_path) -> None:
     """A byte cut lands mid-row; the last preview row must not be malformed."""
     row = "2026-09-19,acct-000123,Renewal,48210.55,closed-won\n"
@@ -430,7 +427,6 @@ async def test_csv_preview_drops_the_row_the_byte_bound_cut_in_half(tmp_path) ->
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_cuts_at_a_record_boundary_not_a_quoted_newline(tmp_path) -> None:
     """A quoted field may contain newlines; the cut must not land inside one."""
     header = "date,note,stage\n"
@@ -452,7 +448,6 @@ async def test_csv_preview_cuts_at_a_record_boundary_not_a_quoted_newline(tmp_pa
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
 async def test_csv_preview_keeps_literal_quotes_before_a_truncated_quoted_record(tmp_path, newline) -> None:
     """A quote inside an unquoted value is literal; it must not flip the quoting of every later record."""
@@ -503,7 +498,6 @@ def test_every_byte_cut_keeps_exactly_the_complete_csv_records_before_it() -> No
             assert document[:record_end].rstrip(b"\r\n") == document[:expected].rstrip(b"\r\n"), (document, cut)
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_closes_a_quoted_field_larger_than_the_byte_bound(tmp_path) -> None:
     """A first record larger than the budget stays one parseable, truncated row."""
     csv_path = tmp_path / "huge-cell.csv"
@@ -516,7 +510,6 @@ async def test_csv_preview_closes_a_quoted_field_larger_than_the_byte_bound(tmp_
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_keeps_a_multibyte_character_whole_at_the_byte_bound(tmp_path) -> None:
     """The bound counts bytes, so it can land inside a character; it must not split one."""
     csv_path = tmp_path / "unicode.csv"
@@ -529,7 +522,6 @@ async def test_csv_preview_keeps_a_multibyte_character_whole_at_the_byte_bound(t
     assert "�" not in result["text"]
 
 
-@pytest.mark.asyncio
 async def test_csv_preview_caps_a_cell_too_wide_to_render(tmp_path) -> None:
     """Grid rendering pads every line to the widest cell, so width is capped too."""
     csv_path = tmp_path / "wide-cell.csv"
@@ -543,7 +535,6 @@ async def test_csv_preview_caps_a_cell_too_wide_to_render(tmp_path) -> None:
     assert "E" * (MAX_PREVIEW_CELL_CHARS * 20) not in result["text"]
 
 
-@pytest.mark.asyncio
 async def test_excel_preview_bounds_a_worksheet_too_wide_to_render(tmp_path) -> None:
     """A small, highly compressible workbook must not expand without limit."""
     from openpyxl import Workbook
@@ -567,7 +558,6 @@ async def test_excel_preview_bounds_a_worksheet_too_wide_to_render(tmp_path) -> 
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_excel_preview_bounds_the_columns_it_reads(tmp_path) -> None:
     """Rows are capped; the other dimension of a worksheet is capped as well."""
     from openpyxl import Workbook
@@ -588,7 +578,6 @@ async def test_excel_preview_bounds_the_columns_it_reads(tmp_path) -> None:
     assert result["content_preview_truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_excel_preview_is_unchanged_for_a_normal_worksheet(tmp_path) -> None:
     from openpyxl import Workbook
 

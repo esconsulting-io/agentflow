@@ -194,6 +194,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
 
     from fastapi import HTTPException
 
+    from app import sub_agent_start_service
     from app.endpoints import direct_runs
     from app.endpoints.shared import SubAgentCallRequest
     from framework.agents import shared_registry
@@ -224,7 +225,8 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from fastapi import FastAPI
         import httpx
 
-        from app.endpoints import conversations as conversations_endpoint, execution
+        from app import agent_start_service as execution
+        from app.endpoints import conversations as conversations_endpoint
         from app.endpoints.shared import ChatResponseVariant
         from framework.batch import job_store
         from framework.batch.subtree_cancellation import (
@@ -343,19 +345,24 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                         )
                     )
                     with bind_root_turn(lease):
+                        base_seq = await ConversationService.reserve_conversation_part_seq_block(owned_conversation.id)
                         slots = await execution._allocate_compare_variant_slots(
                             response_variants=[ChatResponseVariant(), ChatResponseVariant()],
                             turn_root_call_id=turn_root,
                             conversation_id=owned_conversation.id,
-                            base_initial_seq=await ConversationService.reserve_conversation_part_seq_block(
-                                owned_conversation.id
-                            ),
+                            base_initial_seq=base_seq,
+                            base_seq_block_end=base_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
                             base_request_context=RuntimeContext(
                                 memory_enabled=True,
                                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                                 budget_context=principal.runtime_budget_context,
                             ),
                             resources=resources,
+                        )
+                        assert slots[0].seq_block_end == base_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+                        assert slots[1].initial_seq >= slots[0].seq_block_end
+                        assert slots[1].seq_block_end == (
+                            slots[1].initial_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
                         )
 
                         for slot in slots:
@@ -787,7 +794,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 await (await get_database()).delete_conversation(owned_conversation.id)
             set_auth_principal(previous_principal)
         return
-    actual_prepare = direct_runs._prepare_agent_chat_run
+    actual_prepare = sub_agent_start_service._prepare_agent_chat_run
     observed = []
     error_rows_before_finalization = []
 
@@ -809,7 +816,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
             raise RuntimeError("required preparation failed before model dispatch")
         return await actual_prepare(**kwargs)
 
-    monkeypatch.setattr(direct_runs, "_prepare_agent_chat_run", observe_actual_preparation)
+    monkeypatch.setattr(sub_agent_start_service, "_prepare_agent_chat_run", observe_actual_preparation)
 
     if outcome == "preparation_failure":
         actual_finalize = ConversationService.finalize_run

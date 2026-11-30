@@ -12,8 +12,6 @@ from framework.llm.model_registry import (
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
-
 
 def test_openrouter_provider_option_visible() -> None:
     option = next(
@@ -194,7 +192,6 @@ def test_openrouter_key_probe_rejects_explicit_non_openrouter_model() -> None:
         llm_endpoint._models_to_test(["openai/gpt-5.4-nano"], "openrouter")
 
 
-@pytest.mark.asyncio
 async def test_api_key_probe_does_not_expose_provider_validation_exception() -> None:
     secret = "password=caller-controlled-diagnostic"
     principal = authenticated_principal_fixture(

@@ -27,7 +27,7 @@ from framework.services import ServiceRegistry
 from framework.services.s3_service import S3Service
 from tests.fixtures.pdf_documents import Page, Picture, build_pdf
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class StorageClient:
@@ -71,6 +71,8 @@ class StorageClient:
 @pytest.fixture
 def storage(monkeypatch):
     client = StorageClient()
+    # These cache contracts own S3 conditional writes; PostgreSQL fencing has real integration coverage.
+    monkeypatch.setattr("framework.knowledge.kb_storage_writes.begin_kb_storage_write", AsyncMock(return_value=None))
 
     def service(tenant):
         store = S3Service(tenant)
@@ -88,7 +90,7 @@ def completion(text):
 def source_record(path: Path):
     return SourceFileInput(
         document_id="supplier-policy",
-        object_key="knowledge_bases/kb-a/supplier.pdf",
+        object_key="knowledge_bases/11111111-1111-4111-8111-111111111111/supplier.pdf",
         source_file="supplier.pdf",
         original_filename="supplier.pdf",
         size_bytes=path.stat().st_size,
@@ -125,7 +127,7 @@ async def test_retry_reuses_only_completed_images_and_keeps_their_original_usage
         return FileKnowledgeSource(
             paths=[str(path)],
             file_sources={str(path): record},
-            image_text_kb_id="kb-a",
+            image_text_kb_id="11111111-1111-4111-8111-111111111111",
             tenant_id="contoso",
             image_text=policy,
             chunking_overrides=ChunkingOverrides(chunk_size=4000, overlap=0.15),
@@ -177,19 +179,25 @@ async def test_reuse_never_crosses_original_or_processing_identity(tmp_path, mon
     config = PdfRegionImageTextConfig(model="openai/gpt-5.4-mini")
     model = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion("Supplier requirement")))
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
-    cache = ImageTextCache(tenant_id="contoso", kb_id="kb-a", source=record, config=config)
+    cache = ImageTextCache(
+        tenant_id="contoso", kb_id="11111111-1111-4111-8111-111111111111", source=record, config=config
+    )
     await cache.load({hashlib.sha256(pixels).hexdigest()})
     await cache.transcribe(pixels)
-    tenant, kb = "contoso", "kb-a"
+    tenant, kb = "contoso", "11111111-1111-4111-8111-111111111111"
     if changed == "tenant":
         tenant = "other"
     elif changed == "kb":
-        kb = "kb-b"
-        record = record.model_copy(update={"object_key": "knowledge_bases/kb-b/supplier.pdf"})
+        kb = "22222222-2222-4222-8222-222222222222"
+        record = record.model_copy(
+            update={"object_key": "knowledge_bases/22222222-2222-4222-8222-222222222222/supplier.pdf"}
+        )
     elif changed == "document":
         record = record.model_copy(update={"document_id": "other-source"})
     elif changed == "original_key":
-        record = record.model_copy(update={"object_key": "knowledge_bases/kb-a/replaced.pdf"})
+        record = record.model_copy(
+            update={"object_key": "knowledge_bases/11111111-1111-4111-8111-111111111111/replaced.pdf"}
+        )
     elif changed == "original_bytes":
         record = record.model_copy(update={"checksum_sha256": hashlib.sha256(b"changed source").hexdigest()})
     elif changed == "model":
@@ -221,7 +229,7 @@ async def test_corrupt_receipt_fails_without_spending_on_a_silent_replacement(
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     kwargs = {
         "tenant_id": "contoso",
-        "kb_id": "kb-a",
+        "kb_id": "11111111-1111-4111-8111-111111111111",
         "source": source_record(path),
         "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
     }
@@ -255,7 +263,7 @@ async def test_concurrent_create_keeps_the_winner_and_its_usage_receipt(tmp_path
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     kwargs = {
         "tenant_id": "contoso",
-        "kb_id": "kb-a",
+        "kb_id": "11111111-1111-4111-8111-111111111111",
         "source": source_record(path),
         "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
     }
@@ -274,7 +282,7 @@ async def test_warm_retry_lists_once_and_bounds_reads_without_new_model_calls(tm
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     kwargs = {
         "tenant_id": "contoso",
-        "kb_id": "kb-a",
+        "kb_id": "11111111-1111-4111-8111-111111111111",
         "source": source_record(path),
         "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
     }
@@ -307,7 +315,7 @@ async def test_warm_retry_lists_once_and_bounds_reads_without_new_model_calls(tm
 @pytest.mark.parametrize("content", [b"x" * 11, b"x"])
 async def test_receipt_read_rejects_oversized_or_truncated_storage_and_closes_stream(storage, content):
     store = cache_module.get_s3_service("contoso")
-    key = "knowledge_bases/kb-a/receipt.json"
+    key = "knowledge_bases/11111111-1111-4111-8111-111111111111/receipt.json"
     storage.objects[store.bucket_name, key] = content
     if len(content) == 1:
         original_read = storage.get_object

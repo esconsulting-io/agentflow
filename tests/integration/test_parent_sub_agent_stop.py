@@ -25,7 +25,7 @@ from tests.integration.conftest import CompletionIntent
 from tests.integration.test_root_background_cancellation import ROOT, background_child, live_call, statuses
 from tools.internal import background_sub_agents
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def stop(state: CompletionIntent, job_id: str) -> dict:

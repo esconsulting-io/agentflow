@@ -25,9 +25,6 @@ from framework.prompts.system_context import system_event_block
 from framework.registry import tool_registry
 from framework.services.system_events import SystemEventKind, build_system_event
 
-pytestmark = pytest.mark.unit
-
-
 CONV = "conv_rebuild"
 SUB_CALL_ID = "subagent_call_42"
 ROOT_CALL_ID = "main_call"
@@ -1169,7 +1166,8 @@ def test_sub_agent_reasoning_without_text_attaches_to_tool_turn():
     assert "reasoning_content" not in final
 
 
-def test_root_and_sub_agent_attach_pretool_reasoning_identically():
+@pytest.mark.parametrize("text_before_summary", [False, True])
+def test_root_and_sub_agent_attach_pretool_reasoning_identically(text_before_summary):
     """The root rebuild already attaches pre-tool reasoning (no agent_text) to
     the tool turn; the sub-agent rebuild must now match it."""
     root_parts = [
@@ -1186,6 +1184,12 @@ def test_root_and_sub_agent_attach_pretool_reasoning_identically():
         _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": 1}),
         _agent_text_part(5, "done", final=True),
     ]
+    if text_before_summary:
+        for parts in (root_parts, sub_parts):
+            for part in parts[1:]:
+                part.seq += 1
+        root_parts.insert(1, _root_agent_text_part(2, "Using a tool."))
+        sub_parts.insert(1, _agent_text_part(2, "Using a tool."))
     root_history = _rebuild_root(root_parts)
     sub_history = build_sub_agent_scoped_history(sub_parts)
     root_turns = [m for m in root_history if m["role"] != "user"]

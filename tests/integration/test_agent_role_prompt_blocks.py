@@ -68,7 +68,7 @@ async def _set_tenant_prompt_config(agent_name: str, *, configuration_source: st
         await session.execute(
             sa.text(
                 "UPDATE prompt_configs SET configuration_source = :source, block_ids = CAST(:block_ids AS jsonb), "
-                "revision = revision + 1 FROM agents WHERE agents.id = prompt_configs.agent_id "
+                "revision = prompt_configs.revision + 1 FROM agents WHERE agents.id = prompt_configs.agent_id "
                 "AND agents.name = :name AND prompt_configs.user_id IS NULL"
             ),
             {"source": configuration_source, "block_ids": json.dumps(block_ids), "name": agent_name},

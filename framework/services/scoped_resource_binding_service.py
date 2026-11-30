@@ -17,11 +17,11 @@ from framework.security.redaction import is_sensitive_key
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
-    normalize_json_object,
-    normalize_key,
-    normalize_required_string,
-    normalize_scope_path,
-    normalize_string_list,
+    validate_json_object,
+    validate_key,
+    validate_required_string,
+    validate_scope_path,
+    validate_string_list,
 )
 from framework.services.catalog_ownership import CatalogOwnershipUnavailable, require_catalog_writes_available
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
@@ -132,21 +132,21 @@ async def upsert_scoped_resource_binding_in_session(
     excluded_external_scope_ids: Sequence[object] | None = None,
 ) -> ScopedResourceBinding:
     """Upsert a binding, retaining guards for its references and any catalog creation owner."""
-    provider = normalize_key(provider, "provider")
-    scope_type = normalize_key(scope_type, "scope_type")
-    scope_id = normalize_required_string(scope_id, "scope_id")
-    resource_type = normalize_key(resource_type, "resource_type")
-    resource_id = normalize_required_string(resource_id, "resource_id")
-    binding_action = normalize_key(binding_action, "binding_action", max_length=32)
+    provider = validate_key(provider, "provider")
+    scope_type = validate_key(scope_type, "scope_type")
+    scope_id = validate_required_string(scope_id, "scope_id")
+    resource_type = validate_key(resource_type, "resource_type")
+    resource_id = validate_required_string(resource_id, "resource_id")
+    binding_action = validate_key(binding_action, "binding_action", max_length=32)
     binding_action = SCOPED_RESOURCE_BINDING_ACTION_ALIASES.get(binding_action, binding_action)
     if binding_action not in SCOPED_RESOURCE_BINDING_ACTIONS:
         allowed = ", ".join(sorted(SCOPED_RESOURCE_BINDING_ACTIONS))
         raise ValueError(f"binding_action must be one of: {allowed}")
-    binding_document = normalize_json_object(binding_document, "binding_document")
+    binding_document = {} if binding_document is None else validate_json_object(binding_document, "binding_document")
     _reject_sensitive_binding_fields(binding_document)
-    inheritance_policy = normalize_key(inheritance_policy, "inheritance_policy")
-    included_external_scope_ids = normalize_string_list(included_external_scope_ids, "included_external_scope_ids")
-    excluded_external_scope_ids = normalize_string_list(excluded_external_scope_ids, "excluded_external_scope_ids")
+    inheritance_policy = validate_key(inheritance_policy, "inheritance_policy")
+    included_external_scope_ids = validate_string_list(included_external_scope_ids, "included_external_scope_ids")
+    excluded_external_scope_ids = validate_string_list(excluded_external_scope_ids, "excluded_external_scope_ids")
     overlap = set(included_external_scope_ids) & set(excluded_external_scope_ids)
     if overlap:
         overlapping_ids = ", ".join(sorted(overlap))
@@ -225,12 +225,14 @@ class ScopedResourceBindingService:
         included_external_scope_ids: Sequence[object] | None = None,
         excluded_external_scope_ids: Sequence[object] | None = None,
     ) -> ScopedResourceBinding:
-        provider = normalize_key(provider, "provider")
-        scope_type = normalize_key(scope_type, "scope_type")
-        scope_id = normalize_required_string(scope_id, "scope_id")
-        resource_type = normalize_key(resource_type, "resource_type")
-        resource_id = normalize_required_string(resource_id, "resource_id")
-        binding_document = normalize_json_object(binding_document, "binding_document")
+        provider = validate_key(provider, "provider")
+        scope_type = validate_key(scope_type, "scope_type")
+        scope_id = validate_required_string(scope_id, "scope_id")
+        resource_type = validate_key(resource_type, "resource_type")
+        resource_id = validate_required_string(resource_id, "resource_id")
+        binding_document = (
+            {} if binding_document is None else validate_json_object(binding_document, "binding_document")
+        )
         if (
             resource_type in {"skill", "artifact_type"}
             and {"scoped_creation", "scoped_creation_scope_type", "scoped_creation_scope_id"} & binding_document.keys()
@@ -274,11 +276,11 @@ class ScopedResourceBindingService:
         resource_type: str,
         resource_id: str,
     ) -> ScopedResourceBinding | None:
-        provider = normalize_key(provider, "provider")
-        scope_type = normalize_key(scope_type, "scope_type")
-        scope_id = normalize_required_string(scope_id, "scope_id")
-        resource_type = normalize_key(resource_type, "resource_type")
-        resource_id = normalize_required_string(resource_id, "resource_id")
+        provider = validate_key(provider, "provider")
+        scope_type = validate_key(scope_type, "scope_type")
+        scope_id = validate_required_string(scope_id, "scope_id")
+        resource_type = validate_key(resource_type, "resource_type")
+        resource_id = validate_required_string(resource_id, "resource_id")
 
         db = await self._database_provider()
         async with db.async_session_factory() as session:
@@ -305,16 +307,16 @@ class ScopedResourceBindingService:
     ) -> list[ScopedResourceBinding]:
         conditions = []
         if provider is not None:
-            conditions.append(ScopedResourceBindingModel.provider == normalize_key(provider, "provider"))
+            conditions.append(ScopedResourceBindingModel.provider == validate_key(provider, "provider"))
         if scope_type is not None:
-            conditions.append(ScopedResourceBindingModel.scope_type == normalize_key(scope_type, "scope_type"))
+            conditions.append(ScopedResourceBindingModel.scope_type == validate_key(scope_type, "scope_type"))
         if scope_id is not None:
-            conditions.append(ScopedResourceBindingModel.scope_id == normalize_required_string(scope_id, "scope_id"))
+            conditions.append(ScopedResourceBindingModel.scope_id == validate_required_string(scope_id, "scope_id"))
         if resource_type is not None:
-            conditions.append(ScopedResourceBindingModel.resource_type == normalize_key(resource_type, "resource_type"))
+            conditions.append(ScopedResourceBindingModel.resource_type == validate_key(resource_type, "resource_type"))
         if resource_id is not None:
             conditions.append(
-                ScopedResourceBindingModel.resource_id == normalize_required_string(resource_id, "resource_id")
+                ScopedResourceBindingModel.resource_id == validate_required_string(resource_id, "resource_id")
             )
 
         stmt = sa.select(ScopedResourceBindingModel)
@@ -340,8 +342,8 @@ class ScopedResourceBindingService:
         path: list[ScopeRef] | tuple[ScopeRef, ...],
         resource_type: str | None = None,
     ) -> list[ScopedResourceBinding]:
-        provider = normalize_key(provider, "provider")
-        normalized_path = normalize_scope_path(provider=provider, path=path)
+        provider = validate_key(provider, "provider")
+        normalized_path = validate_scope_path(provider=provider, path=path)
         if not normalized_path:
             return []
 
@@ -351,7 +353,7 @@ class ScopedResourceBindingService:
             sa.tuple_(ScopedResourceBindingModel.scope_type, ScopedResourceBindingModel.scope_id).in_(scope_keys),
         ]
         if resource_type is not None:
-            conditions.append(ScopedResourceBindingModel.resource_type == normalize_key(resource_type, "resource_type"))
+            conditions.append(ScopedResourceBindingModel.resource_type == validate_key(resource_type, "resource_type"))
 
         stmt = (
             sa.select(ScopedResourceBindingModel)
@@ -380,11 +382,11 @@ class ScopedResourceBindingService:
         resource_type: str,
         resource_id: str,
     ) -> bool:
-        provider = normalize_key(provider, "provider")
-        scope_type = normalize_key(scope_type, "scope_type")
-        scope_id = normalize_required_string(scope_id, "scope_id")
-        resource_type = normalize_key(resource_type, "resource_type")
-        resource_id = normalize_required_string(resource_id, "resource_id")
+        provider = validate_key(provider, "provider")
+        scope_type = validate_key(scope_type, "scope_type")
+        scope_id = validate_required_string(scope_id, "scope_id")
+        resource_type = validate_key(resource_type, "resource_type")
+        resource_id = validate_required_string(resource_id, "resource_id")
 
         conditions = [
             ScopedResourceBindingModel.provider == provider,
@@ -418,9 +420,9 @@ class ScopedResourceBindingService:
         scope_id: str,
         resource_type: str | None = None,
     ) -> int:
-        provider = normalize_key(provider, "provider")
-        scope_type = normalize_key(scope_type, "scope_type")
-        scope_id = normalize_required_string(scope_id, "scope_id")
+        provider = validate_key(provider, "provider")
+        scope_type = validate_key(scope_type, "scope_type")
+        scope_id = validate_required_string(scope_id, "scope_id")
 
         conditions = [
             ScopedResourceBindingModel.provider == provider,
@@ -428,7 +430,7 @@ class ScopedResourceBindingService:
             ScopedResourceBindingModel.scope_id == scope_id,
         ]
         if resource_type is not None:
-            resource_type = normalize_key(resource_type, "resource_type")
+            resource_type = validate_key(resource_type, "resource_type")
             conditions.append(ScopedResourceBindingModel.resource_type == resource_type)
 
         stmt = sa.delete(ScopedResourceBindingModel).where(*conditions).returning(ScopedResourceBindingModel.id)

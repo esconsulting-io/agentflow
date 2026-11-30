@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import threading
 
+from config.settings import settings
+
 _DEFAULT_PYODIDE_DIR = "/opt/agentflow/pyodide"
 _MANIFEST_PATH = Path(__file__).resolve().parents[3] / "sandbox" / "pyodide" / "assets.json"
 _VERIFIED_DIRS: set[str] = set()
@@ -19,8 +21,8 @@ class PyodideAssetError(RuntimeError):
 
 
 def resolve_pyodide_dir() -> str:
-    configured = os.getenv("AGENTFLOW_PYODIDE_DIR", "").strip()
-    return os.path.realpath(configured or _DEFAULT_PYODIDE_DIR)
+    configured = settings.AGENTFLOW_PYODIDE_DIR
+    return os.path.realpath(_DEFAULT_PYODIDE_DIR if configured is None else configured)
 
 
 def _expected_files() -> dict[str, str]:

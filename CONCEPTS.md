@@ -1,5 +1,22 @@
 # Domain Concepts
 
+| Primitive | What it owns |
+| --- | --- |
+| Agent | A model-backed conversation loop with its own assigned tools, prompts and resources. |
+| Sub-agent | An agent invoked by a configured parent through the tool interface. |
+| Tool | A callable operation with an input schema and an execution contract. |
+| Integration | A connection to an external service. A tool can use an integration to perform an operation. |
+| Toolkit | A group of tenant-configured tools distributed together. |
+| Prompt block | A named section of the instructions or context assembled for a model call. |
+| Skill | Instructions an agent can load on demand from its assigned catalog. |
+| Artifact | A typed result the conversation can store and render. |
+| Knowledge base | A searchable collection of published documents. |
+| Extension | An installed package that contributes code and content to a deployment. |
+| Content root | The directory where the framework discovers an installation's or extension's named content. |
+| Bundled content pack | A content directory distributed with Core and discovered at startup. |
+
+The extension walkthrough shows how these contributions are registered. [Extending AgentFlow](docs/extending.md)
+
 ## Knowledge base
 
 An active, published searchable index. Its source may be a website, file, or another supported input, but source type does not change retrieval semantics. Initial ingestion creates a provisional resource that is not a knowledge base for catalog or search purposes until it is published.
@@ -56,9 +73,27 @@ The platform-owned `data_provenance` block that tells an agent how to treat file
 
 The ordered tools, skills, artifacts, prompt blocks, and guardrails preselected for a user-created agent. These are creation-time recommendations for a flexible agent, not assignments inherited from `MainAgent` and not a statement about whether the agent will be invoked directly or by another agent.
 
+## Reviewed catalog draft
+
+A persisted tool or skill definition awaiting explicit catalog creation. `/tools/from-draft` and
+`/skills/from-draft` save the catalog entry, agent assignments, draft creation receipt, and review-marker
+resolution in one transaction. Retrying returns the existing catalog identifier; a saved draft can also repair
+an omitted assignment. Creation receipts are server-owned state and cannot be forged through artifact PATCH.
+Tool finalization additionally requires the permission fingerprint returned by validation for the reviewed definition.
+
+Catalog audit events for tool, skill, and artifact-type writes join the mutation transaction. They record the actor,
+resource, operation, selected agent identifiers, and definition hashes. Source, skill bodies, MDX, and example data
+stay out of audit rows. Artifact-type review-marker updates commit with the catalog and audit before notifying viewers.
+
 ## Agent Lab candidate
 
 A selectable agent or sub-agent configuration in an Agent Lab experiment. Candidate identity is the persisted slot ID (`candidate_id`); repeated selections of the same agent are distinct candidates.
+
+Tenant administrators may seed a Lab session from any conversation in their tenant, including another user's
+private conversation. The server audits the source owner, source part identifiers and content hashes without
+putting private text into the audit event. Lab seed copies remain part of the Lab session until that session is
+deleted; source deletion does not erase the separate Lab copy. Session owners can delete a Lab session and its
+child lanes even when changes to its original agent make the experiment read-only.
 
 ## Agent Lab lane
 

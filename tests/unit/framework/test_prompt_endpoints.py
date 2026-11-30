@@ -19,11 +19,9 @@ from app.endpoints.shared import (
     SystemPromptPreviewResponse,
 )
 from framework.execution.runtime_context import AgentInvocationMode
-from framework.knowledge_bases import KnowledgeBase
+from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.models.enums import ExecutionType
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
-
-pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.sub_agents, pytest.mark.unit]
 
 CATALOG_REVISION = "a" * 64
 
@@ -205,7 +203,6 @@ def _saved_state(**runtime_overrides: object) -> SimpleNamespace:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("runtime", "code"),
     [
@@ -228,7 +225,14 @@ async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
     monkeypatch.setattr(
         prompts_endpoint,
         "_read_prompt_state",
-        AsyncMock(return_value=(_agent(), "agent-1", SimpleNamespace(), [])),
+        AsyncMock(
+            return_value=(
+                _agent(),
+                "agent-1",
+                SimpleNamespace(custom_instructions=runtime.get("custom_instructions")),
+                [],
+            )
+        ),
     )
     monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=catalog))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
@@ -241,7 +245,6 @@ async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
     assert exc_info.value.body.code == code
 
 
-@pytest.mark.asyncio
 async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: pytest.MonkeyPatch) -> None:
     service = SimpleNamespace(
         preview_tenant_prompt_state=AsyncMock(),
@@ -267,7 +270,6 @@ async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: p
     service.publish_tenant_prompt_config.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_save_maps_atomic_resource_cas_conflict_to_structured_409(monkeypatch: pytest.MonkeyPatch) -> None:
     service = SimpleNamespace(
         preview_tenant_prompt_state=AsyncMock(return_value=({"block_ids": [], "custom_instructions": None}, [])),
@@ -297,7 +299,6 @@ async def test_save_maps_atomic_resource_cas_conflict_to_structured_409(monkeypa
     }
 
 
-@pytest.mark.asyncio
 async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest.MonkeyPatch) -> None:
     """A queued reset that removes a baseline-less agent-owned block leaves
     block_ids selecting an id absent from the projected catalog — a client
@@ -330,7 +331,6 @@ async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest
     service.publish_tenant_prompt_config.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = _agent()
     expected = SystemPromptPreviewResponse(
@@ -362,7 +362,6 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
     assert preview.await_args.kwargs["id"] == "route-agent"
 
 
-@pytest.mark.asyncio
 async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render_or_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -375,7 +374,7 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
     monkeypatch.setattr(
         prompts_endpoint,
         "list_knowledge_bases",
-        AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Denied", description=None)]),
+        AsyncMock(return_value=[KnowledgeBaseCatalogEntry(id=kb_id, name="Denied", description=None)]),
     )
     monkeypatch.setattr(prompts_endpoint, "visible_knowledge_base_ids", AsyncMock(return_value=[]))
     preview = AsyncMock(side_effect=AssertionError("denied KB must not reach prompt rendering or search"))
@@ -405,7 +404,6 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
     preview.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -418,7 +416,7 @@ async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decisio
     monkeypatch.setattr(
         prompts_endpoint,
         "list_knowledge_bases",
-        AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Runtime denied", description=None)]),
+        AsyncMock(return_value=[KnowledgeBaseCatalogEntry(id=kb_id, name="Runtime denied", description=None)]),
     )
     monkeypatch.setattr(prompts_endpoint, "visible_knowledge_base_ids", AsyncMock(return_value=[kb_id]))
     monkeypatch.setattr(prompts_endpoint, "runtime_resource_is_enabled", lambda *_args, **_kwargs: False)

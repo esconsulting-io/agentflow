@@ -6,12 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.database import clock as database_clock
 from framework.database.base import ConversationMarkerData
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_continuation_reconciliation as reconciliation
 from framework.services.goal_service import GoalVersionConflictError
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 REMINDER_AFTER_SECONDS = 2 * 24 * 60 * 60
 
@@ -73,7 +72,7 @@ async def _reconcile() -> reconciliation.GoalContinuationReconciliationResult:
 
 @pytest.fixture
 def isolated_reconciler(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(reconciliation, "utc_now_naive", _now)
+    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(reconciliation, "_list_overdue_goal_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(

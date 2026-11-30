@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from framework.billing import usage_recording
 from framework.cancellation import OperationCancelled
 from framework.llm import litellm_service
 from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async, _LLMSlotStream
@@ -25,6 +26,9 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 
 async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
     return None
+
+
+pytestmark = pytest.mark.usefixtures("stream_pricing_stub")
 
 
 class _RecordingClient:
@@ -149,7 +153,7 @@ def test_emit_llm_histograms_async_closes_coroutine_on_scheduling_failure(recwar
 async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     """When the provider omits usage, fallback counting must not block the loop.
 
-    We install a fake ``_litellm_token_counter`` that records whether it
+    We install a fake ``count_local_tokens`` that records whether it
     ran on the main thread or a worker thread, and assert it ran off the
     main event loop thread (which is what ``asyncio.to_thread`` guarantees).
     """
@@ -164,7 +168,6 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
         return 123
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
 
     async def empty_stream():
         if False:
@@ -179,7 +182,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     ctx.get_llm_metrics = MagicMock(return_value={})
 
     with (
-        patch.object(litellm_service, "_litellm_token_counter", side_effect=fake_counter),
+        patch.object(litellm_service, "count_local_tokens", side_effect=fake_counter),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -221,11 +224,10 @@ async def test_stream_observability_failure_does_not_mask_completed_stream():
         )
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
+        patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch.object(service, "_finalize_stream_llmobs", side_effect=RuntimeError("llmobs unavailable")),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -260,7 +262,6 @@ async def test_stream_accounting_cancellation_wins_over_stream_failure():
         raise RuntimeError("provider failed")
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
 
     with (
@@ -329,14 +330,13 @@ async def test_stream_processing_closes_when_teardown_is_cancelled(cancel_at):
 
     semaphore = asyncio.BoundedSemaphore(1)
     await semaphore.acquire()
-    slot = _LLMSlotStream(ProviderCleanup(), semaphore)
+    slot = _LLMSlotStream(ProviderCleanup(), semaphore.release)
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
     span_cm = MagicMock()
 
     with (
-        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
+        patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch.object(
             service, "_record_stream_usage_accounting", wraps=service._record_stream_usage_accounting
         ) as accounting,
@@ -420,11 +420,10 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
         )
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
+        patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -569,7 +568,6 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
         captured_output.append(output_data)
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -660,7 +658,6 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
         captured_output.append(output_data)
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -720,7 +717,6 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
         captured_output.append(output_data)
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -787,11 +783,10 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
         )
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
+        patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -856,11 +851,10 @@ async def test_post_answer_generation_starts_at_visible_text_before_tool_argumen
         )
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
+        patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -917,11 +911,10 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
         )
 
     service = LiteLLMService()
-    service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
+        patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(

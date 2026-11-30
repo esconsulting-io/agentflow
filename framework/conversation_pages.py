@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Any
 
 from framework.database.base import ConversationData
 
@@ -23,6 +24,7 @@ class ConversationPageFilters:
     created_from: date | None = None
     created_before: date | None = None
     origin_type: str | None = None
+    metadata_contains: dict[str, Any] | None = None
     context_ref_filter: dict[str, str] | None = None
     exclude_origin_type: str | None = None
     attention_status: str | None = None

@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime, timezone
 import json
-from typing import TYPE_CHECKING, Any, cast as typing_cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast as typing_cast
 import uuid
 
 from sqlalchemy import (
@@ -49,11 +49,16 @@ from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database._conversation_pages_mixin import _ConversationPagesMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin, _fence_root_turn
+from framework.database._conversation_recovery_mixin import _ConversationRecoveryMixin
 from framework.database._conversation_search_mixin import _ConversationSearchMixin
 from framework.database._conversation_timeline_mixin import _ConversationTimelineMixin
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database._memory_mixin import _MemoryMixin
-from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
+from framework.database._postgresql_helpers import (
+    RECOVERABLE_FOREGROUND_STEP_SQL,
+    _attachment_link_conflicts,
+    _escape_like_pattern,
+)
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.asyncpg_dialect import pooled_asyncpg_url
@@ -121,6 +126,7 @@ from framework.database.migration_models import (
     foreground_run_filter,
     visible_root_message_part_filter,
 )
+from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDERS_METADATA_KEY,
@@ -138,11 +144,23 @@ from framework.streaming.conversation_stream_notifications import (
 )
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 from framework.utils.db_session import session_scope
+from framework.utils.settings_merge import merge_settings_objects
 
 if TYPE_CHECKING:
+    from framework.batch.job_store import JobMetadata
+    from framework.identity.principal import AuthenticatedPrincipal
     from framework.prompts.catalog import PromptBlockSnapshot
+    from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
 
 logger = get_logger()
+
+
+class PromptSnapshotSeed(TypedDict):
+    agent_id: str
+    block_ids: list[str]
+    snapshot_blocks: list[PromptBlockSnapshot]
+    actor_user_id: str | None
+    configuration_source: str
 
 
 async def _fence_root_run(session: AsyncSession, run_id: str) -> None:
@@ -162,32 +180,6 @@ def _bound_root_turn_generation(conversation_id: str) -> int | None:
     return lease.authority.generation
 
 
-_SETTINGS_MISSING: object = object()
-
-
-def _deep_merge_settings(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, base_value in base.items():
-        override_value = override.get(key, _SETTINGS_MISSING)
-        if isinstance(base_value, dict):
-            nested_override = override_value if isinstance(override_value, dict) else {}
-            result[key] = _deep_merge_settings(base_value, nested_override)
-        elif override_value is _SETTINGS_MISSING:
-            result[key] = list(base_value) if isinstance(base_value, list) else base_value
-        else:
-            result[key] = list(override_value) if isinstance(override_value, list) else override_value
-    for key, override_value in override.items():
-        if key in result:
-            continue
-        if isinstance(override_value, dict):
-            result[key] = _deep_merge_settings(override_value, {})
-        elif isinstance(override_value, list):
-            result[key] = list(override_value)
-        else:
-            result[key] = override_value
-    return result
-
-
 def _attachment_not_held_by_draft() -> Any:
     """A file a sub-agent saved stays out of attachment listings while its saved_file artifact is a draft."""
     return ~exists().where(
@@ -205,6 +197,7 @@ class PostgreSQLDatabase(
     _ConversationPagesMixin,
     _ConversationSearchMixin,
     _ConversationTimelineMixin,
+    _ConversationRecoveryMixin,
     _GrantsMixin,
     _MemoryMixin,
     _WikiMixin,
@@ -242,7 +235,10 @@ class PostgreSQLDatabase(
                 pool_pre_ping=self.config.pool_pre_ping,
                 pool_use_lifo=self.config.pool_use_lifo,
                 echo=self.config.echo,
-                connect_args=asyncpg_pgbouncer_connect_args(self.config.pgbouncer_mode),
+                connect_args={
+                    **asyncpg_pgbouncer_connect_args(self.config.pgbouncer_mode),
+                    "server_settings": {"timezone": "UTC"},
+                },
             )
 
             # Create session factory
@@ -605,10 +601,13 @@ class PostgreSQLDatabase(
         return f"ccr_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
 
     # Conversation operations
-    async def create_conversation(self, conversation: ConversationData) -> ConversationData:
+    async def create_conversation(
+        self, conversation: ConversationData, *, session: AsyncSession | None = None
+    ) -> ConversationData:
         """Create a new conversation."""
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 db_conversation = Conversation(
                     id=conversation.id,
                     owner_user_id=conversation.owner_user_id,
@@ -715,7 +714,10 @@ class PostgreSQLDatabase(
                     )
                     if observation is not None:
                         await record_profiles(session, [observation])
-                await session.commit()
+                if owns_session:
+                    await session.commit()
+                else:
+                    await session.flush()
                 return self._conversation_to_data(db_conversation)
 
         except SQLAlchemyError as e:
@@ -851,7 +853,9 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to update conversation {conversation_id}: {e}", exc_info=True)
             raise
 
-    async def merge_conversation_metadata(self, conversation_id: str, metadata_delta: dict[str, Any]) -> None:
+    async def merge_conversation_metadata(
+        self, conversation_id: str, metadata_delta: dict[str, Any], *, preserve_existing: bool = False
+    ) -> None:
         """Atomically merge metadata_delta into a conversation's metadata using JSONB ||.
 
         Avoids a read-before-write by issuing a single UPDATE with a JSONB merge
@@ -861,12 +865,13 @@ class PostgreSQLDatabase(
         try:
             async with self.async_session_factory() as session:
                 await _fence_root_turn(session, conversation_id)
+                current = "COALESCE(extra_metadata::jsonb, '{}'::jsonb)"
+                delta = "CAST(:delta AS jsonb)"
+                merged = f"{delta} || {current}" if preserve_existing else f"{current} || {delta}"
                 stmt = text(
-                    """
+                    f"""
                     UPDATE conversations
-                    SET extra_metadata = (
-                        COALESCE(extra_metadata::jsonb, '{}'::jsonb) || CAST(:delta AS jsonb)
-                    ),
+                    SET extra_metadata = ({merged}),
                     updated_at = :updated_at
                     WHERE id = :conversation_id
                     """
@@ -884,6 +889,7 @@ class PostgreSQLDatabase(
                     await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             logger.error(f"Failed to merge conversation metadata for {conversation_id}: {e}", exc_info=True)
+            raise
 
     async def update_agent_lab_auto_if_current(
         self,
@@ -944,6 +950,8 @@ class PostgreSQLDatabase(
         expected_agent_lab_metadata: dict[str, Any],
         message_id: str,
         message_responses: list[dict[str, Any]],
+        lane_dispatch: JobMetadata | None = None,
+        request_claims: list[RequestLaneClaim] | None = None,
     ) -> tuple[ConversationData, ConversationData] | None:
         """Commit one recommendation approval and its response as one transaction.
 
@@ -960,6 +968,8 @@ class PostgreSQLDatabase(
             parent = parent_result.scalar_one_or_none()
             if parent is None:
                 return None
+            if typing_cast(str | None, parent.owner_user_id) != owner_user_id:
+                raise ValueError("Lab approval must preserve its parent owner")
             parent_metadata = dict(parent.extra_metadata)
             agent_lab_metadata = parent_metadata.get(AGENT_LAB_ORIGIN_TYPE)
             if agent_lab_metadata != expected_agent_lab_metadata:
@@ -1034,6 +1044,47 @@ class PostgreSQLDatabase(
             message_metadata["responses"] = message_responses
             message_part.extra_metadata = message_metadata
             message_part.completed_at = now
+            if lane_dispatch is not None:
+                from framework.batch.job_store import create_job_in_session
+
+                config = lane_dispatch.config
+                if config is None or not isinstance(config.get("requested_by_user_id"), str):
+                    raise ValueError("Lab approval dispatch requires its actual actor")
+                actor = config["requested_by_user_id"]
+                if actor != owner_user_id:
+                    session.add(
+                        ConversationGrant(
+                            id=self._grant_id(child.id, "user", actor),
+                            conversation_id=child.id,
+                            grantee_type="user",
+                            grantee_id=actor,
+                            access_level="editor",
+                            grant_source="agent_lab_approval",
+                            granted_by_user_id=actor,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                if lane_dispatch.idempotency_key is None:
+                    raise ValueError("Lab approval dispatch requires its durable identity")
+                await create_job_in_session(
+                    session,
+                    job_id=lane_dispatch.idempotency_key,
+                    user_id=actor,
+                    items=[],
+                    metadata=lane_dispatch,
+                )
+                if request_claims is not None:
+                    from framework.services.agent_lab_dispatch_jobs import claim_lane_in_session
+
+                    if lane_dispatch.tenant_id is None:
+                        raise ValueError("Lab approval dispatch requires its tenant")
+                    await claim_lane_in_session(
+                        session,
+                        job_id=lane_dispatch.idempotency_key,
+                        tenant_id=lane_dispatch.tenant_id,
+                        request_claims=request_claims,
+                    )
 
         await notify_conversation_stream_changed(session_id)
         await notify_conversation_stream_changed(child.id)
@@ -1597,8 +1648,9 @@ class PostgreSQLDatabase(
     async def seconds_since_last_model_dispatch(self, conversation_id: str, model_name: str) -> float | None:
         """Seconds, on the database clock, since this conversation last dispatched a request to ``model_name``.
 
-        Reads the provider attempt ledger, which records every dispatch before it is
-        sent. Rejected attempts never reached the provider and are ignored.
+        Preparation is not dispatch permission. Retain admitted requests and
+        uncertain/settled outcomes; a proven no-spend rejection cannot keep a
+        provider cache warm, even if its HTTP request reached the provider.
         """
         async with self.async_session_factory() as session:
             return await session.scalar(
@@ -1608,7 +1660,7 @@ class PostgreSQLDatabase(
                     FROM provider_attempt_evidence
                     WHERE evidence #>> '{dispatch_evidence,conversation_id}' = :conversation_id
                       AND model_name = :model_name
-                      AND phase <> 'rejected'
+                      AND phase IN ('dispatchable', 'unknown', 'settled')
                     """
                 ),
                 {"conversation_id": conversation_id, "model_name": model_name},
@@ -2202,16 +2254,17 @@ class PostgreSQLDatabase(
         async with self.async_session_factory() as session:
             result = await session.execute(
                 text(
-                    """
+                    f"""
                     UPDATE conversation_runs AS run
                     SET status = 'failed',
                         error_info = CAST(:error_info AS jsonb),
-                        extra_metadata = COALESCE(run.extra_metadata, '{}'::jsonb)
-                            || '{"orphan_recovered": true}'::jsonb,
+                        extra_metadata = COALESCE(run.extra_metadata, '{{}}'::jsonb)
+                            || '{{"orphan_recovered": true}}'::jsonb,
                         completed_at = :now,
                         updated_at = :now
                     WHERE run.id = :run_id
                       AND run.status IN ('queued', 'running')
+                      AND NOT ({RECOVERABLE_FOREGROUND_STEP_SQL})
                       AND (
                         EXISTS (
                             SELECT 1 FROM conversation_root_turn_leases lease
@@ -2279,29 +2332,30 @@ class PostgreSQLDatabase(
         async with self.async_session_factory() as session:
             result = await session.execute(
                 text(
-                    """
+                    f"""
                     UPDATE conversation_runs AS run
                     SET status = 'failed',
                         error_info = CAST(:error_info AS jsonb),
-                        extra_metadata = COALESCE(run.extra_metadata, '{}'::jsonb)
-                            || '{"orphan_recovered": true}'::jsonb,
+                        extra_metadata = COALESCE(run.extra_metadata, '{{}}'::jsonb)
+                            || '{{"orphan_recovered": true}}'::jsonb,
                         completed_at = :now,
                         updated_at = :now
                     WHERE run.id IN (
-                        SELECT candidate.id
-                        FROM conversation_runs AS candidate
-                        WHERE candidate.status IN ('queued', 'running')
-                          AND candidate.updated_at < :stale_before
+                        SELECT run.id
+                        FROM conversation_runs AS run
+                        WHERE run.status IN ('queued', 'running')
+                          AND NOT ({RECOVERABLE_FOREGROUND_STEP_SQL})
+                          AND run.updated_at < :stale_before
                           AND NOT EXISTS (
                               SELECT 1 FROM conversation_root_turn_leases lease
-                              WHERE lease.conversation_id = candidate.conversation_id
-                                AND lease.generation = candidate.root_turn_generation
+                              WHERE lease.conversation_id = run.conversation_id
+                                AND lease.generation = run.root_turn_generation
                                 AND lease.owner_id IS NOT NULL
                                 AND lease.expires_at > clock_timestamp()
                           )
-                        ORDER BY candidate.updated_at
+                        ORDER BY run.updated_at
                         LIMIT :limit
-                        FOR UPDATE OF candidate SKIP LOCKED
+                        FOR UPDATE OF run SKIP LOCKED
                     )
                     RETURNING run.conversation_id
                     """
@@ -2438,8 +2492,10 @@ class PostgreSQLDatabase(
         *,
         status: str | None = None,
         statuses: Sequence[str] | None = None,
+        include_runs_with_active_children: bool = False,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
+        origin_type: str | None = None,
         limit: int | None = 50,
         offset: int = 0,
     ) -> Select[tuple[ConversationRun]]:
@@ -2447,12 +2503,33 @@ class PostgreSQLDatabase(
         if status:
             stmt = stmt.where(ConversationRun.status == status)
         if statuses is not None:
-            stmt = stmt.where(ConversationRun.status.in_(statuses))
+            status_filter = ConversationRun.status.in_(statuses)
+            if include_runs_with_active_children:
+                from framework.services.execution_contract import (
+                    EXECUTION_REQUEST_PART_TYPES,
+                    PENDING_EXECUTION_STATUSES,
+                )
+
+                status_filter = or_(
+                    status_filter,
+                    exists(
+                        select(1).where(
+                            ConversationPart.conversation_id == ConversationRun.conversation_id,
+                            ConversationPart.root_call_id == ConversationRun.root_call_id,
+                            ConversationPart.part_type.in_(EXECUTION_REQUEST_PART_TYPES),
+                            ConversationPart.status.in_(PENDING_EXECUTION_STATUSES),
+                        )
+                    ),
+                )
+            stmt = stmt.where(status_filter)
         if message_id is not None:
             stmt = stmt.where(ConversationRun.message_id == message_id)
         if message_ids is not None:
             stmt = stmt.where(ConversationRun.message_id.in_(message_ids))
-        stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+        if origin_type is not None:
+            stmt = stmt.where(ConversationRun.extra_metadata["origin_type"].astext == origin_type)
+        order = (desc(ConversationRun.updated_at), desc(ConversationRun.id))
+        stmt = stmt.order_by(*order).limit(limit).offset(offset)
         return stmt
 
     async def list_conversation_runs(
@@ -2461,8 +2538,10 @@ class PostgreSQLDatabase(
         *,
         status: str | None = None,
         statuses: Sequence[str] | None = None,
+        include_runs_with_active_children: bool = False,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
+        origin_type: str | None = None,
         limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
@@ -2479,8 +2558,10 @@ class PostgreSQLDatabase(
                     conversation_id,
                     status=status,
                     statuses=statuses_tuple,
+                    include_runs_with_active_children=include_runs_with_active_children,
                     message_id=message_id,
                     message_ids=message_ids_tuple,
+                    origin_type=origin_type,
                     limit=limit,
                     offset=offset,
                 )
@@ -2538,6 +2619,7 @@ class PostgreSQLDatabase(
         *,
         since: datetime,
         exclude_root_call_id: str,
+        exclude_seed_part_id: str | None = None,
     ) -> GoalBackgroundTurnCountsData:
         """Count prior hidden goal runs for both budget windows in one query."""
         goal_root_call = or_(
@@ -2545,12 +2627,15 @@ class PostgreSQLDatabase(
             ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_progress_')}%", escape="\\"),
             ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_wake_')}%", escape="\\"),
         )
+        logical_turn = func.coalesce(ConversationRun.message_id, ConversationRun.root_call_id)
         try:
             async with self.async_session_factory() as session:
                 stmt = (
                     select(
-                        func.count().filter(ConversationRun.started_at >= since).label("daily_count"),
-                        func.count().label("total_count"),
+                        func.count(func.distinct(logical_turn))
+                        .filter(ConversationRun.started_at >= since)
+                        .label("daily_count"),
+                        func.count(func.distinct(logical_turn)).label("total_count"),
                     )
                     .select_from(ConversationRun)
                     .where(
@@ -2559,6 +2644,8 @@ class PostgreSQLDatabase(
                         ConversationRun.root_call_id != exclude_root_call_id,
                     )
                 )
+                if exclude_seed_part_id is not None:
+                    stmt = stmt.where(ConversationRun.message_id.is_distinct_from(exclude_seed_part_id))
                 row = (await session.execute(stmt)).one()
                 return GoalBackgroundTurnCountsData(
                     daily_count=int(row.daily_count),
@@ -2897,6 +2984,41 @@ class PostgreSQLDatabase(
             await session.execute(update(ConversationMarker), updates)
         return changed_conversations
 
+    async def update_artifact_type_in_session(
+        self,
+        session: AsyncSession,
+        artifact_id: str,
+        artifact_type: str,
+        review_marker_projection_factory: Callable[[dict[str, Any]], ArtifactReviewMarkerProjection] | None,
+        **artifact_updates: Any,
+    ) -> tuple[dict[str, Any] | None, set[str]]:
+        """Update the catalog and review markers; caller commits before notifying returned conversations."""
+        changed_conversations: set[str] = set()
+        row = await self._update_db_artifact_in_session(
+            session,
+            artifact_id,
+            **artifact_updates,
+        )
+        if row is None:
+            return None, set()
+        if review_marker_projection_factory is not None:
+            projection = review_marker_projection_factory(row)
+            if projection.artifact_type != artifact_type or projection.catalog_updated_at != row["updated_at"]:
+                raise ValueError("Artifact review marker projection does not match the updated catalog row")
+            if projection.projector is None:
+                conversation_ids = await self._resolve_artifact_review_markers_in_session(
+                    session,
+                    artifact_type,
+                )
+                changed_conversations = set(conversation_ids)
+            else:
+                changed_conversations = await self._reproject_artifact_review_markers_in_session(
+                    session,
+                    artifact_type,
+                    projection,
+                )
+        return row, changed_conversations
+
     async def update_db_artifact(
         self,
         artifact_id: str,
@@ -2916,29 +3038,11 @@ class PostgreSQLDatabase(
         changed_conversations: set[str] = set()
         try:
             async with self.async_session_factory() as session:
-                row = await self._update_db_artifact_in_session(
-                    session,
-                    artifact_id,
-                    **artifact_updates,
+                row, changed_conversations = await self.update_artifact_type_in_session(
+                    session, artifact_id, artifact_type, review_marker_projection_factory, **artifact_updates
                 )
                 if row is None:
                     return None
-                if review_marker_projection_factory is not None:
-                    projection = review_marker_projection_factory(row)
-                    if projection.artifact_type != artifact_type or projection.catalog_updated_at != row["updated_at"]:
-                        raise ValueError("Artifact review marker projection does not match the updated catalog row")
-                    if projection.projector is None:
-                        conversation_ids = await self._resolve_artifact_review_markers_in_session(
-                            session,
-                            artifact_type,
-                        )
-                        changed_conversations = set(conversation_ids)
-                    else:
-                        changed_conversations = await self._reproject_artifact_review_markers_in_session(
-                            session,
-                            artifact_type,
-                            projection,
-                        )
                 await session.commit()
         except SQLAlchemyError as e:
             logger.error(f"Failed to update artifact {artifact_id!r} with review projection: {e}")
@@ -2946,6 +3050,16 @@ class PostgreSQLDatabase(
 
         await notify_conversation_streams_changed(changed_conversations)
         return row
+
+    async def archive_artifact_type_in_session(
+        self, session: AsyncSession, artifact_id: str, artifact_type: str
+    ) -> tuple[bool, list[str]]:
+        """Archive the catalog and resolve review markers; caller commits before notifying."""
+        archived = await self._archive_db_artifact_in_session(session, artifact_id)
+        conversation_ids = (
+            await self._resolve_artifact_review_markers_in_session(session, artifact_type) if archived else []
+        )
+        return archived, conversation_ids
 
     async def archive_db_artifact(
         self,
@@ -2955,9 +3069,8 @@ class PostgreSQLDatabase(
         """Archive a type and resolve its active review markers atomically."""
         try:
             async with self.async_session_factory() as session:
-                archived = await self._archive_db_artifact_in_session(session, artifact_id)
-                conversation_ids = (
-                    await self._resolve_artifact_review_markers_in_session(session, artifact_type) if archived else []
+                archived, conversation_ids = await self.archive_artifact_type_in_session(
+                    session, artifact_id, artifact_type
                 )
                 await session.commit()
         except SQLAlchemyError as e:
@@ -3199,11 +3312,15 @@ class PostgreSQLDatabase(
 
         return stmt
 
-    async def get_conversation_metrics(self, conversation_id: str) -> list[ExecutionMetricData]:
+    async def get_conversation_metrics(
+        self, conversation_id: str, *, call_ids: list[str] | None = None
+    ) -> list[ExecutionMetricData]:
         """Get all execution metrics for a conversation."""
         try:
             async with self.async_session_factory() as session:
                 stmt = self._conversation_metrics_query(conversation_id)
+                if call_ids is not None:
+                    stmt = stmt.where(ExecutionMetric.call_id.in_(call_ids))
                 result = await session.execute(stmt)
                 metrics = result.scalars().all()
 
@@ -3524,7 +3641,7 @@ class PostgreSQLDatabase(
     ) -> list[Any]:
         filters: list[Any] = [_attachment_not_held_by_draft()]
         if query:
-            filters.append(Attachment.filename.ilike(f"%{query}%"))
+            filters.append(Attachment.filename.ilike(f"%{_escape_like_pattern(query)}%", escape="\\"))
         if file_type:
             filters.append(Attachment.file_type == file_type)
         if file_types:
@@ -4095,6 +4212,7 @@ class PostgreSQLDatabase(
         expected_state: dict[str, Any],
         *,
         expected_content: dict[str, Any] | None = None,
+        required_approval_dispatch_job_id: str | None = None,
         review_marker_projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Update artifact state under lock only if expected current state values still match."""
@@ -4110,6 +4228,38 @@ class PostgreSQLDatabase(
 
                 current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
                 previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
+                if required_approval_dispatch_job_id is not None:
+                    from framework.database.migration_models import ApprovalDispatchWait, BatchJob
+
+                    if not isinstance(review_marker_projection, ApprovalArtifactPersistenceProjection):
+                        raise ValueError("A required approval dispatch belongs only to an approval projection")
+                    active_dispatch = await session.scalar(
+                        select(ApprovalDispatchWait.protocol)
+                        .join(BatchJob, ApprovalDispatchWait.job_id == BatchJob.id)
+                        .where(
+                            BatchJob.id == required_approval_dispatch_job_id,
+                            BatchJob.status.in_(("queued", "processing")),
+                            ApprovalDispatchWait.approval_id == artifact_id,
+                            BatchJob.created_by_user_id == current_content["user_id"],
+                            BatchJob.job_metadata["config"]["conversation_id"].astext == db_artifact.conversation_id,
+                            BatchJob.job_metadata["config"]["tool_call_id"].astext == current_content["call_id"],
+                            BatchJob.job_metadata["config"]["approval_wait_id"].astext == artifact_id,
+                        )
+                        .with_for_update(read=True, of=BatchJob)
+                    )
+                    if active_dispatch is None:
+                        return self._artifact_to_data(db_artifact), previous_state, False
+                    if active_dispatch == "foreground_v1":
+                        from framework.database.migration_models import ConversationRun, ForegroundApprovalCheckpoint
+                        from framework.services.approval_dispatch_waits import foreground_dispatch_run_query
+
+                        live_run = await session.scalar(
+                            foreground_dispatch_run_query(required_approval_dispatch_job_id).with_for_update(
+                                read=True, of=(ConversationRun, ForegroundApprovalCheckpoint)
+                            )
+                        )
+                        if live_run is None:
+                            return self._artifact_to_data(db_artifact), previous_state, False
                 matches = (expected_content is None or json_values_equal(current_content, expected_content)) and all(
                     json_values_equal(previous_state.get(key), value) for key, value in expected_state.items()
                 )
@@ -5074,7 +5224,7 @@ class PostgreSQLDatabase(
                     if db_settings is None:
                         raise ValueError(f"User settings row not found after insert for {user_id}")
                     existing_settings = validate_merged(db_settings.settings)
-                    merged_settings = _deep_merge_settings(existing_settings, settings)
+                    merged_settings = merge_settings_objects(existing_settings, settings)
                     db_settings.settings = validate_merged(merged_settings)
                     db_settings.updated_at = now
                 return self._user_settings_to_data(db_settings)
@@ -5154,6 +5304,7 @@ class PostgreSQLDatabase(
         snapshot_blocks: list[PromptBlockSnapshot],
         actor_user_id: str | None,
         configuration_source: str = "system_default",
+        replace_existing_composition: bool = False,
     ) -> int:
         """Create or converge an agent's prompt snapshot in one transaction."""
         # Bootstrap can run concurrently on several service instances. Lock the
@@ -5181,11 +5332,98 @@ class PostgreSQLDatabase(
                 *[row.owner_scope for name, row in owned_by_name.items() if name in snapshot_names],
             ],
         )
+        history = []
+        changed = self._apply_agent_prompt_snapshot(
+            session,
+            history=history,
+            agent_id=agent_id,
+            block_ids=block_ids,
+            snapshot_blocks=snapshot_blocks,
+            actor_user_id=actor_user_id,
+            configuration_source=configuration_source,
+            config=config,
+            owned_by_name=owned_by_name,
+            replace_existing_composition=replace_existing_composition,
+        )
+
+        await persist_prompt_block_history(session, history)
+        return changed
+
+    async def seed_agent_prompt_snapshots_in_session(
+        self, session: AsyncSession, snapshots: list[PromptSnapshotSeed]
+    ) -> int:
+        """Converge a validated catalog snapshot batch with bounded metadata reads."""
+        if not snapshots:
+            return 0
+        agent_ids = [seed["agent_id"] for seed in snapshots]
+        await session.execute(select(Agent.id).where(Agent.id.in_(agent_ids)).order_by(Agent.id).with_for_update())
+        configs = (
+            (
+                await session.execute(
+                    select(PromptConfig).where(PromptConfig.agent_id.in_(agent_ids), PromptConfig.user_id.is_(None))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        configs_by_agent = {row.agent_id: row for row in configs}
+        owned = (
+            (
+                await session.execute(
+                    select(PromptBlock).where(
+                        PromptBlock.owner_agent_id.in_(agent_ids), PromptBlock.is_active.is_(True)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        owned_by_agent: dict[str, dict[str, PromptBlock]] = {agent_id: {} for agent_id in agent_ids}
+        for row in owned:
+            owned_by_agent[row.owner_agent_id][row.name] = row
+        owners = []
+        for seed in snapshots:
+            existing = owned_by_agent[seed["agent_id"]]
+            for block in seed["snapshot_blocks"]:
+                owners.append(block.get("owner_scope"))
+                if block["block_id"] in existing:
+                    owners.append(existing[block["block_id"]].owner_scope)
+        await validate_prompt_block_owners_in_session(session, owners)
+        history = []
+        changed = sum(
+            self._apply_agent_prompt_snapshot(
+                session,
+                history=history,
+                **seed,
+                config=configs_by_agent.get(seed["agent_id"]),
+                owned_by_name=owned_by_agent[seed["agent_id"]],
+            )
+            for seed in snapshots
+        )
+
+        await persist_prompt_block_history(session, history)
+        return changed
+
+    def _apply_agent_prompt_snapshot(
+        self,
+        session: AsyncSession,
+        *,
+        agent_id: str,
+        block_ids: list[str],
+        snapshot_blocks: list[PromptBlockSnapshot],
+        actor_user_id: str | None,
+        configuration_source: str,
+        config: PromptConfig | None,
+        owned_by_name: dict[str, PromptBlock],
+        history: list[tuple[dict[str, Any], dict[str, Any] | None]],
+        replace_existing_composition: bool = False,
+    ) -> int:
         now = utc_now_naive()
         changed = 0
         if config is None:
             session.add(
                 PromptConfig(
+                    id=uuid.uuid4(),
                     agent_id=agent_id,
                     user_id=None,
                     block_ids=block_ids,
@@ -5198,11 +5436,14 @@ class PostgreSQLDatabase(
                 )
             )
             changed += 1
-        elif (
-            typing_cast(str, config.configuration_source) == "system_default"
-            and typing_cast(list[str], config.block_ids) != block_ids
+        elif (replace_existing_composition or typing_cast(str, config.configuration_source) == "system_default") and (
+            typing_cast(list[str], config.block_ids) != block_ids
+            or replace_existing_composition
+            and typing_cast(str, config.configuration_source) != configuration_source
         ):
             config.block_ids = block_ids
+            if replace_existing_composition:
+                config.configuration_source = configuration_source
             config.updated_at = now
             config.revision += 1
             changed += 1
@@ -5224,6 +5465,7 @@ class PostgreSQLDatabase(
                 }
                 if all(getattr(row, field) == value for field, value in next_values.items()):
                     continue
+                history.append(capture_prompt_block_history(row, actor_user_id))
                 row.previous = self._prompt_block_previous_payload(row)
                 for field, value in next_values.items():
                     setattr(row, field, value)
@@ -5266,12 +5508,12 @@ class PostgreSQLDatabase(
         agent_id: str,
         agent_name: str,
         block_ids: list[str],
-        custom_instructions: str | None,
         actor_user_id: str,
         expected_revision: int,
         block_mutations: list[dict[str, Any]],
         configuration_source: str = "tenant_custom",
         db_backed_block_ids: list[str],
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> PromptConfigData:
         """Atomically publish tenant composition plus agent-owned block shadows.
 
@@ -5281,6 +5523,12 @@ class PostgreSQLDatabase(
         cannot commit a composition referencing a deleted block.
 
         """
+        if audit_principal is not None:
+            from framework.database.connection import resolved_tenant_name
+
+            if audit_principal.user_id != actor_user_id or audit_principal.tenant_name != resolved_tenant_name():
+                raise ValueError("Prompt audit actor does not match the authenticated tenant and writer")
+        history = []
         try:
             async with self.async_session_factory() as session:
                 config_result = await session.execute(
@@ -5298,6 +5546,11 @@ class PostgreSQLDatabase(
                         updated_by=db_config.created_by_user_id if db_config is not None else None,
                     )
 
+                if db_config.custom_instructions is not None:
+                    raise ValueError(
+                        "This saved configuration contains legacy instructions. Migrate them before publishing."
+                    )
+
                 owned_by_name = {}
                 if block_mutations:
                     owned_result = await session.execute(
@@ -5311,6 +5564,21 @@ class PostgreSQLDatabase(
                         .with_for_update()
                     )
                     owned_by_name = {row.name: row for row in owned_result.scalars().all()}
+                audit_before = (
+                    {
+                        "revision": db_config.revision,
+                        "block_ids": list(db_config.block_ids),
+                        "mutated_block_ids": [mutation["block_id"] for mutation in block_mutations],
+                        "configuration": self._prompt_config_to_data(db_config).model_dump(mode="json"),
+                        "blocks": {
+                            name: self._prompt_block_to_data(row).model_dump(mode="json")
+                            for name, row in owned_by_name.items()
+                        },
+                    }
+                    if audit_principal is not None
+                    else None
+                )
+                audit_rows = dict(owned_by_name)
                 upserts = [mutation for mutation in block_mutations if mutation["action"] != "reset"]
                 upsert_names = {mutation["block_id"] for mutation in upserts}
                 await validate_prompt_block_owners_in_session(
@@ -5349,6 +5617,7 @@ class PostgreSQLDatabase(
                                 last_updated=row.updated_at if row is not None else None,
                                 updated_by=row.created_by_user_id if row is not None else None,
                             )
+                        history.append(capture_prompt_block_history(row, actor_user_id))
                         row.is_active = False
                         row.available = False
                         row.revision += 1
@@ -5388,6 +5657,7 @@ class PostgreSQLDatabase(
                             is_active=True,
                         )
                         session.add(row)
+                        audit_rows[block_id] = row
                         changed = True
                     else:
                         if mutation_revision is None or row.revision != mutation_revision:
@@ -5411,6 +5681,7 @@ class PostgreSQLDatabase(
                         }
                         if all(getattr(row, field) == value for field, value in next_values.items()):
                             continue
+                        history.append(capture_prompt_block_history(row, actor_user_id))
                         row.previous = self._prompt_block_previous_payload(row)
                         row.description = mutation["description"]
                         row.message = mutation["message"]
@@ -5450,22 +5721,39 @@ class PostgreSQLDatabase(
                         raise PromptRevisionConflict(resource_id=missing[0], current_revision=None)
 
                 current_block_ids = typing_cast(list[str], db_config.block_ids)
-                current_custom_instructions = typing_cast(str | None, db_config.custom_instructions)
                 current_configuration_source = typing_cast(str, db_config.configuration_source)
-                config_changed = (
-                    current_block_ids != block_ids
-                    or current_custom_instructions != custom_instructions
-                    or current_configuration_source != configuration_source
-                )
+                config_changed = current_block_ids != block_ids or current_configuration_source != configuration_source
                 if config_changed or changed:
                     db_config.block_ids = block_ids
-                    db_config.custom_instructions = custom_instructions
                     db_config.configuration_source = configuration_source
                     db_config.revision += 1
                     db_config.created_by_user_id = actor_user_id
                     db_config.updated_at = now
                     changed = True
                 if changed:
+                    await persist_prompt_block_history(session, history)
+                    if audit_principal is not None:
+                        from framework.services.catalog_audit_service import record_catalog_mutation
+
+                        await session.flush()
+                        await record_catalog_mutation(
+                            session,
+                            audit_principal,
+                            action="agent.prompt_configuration.publish",
+                            kind="agent",
+                            resource_id=agent_id,
+                            before=audit_before,
+                            after={
+                                "revision": db_config.revision,
+                                "block_ids": list(db_config.block_ids),
+                                "mutated_block_ids": [mutation["block_id"] for mutation in block_mutations],
+                                "configuration": self._prompt_config_to_data(db_config).model_dump(mode="json"),
+                                "blocks": {
+                                    name: self._prompt_block_to_data(row).model_dump(mode="json")
+                                    for name, row in audit_rows.items()
+                                },
+                            },
+                        )
                     await session.commit()
                 return self._prompt_config_to_data(db_config)
         except PromptRevisionConflict:
@@ -5532,9 +5820,11 @@ class PostgreSQLDatabase(
         body: str | None,
         available: bool,
         created_by_user_id: str | None,
+        session: AsyncSession | None = None,
     ) -> PromptBlockData:
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 await validate_prompt_block_owners_in_session(session, [owner_scope])
                 now = utc_now_naive()
                 db_block = PromptBlock(
@@ -5561,20 +5851,31 @@ class PostgreSQLDatabase(
                     is_active=True,
                 )
                 session.add(db_block)
-                await session.commit()
+                await session.flush()
+                if owns_session:
+                    await session.commit()
                 return self._prompt_block_to_data(db_block)
         except SQLAlchemyError as e:
             logger.error(f"Failed to create prompt block {name!r}: {e}")
             raise
 
-    async def get_prompt_block(self, name: str, owner_agent_id: str | None = None) -> PromptBlockData | None:
+    async def get_prompt_block(
+        self,
+        name: str,
+        owner_agent_id: str | None = None,
+        *,
+        session: AsyncSession | None = None,
+        for_update: bool = False,
+    ) -> PromptBlockData | None:
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
                 if owner_agent_id is None:
                     stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
                 else:
                     stmt = stmt.where(PromptBlock.owner_agent_id == owner_agent_id)
+                if for_update:
+                    stmt = stmt.with_for_update()
                 result = await session.execute(stmt)
                 db_block = result.scalar_one_or_none()
                 return self._prompt_block_to_data(db_block) if db_block else None
@@ -5637,6 +5938,8 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         expected_revision: int | None,
+        session: AsyncSession | None = None,
+        actor_user_id: str | None = None,
     ) -> PromptBlockData | None:
         """Update a block row. ``None`` means the row does not exist.
 
@@ -5657,8 +5960,9 @@ class PostgreSQLDatabase(
             "body": "body",
             "available": "available",
         }
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
                 stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
                 if owner_agent_id is None:
                     stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
@@ -5675,6 +5979,7 @@ class PostgreSQLDatabase(
                         last_updated=db_block.updated_at,
                         updated_by=db_block.created_by_user_id,
                     )
+                history = [capture_prompt_block_history(db_block, actor_user_id)]
                 db_block.previous = self._prompt_block_previous_payload(db_block)
                 for key, value in updates.items():
                     column = column_updates.get(key)
@@ -5682,7 +5987,10 @@ class PostgreSQLDatabase(
                         setattr(db_block, column, value)
                 db_block.updated_at = utc_now_naive()
                 db_block.revision += 1
-                await session.commit()
+                await persist_prompt_block_history(session, history)
+                await session.flush()
+                if owns_session:
+                    await session.commit()
                 return self._prompt_block_to_data(db_block)
         except PromptRevisionConflict:
             raise
@@ -5696,6 +6004,7 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         expected_revision: int,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Soft-delete a block row. ``False`` means the row does not exist.
 
@@ -5705,14 +6014,15 @@ class PostgreSQLDatabase(
         ``PromptBlockReferenced``, so a concurrent publish cannot commit a
         composition referencing the deleted block.
         """
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
                 if owner_agent_id is None:
                     stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
                 else:
                     stmt = stmt.where(PromptBlock.owner_agent_id == owner_agent_id)
-                result = await session.execute(stmt.with_for_update())
+                result = await scoped_session.execute(stmt.with_for_update())
                 db_block = result.scalar_one_or_none()
                 if db_block is None:
                     return False
@@ -5723,7 +6033,7 @@ class PostgreSQLDatabase(
                         last_updated=db_block.updated_at,
                         updated_by=db_block.created_by_user_id,
                     )
-                references_result = await session.execute(
+                references_result = await scoped_session.execute(
                     select(PromptConfig.agent_id)
                     .distinct()
                     .where(PromptConfig.block_ids.contains([name]))
@@ -5735,7 +6045,9 @@ class PostgreSQLDatabase(
                 db_block.is_active = False
                 db_block.available = False
                 db_block.updated_at = utc_now_naive()
-                await session.commit()
+                await scoped_session.flush()
+                if owns_session:
+                    await scoped_session.commit()
                 return True
         except (PromptRevisionConflict, PromptBlockReferenced):
             raise

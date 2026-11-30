@@ -6,8 +6,6 @@ import pytest
 
 from framework.identity.principal import PrincipalRef
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _migration():
     return importlib.reload(importlib.import_module("migrations.versions.0123_scheduled_wakeup_principal_identity"))

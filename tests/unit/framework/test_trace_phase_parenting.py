@@ -28,22 +28,12 @@ from framework.models.executable import (
     ExecutionContext,
 )
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _stub_trace_phase_persistence(monkeypatch):
     persistence = AsyncMock()
     monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", persistence)
     return persistence
-
-
-class _NoopResponseChain:
-    def prepare_metadata(self) -> dict:
-        return {}
-
-    async def record(self, _metadata: dict) -> None:
-        return None
 
 
 def _delta_chunk(**delta_fields) -> SimpleNamespace:

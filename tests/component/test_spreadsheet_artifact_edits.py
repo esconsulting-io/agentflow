@@ -214,9 +214,9 @@ async def test_header_download_and_agent_materialization_export_the_identical_sa
     from fastapi.testclient import TestClient
 
     from app.endpoints import artifacts
+    from framework.attachments.artifact_export import _build_from_artifact
     from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE
     from tests.fixtures.principals import authenticated_principal_fixture
-    from tools.attachments.save_as_file import _build_from_artifact
 
     saved = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
     current = ArtifactData(

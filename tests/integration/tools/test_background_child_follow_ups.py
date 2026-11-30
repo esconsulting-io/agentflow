@@ -25,6 +25,7 @@ from framework.cancellation import wait_for_call_inactive
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
@@ -34,7 +35,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 _COMPLETION = "A non-blocking sub-agent call you initiated has finished."
 
@@ -169,7 +170,9 @@ async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(
 
         job = await _until(requeued, "the failed wake to be requeued", harness)
         assert job["status"] in {"queued", "processing"}
-        assert "parent model failed" in job["error"]
+        assert job["error"] == (
+            "Parent wake follow-up failed: ProviderRequestError: We couldn't complete your request. Please try again."
+        )
     finally:
         retry_gate.set()
 
@@ -192,7 +195,7 @@ async def test_a_completion_follow_up_runs_while_the_interim_wake_cap_is_full(
 ) -> None:
     """Fails when a sub-agent's completion follow-up waits on the interim-wake cap that a held parent wake in
     another conversation fills."""
-    monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "1")
+    configure_process_settings(monkeypatch, INTERIM_WAKE_CONCURRENCY="1")
     wake_gate = asyncio.Event()
 
     async def script(call: ProviderCall) -> list[Any]:
@@ -241,7 +244,7 @@ async def test_a_completion_follow_up_runs_while_the_interim_wake_cap_is_full(
 async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a chat's second queued parent wake takes a global interim permit while its first wake still
     owns the conversation, starving another conversation's wake."""
-    monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "2")
+    configure_process_settings(monkeypatch, INTERIM_WAKE_CONCURRENCY="2")
     wake_gate = asyncio.Event()
     first_wake_started = asyncio.Event()
 

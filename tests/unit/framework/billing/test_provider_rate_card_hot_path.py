@@ -82,7 +82,8 @@ def _instrumented_card() -> tuple[ProviderRateCard, _CountingEntries]:
 
 
 def test_pricing_a_large_card_never_scans_its_entries() -> None:
-    from framework.llm.litellm_service import ProviderChargePlan, _captured_rate_card_dimensions
+    from framework.billing.provider_charge_plan import ProviderChargePlan
+    from framework.billing.provider_usage_pricing import captured_rate_card_dimensions
 
     card, counting = _instrumented_card()
     assert len(card.entries) == _CARD_MODEL_COUNT * 4
@@ -115,7 +116,7 @@ def test_pricing_a_large_card_never_scans_its_entries() -> None:
             meter_quantities={"input_tokens": Decimal(1000), "output_tokens": Decimal(50)},
         )
         assert charge.total == Decimal("0.000175")
-        assert _captured_rate_card_dimensions(
+        assert captured_rate_card_dimensions(
             charge_plan=charge_plan,
             model=_PRICED_MODEL,
             service_tier="default",
@@ -128,7 +129,7 @@ def test_pricing_a_large_card_never_scans_its_entries() -> None:
 
 
 def test_dispatch_preflight_never_scans_a_large_card() -> None:
-    from framework.llm.litellm_service import _preflight_provider_rate_card
+    from framework.billing.provider_charge_plan import _preflight_provider_rate_card
 
     card, counting = _instrumented_card()
 

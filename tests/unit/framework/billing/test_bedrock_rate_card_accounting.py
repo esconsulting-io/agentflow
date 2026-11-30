@@ -110,7 +110,7 @@ def test_bedrock_rate_selection_isolated_by_source_region_and_routing_type():
 
 @pytest.mark.parametrize("model", ["us.anthropic.claude-sonnet-5-5", "bedrock/us.anthropic.claude-sonnet-5-5"])
 def test_bedrock_served_profile_resolves_using_captured_provider(model):
-    from framework.llm.litellm_service import _rate_card_accounting_model_name
+    from framework.billing.provider_usage_pricing import rate_card_accounting_model_name
 
     plan = SimpleNamespace(
         rate_card=_card(_entry("input_tokens", "3")),
@@ -118,10 +118,9 @@ def test_bedrock_served_profile_resolves_using_captured_provider(model):
         provider="bedrock",
         pricing_authority="provider_rate_card",
     )
-    assert _rate_card_accounting_model_name(model, charge_plan=plan) == _MODEL
+    assert rate_card_accounting_model_name(model, charge_plan=plan) == _MODEL
 
 
-@pytest.mark.asyncio
 async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_ttl(monkeypatch):
     from framework.llm import litellm_service
 
@@ -138,7 +137,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         "postgresql+asyncpg://control/agentflow",
     )
     get_rate_card = MagicMock(return_value=complete_card)
-    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", get_rate_card)
+    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", get_rate_card)
     credentials = SimpleNamespace(
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",

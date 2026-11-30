@@ -10,7 +10,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.database.connection import set_current_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 # Owner decision (#1254, supersedes #1269): KB creation is OPEN to all
 # authenticated users. Admin and non-admin principals alike must clear the
@@ -46,6 +46,7 @@ async def _post_as(principal: AuthenticatedPrincipal, path: str, **request_kwarg
         set_current_tenant(None)
 
 
+@pytest.mark.protected_behavior("security-0244")
 @pytest.mark.parametrize("is_admin", [False, True])
 async def test_file_creation_authorizes_before_side_effects(
     monkeypatch: pytest.MonkeyPatch,
@@ -78,6 +79,7 @@ async def test_file_creation_authorizes_before_side_effects(
     submit_file_creation_job.assert_not_awaited()
 
 
+@pytest.mark.protected_behavior("security-0245")
 @pytest.mark.parametrize("is_admin", [False, True])
 async def test_url_creation_authorizes_before_side_effects(
     monkeypatch: pytest.MonkeyPatch,

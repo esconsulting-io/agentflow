@@ -24,8 +24,6 @@ from framework.services.agent_build_snapshot import AgentBuildSnapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _canonical_assignment_reader(monkeypatch):

@@ -9,7 +9,7 @@ from framework.context.tool_context import ensure_request_cache
 from framework.integrations.availability import resolve_request_cached_integration_availability
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
-pytestmark = [pytest.mark.component, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize("kind", ["availability", "provider_cache"])

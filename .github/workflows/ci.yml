@@ -18,6 +18,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PLATFORM_LLM_API_KEY_SOURCE: environment
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -327,56 +330,10 @@ jobs:
       - name: Keep database test doubles in their consumers
         run: python scripts/check_database_test_boundaries.py
 
-      - name: Determine changed Python files
-        id: changed-python
-        shell: bash
+      - name: Lint and format all Python files
         run: |
-          set -euo pipefail
-
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          else
-            BASE_SHA="${{ github.event.before }}"
-          fi
-
-          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]]; then
-            BASE_SHA="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
-          fi
-
-          mapfile -d '' files < <(
-            git diff --name-only --diff-filter=ACMR -z "$BASE_SHA" "$GITHUB_SHA" -- '*.py' '*.pyi'
-          )
-
-          {
-            echo "count=${#files[@]}"
-            echo 'files<<EOF'
-            printf '%s\n' "${files[@]}"
-            echo 'EOF'
-          } >> "$GITHUB_OUTPUT"
-
-          echo "Changed Python files (${#files[@]}):"
-          printf '%s\n' "${files[@]}"
-
-      - name: Lint changed Python files
-        if: steps.changed-python.outputs.count != '0'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t raw_files <<'EOF'
-          ${{ steps.changed-python.outputs.files }}
-          EOF
-
-          files=()
-          for file in "${raw_files[@]}"; do
-            [[ -n "$file" ]] && files+=("$file")
-          done
-
-          uv run ruff check --output-format=github "${files[@]}"
-          uv run ruff format --check "${files[@]}"
-
-      - name: Skip Ruff when no Python files changed
-        if: steps.changed-python.outputs.count == '0'
-        run: echo "No changed Python files to lint."
+          uv run ruff check --output-format=github .
+          uv run ruff format --check .
 
   typecheck:
     needs: lockfiles
@@ -404,36 +361,12 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=3072
         run: |
-          BASELINE=0
-          # || true: pyright exits non-zero when errors exist; without this,
-          # set -e kills the step before we can parse and print diagnostics.
-          OUTPUT=$(uv run pyright --outputjson || true)
-          if [ -z "$OUTPUT" ]; then
-            echo "::error::Pyright produced no JSON output (possible crash)."
-            exit 1
-          fi
-          ERRORS=$(echo "$OUTPUT" | python3 -c "
-          import json, sys
-          d = json.load(sys.stdin)
-          for e in d.get('generalDiagnostics', []):
-              if e.get('severity') == 'error':
-                  f = e.get('file', '?').rsplit('agentflow/', 1)[-1]
-                  r = e.get('range', {}).get('start', {})
-                  print(f'  {f}:{r.get(\"line\",0)+1}: {e.get(\"message\",\"\")}')
-          print(d.get('summary', {}).get('errorCount', 0))
-          ")
-          ERROR_COUNT=$(echo "$ERRORS" | tail -1)
-          ERROR_DETAILS=$(echo "$ERRORS" | head -n -1)
-          if [ -n "$ERROR_DETAILS" ]; then
-            echo "Pyright errors:"
-            echo "$ERROR_DETAILS"
-          fi
-          echo "Pyright error count: $ERROR_COUNT (baseline: $BASELINE)"
-          if [ "$ERROR_COUNT" -gt "$BASELINE" ]; then
-            echo "::error::Type errors increased from $BASELINE to $ERROR_COUNT. Fix new type errors before merging."
-            exit 1
-          fi
-          echo "Type errors at or below baseline. Current: $ERROR_COUNT"
+          # Preserve the complete JSON even when Pyright reports errors; the checker fails closed.
+          uv run pyright --outputjson > /tmp/agentflow-pyright.json || true
+          uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
+
+      - name: Check extension, transport, streaming and tool type contracts
+        run: uv run pyright --project pyright-contracts.json
 
   docker-sandbox-smoke:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
@@ -485,52 +418,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: ".python-version"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Sync project environment
-        run: uv sync --locked
-
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: 2.8.3
-          # Some shards never create a Deno dependency cache; saving it then fails the job.
-          cache: false
-
-      - name: Export Deno runtime path
-        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
-
-      - name: Cache Pyodide sandbox assets
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/agentflow-pyodide
-          key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
-
-      - name: Provision Pyodide sandbox assets
-        run: |
-          python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
-          echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
-
-      # Semantic chunking loads its pinned boundary model with
-      # local_files_only=True (indexing never downloads), so CI must provision
-      # the snapshot explicitly — exactly as the Docker image does at build.
-      - name: Cache semantic boundary model
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface
-          key: hf-semantic-${{ hashFiles('framework/knowledge/constants.py') }}
-
-      - name: Prefetch semantic boundary model
-        run: uv run python scripts/prefetch_semantic_model.py
+      - uses: ./.github/actions/test-environment
 
       - name: Run isolated unit shard
         env:
@@ -597,51 +485,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: ./.github/actions/test-environment
         with:
-          python-version-file: ".python-version"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Sync project environment
-        run: uv sync --locked
-
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: 2.8.3
-          # Some shards never create a Deno dependency cache; saving it then fails the job.
-          cache: false
-
-      - name: Export Deno runtime path
-        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
-
-      - name: Cache Pyodide sandbox assets
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/agentflow-pyodide
-          key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
-
-      - name: Provision Pyodide sandbox assets
-        run: |
-          python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
-          echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
-
-      # Same reason as the unit shard: the semantic boundary model is loaded
-      # with local_files_only=True and must be provisioned before pytest.
-      - name: Cache semantic boundary model
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface
-          key: hf-semantic-${{ hashFiles('framework/knowledge/constants.py') }}
-
-      - name: Prefetch semantic boundary model
-        run: uv run python scripts/prefetch_semantic_model.py
+          restartable-redis: 'true'
 
       - name: Run serial database and security shard
         env:
@@ -652,6 +498,7 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
           REDIS_URL: redis://localhost:6379/0
           BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
+          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
           # Enable the dev-auth bypass so admin-gated test fixtures using
           # ``auth0_user_id="dev|local-dev-user"`` clear the new
           # ``require_tenant_admin_principal`` short-circuit. Production
@@ -722,46 +569,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: ./.github/actions/test-environment
         with:
-          python-version-file: ".python-version"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Sync project environment
-        run: uv sync --locked
-
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: 2.8.3
-          # Some shards never create a Deno dependency cache; saving it then fails the job.
-          cache: false
-
-      - name: Export Deno runtime path
-        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
-
-      - name: Cache Pyodide sandbox assets
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/agentflow-pyodide
-          key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
-
-      - name: Provision Pyodide sandbox assets
-        run: |
-          python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
-          echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
+          semantic-model: 'false'
+          restartable-redis: 'true'
 
       - name: Run mutation gate
         env:
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
           REDIS_URL: redis://localhost:6379/0
           BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
+          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
           DEV_AUTH_BYPASS: "true"
         run: uv run python scripts/mutation_gate.py --require-database --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
 
@@ -781,15 +599,6 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Sync project environment
-        run: uv sync --locked
 
       - name: Download shard reports
         continue-on-error: true
@@ -822,7 +631,7 @@ jobs:
             exit 1
           fi
 
-          uv run python scripts/merge_ci_junit.py \
+          python -I scripts/merge_ci_junit.py \
             --output test-reports/pytest-junit.xml \
             "${junit_reports[@]}"
 

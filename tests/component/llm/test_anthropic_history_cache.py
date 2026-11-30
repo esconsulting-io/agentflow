@@ -40,8 +40,7 @@ from framework.llm._prompt_cache import (
 )
 from framework.llm.model_registry import get_model_spec
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
-
-pytestmark = pytest.mark.unit
+from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 MODEL = "anthropic/claude-sonnet-4-5-20250929"
 
@@ -52,7 +51,7 @@ def _short_ttl(monkeypatch):
     project-wide default flips. These tests assert the marker shape
     (``{"type": "ephemeral"}``) — pinning 5m keeps that stable.
     """
-    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "5m")
+    configure_process_settings(monkeypatch, ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL="5m")
     yield
 
 
@@ -61,8 +60,8 @@ def _enable_prior_turn(monkeypatch):
     """Enable history caching and lower the min-turn gate to 1 so fixtures
     don't need four real user turns to place the prior-turn breakpoint.
     """
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", "1")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS="1")
     yield
 
 
@@ -99,33 +98,32 @@ def _chain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("value", ["0", "FALSE", "no", "  off  "])
 def test_prior_turn_cache_disabled_by_off_values(monkeypatch, value):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE=value)
     assert _prior_turn_cache_enabled() is False
 
 
 @pytest.mark.parametrize("value", ["1", "TRUE", "yes", "  on  "])
 def test_prior_turn_cache_enabled_by_truthy_values(monkeypatch, value):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE=value)
     assert _prior_turn_cache_enabled() is True
 
 
 @pytest.mark.parametrize("value", ["", "   "])
 def test_prior_turn_cache_enabled_when_empty(monkeypatch, value):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE=value)
     assert _prior_turn_cache_enabled() is True
 
 
 def test_prior_turn_cache_enabled_when_env_unset(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
     assert _prior_turn_cache_enabled() is True
 
 
 @pytest.mark.parametrize("value", ["ture", "1.0"])
 def test_prior_turn_cache_invalid_raises(monkeypatch, value):
     # A set-but-unrecognized value fails loud, like _effective_anthropic_cache_ttl.
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     with pytest.raises(ValueError, match="ANTHROPIC_PRIOR_TURN_CACHE"):
-        _prior_turn_cache_enabled()
+        configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE=value)
 
 
 # ---------------------------------------------------------------------------
@@ -134,28 +132,26 @@ def test_prior_turn_cache_invalid_raises(monkeypatch, value):
 
 
 def test_prior_turn_cache_min_turns_default_when_unset(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     assert _prior_turn_cache_min_turns() == 4
 
 
 @pytest.mark.parametrize(("raw", "expected"), [("1", 1), ("2", 2), ("  6  ", 6), ("10", 10)])
 def test_prior_turn_cache_min_turns_parses_env(monkeypatch, raw, expected):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
+    configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS=raw)
     assert _prior_turn_cache_min_turns() == expected
 
 
 @pytest.mark.parametrize("raw", ["abc", "1.5"])
 def test_prior_turn_cache_min_turns_malformed_fails_loud(monkeypatch, raw):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
     with pytest.raises(ValueError, match="ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS"):
-        _prior_turn_cache_min_turns()
+        configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS=raw)
 
 
 @pytest.mark.parametrize("raw", ["0", "-1"])
 def test_prior_turn_cache_min_turns_below_one_fails_loud(monkeypatch, raw):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
-    with pytest.raises(ValueError, match=">= 1"):
-        _prior_turn_cache_min_turns()
+    with pytest.raises(ValueError, match="ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS"):
+        configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS=raw)
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +242,7 @@ def test_noop_for_non_anthropic(_enable_prior_turn):
 
 
 def test_noop_when_flag_off(monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", "0")
+    configure_process_settings(monkeypatch, ANTHROPIC_PRIOR_TURN_CACHE="0")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "u1"},
@@ -260,8 +256,8 @@ def test_noop_below_min_turns(monkeypatch):
     """Default threshold (4): a 2-user-turn chat must NOT get the sliding
     prior-turn write — that write would never be reused.
     """
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "u1"},
@@ -280,8 +276,8 @@ def test_gated_request_caches_the_split_system_session_tail(monkeypatch, user_tu
     after the last static breakpoint, and without its own marker it is billed
     as uncached input on every request until the gate opens.
     """
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     ttls = resolve_anthropic_cache_ttls(MODEL)
     system = {
         "role": "system",
@@ -313,8 +309,8 @@ def test_first_turn_tool_loop_bypasses_min_turn_gate(monkeypatch):
     turn, so it should write the history breakpoint even below the default
     four-user-turn threshold.
     """
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -335,8 +331,8 @@ def test_turn_after_a_tool_loop_bypasses_min_turn_gate(monkeypatch):
     turn's opening request reads it back through a prior-turn breakpoint on
     that turn's answer instead of re-billing it as uncached input.
     """
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -353,8 +349,8 @@ def test_turn_after_a_tool_loop_bypasses_min_turn_gate(monkeypatch):
 
 
 def test_turn_after_a_plain_turn_still_obeys_min_turn_gate(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -372,8 +368,8 @@ def test_turn_after_a_plain_turn_still_obeys_min_turn_gate(monkeypatch):
 
 
 def test_tool_loop_ignores_trailing_active_runtime_context_suffixes(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -453,8 +449,8 @@ def test_provider_boundary_applies_to_bedrock_claude_without_prompt_caching():
 
 
 def test_incomplete_first_turn_tool_request_still_obeys_min_turn_gate(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -483,8 +479,8 @@ def test_prior_turn_cache_ignores_trailing_active_runtime_context_suffix(_enable
 
 
 def test_tool_loop_marks_latest_completed_tool_result(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -503,8 +499,8 @@ def test_tool_loop_marks_latest_completed_tool_result(monkeypatch):
 
 
 def test_tool_loop_with_trailing_incomplete_request_obeys_min_turn_gate(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -519,8 +515,8 @@ def test_tool_loop_with_trailing_incomplete_request_obeys_min_turn_gate(monkeypa
 
 
 def test_tool_loop_bypass_requires_completed_tool_result_at_tail(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -535,8 +531,8 @@ def test_tool_loop_bypass_requires_completed_tool_result_at_tail(monkeypatch):
 
 
 def test_tool_loop_with_already_marked_tool_result_reuses_anchor(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]},
         {"role": "user", "content": "research this"},
@@ -555,8 +551,8 @@ def test_tool_loop_with_already_marked_tool_result_reuses_anchor(monkeypatch):
 
 
 def test_tool_loop_with_already_marked_tool_result_can_place_intermediate(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]},
         {"role": "user", "content": "research this"},
@@ -581,8 +577,8 @@ def test_tool_loop_with_already_marked_tool_result_can_place_intermediate(monkey
 
 
 def test_tool_use_part_id_takes_precedence_over_call_id(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "research this"},
@@ -626,8 +622,8 @@ def test_applies_at_default_min_turn_threshold(monkeypatch):
     """Once the conversation reaches the default threshold (4 user turns) the
     prior-turn breakpoint is placed on the last non-user message.
     """
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE")
+    reset_process_settings(monkeypatch, "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS")
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "u1"},

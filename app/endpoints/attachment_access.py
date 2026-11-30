@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
+from app.conversation_access import require_conversation_access
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.attachments import (
@@ -18,7 +19,7 @@ from framework.attachments.metadata import attachment_belongs_to_conversation, m
 from framework.database.base import conversation_part_attachment_reference_ids
 from framework.database.connection import get_database, tenant_context
 from framework.execution.attachments import gather_attachment_contents
-from framework.services.access_control_service import get_accessible_conversation_ids, require_conversation_access
+from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 

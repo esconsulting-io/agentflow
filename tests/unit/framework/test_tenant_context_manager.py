@@ -24,7 +24,6 @@ def _clear_contextvar():
     set_current_tenant(None)
 
 
-@pytest.mark.asyncio
 async def test_tenant_context_sets_and_resets():
     assert get_current_tenant() is None
     async with tenant_context("acme"):
@@ -32,7 +31,6 @@ async def test_tenant_context_sets_and_resets():
     assert get_current_tenant() is None
 
 
-@pytest.mark.asyncio
 async def test_tenant_context_resets_on_exception():
     assert get_current_tenant() is None
     with pytest.raises(RuntimeError):
@@ -42,7 +40,6 @@ async def test_tenant_context_resets_on_exception():
     assert get_current_tenant() is None, "reset must fire even when the block raises"
 
 
-@pytest.mark.asyncio
 async def test_tenant_context_restores_outer_scope():
     set_current_tenant("outer")
     async with tenant_context("inner"):
@@ -50,7 +47,6 @@ async def test_tenant_context_restores_outer_scope():
     assert get_current_tenant() == "outer"
 
 
-@pytest.mark.asyncio
 async def test_tenant_context_validates_name():
     with pytest.raises(ValueError):
         async with tenant_context("INVALID CAPS AND SPACES"):

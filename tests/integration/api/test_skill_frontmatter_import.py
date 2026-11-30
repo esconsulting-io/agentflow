@@ -17,7 +17,6 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.mark.asyncio
 async def test_import_create_reload_and_edit_preserve_frontmatter() -> None:
     tenant = os.environ["TENANT"]
     name = f"portable-{uuid4().hex[:12]}"
@@ -29,7 +28,7 @@ async def test_import_create_reload_and_edit_preserve_frontmatter() -> None:
         tenant_name=tenant,
     )
     app.dependency_overrides[get_current_user] = lambda: principal
-    skill_id = None
+    skill_id = copy_id = None
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             preview = await client.post(
@@ -48,7 +47,8 @@ argument-hint: "[query]"
 vendor-options: {{enabled: true, nested: [null, 2]}}
 ---
 Instructions only.
-"""
+""",
+                        "references/setup.md": "Use the approved configuration.\n",
                     }
                 },
             )
@@ -92,7 +92,22 @@ Instructions only.
             assert metadata_edit.status_code == 200, metadata_edit.text
             assert metadata_edit.json()["frontmatter"]["license"] == "Apache-2.0"
             assert metadata_edit.json()["frontmatter"]["allowed-tools"] == ["Read", "Bash"]
+            exported = await client.get(f"/api/v1/skills/{skill_id}/export")
+            assert exported.status_code == 200, exported.text
+            document = exported.json()
+            assert document == {
+                **draft,
+                "body": "Revised instructions.",
+                "frontmatter": {**draft["frontmatter"], "license": "Apache-2.0"},
+            }
+            copy = await client.post("/api/v1/skills", json={**document, "name": f"{name}-copy"})
+            assert copy.status_code == 201, copy.text
+            copy_id = copy.json()["id"]
+            copied = await client.get(f"/api/v1/skills/{copy_id}/export")
+            assert copied.json() == {**document, "name": f"{name}-copy"}
     finally:
+        if copy_id is not None:
+            await (await get_database()).delete_db_skill(copy_id)
         if skill_id is not None:
             db = await get_database()
             await db.delete_db_skill(skill_id)

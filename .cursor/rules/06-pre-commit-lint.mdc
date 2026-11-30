@@ -1,6 +1,7 @@
 ---
 description: Run ruff check and format before every commit in the agentflow repo
 globs: "**/*.py"
+paths: ["**/*.py"]
 alwaysApply: false
 ---
 

@@ -10,7 +10,11 @@ import pytest
 
 from framework.services import s3_service as module
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+@pytest.fixture(autouse=True)
+def storage_control_plane(monkeypatch):
+    # This layer proves executor cancellation; real intent persistence is covered with PostgreSQL.
+    monkeypatch.setattr("framework.knowledge.kb_storage_writes.begin_kb_storage_write", AsyncMock(return_value=None))
 
 
 @pytest.mark.parametrize("original_filename", [None, "_Supplier résumé [final].txt"])
@@ -30,6 +34,7 @@ async def test_upload_kb_file_returns_bare_key_without_metadata_head(original_fi
         "kb-1",
         "source.txt",
         metadata={"kb_id": "kb-1", **({"original_filename": original_filename} if original_filename else {})},
+        expected_kb_created_at=None,
     )
     service.await_file_upload.assert_awaited_once_with(pending)
     service.get_file_metadata.assert_not_called()

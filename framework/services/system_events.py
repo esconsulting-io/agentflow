@@ -15,14 +15,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, ValidationInfo, field_validator
 
 from framework.database.base import ConversationPartData
 from framework.goals.transition_events import GOAL_TRANSITION_BLOCK_NAME
-from framework.prompts.system_context import system_event_block
-from framework.services.conversation_service import ConversationService
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from framework.database.postgresql import PostgreSQLDatabase
 
 SYSTEM_EVENT_VERSION = 1
 
@@ -36,6 +39,9 @@ class SystemEventKind(StrEnum):
     GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION_CONTEXT = "history_compaction_context"
     HISTORY_COMPACTION_VISIBLE = "history_compaction_visible"
+    ASSIGNED_TOOL_UNAVAILABLE = "assigned_tool_unavailable"
+    MODEL_FALLBACK = "model_fallback"
+    MODEL_SETTING_OMITTED = "model_setting_omitted"
     QUESTION_ANSWERED_ASYNC = "question_answered_async"
     USER_CANCELLATION = "user_cancellation"
     WIKI_UPDATE = "wiki_update"
@@ -49,6 +55,9 @@ class SystemEventTriggerType(StrEnum):
     GOAL_COMPLETED = "goal_completed"
     GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION = "history_compaction"
+    ASSIGNED_TOOL_UNAVAILABLE = "assigned_tool_unavailable"
+    MODEL_FALLBACK = "model_fallback"
+    MODEL_SETTING_OMITTED = "model_setting_omitted"
     QUESTION_ANSWERED = "question_answered"
     USER_CANCELLATION = "user_cancellation"
     WIKI_UPDATE = "wiki_update"
@@ -192,6 +201,28 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
     # of model history because the goal-transition event written by the same
     # checkpoint already carries completion plus the full final goal state;
     # replaying both would say the same thing twice in a row.
+    SystemEventKind.ASSIGNED_TOOL_UNAVAILABLE: SystemEventDefinition(
+        trigger_type=SystemEventTriggerType.ASSIGNED_TOOL_UNAVAILABLE,
+        block_name="assigned_tool_unavailable",
+        show_in_timeline=True,
+        show_in_history=False,
+    ),
+    SystemEventKind.MODEL_FALLBACK: SystemEventDefinition(
+        trigger_type=SystemEventTriggerType.MODEL_FALLBACK,
+        block_name="model_fallback",
+        show_in_timeline=True,
+        show_in_history=False,
+        timeline_string_fields=("requested_model", "effective_model", "fallback_reason"),
+        required_timeline_fields=frozenset({"requested_model", "effective_model", "fallback_reason"}),
+    ),
+    SystemEventKind.MODEL_SETTING_OMITTED: SystemEventDefinition(
+        trigger_type=SystemEventTriggerType.MODEL_SETTING_OMITTED,
+        block_name="model_setting_omitted",
+        show_in_timeline=True,
+        show_in_history=False,
+        timeline_string_fields=("effective_model", "setting"),
+        required_timeline_fields=frozenset({"effective_model", "setting"}),
+    ),
     SystemEventKind.GOAL_COMPLETED: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.GOAL_COMPLETED,
         block_name="goal_completed",
@@ -327,6 +358,8 @@ def build_system_event(
     internal_action: SystemEventInternalAction | None = None,
 ) -> BuiltSystemEvent:
     """Build one registered event for direct or transactional persistence."""
+    from framework.prompts.system_context import system_event_block
+
     definition = SYSTEM_EVENT_REGISTRY[kind]
     display = _exact_non_empty_string(trigger_display, "trigger_display")
     if not isinstance(body, str) or not body.strip():
@@ -389,6 +422,35 @@ async def write_system_event(
     )
 
 
+async def write_system_event_in_session(
+    database: PostgreSQLDatabase,
+    session: AsyncSession,
+    *,
+    conversation_id: str,
+    part_id: str,
+    kind: SystemEventKind,
+    trigger_display: str,
+    body: str,
+    attrs: Mapping[str, object | None] | None = None,
+    metadata: Mapping[str, object] | None = None,
+    internal_action: SystemEventInternalAction | None = None,
+) -> None:
+    """Persist a canonical top-level event in the caller's database transaction."""
+    event = build_system_event(
+        kind=kind,
+        trigger_display=trigger_display,
+        body=body,
+        attrs=attrs,
+        metadata=metadata,
+        internal_action=internal_action,
+    )
+    await database._upsert_system_event_parts(
+        session,
+        conversation_id=conversation_id,
+        system_events=[{"part_id": part_id, "content": event.content, "extra_metadata": event.extra_metadata}],
+    )
+
+
 async def persist_built_system_event(
     *,
     conversation_id: str,
@@ -398,6 +460,8 @@ async def persist_built_system_event(
     root_call_id: str | None = None,
 ) -> ConversationPartData:
     """Persist an event already built for a shared transactional payload path."""
+    from framework.services.conversation_service import ConversationService
+
     return await ConversationService.add_system_event_part(
         conversation_id=conversation_id,
         content=event.content,
@@ -500,4 +564,5 @@ __all__ = [
     "system_event_timeline_position",
     "validate_system_event_internal_action",
     "write_system_event",
+    "write_system_event_in_session",
 ]

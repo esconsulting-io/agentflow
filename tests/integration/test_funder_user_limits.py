@@ -12,13 +12,13 @@ import sqlalchemy as sa
 
 from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import deliver_funder_events
+from framework.budget.funder_enrollment import enroll_funder
 from framework.budget.user_reconciliation import reconcile_users
 from framework.budget.user_redis import UserReservationDenied
 from framework.database.migration_models import UserBudgetConfig
 from tests.integration.test_funder_admission import prepared
-from tests.integration.test_funder_cutover import cutover_stack, historical_event
+from tests.integration.test_funder_enrollment import enrollment_stack, historical_event
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -32,9 +32,17 @@ async def user_baseline(sessions, authority, fence):
 
 @pytest.mark.parametrize("cap,denied", [("6.50", False), ("6.49", True)])
 async def test_user_admission_counts_multiple_adjustments_once_and_excludes_other_users(monkeypatch, cap, denied):
-    async with recovery_stack(monkeypatch, user_cap=Decimal(cap)) as (sessions, _, context, fence, authority):
-        event = await historical_event(sessions, fence, "3", user_id="qa")
-        other = await historical_event(sessions, fence, "100", user_id="other")
+    async with recovery_stack(monkeypatch, user_cap=Decimal(cap), opening_amounts=(("3", "qa"), ("100", "other"))) as (
+        sessions,
+        _,
+        context,
+        fence,
+        authority,
+    ):
+        async with sessions() as session:
+            rows = (await session.execute(sa.text("SELECT user_id,id FROM llm_usage_events"))).all()
+            ids = dict(rows)
+        event, other = ids["qa"], ids["other"]
         async with sessions() as session:
             for event_id, amount in ((event, "2"), (event, "0.5"), (other, "100")):
                 await session.execute(
@@ -46,6 +54,13 @@ async def test_user_admission_counts_multiple_adjustments_once_and_excludes_othe
                     {"key": uuid.uuid4().hex, "event": event_id, "amount": Decimal(amount)},
                 )
             await session.commit()
+        from framework.budget.funder_delivery import fence_from_row
+        from framework.budget.funder_reconciliation import reconcile_due_funders
+
+        assert await reconcile_due_funders(sessions, authority) == {"recovered": 1}
+        async with sessions() as session:
+            current = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+        fence = fence_from_row(current)
         await user_baseline(sessions, authority, fence)
         attempt = await prepared(context)
         if denied:
@@ -56,54 +71,14 @@ async def test_user_admission_counts_multiple_adjustments_once_and_excludes_othe
             await admit_prepared_attempt(sessions, authority, attempt, fence)
 
 
-async def test_cutoff_never_exempts_already_enrolled_unresolved_calls(monkeypatch):
-    from framework.budget.funder_delivery import enroll_funder_attempt_in_session
-
-    async with recovery_stack(monkeypatch, user_cap=Decimal("1"), legacy_cutoff=False) as (
-        sessions,
-        database,
-        context,
-        fence,
-        authority,
-    ):
-        bound = await prepared(context, dispatchable=True)
-        async with sessions() as session:
-            digest = await enroll_funder_attempt_in_session(
-                session, tenant_id=bound.tenant_id, attempt_id=uuid.UUID(bound.attempt_id), fence=fence
-            )
-            await session.commit()
-        await authority.reserve(fence, uuid.UUID(bound.attempt_id), digest, Decimal("1"))
-        await prepared(context, dispatchable=True)
-        async with database.begin() as connection:
-
-            def upgrade(sync):
-                with Operations.context(MigrationContext.configure(sync)):
-                    importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
-
-            await connection.run_sync(upgrade)
-        async with sessions() as session:
-            assert await session.scalar(sa.text("SELECT count(*) FROM legacy_attempt_cutoff")) == 1
-            assert (
-                await session.scalar(
-                    sa.text("SELECT count(*) FROM legacy_attempt_cutoff WHERE attempt_id=:id"), {"id": bound.attempt_id}
-                )
-                == 0
-            )
-        await user_baseline(sessions, authority, fence)
-        denied = await prepared(context)
-        with pytest.raises(ReservationDenied, match="user_capacity"):
-            await admit_prepared_attempt(sessions, authority, denied, fence)
-        assert (await authority.read(fence)).reserved_usd == Decimal("1")
-
-
-async def test_legacy_cutoff_allows_chat_but_preserves_user_cap_and_settlement(monkeypatch):
+async def test_accepted_opening_attempt_preserves_user_cap_and_late_receipt(monkeypatch):
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
     from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
     from framework.budget.funder_delivery import fence_from_row
     from framework.budget.funder_reconciliation import reconcile_due_funders
     from tests.integration.test_durable_attempt_evidence import record
 
-    async with cutover_stack(monkeypatch, user_cap=Decimal("1"), legacy_cutoff=False) as (
+    async with enrollment_stack(monkeypatch, user_cap=Decimal("1"), legacy_cutoff=False, opening_ledger=False) as (
         sessions,
         database,
         context,
@@ -120,8 +95,12 @@ async def test_legacy_cutoff_allows_chat_but_preserves_user_cap_and_settlement(m
                     importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
 
             await connection.run_sync(upgrade)
-        target = await cutover_funder(
-            sessions, authority, fence, actor="qa", reason="legacy exposure accepted", writers_quiesced=True
+        from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
+
+        async with database.begin() as connection:
+            await connection.run_sync(upgrade_opening_ledger)
+        target = await enroll_funder(
+            sessions, authority, fence, actor="qa", reason="opening exposure accepted", context=context
         )
         await user_baseline(sessions, authority, target)
         first = await prepared(context, ceiling=Decimal("0.50"))
@@ -153,7 +132,7 @@ async def test_legacy_cutoff_allows_chat_but_preserves_user_cap_and_settlement(m
                 with pytest.raises(sa.exc.DBAPIError, match="append-only"):
                     await session.execute(sa.text(statement))
                 await session.rollback()
-            with pytest.raises(sa.exc.DBAPIError, match="cannot enter new funder accounting"):
+            with pytest.raises(sa.exc.DBAPIError, match="Opening attempt already belongs to the frozen ledger"):
                 await session.execute(
                     sa.text("""
                     INSERT INTO funder_attempt_bindings
@@ -207,13 +186,12 @@ async def test_user_without_override_uses_saved_policy_default(monkeypatch):
             await admit_prepared_attempt(sessions, authority, attempt, fence)
 
 
-async def test_unenrolled_unknown_user_attempt_cannot_be_treated_as_headroom(monkeypatch):
+async def test_unbound_user_attempt_is_refused_before_dispatch(monkeypatch):
     async with recovery_stack(monkeypatch, user_cap=Decimal("1")) as (sessions, _, context, fence, authority):
-        await prepared(context, dispatchable=True)
-        await user_baseline(sessions, authority, fence)
-        attempt = await prepared(context)
-        with pytest.raises(ReservationDenied, match="user_capacity"):
-            await admit_prepared_attempt(sessions, authority, attempt, fence)
+        with pytest.raises(sa.exc.DBAPIError, match="requires a funder binding"):
+            await prepared(context, dispatchable=True)
+        state = await authority.read(fence)
+        assert (state.reserved_usd, state.settled_usd, state.active_attempts) == (0, 0, 0)
 
 
 async def test_settled_attempt_is_not_counted_again_as_ledger_spend(monkeypatch):
@@ -251,12 +229,17 @@ async def test_rebuild_does_not_restore_user_headroom_held_by_an_unresolved_atte
 
 
 async def test_existing_user_spend_survives_cutover_and_denies_only_user_capacity(monkeypatch):
-    async with cutover_stack(monkeypatch, user_cap=Decimal("10")) as (sessions, database, context, fence, authority):
+    async with enrollment_stack(monkeypatch, user_cap=Decimal("10"), opening_amounts=(("9.50", "qa"),)) as (
+        sessions,
+        database,
+        context,
+        fence,
+        authority,
+    ):
         async with database.begin() as connection:
             await connection.run_sync(UserBudgetConfig.__table__.create)
-        await historical_event(sessions, fence, "9.50", user_id="qa")
-        target = await cutover_funder(
-            sessions, authority, fence, actor="qa", reason="existing user limits and spend", writers_quiesced=True
+        target = await enroll_funder(
+            sessions, authority, fence, actor="qa", reason="existing user limits and spend", context=context
         )
         await user_baseline(sessions, authority, target)
         attempt = await prepared(context)
@@ -364,3 +347,32 @@ async def test_chat_bot_limit_survives_settlement_and_rebuild_with_human_caps_di
         state = await authority.read(fence)
         assert state.settled_usd == Decimal("0.25")
         assert state.reserved_usd == Decimal("1.10")
+
+
+@pytest.mark.parametrize("cap_source", ["override", "policy"])
+async def test_paused_zero_user_cap_denies_before_dispatch_without_holds(monkeypatch, cap_source):
+    from framework.budget.policy_store import get_active_budget_policy_in_session
+    from framework.budget.user_admission import user_caps_in_session
+
+    stack = (
+        enrollment_stack(monkeypatch, user_cap=Decimal(0))
+        if cap_source == "policy"
+        else recovery_stack(monkeypatch, user_cap=Decimal(0))
+    )
+    async with stack as (sessions, database, context, fence, authority):
+        if cap_source == "policy":
+            async with database.begin() as connection:
+                await connection.run_sync(UserBudgetConfig.__table__.create)
+            fence = await enroll_funder(sessions, authority, fence, context=context, actor="qa", reason="Paused user")
+        async with sessions() as session:
+            active = await get_active_budget_policy_in_session(session, policy_id="default")
+            assert (await user_caps_in_session(session, policy=active, user_ids=["qa"]))["qa"] == 0
+        attempt = await prepared(context)
+        with pytest.raises(UserReservationDenied, match="user_capacity"):
+            await admit_prepared_attempt(sessions, authority, attempt, fence)
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
+        state = await authority.read(fence)
+        assert (state.reserved_usd, state.settled_usd, state.active_attempts) == (0, 0, 0)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "rejected"
+            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0

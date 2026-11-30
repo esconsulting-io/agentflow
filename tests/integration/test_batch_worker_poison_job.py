@@ -97,3 +97,47 @@ async def test_poison_job_is_failed_at_its_generation_and_the_queue_keeps_moving
     assert poison["error"] == "Job config budget_context conflicts with job metadata"
     assert await _claim_generation(poison_job_id) == current_generation
     process_kb_ingest_job.assert_awaited_once_with(job_id=valid_job_id, request_payload={}, tenant_id=processing_tenant)
+
+
+async def test_transient_preclaim_capacity_preserves_the_wake_and_retries_its_queued_generation(processing_tenant):
+    from framework.batch.job_store import defer_queued_job_if_generation, mark_completed
+    from framework.database.errors import DatabaseBusyError
+
+    job_id = RealTestDataFactory.create_unique_id("capacity-wake")
+    await create_job(
+        job_id,
+        canonical_test_user_id(RealTestDataFactory.create_unique_id("capacity-user")),
+        [],
+        JobMetadata(operation="child_message_wake", tenant_id=processing_tenant, config={}),
+    )
+    worker = BatchJobWorker(tenant=processing_tenant, background_capacity=BatchJobBackgroundCapacity(1))
+    busy = AsyncMock(side_effect=DatabaseBusyError(scope="registry", retry_after_seconds=2))
+    with patch("framework.workers.batch_worker.process_async_job", busy):
+        await worker.poll()
+        await asyncio.gather(*worker._async_job_tasks.values())
+    waiting = await get_status(job_id)
+    assert waiting["status"] == "queued" and waiting["error"] is None
+    assert await _claim_generation(job_id) == 0
+    await worker.poll()
+    assert busy.await_count == 1
+    assert not await defer_queued_job_if_generation(job_id=job_id, claim_generation=1, delay_seconds=60)
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(sa.text("UPDATE batch_jobs SET run_after = NOW() WHERE id = :id"), {"id": job_id})
+
+    async def finish(**kwargs):
+        ownership = await mark_processing(kwargs["job_id"])
+        assert ownership is not None
+        assert await mark_completed(ownership)
+
+    with patch("framework.workers.batch_worker.process_async_job", side_effect=finish):
+        await worker.poll()
+        await asyncio.gather(*worker._async_job_tasks.values())
+    completed = await get_status(job_id)
+    assert completed["status"] == "completed"
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(sa.text("SELECT failed_attempts FROM batch_jobs WHERE id = :id"), {"id": job_id}) == 0
+        )
+    assert await _claim_generation(job_id) == 1
+    assert not await defer_queued_job_if_generation(job_id=job_id, claim_generation=0, delay_seconds=60)

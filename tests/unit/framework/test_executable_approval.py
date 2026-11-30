@@ -16,8 +16,6 @@ from framework.services.executable_approval import handle_executable_approval_wo
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 
-pytestmark = pytest.mark.unit
-
 
 def _runtime(request_context: RuntimeContext, *, call_id: str) -> ToolRuntimeContext:
     return build_tool_runtime_context(call_id=call_id, request_context=request_context)
@@ -102,7 +100,6 @@ class _OrphanedRegistrationApprovalManager:
         raise ApprovalOrphanedError(request.id)
 
 
-@pytest.mark.asyncio
 async def test_approval_workflow_reports_registration_time_orphan(monkeypatch):
     manager = _OrphanedRegistrationApprovalManager()
     monkeypatch.setattr(
@@ -138,7 +135,6 @@ async def test_approval_workflow_reports_registration_time_orphan(monkeypatch):
     }
 
 
-@pytest.mark.asyncio
 async def test_approval_workflow_emits_escalation_when_response_completes_same_tick(monkeypatch):
     monkeypatch.setattr(
         "framework.services.executable_approval.get_approval_manager",
@@ -166,7 +162,6 @@ async def test_approval_workflow_emits_escalation_when_response_completes_same_t
     ]
 
 
-@pytest.mark.asyncio
 async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
     monkeypatch.setattr(
         "framework.services.executable_approval.get_approval_manager",
@@ -195,7 +190,6 @@ async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
     await workflow.aclose()
 
 
-@pytest.mark.asyncio
 async def test_closing_pending_approval_cleans_wait_tasks(monkeypatch):
     manager = _PendingApprovalManager()
     monkeypatch.setattr(
@@ -232,7 +226,6 @@ async def test_closing_pending_approval_cleans_wait_tasks(monkeypatch):
     )
 
 
-@pytest.mark.asyncio
 async def test_tool_enters_execution_guard_for_side_effect() -> None:
     lifecycle: list[str] = []
 
@@ -263,7 +256,6 @@ async def test_tool_enters_execution_guard_for_side_effect() -> None:
     assert lifecycle == ["entered", "side_effect", "exited"]
 
 
-@pytest.mark.asyncio
 async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.MonkeyPatch) -> None:
     lifecycle: list[str] = []
 
@@ -304,7 +296,6 @@ async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.Mo
     assert lifecycle == ["entered", "side_effect", "exited"]
 
 
-@pytest.mark.asyncio
 async def test_unmocked_eval_tool_keeps_live_approval_and_execution_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.evals.context import active_live_tool, eval_environment_scope, guard_business_egress
 
@@ -363,7 +354,6 @@ async def test_unmocked_eval_tool_keeps_live_approval_and_execution_guards(monke
     assert active_live_tool() is None
 
 
-@pytest.mark.asyncio
 async def test_automated_workflow_rejects_user_prompt_tools():
     tool = Tool(
         name="headless_user_prompt_probe",
@@ -389,7 +379,6 @@ async def test_automated_workflow_rejects_user_prompt_tools():
     assert error.details == {"show_prompt_to_user": True}
 
 
-@pytest.mark.asyncio
 async def test_automated_workflow_rejects_approval_prompt_tools_before_approval_wait():
     tool = Tool(
         name="headless_approval_prompt_probe",
@@ -416,7 +405,6 @@ async def test_automated_workflow_rejects_approval_prompt_tools_before_approval_
     assert error.details == {"show_prompt_to_user": True}
 
 
-@pytest.mark.asyncio
 async def test_approval_workflow_trusts_caller_resolved_config_despite_ambient_never(
     monkeypatch,
 ):

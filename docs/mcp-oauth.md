@@ -69,8 +69,7 @@ flips to `status="needs_reauth"` and surfaces consistently:
 
 - **HTTP surfaces** (including `POST /api/v1/mcp-servers/{mcp_server_id}/test`) return **409** from the
   app-level handler with the API error body
-  `{"code": "mcp_reauth_required", "message": "...", "details": {"mcp_server_id", "credential_scope"}}`,
-  independent of `AGENTFLOW_STRUCTURED_ERRORS`.
+  `{"code": "mcp_reauth_required", "message": "...", "details": {"mcp_server_id", "credential_scope"}}`.
 - **Agent/tool surfaces**: tool failures carry `error_type="MCP_REAUTH_REQUIRED"` with
   `details.server_id` / `details.credential_scope`, non-retryable.
 - **Credential listings**: `McpCredential.needs_reauth` is a derived boolean for rendering
@@ -98,6 +97,9 @@ Re-authorizing is running the flow again — it replaces the user's grant in pla
   key as an HMAC key.
 - Token refresh tuning: `MCP_TOKEN_REFRESH_WORKER_ENABLED` (default true),
   `MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS` (120), `MCP_TOKEN_REFRESH_LEAD_SECONDS` (600).
+  Both this enable flag and `MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED` accept case-insensitive
+  true/false, 1/0, yes/no and on/off (surrounding whitespace is allowed). Unset or blank uses the
+  default true; other values fail startup rather than silently disabling credential/catalog maintenance.
 - Servers that don't support RFC 7591 dynamic client registration need the pre-registered client
   configured on the MCP server record (`oauth_issuer`, `oauth_client_id`, write-only
   `oauth_client_secret`, optional `oauth_scopes`).

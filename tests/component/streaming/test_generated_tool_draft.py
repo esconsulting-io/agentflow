@@ -13,11 +13,9 @@ from framework.tools.sandbox.bundle import materialize_sandbox_bundle
 from framework.tools.sandbox.deno_argv import build_deno_run_argv, deno_executable_ready
 from framework.tools.sandbox.registration import resolve_deno_tool_registration
 from framework.tools.sandbox.worker_pool import SandboxWorker
+from tests.fixtures.process_settings import configure_process_settings
 
-pytestmark = [
-    pytest.mark.unit,
-    pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno binary"),
-]
+pytestmark = [pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno binary")]
 
 
 @pytest.fixture
@@ -85,7 +83,7 @@ async def emit(content):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["wrapper", "required", "syntax", "schema", "unsafe_name"])
+@pytest.mark.parametrize("failure", ["wrapper", "required", "syntax", "schema", "unsafe_name", "import"])
 async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, storage, failure, monkeypatch):
     warning = Mock()
     monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", warning)
@@ -98,6 +96,10 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
         calculator["function_code"] = "export function calculate_discount(price, discount_percent) { return ( ; }"
     elif failure == "schema":
         calculator["args_schema"]["properties"]["price"]["minimum"] = "zero"
+    elif failure == "import":
+        calculator["function_code"] = (
+            "import secret from 'https://private.example/credential-source';\n" + calculator["function_code"]
+        )
     else:
         calculator["args_schema"]["properties"]["/private/token=do-not-expose"] = {"type": "string"}
         calculator["args_schema"]["properties"]["ghp_" + "x" * 30] = {"type": "string"}
@@ -129,8 +131,15 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
         assert "do-not-expose" not in output + str(diagnostic)
         assert "ghp_" not in output + str(diagnostic)
         assert "[REDACTED]" in middleware.generation_feedback
+    elif failure == "syntax":
+        assert diagnostic["failure_code"] == "invalid_source"
+        assert "Check syntax" in middleware.generation_feedback
+    elif failure == "import":
+        assert diagnostic["failure_code"] == "import_policy"
+        assert "supported @agentflow/sandbox SDK" in middleware.generation_feedback
+        assert "private.example" not in middleware.generation_feedback + str(diagnostic)
     else:
-        assert diagnostic["failure_code"] in {"invalid_schema", "registration_failed"}
+        assert diagnostic["failure_code"] == "invalid_schema"
     assert diagnostic["reason"] in middleware.generation_feedback
     assert "export function" not in str(diagnostic)
 
@@ -155,7 +164,7 @@ async def test_generation_persists_one_draft_and_rejects_a_broken_one(calculator
 
 @pytest.mark.asyncio
 async def test_generation_explains_unavailable_validation_without_publishing(calculator, storage, monkeypatch):
-    monkeypatch.setenv("AGENTFLOW_DENO_PATH", "/missing/deno")
+    configure_process_settings(monkeypatch, AGENTFLOW_DENO_PATH="/missing/deno")
     with pytest.raises(ToolDraftValidationUnavailableError):
         await emit(calculator)
     assert storage[0] == {}
@@ -166,7 +175,8 @@ async def test_malformed_generated_json_does_not_escape_as_raw_code(storage):
     middleware = ArtifactMiddleware("conv_discount", "msg_discount", allowed_artifact_types={"draft_tool"})
     output = await middleware.process_chunk('<draft_tool>{"name": "calculate_discount", nope}</draft_tool>')
     assert output == ""
-    assert "incomplete or invalid" in middleware.generation_feedback
+    assert "Invalid tool draft:" in middleware.generation_feedback
+    assert "description: Field required" in middleware.generation_feedback
     assert "<draft_tool>" not in output
     assert storage[0] == {}
 

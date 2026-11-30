@@ -64,7 +64,9 @@ def main() -> int:
     try:
         with engine.connect() as connection, connection.begin():
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-            migration_context = MigrationContext.configure(connection, opts=schema_contract.comparison_options())
+            migration_context = MigrationContext.configure(
+                connection, opts=schema_contract.comparison_options(connection)
+            )
             current_heads = tuple(sorted(migration_context.get_current_heads()))
             catalog_issues = schema_contract.catalog_contract_issues(connection)
             migration_script = produce_migrations(migration_context, metadata)

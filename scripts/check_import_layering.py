@@ -3,11 +3,23 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import deque
+import json
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _LOWER_LAYERS = ("framework", "tools")
 _APP_LAYER = "app"
+_CONTENT_LAYERS = frozenset({"agents", "tools", "artifacts", "prompts", "migrations"})
+# These modules compose the distribution or bridge its migration history; they are not reusable engine leaves.
+_CONTENT_ADAPTERS = frozenset(
+    {
+        "framework.extensions.alembic.env",
+        "framework.extensions.migrations",
+        "framework.first_party.brand.website",
+        "framework.first_party.model_council",
+        "framework.first_party.model_council.tool",
+    }
+)
 
 
 def _first_party_modules(root: Path) -> dict[str, Path]:
@@ -76,8 +88,27 @@ def _app_layer_paths(root: Path) -> list[list[str]]:
     return chains
 
 
+def _content_layer_edges(root: Path) -> set[tuple[str, str]]:
+    known = _first_party_modules(root)
+    edges = set()
+    for module, path in known.items():
+        if not module.startswith("framework."):
+            continue
+        if module in _CONTENT_ADAPTERS:
+            continue
+        targets = {
+            target for target in _imported_modules(module, path, known) if target.split(".")[0] in _CONTENT_LAYERS
+        }
+        edges.update(
+            (module, target) for target in targets if not any(other.startswith(target + ".") for other in targets)
+        )
+    return edges
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Reject imports from framework/tools into the app layer.")
+    parser = argparse.ArgumentParser(
+        description="Reject app-layer dependencies and new reusable-framework imports of bundled content."
+    )
     parser.add_argument("--root", type=Path, default=_ROOT)
     args = parser.parse_args()
     for package in (*_LOWER_LAYERS, _APP_LAYER):
@@ -89,9 +120,17 @@ def main() -> int:
             f"AF001 {' -> '.join(chain)}. Move shared logic below app/; "
             "register app-owned worker entry points in app/job_runtimes.py."
         )
-    if not chains:
-        print("Import layering passed.")
-    return int(bool(chains))
+    content_edges = _content_layer_edges(args.root)
+    baseline_path = args.root / "verification/import_layering_baseline.json"
+    baseline = json.loads(baseline_path.read_text())
+    allowed = {(edge["source"], edge["target"]) for edge in baseline}
+    for source, target in sorted(content_edges - allowed):
+        print(f"AF002 {source} -> {target}. Compose content through declared registries and package sources.")
+    for source, target in sorted(allowed - content_edges):
+        print(f"AF003 stale content baseline: {source} -> {target}. Remove the resolved exception.")
+    if not chains and content_edges == allowed:
+        print(f"Import layering passed; {len(allowed)} explicit legacy content edges remain.")
+    return int(bool(chains) or content_edges != allowed)
 
 
 if __name__ == "__main__":

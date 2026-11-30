@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 import os
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
@@ -103,6 +104,27 @@ async def _create(client: AsyncClient, **body) -> dict:
     assert response.status_code == 201, response.text
     client.created_agent_ids.append(response.json()["id"])  # type: ignore[attr-defined]
     return response.json()
+
+
+async def test_agent_creation_distinguishes_catalog_conflict_from_storage_failure(client, monkeypatch):
+    _act_as(_admin())
+    agent = await _create(client)
+    conflict = await client.post("/api/v1/agents", json={"name": agent["name"], "description": "Duplicate"})
+    assert (conflict.status_code, conflict.json()["code"]) == (409, "agent_conflict")
+
+    name = f"AgentContract{uuid4().hex}"
+    monkeypatch.setattr("app.asgi.local_development_features_enabled", lambda: False)
+    failure = "stored guardrail metadata is corrupt"
+    database = await get_database()
+    monkeypatch.setattr(type(database), "assign_guardrails_in_session", AsyncMock(side_effect=ValueError(failure)))
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as transport:
+        response = await transport.post("/api/v1/agents", json={"name": name, "description": "Rollback"})
+    assert response.status_code == 500
+    assert failure not in response.text
+    async with database.async_session_factory() as session:
+        assert await session.scalar(text("SELECT count(*) FROM agents WHERE name=:name"), {"name": name}) == 0
 
 
 async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
@@ -314,10 +336,17 @@ async def test_sub_agent_links_are_idempotent_assignments(client: AsyncClient) -
     assert listed.json() == []
 
 
-async def test_delete_rules(client: AsyncClient) -> None:
+async def test_delete_rules(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     _act_as(_admin())
     main_id = await _main_agent_id(client)
     agent = await _create(client)
+
+    # The original author's current tenant role controls deletion after demotion.
+    with monkeypatch.context() as demoted:
+        demoted.setattr("app.endpoints.agents._is_admin", AsyncMock(return_value=False))
+        denied_creator = await client.delete(f"/api/v1/agents/{agent['id']}")
+        assert denied_creator.status_code == 403, denied_creator.text
+        assert denied_creator.json()["code"] == "permission_denied"
 
     _act_as(_member())
     denied = await client.delete(f"/api/v1/agents/{agent['id']}")

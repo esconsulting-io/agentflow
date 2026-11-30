@@ -16,3 +16,7 @@ class AgentsNotFoundError(LookupError):
     def __init__(self, agent_ids: tuple[str, ...]):
         self.agent_ids = agent_ids
         super().__init__(f"Agents not found: {', '.join(agent_ids)}")
+
+
+class TenantSchemaNotReady(RuntimeError):
+    """The selected tenant is behind the migration required by this application."""

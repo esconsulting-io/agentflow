@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal, TypedDict
 import uuid
 
 import sqlalchemy as sa
@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from framework.billing.attempt_evidence import prepare_attempt_in_session, transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.execution_charges import require_exact_string
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
 from framework.services.outbox_service import TerminalOutboxError
@@ -27,6 +28,34 @@ _PHASE_PRE_DISPATCH = "pre_dispatch"
 _PHASE_DISPATCHABLE = "dispatchable"
 
 
+class IncompleteProviderUsage(TypedDict):
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    cache_write_tokens: int
+    reasoning_tokens: int
+    source: Literal["provider", "local_estimate"]
+
+
+@dataclass(frozen=True)
+class AgentUsageAttribution:
+    agent_id: str | None
+    agent_name: str | None
+
+    @classmethod
+    def from_evidence(cls, evidence: dict[str, Any]) -> AgentUsageAttribution | None:
+        # Existing attempts predate dispatch-time attribution; absence is distinct from explicit nulls.
+        if "agent_attribution" not in evidence:
+            return None
+        value = evidence["agent_attribution"]
+        if not isinstance(value, dict) or set(value) != {"agent_id", "agent_name"}:
+            raise ValueError("Dispatch agent attribution must contain agent_id and agent_name")
+        for key in ("agent_id", "agent_name"):
+            if value[key] is not None:
+                require_non_empty_str(value[key], f"agent_attribution.{key}")
+        return cls(agent_id=value["agent_id"], agent_name=value["agent_name"])
+
+
 @dataclass(frozen=True)
 class ProviderDispatchAttempt:
     attempt_id: str
@@ -37,6 +66,7 @@ class ProviderDispatchAttempt:
     # Learned only after dispatch; kept with an unknown outcome so reconciliation
     # can ask the provider for this generation's exact charge.
     provider_generation_id: str | None = field(default=None, compare=False)
+    agent_attribution: AgentUsageAttribution | None = None
 
     def observe_provider_generation(self, generation_id: str) -> None:
         object.__setattr__(self, "provider_generation_id", require_non_empty_str(generation_id, "generation_id"))
@@ -61,10 +91,19 @@ def observe_provider_dispatch_attempts() -> Iterator[list[ProviderDispatchAttemp
         _observed_attempts.reset(token)
 
 
+def _dispatch_tenant(tenant_id: str):
+    if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() not in (None, tenant_id):
+        raise ValueError("Provider dispatch tenant differs from the active tenant context")
+    return tenant_context(tenant_id)
+
+
 async def provider_charge_outstanding(attempts: Sequence[ProviderDispatchAttempt]) -> bool:
     """Whether any attempt may have reached its provider without a settled or rejected outcome."""
-    for tenant_id in {attempt.tenant_id for attempt in attempts}:
-        async with tenant_context(tenant_id):
+    attempt_ids: dict[str, list[uuid.UUID]] = {}
+    for attempt in attempts:
+        attempt_ids.setdefault(attempt.tenant_id, []).append(uuid.UUID(attempt.attempt_id))
+    for tenant_id, ids in attempt_ids.items():
+        async with _dispatch_tenant(tenant_id):
             database = await get_database()
             async with database.async_session_factory() as session:
                 if await session.scalar(
@@ -74,7 +113,7 @@ async def provider_charge_outstanding(attempts: Sequence[ProviderDispatchAttempt
                     ),
                     {
                         "tenant": tenant_id,
-                        "ids": [uuid.UUID(a.attempt_id) for a in attempts if a.tenant_id == tenant_id],
+                        "ids": ids,
                     },
                 ):
                     return True
@@ -88,7 +127,7 @@ def _decode_payload(
     if schema_version != PROVIDER_DISPATCH_ATTEMPT_SCHEMA:
         raise ValueError("Provider dispatch attempt schema_version is invalid")
     tenant_id = require_non_empty_str(payload.get("tenant_id"), "tenant_id")
-    usage_event_key = require_non_empty_str(payload.get("usage_event_key"), "usage_event_key")
+    usage_event_key = require_exact_string(payload.get("usage_event_key"), field_name="usage_event_key")
     phase = payload.get("phase")
     if phase not in {_PHASE_PRE_DISPATCH, _PHASE_DISPATCHABLE}:
         raise ValueError("Provider dispatch attempt phase is invalid")
@@ -131,6 +170,7 @@ def _decode_payload(
             or snapshot.operation != evidence.get("pricing_operation", evidence["operation"])
         ):
             raise ValueError("dispatch_evidence.price_snapshot identity does not match the attempt")
+    AgentUsageAttribution.from_evidence(evidence)
     return tenant_id, usage_event_key, phase, evidence, snapshot
 
 
@@ -140,13 +180,11 @@ async def arm_provider_dispatch_attempt(
     usage_event_key: str,
     dispatch_evidence: dict[str, Any],
     now: datetime | None = None,
-    dispatchable: bool = False,
-) -> ProviderDispatchAttempt | None:
+) -> ProviderDispatchAttempt:
     """Commit the attempt's durable evidence before the provider can receive a request."""
     if not isinstance(tenant_id, str) or not tenant_id:
         raise ValueError("Provider dispatch requires an explicit tenant")
-    if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() not in (None, tenant_id):
-        raise ValueError("Provider dispatch tenant differs from the active tenant context")
+    scope = _dispatch_tenant(tenant_id)
     created_at = now or datetime.now(timezone.utc)
     if created_at.tzinfo is None:
         raise ValueError("Provider dispatch attempt time must be timezone-aware")
@@ -154,17 +192,15 @@ async def arm_provider_dispatch_attempt(
         "schema_version": PROVIDER_DISPATCH_ATTEMPT_SCHEMA,
         "phase": _PHASE_PRE_DISPATCH,
         "tenant_id": tenant_id,
-        "usage_event_key": require_non_empty_str(usage_event_key, "usage_event_key"),
+        "usage_event_key": require_exact_string(usage_event_key, field_name="usage_event_key"),
         "dispatch_evidence": dict(dispatch_evidence),
     }
     *_decoded, snapshot = _decode_payload(payload)
-    funding = (
-        AttemptFundingEvidence.model_validate(dispatch_evidence["funding"]) if "funding" in dispatch_evidence else None
-    )
-    if funding is not None and funding.tenant_id != tenant_id:
+    funding = AttemptFundingEvidence.model_validate(dispatch_evidence.get("funding"))
+    if funding.tenant_id != tenant_id:
         raise ValueError("Attempt funding tenant does not match dispatch tenant")
 
-    async def _arm() -> str:
+    async with scope:
         database = await get_database()
         async with database.async_session_factory() as session:
             attempt_id = await prepare_attempt_in_session(
@@ -173,22 +209,15 @@ async def arm_provider_dispatch_attempt(
                 usage_event_key=payload["usage_event_key"],
                 evidence=payload,
                 created_at=created_at,
-                dispatchable=dispatchable,
             )
             await session.commit()
-        return attempt_id
-
-    if get_current_tenant() == tenant_id:
-        attempt_id = await _arm()
-    else:
-        async with tenant_context(tenant_id):
-            attempt_id = await _arm()
     attempt = ProviderDispatchAttempt(
         attempt_id=attempt_id,
         tenant_id=tenant_id,
         usage_event_key=payload["usage_event_key"],
         price_snapshot=snapshot,
         funding=funding,
+        agent_attribution=AgentUsageAttribution.from_evidence(dispatch_evidence),
     )
     observed = _observed_attempts.get()
     if observed is not None:
@@ -205,9 +234,7 @@ async def load_provider_dispatch_attempt(
     polled for hours) settles against the captured snapshot and funding, never
     against prices or attribution resolved at settlement time.
     """
-    if get_current_tenant() not in (None, tenant_id):
-        raise ValueError("Provider dispatch tenant differs from the active tenant context")
-    async with tenant_context(tenant_id):
+    async with _dispatch_tenant(tenant_id):
         database = await get_database()
         async with database.async_session_factory() as session:
             evidence = (
@@ -228,38 +255,14 @@ async def load_provider_dispatch_attempt(
         usage_event_key=usage_event_key,
         price_snapshot=snapshot,
         funding=AttemptFundingEvidence.model_validate(dispatch_evidence["funding"]),
+        agent_attribution=AgentUsageAttribution.from_evidence(dispatch_evidence),
     )
-
-
-async def mark_provider_dispatch_attempt_dispatchable(attempt: ProviderDispatchAttempt) -> None:
-    """Commit the point after which the external provider may receive the request."""
-
-    async def _mark() -> None:
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            await transition_attempt_in_session(
-                session,
-                attempt_id=attempt.attempt_id,
-                tenant_id=attempt.tenant_id,
-                usage_event_key=attempt.usage_event_key,
-                phase="dispatchable",
-                payload={},
-            )
-            await session.commit()
-
-    if get_current_tenant() not in (None, attempt.tenant_id):
-        raise ValueError("Provider dispatch tenant differs from the active tenant context")
-    if get_current_tenant() == attempt.tenant_id:
-        await _mark()
-    else:
-        async with tenant_context(attempt.tenant_id):
-            await _mark()
 
 
 async def cancel_provider_dispatch_attempt(attempt: ProviderDispatchAttempt, *, any_phase: bool = False) -> None:
     """Retain a proven no-spend cancellation; never erase dispatched evidence."""
 
-    async def _cancel() -> None:
+    async with _dispatch_tenant(attempt.tenant_id):
         database = await get_database()
         async with database.async_session_factory() as session:
             if not any_phase:
@@ -281,14 +284,6 @@ async def cancel_provider_dispatch_attempt(attempt: ProviderDispatchAttempt, *, 
             )
             await session.commit()
 
-    if get_current_tenant() not in (None, attempt.tenant_id):
-        raise ValueError("Provider dispatch tenant differs from the active tenant context")
-    if get_current_tenant() == attempt.tenant_id:
-        await _cancel()
-    else:
-        async with tenant_context(attempt.tenant_id):
-            await _cancel()
-
 
 async def prepare_provider_dispatch_finalization_in_session(
     session: Any,
@@ -308,12 +303,23 @@ async def prepare_provider_dispatch_finalization_in_session(
     )
 
 
-async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, reason: str) -> None:
+async def record_provider_dispatch_unknown(
+    attempt: ProviderDispatchAttempt, *, reason: str, incomplete_usage: IncompleteProviderUsage | None = None
+) -> None:
     """Keep uncertain exposure durable, without manufacturing a usage charge."""
-    payload = {"reason": reason}
+    payload: dict[str, Any] = {"reason": reason}
+    if incomplete_usage is not None:
+        counters = {"input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens", "reasoning_tokens"}
+        if set(incomplete_usage) != counters | {"source"}:
+            raise ValueError("Incomplete provider usage has invalid fields")
+        if any(type(incomplete_usage[key]) is not int or incomplete_usage[key] < 0 for key in counters):
+            raise ValueError("Incomplete provider usage counters must be nonnegative integers")
+        if incomplete_usage["source"] not in {"provider", "local_estimate"}:
+            raise ValueError("Incomplete provider usage has an invalid source")
+        payload["observed_usage"] = {**incomplete_usage, "complete": False}
     if attempt.provider_generation_id is not None:
         payload["provider_generation_id"] = attempt.provider_generation_id
-    async with tenant_context(attempt.tenant_id):
+    async with _dispatch_tenant(attempt.tenant_id):
         database = await get_database()
         async with database.async_session_factory() as session:
             await transition_attempt_in_session(
@@ -364,7 +370,6 @@ __all__ = [
     "arm_provider_dispatch_attempt",
     "cancel_provider_dispatch_attempt",
     "load_provider_dispatch_attempt",
-    "mark_provider_dispatch_attempt_dispatchable",
     "observe_provider_dispatch_attempts",
     "provider_charge_outstanding",
     "prepare_provider_dispatch_finalization_in_session",

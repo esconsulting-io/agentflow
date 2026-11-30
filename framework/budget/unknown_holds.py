@@ -17,10 +17,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.late_receipts import settle_unknown_attempt_from_receipt
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import ProviderCostReceipt
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.llm.litellm_service import settle_unknown_attempt_from_receipt
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
@@ -142,9 +142,12 @@ async def _settle(tenant_id: str, row: Any, generation: dict[str, Any]) -> int:
         funding=AttemptFundingEvidence.model_validate(dispatch["funding"]),
     )
     total = generation["total_cost"]
-    if type(total) is not Decimal:
+    # JSON integers are already exact; parse_float=Decimal handles fractions.
+    if type(total) is int:
+        total = Decimal(total)
+    if type(total) is not Decimal or not total.is_finite() or total < 0:
         raise ValueError("OpenRouter generation has no exact total_cost")
-    await settle_unknown_attempt_from_receipt(
+    recorded = await settle_unknown_attempt_from_receipt(
         attempt,
         dispatch_evidence=dispatch,
         receipt=ProviderCostReceipt(
@@ -158,6 +161,8 @@ async def _settle(tenant_id: str, row: Any, generation: dict[str, Any]) -> int:
         reasoning_tokens=generation["native_tokens_reasoning"] or 0,
         unknown_reason=row["reason"],
     )
+    if not recorded:
+        return 0
     logger.info(
         "Unknown charge settled from the provider's generation record",
         event="budget_unknown_charge_settled_from_provider",

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.scope_payload import scope_path_payload
 from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import (
     AGENTFLOW_SCOPE_PATH_HEADER,
     IncompleteSelectedScopeHeaders,
@@ -17,6 +17,7 @@ from app.scope_headers import (
     selected_scope_ref_from_headers,
 )
 from config import settings as config_settings
+from framework.budget.contributed_context import resolve_budget_context
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopePath,
@@ -212,7 +213,43 @@ async def resolve_scoped_personal_principal(
     )
 
 
+async def resolve_scoped_budget_principal(
+    request: Request,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> AuthenticatedPrincipal:
+    """Bind admin budget reads and writes to the selected canonical scope."""
+
+    selection = await resolve_admin_scope_selection(request, current_user)
+    if selection is None:
+        return current_user
+    provider_id, scope_path = selection
+    plugin_principal = to_plugin_auth_principal(current_user)
+    try:
+        budget_context = await resolve_budget_context(
+            principal=plugin_principal,
+            tenant_name=current_user.tenant_name,
+            scope_path=scope_path,
+        )
+    except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Budget scope resolution is temporarily unavailable.",
+        ) from exc
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Budget scope is invalid or no longer authorized.",
+        ) from exc
+
+    return principal_with_verified_scope(
+        current_user,
+        provider_id=provider_id,
+        scope_path=scope_path,
+    ).model_copy(update={"runtime_budget_context": budget_context})
+
+
 __all__ = [
+    "resolve_scoped_budget_principal",
     "principal_with_verified_scope",
     "resolve_admin_scope_selection",
     "resolve_scoped_personal_principal",

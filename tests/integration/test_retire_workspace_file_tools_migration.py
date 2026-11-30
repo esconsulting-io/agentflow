@@ -22,7 +22,7 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import AgentTools, PromptConfig
 from framework.database.tenant_provisioning import TenantProvisioner
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _PREVIOUS_REVISION = "0277_reuse_inactive_catalog_names"
 _MIGRATION_REVISION = "0278_retire_workspace_file_tools"
@@ -149,7 +149,6 @@ def _seed(session: Session) -> dict[str, uuid.UUID]:
     return tools
 
 
-@pytest.mark.asyncio
 async def test_upgrade_carries_assignments_and_the_kb_catalog_onto_the_successors() -> None:
     """Fails when the migration drops or rewrites an assignment's source, state or config, leaves a user-configured
     agent without a KB catalog, keeps KB-capability rows for the retired tool, deletes a tools row, or keeps the

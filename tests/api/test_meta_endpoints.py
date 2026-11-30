@@ -32,6 +32,7 @@ from framework.services.tenant_llm_service import (
     _TenantModelPolicyState,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.process_settings import configure_process_settings
 from tests.fixtures.tenant_model_policy import (
     helper_assignments,
     platform_model_policy,
@@ -127,7 +128,6 @@ def client_with_stub_registry(monkeypatch):
         set_agent_registry(None)
 
 
-@pytest.mark.asyncio
 async def test_agents_list_mounted_under_api_v1(client_with_stub_registry):
     async with client_with_stub_registry as client:
         r = await client.get("/api/v1/agents")
@@ -135,7 +135,6 @@ async def test_agents_list_mounted_under_api_v1(client_with_stub_registry):
         assert r.json() == []
 
 
-@pytest.mark.asyncio
 async def test_models_mounted_under_api_v1(client_with_stub_registry):
     async with client_with_stub_registry as client:
         r = await client.get("/api/v1/models")
@@ -145,7 +144,6 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
         assert isinstance(r.json(), list)
 
 
-@pytest.mark.asyncio
 async def test_models_annotates_provider_access_without_removing_models(
     client_with_stub_registry,
     monkeypatch,
@@ -197,7 +195,6 @@ async def test_models_annotates_provider_access_without_removing_models(
     resolve_access.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic_access_is_positive(
     client_with_stub_registry,
     monkeypatch,
@@ -250,13 +247,12 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
     assert "exact inference target" in model["providerAccessReason"]
 
 
-@pytest.mark.asyncio
 async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
     client_with_stub_registry,
     monkeypatch,
     register_model_specs,
 ):
-    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+    from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
 
     profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
     register_model_specs(
@@ -299,7 +295,6 @@ async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
     assert recovered.json()[0]["providerAccessible"] is True
 
 
-@pytest.mark.asyncio
 async def test_fabrikam_extension_candidates_intersect_exact_bedrock_inventory(
     client_with_stub_registry,
     monkeypatch,
@@ -368,7 +363,6 @@ async def test_fabrikam_extension_candidates_intersect_exact_bedrock_inventory(
         extension_contribution_registry.restore(snapshot)
 
 
-@pytest.mark.asyncio
 async def test_models_rejects_unknown_scope(client_with_stub_registry):
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/models", params={"scope": "catalogue"})
@@ -376,7 +370,6 @@ async def test_models_rejects_unknown_scope(client_with_stub_registry):
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 async def test_models_reflects_external_availability_write_without_policy_cache_delay(
     client_with_stub_registry,
     monkeypatch,
@@ -430,7 +423,6 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
     assert service._load_model_policy_inputs.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -467,7 +459,6 @@ async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_regi
     ]
 
 
-@pytest.mark.asyncio
 async def test_models_intersects_tenant_approval_with_byo_allowance(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -487,7 +478,6 @@ async def test_models_intersects_tenant_approval_with_byo_allowance(client_with_
     assert [item["id"] for item in response.json()] == ["openai/gpt-5.4-mini"]
 
 
-@pytest.mark.asyncio
 async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
     client_with_stub_registry,
     monkeypatch,
@@ -532,7 +522,6 @@ async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
     assert [item["id"] for item in enabled_response.json()] == [model_id]
 
 
-@pytest.mark.asyncio
 async def test_models_applies_runtime_scoped_availability(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -565,7 +554,6 @@ async def test_models_applies_runtime_scoped_availability(client_with_stub_regis
     assert not any(item["id"] == "openai/gpt-5.4" for item in body)
 
 
-@pytest.mark.asyncio
 async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -584,7 +572,6 @@ async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(cl
     assert not any(item["id"] == "bedrock/amazon.nova-pro-v1:0" for item in response.json())
 
 
-@pytest.mark.asyncio
 async def test_models_exposes_default_openrouter_model(client_with_stub_registry):
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/models")
@@ -607,7 +594,6 @@ async def test_models_exposes_default_openrouter_model(client_with_stub_registry
             assert default_effort is None or default_effort in supported_efforts, model["id"]
 
 
-@pytest.mark.asyncio
 async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -634,10 +620,9 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
     assert len(catalog_ids) > len(tenant_response.json())
 
 
-@pytest.mark.asyncio
 async def test_root_probe_stays_unversioned(monkeypatch: pytest.MonkeyPatch):
     """The root mount remains available outside the versioned API with its contract intact."""
-    monkeypatch.setenv("AGENTFLOW_ENABLE_PUBLIC_DOCS", "false")
+    configure_process_settings(monkeypatch, AGENTFLOW_ENABLE_PUBLIC_DOCS="false")
     public_docs_enabled.cache_clear()
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

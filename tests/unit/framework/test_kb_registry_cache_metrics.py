@@ -14,8 +14,6 @@ import pytest
 
 from framework.knowledge import kb_registry
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture()
 def _mock_metrics_client():
@@ -59,7 +57,6 @@ def test_get_by_name_miss_emits_miss_metric(_mock_metrics_client):
     assert "lookup:name" in tags
 
 
-@pytest.mark.asyncio
 async def test_get_by_name_hit_emits_hit_metric(_mock_metrics_client):
     kb = _make_mock_kb("docs", "kb-1")
     with patch("framework.knowledge.kb_registry._tenant_key", return_value="tenant_a"):
@@ -76,7 +73,6 @@ async def test_get_by_name_hit_emits_hit_metric(_mock_metrics_client):
     assert "lookup:name" in tags
 
 
-@pytest.mark.asyncio
 async def test_miss_then_hit_sequence_emits_both_events(_mock_metrics_client):
     """A cold lookup followed by a warm one should emit miss then hit —
     this is the core regression signal the dashboard will watch."""
@@ -97,7 +93,6 @@ async def test_miss_then_hit_sequence_emits_both_events(_mock_metrics_client):
     assert "event:hit" in hit_tags and "lookup:id" in hit_tags
 
 
-@pytest.mark.asyncio
 async def test_get_composite_emits_single_metric_with_composite_tag(_mock_metrics_client):
     """``get()`` is a composite helper that tries id then name. Emitting from
     both underlying lookups would double-count every name-lookup call and
@@ -120,7 +115,6 @@ async def test_get_composite_emits_single_metric_with_composite_tag(_mock_metric
     assert "lookup:name" not in tags
 
 
-@pytest.mark.asyncio
 async def test_get_composite_miss_emits_composite_miss(_mock_metrics_client):
     with patch("framework.knowledge.kb_registry._tenant_key", return_value="tenant_a"):
         result = kb_registry.get("never-registered")

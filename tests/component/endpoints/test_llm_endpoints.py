@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -10,12 +12,8 @@ import pytest
 from app.endpoints import llm
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
+from framework.llm.providers.chat import project_chat_output
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.unit,
-]
 
 
 def _test_user() -> AuthenticatedPrincipal:
@@ -30,6 +28,7 @@ def _test_user() -> AuthenticatedPrincipal:
 def _build_app() -> FastAPI:
     app = FastAPI()
     app.include_router(llm.router)
+    app.dependency_overrides[llm.get_current_principal] = _test_user
     app.dependency_overrides[llm.get_current_user] = _test_user
     return app
 
@@ -78,7 +77,7 @@ def test_recommend_threads_tenant_id_to_llm_service():
         allow_fallback=True,
         require_tools=False,
         require_json_object=False,
-        require_json_schema=False,
+        require_json_schema=True,
     )
     llm_service.create_chat_completion.assert_awaited_once()
     kwargs = llm_service.create_chat_completion.await_args.kwargs
@@ -163,13 +162,19 @@ def test_recommend_schema_allows_llm_to_choose_any_candidate_index():
     assert "enum" not in index_schema
 
 
-def test_recommend_rejects_out_of_range_llm_index():
+@pytest.mark.parametrize(
+    ("content", "detail"),
+    [
+        ('{"index": 2, "reason": "not valid"}', "LLM returned an out-of-range index"),
+        ('{"index": true, "reason": "not valid"}', "LLM returned an invalid recommendation"),
+        ('["unexpected"]', "LLM returned an invalid recommendation"),
+    ],
+)
+def test_recommend_rejects_invalid_provider_choice(content, detail):
     app = _build_app()
     client = TestClient(app)
 
-    llm_service = SimpleNamespace(
-        create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 2, "reason": "not valid"}'))
-    )
+    llm_service = SimpleNamespace(create_chat_completion=AsyncMock(return_value=_mock_chat_result(content)))
     tenant_service = _tenant_model_service()
 
     with (
@@ -185,7 +190,7 @@ def test_recommend_rejects_out_of_range_llm_index():
         )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == "LLM returned an out-of-range index"
+    assert response.json()["detail"] == detail
     llm_service.create_chat_completion.assert_awaited_once()
 
 
@@ -221,3 +226,26 @@ def test_autocomplete_threads_tenant_id_to_llm_service():
         AgentFlowLLMHelper.AUTOCOMPLETE,
         principal=_test_user(),
     )
+
+
+def test_chat_returns_usage_from_a_native_provider_completion():
+    path = (
+        Path(__file__).parents[2] / "fixtures/provider_responses/openrouter_deepseek_v4_flash_nonstream_tool_call.json"
+    )
+    raw = json.loads(path.read_text())
+    completion = project_chat_output(raw)
+    service = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion))
+    model = "openrouter/deepseek/deepseek-v4-flash"
+    with (
+        patch.object(llm.ServiceRegistry, "get", return_value=service),
+        patch.object(llm, "get_tenant_llm_service", return_value=_tenant_model_service(model)),
+    ):
+        response = TestClient(_build_app()).post(
+            "/llm/chat", json={"model": model, "messages": [{"role": "user", "content": "hello"}], "stream": False}
+        )
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "model": model,
+        "content": raw["choices"][0]["message"]["content"],
+        "usage": {key: raw["usage"][key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")},
+    }

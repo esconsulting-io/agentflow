@@ -1,4 +1,4 @@
-"""Exercise the released native SDK and raw-cost adapter at the provider transport boundary."""
+"""Exercise the native decision request and exact settlement at the provider transport boundary."""
 
 from decimal import Decimal
 import json
@@ -12,12 +12,10 @@ from framework.decisions.models import DecisionItem, DecisionRequest
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 @pytest.fixture
 def native_provider(monkeypatch):
-    from litellm.decisions import call
+    from framework.llm.providers import openrouter
 
     payload = {
         "id": "decision-provider-1",
@@ -28,19 +26,14 @@ def native_provider(monkeypatch):
     }
     calls = []
 
-    async def send(**kwargs):
-        calls.append(kwargs)
+    async def send(request):
+        calls.append({"url": str(request.url), "body": json.loads(request.content)})
         # Deliberately finer than binary float: the exact provider charge must survive the real SDK transform.
         content = json.dumps(payload).replace('"cost": 0.001', '"cost": 0.000000123456789012345678901')
-        response = httpx.Response(200, content=content.encode())
-        return kwargs["provider_config"].transform_decisions_response(
-            model=kwargs["model"],
-            custom_llm_provider=kwargs["custom_llm_provider"],
-            raw_response=response,
-            request=kwargs["request"],
-        )
+        return httpx.Response(200, content=content.encode())
 
-    monkeypatch.setattr(call._HANDLER, "adecisions", send)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(send))
+    monkeypatch.setattr(openrouter, "get_shared_http_client", lambda: client)
     monkeypatch.setattr(service, "admit_llm_request", AsyncMock())
     admission = AsyncMock(return_value=None)
     settlement = AsyncMock(return_value=True)
@@ -70,7 +63,7 @@ async def evaluate(questions=None):
     )
 
 
-async def test_native_sdk_output_and_exact_charge_use_the_same_admitted_operation(native_provider):
+async def test_native_transport_output_and_exact_charge_use_the_same_admitted_operation(native_provider):
     _, calls, admission, settlement = native_provider
     result = await evaluate()
     assert result.status == "succeeded"
@@ -78,7 +71,7 @@ async def test_native_sdk_output_and_exact_charge_use_the_same_admitted_operatio
     assert result.model == "typesafe/jev-1.14-20261014"
     assert result.cost_usd == "0.000000123456789012345678901"
     assert len(calls) == 1
-    assert calls[0]["api_base"] == "https://openrouter.ai/api"
+    assert calls[0]["url"] == "https://openrouter.ai/api/alpha/decisions"
     assert calls[0]["body"]["model"] == "typesafe/jev-1.14"
     assert calls[0]["body"]["questions"]["research"]["type"] == "noul"
     assert admission.call_args.kwargs["operation"] == "decision"
@@ -86,6 +79,32 @@ async def test_native_sdk_output_and_exact_charge_use_the_same_admitted_operatio
     assert charge["total_cost_usd"] == Decimal(result.cost_usd)
     assert charge["metadata"]["operation"] == "decision"
     assert charge["usage_event_key"] == "decision:test-item"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"), [(401, "failed"), (503, "submission_unknown"), (200, "submission_unknown")]
+)
+async def test_only_proven_rejections_release_decision_holds(monkeypatch, native_provider, status, expected):
+    from framework.llm.providers import openrouter
+
+    _, _, admit, settle = native_provider
+    attempt = object()
+    admit.return_value = attempt
+    refused = AsyncMock()
+    unknown = AsyncMock()
+    monkeypatch.setattr(service, "cancel_provider_dispatch_attempt", refused)
+    monkeypatch.setattr(service, "record_provider_dispatch_unknown", unknown)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(status, json={}))) as client:
+        monkeypatch.setattr(openrouter, "get_shared_http_client", lambda: client)
+        result = await evaluate()
+    assert result.status == expected
+    if expected == "failed":
+        refused.assert_awaited_once_with(attempt, any_phase=True)
+        unknown.assert_not_awaited()
+    else:
+        refused.assert_not_awaited()
+        unknown.assert_awaited_once_with(attempt, reason="decision_receipt_missing")
+    settle.assert_not_awaited()
 
 
 async def test_budget_rejection_prevents_provider_traffic(native_provider):

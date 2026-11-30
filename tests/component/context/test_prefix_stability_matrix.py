@@ -112,8 +112,6 @@ from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.cache_attribution import digest_body, first_divergence
 
-pytestmark = [pytest.mark.component, pytest.mark.regression]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:

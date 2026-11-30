@@ -34,6 +34,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     SEARCH_MATCHED_VALUES_CHARS,
     count_tool_message_tokens,
@@ -47,13 +48,11 @@ from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.internal.cached_result import get_cached_result
 from tools.memory.memory_tools import recall_memory
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.regression,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 TENANT = os.getenv("TENANT", "contoso")

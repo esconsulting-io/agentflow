@@ -18,6 +18,20 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+# The closure protocol retains its completed rebuild token at the next epoch.
+# Manual retirement, active holds and post-cutoff outcomes must keep their journals.
+_RETIRED_JOURNAL_SQL = """
+    (e.sequence IS NOT NULL AND a.status='retired' AND r.completed_at IS NOT NULL
+     AND a.generation=r.generation AND a.epoch=r.epoch+1
+     AND b.enrollment_order<=r.enrollment_cutoff
+     AND e.sequence<=r.event_cutoff AND e.sequence<=a.replay_cutoff)
+"""
+_MEMBER_AUTHORITY_JOINS_SQL = """
+    LEFT JOIN funder_authorities a ON a.subject_key=b.subject_key AND a.period_start=b.period_start
+        AND a.tenant_name=p.tenant_name
+    LEFT JOIN funder_rebuild_runs r ON r.run_id=a.lease_token
+"""
+
 
 async def reconcile_users(
     sessions: SessionFactory,
@@ -41,58 +55,32 @@ async def reconcile_users(
     revision = await projection.revision(scope)
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)
-        cutoff_exists = await session.scalar(sa.text("SELECT to_regclass('legacy_attempt_cutoff') IS NOT NULL"))
-        cutoff_filter = (
-            "AND NOT EXISTS (SELECT 1 FROM legacy_attempt_cutoff c WHERE c.attempt_id=p.attempt_id)"
-            if cutoff_exists
-            else ""
-        )
         rows = (
             (
                 await session.execute(
                     sa.text(
-                        """
+                        f"""
             WITH bound AS (
-                SELECT p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
+                SELECT p.evidence #>> '{{dispatch_evidence,funding,user_id}}' AS user_id,
                     b.attempt_id, b.evidence_digest, b.ceiling_usd,
                     coalesce(e.sequence,0) AS sequence,
                     coalesce(e.budget_charge_usd,0) AS charge,
-                    CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved
+                    CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved,
+                    {_RETIRED_JOURNAL_SQL} AS retired_journal
                 FROM funder_attempt_bindings b JOIN provider_attempt_evidence p USING(attempt_id)
                 LEFT JOIN LATERAL (
                     SELECT sequence,budget_charge_usd FROM funder_delivery_events
                     WHERE attempt_id=b.attempt_id ORDER BY sequence DESC LIMIT 1
                 ) e ON true
+                {_MEMBER_AUTHORITY_JOINS_SQL}
                 WHERE p.tenant_name=:tenant AND b.period_start=:period
-                    AND (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
-                         OR (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='service'
-                             AND p.evidence #>> '{dispatch_evidence,funding,user_id}'
+                    AND (p.evidence #>> '{{dispatch_evidence,funding,principal_type}}'='human'
+                         OR (p.evidence #>> '{{dispatch_evidence,funding,principal_type}}'='service'
+                             AND p.evidence #>> '{{dispatch_evidence,funding,user_id}}'
                                  LIKE ANY(CAST(:bot_patterns AS text[]))))
-            ), unbound AS (
-                SELECT p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
-                    p.attempt_id,p.evidence_digest,coalesce(h.exposure_usd,p.reserved_ceiling_usd) AS ceiling_usd,
-                    0 AS sequence,0 AS charge,coalesce(h.exposure_usd,p.reserved_ceiling_usd) AS reserved
-                FROM provider_attempt_evidence p
-                LEFT JOIN historical_exposure_holds h ON h.attempt_id=p.attempt_id
-                    AND h.tenant_name=:tenant AND h.period_start=:period AND h.evidence_digest=p.evidence_digest
-                WHERE p.tenant_name=:tenant
-                    AND coalesce(p.budget_period_start,
-                        date_trunc('month',p.created_at AT TIME ZONE 'UTC')::date)=:period
-                    AND (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
-                         OR (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='service'
-                             AND p.evidence #>> '{dispatch_evidence,funding,user_id}'
-                                 LIKE ANY(CAST(:bot_patterns AS text[]))))
-                    AND p.phase IN ('dispatchable','unknown','settled')
-                    AND NOT EXISTS(SELECT 1 FROM historical_exposure_exclusions x WHERE x.attempt_id=p.attempt_id
-                        AND x.tenant_name=:tenant AND x.period_start=:period AND x.evidence_digest=p.evidence_digest)
-                    AND NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
-                    AND NOT EXISTS(SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id)
-                    """
-                        + cutoff_filter
-                        + """
-            ), legacy AS (
+            ), opening AS (
                 SELECT u.user_id, sum(u.total_cost_usd+coalesce(a.amount,0)) AS charge
-                FROM llm_usage_events u
+                FROM budget_opening_usage o JOIN llm_usage_events u ON u.id=o.usage_event_id
                 LEFT JOIN (SELECT usage_event_id,sum(amount_usd) AS amount
                     FROM llm_usage_adjustments GROUP BY usage_event_id) a ON a.usage_event_id=u.id
                 WHERE u.tenant_name=:tenant AND u.user_id IS NOT NULL
@@ -100,15 +88,11 @@ async def reconcile_users(
                          OR (u.principal_type='service' AND u.user_id LIKE ANY(CAST(:bot_patterns AS text[]))))
                     AND coalesce(u.budget_period_start,
                         date_trunc('month',u.created_at AT TIME ZONE 'UTC')::date)=:period
-                    AND NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b
-                        WHERE b.attempt_id=u.provider_attempt_id)
                 GROUP BY u.user_id
             )
-            SELECT user_id,attempt_id,evidence_digest,ceiling_usd,sequence,charge,reserved FROM bound
+            SELECT user_id,attempt_id,evidence_digest,ceiling_usd,sequence,charge,reserved,retired_journal FROM bound
             UNION ALL
-            SELECT user_id,attempt_id,evidence_digest,ceiling_usd,sequence,charge,reserved FROM unbound
-            UNION ALL
-            SELECT user_id,NULL,NULL,0,0,charge,0 FROM legacy
+            SELECT user_id,NULL,NULL,0,0,charge,0,false FROM opening
         """
                     ),
                     {"tenant": tenant_id, "period": period_start, "bot_patterns": BOT_PRINCIPAL_SQL_PATTERNS},
@@ -127,7 +111,7 @@ async def reconcile_users(
         user = UserCounter(shard, period_start, row["user_id"]).member_key
         settled, reserved = balances[user]
         balances[user] = (settled + row["charge"], reserved + row["reserved"])
-        if row["attempt_id"] is not None:
+        if row["attempt_id"] is not None and not row["retired_journal"]:
             attempts[str(row["attempt_id"])] = (
                 user,
                 row["evidence_digest"],
@@ -177,19 +161,23 @@ async def reconcile_runs(
         rows = (
             (
                 await session.execute(
-                    sa.text("""
-            SELECT p.evidence #>> '{dispatch_evidence,funding,run_budget,run_id}' AS run_id,
+                    sa.text(
+                        f"""
+            SELECT p.evidence #>> '{{dispatch_evidence,funding,run_budget,run_id}}' AS run_id,
                 b.attempt_id, b.evidence_digest, b.ceiling_usd,
                 coalesce(e.sequence,0) AS sequence, coalesce(e.budget_charge_usd,0) AS charge,
-                CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved
+                CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved,
+                {_RETIRED_JOURNAL_SQL} AS retired_journal
             FROM funder_attempt_bindings b JOIN provider_attempt_evidence p USING(attempt_id)
             LEFT JOIN LATERAL (
                 SELECT sequence,budget_charge_usd FROM funder_delivery_events
                 WHERE attempt_id=b.attempt_id ORDER BY sequence DESC LIMIT 1
             ) e ON true
+            {_MEMBER_AUTHORITY_JOINS_SQL}
             WHERE p.tenant_name=:tenant
-                AND (p.evidence #>> '{dispatch_evidence,funding,run_budget,run_id}') IS NOT NULL
-        """),
+                AND (p.evidence #>> '{{dispatch_evidence,funding,run_budget,run_id}}') IS NOT NULL
+        """
+                    ),
                     {"tenant": tenant_id},
                 )
             )
@@ -202,6 +190,8 @@ async def reconcile_runs(
         run = RunCounter(shard, row["run_id"]).member_key
         settled, reserved = balances[run]
         balances[run] = (settled + row["charge"], reserved + row["reserved"])
+        if row["retired_journal"]:
+            continue
         attempts[str(row["attempt_id"])] = (
             run,
             row["evidence_digest"],

@@ -29,8 +29,9 @@ import zlib
 
 from pydantic import JsonValue
 
-from framework.content_layout import split_order_prefix
-from framework.content_paths import base_content_roots, extension_content_roots
+from framework.content_layout import is_bytecode_only_directory, split_order_prefix
+from framework.content_paths import content_sources
+from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.extensions.contributions import extension_contribution_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.skills.document import ignored_skill_frontmatter_fields, parse_skill_document
@@ -70,7 +71,7 @@ def _default_skills_root() -> Path:
     return Path(__file__).resolve().parents[2] / "skills"
 
 
-SkillLayer = tuple[str, Path]
+SkillLayer = tuple[ContentLayer, Path]
 
 
 def load_skill_defaults() -> list[SkillDefault]:
@@ -83,10 +84,10 @@ def load_skill_defaults() -> list[SkillDefault]:
     the first invalid skill; extension resource policies are applied on every
     call.
     """
-    layers: tuple[SkillLayer, ...] = (
-        *(("base", base_root) for base_root in base_content_roots("skills")),
-        ("framework", _default_skills_root()),
-        *(("extension", extension_root) for extension_root in extension_content_roots("skills")),
+    layers: tuple[SkillLayer, ...] = tuple(
+        (source.layer, source.root)
+        for source in content_sources("skills", framework_root=_default_skills_root())
+        if source.root is not None
     )
     return [
         replace(skill, default_agents=tuple(policy.default_agents))
@@ -100,11 +101,13 @@ def load_skill_defaults() -> list[SkillDefault]:
 def _discover_skill_layers(layers: tuple[SkillLayer, ...]) -> tuple[SkillDefault, ...]:
     """Scan every layer in order; a name already registered by an earlier layer is skipped with a warning."""
     discovered: list[SkillDefault] = []
-    layer_by_name: dict[str, str] = {}
+    source_by_name: dict[str, ContentSource] = {}
     for layer, root in layers:
         for skill in scan_skill_root(root):
-            shadowed = layer_by_name.get(skill.name)
+            previous = source_by_name.get(skill.name)
+            shadowed = previous.layer if previous is not None else None
             if shadowed is not None:
+                validate_extension_collision("skill", skill.name, previous, ContentSource(layer, root))
                 logger.warning(
                     f"{layer.capitalize()} skill {skill.name!r} at {root} shadows an earlier {shadowed} skill; "
                     "keeping the earlier version.",
@@ -113,7 +116,7 @@ def _discover_skill_layers(layers: tuple[SkillLayer, ...]) -> tuple[SkillDefault
                 )
                 continue
             discovered.append(skill)
-            layer_by_name[skill.name] = layer
+            source_by_name[skill.name] = ContentSource(layer, root)
     return tuple(discovered)
 
 
@@ -130,10 +133,17 @@ def scan_skill_root(base: Path) -> list[SkillDefault]:
     """
     if not base.is_dir():
         return []
-    return [
-        _load_one(skill_dir)
-        for skill_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
-    ]
+    discovered = []
+    directories: dict[str, Path] = {}
+    for skill_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
+        if is_bytecode_only_directory(skill_dir):
+            continue
+        skill = _load_one(skill_dir)
+        if skill.name in directories:
+            raise ValueError(f"Duplicate skill name {skill.name!r} in {directories[skill.name]} and {skill_dir}")
+        discovered.append(skill)
+        directories[skill.name] = skill_dir
+    return discovered
 
 
 def _load_one(skill_dir: Path) -> SkillDefault:

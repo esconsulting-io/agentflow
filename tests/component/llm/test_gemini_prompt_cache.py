@@ -8,7 +8,6 @@ reported cache hit into full-price input tokens.
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import contextmanager
 import copy
 from datetime import datetime, timezone
@@ -19,15 +18,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
 import pytest
 
+from framework.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
 from framework.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
-from framework.llm.litellm_service import (
-    LiteLLMService,
-    ProviderChargePlan,
-    _code_catalog_rate_card,
-)
+from framework.llm.capacity import ProviderCapacity
+from framework.llm.litellm_service import LiteLLMService
 from tools.wiki.wiki_tools import load_wiki
-
-pytestmark = [pytest.mark.component, pytest.mark.unit]
 
 _MODEL = "gemini/gemini-3.5-flash-lite"
 
@@ -80,7 +75,7 @@ def _non_stream_dispatch():
         pricing_authorization="standard_list",
     )
     with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials", new=AsyncMock(return_value=credentials)
         ),
@@ -93,7 +88,7 @@ def _non_stream_dispatch():
             new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()) as usage_event,
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -112,14 +107,11 @@ def service() -> LiteLLMService:
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = _MODEL
     svc.request_timeout = 60
-    svc.enable_token_counting = True
-    svc.enable_cost_tracking = True
     svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    svc._provider_capacity = ProviderCapacity(1)
     return svc
 
 
-@pytest.mark.asyncio
 async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_creation(service):
     """The non-stream path preserves the implicit discount without markers."""
     usage = _normalised_gemini_usage()
@@ -142,7 +134,9 @@ async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_cr
             _resolved_model=SimpleNamespace(model=_MODEL),
         )
 
-    assert result is response
+    assert result.choices[0].message.content == "ok"
+    assert result.usage["prompt_tokens"] == 2200
+    assert result.usage["completion_tokens"] == 80
     request = mock_litellm.acompletion.call_args.kwargs
     assert request["messages"] == [
         {"role": "system", "content": "stable synthetic prefix"},
@@ -159,7 +153,6 @@ async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_cr
     assert recorded["total_cost_usd"] == Decimal("0.0008168")
 
 
-@pytest.mark.asyncio
 async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
     """The streaming terminal usage path uses the same normalized cache hit."""
     usage = _normalised_gemini_usage()
@@ -172,7 +165,7 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
         yield SimpleNamespace(model="gemini-3.5-flash-lite", choices=[], usage=usage)
 
     with (
-        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()) as usage_event,
+        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for _ in service._wrap_stream_with_metrics(
@@ -197,7 +190,6 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
     assert recorded["cached_cost_usd"] == Decimal("0.0000048")
 
 
-@pytest.mark.asyncio
 async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(service):
     """eval_fcc6bafd7e224ed3bb6bce71: LiteLLM's Gemini adapter rewrote the shared cached
     ``load_wiki`` schema in place (``type: [string, null]`` -> ``anyOf: [{string, nullable}]``),

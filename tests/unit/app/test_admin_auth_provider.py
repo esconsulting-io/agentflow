@@ -41,6 +41,7 @@ def request():
     return Request({"type": "http", "headers": []})
 
 
+@pytest.mark.protected_behavior("security-0134")
 async def test_provider_identity_scopes_and_verification_cache(configured):
     req = request()
     assert await auth.verified_tenant_from_token(req, "opaque") == "control"
@@ -55,6 +56,7 @@ async def test_provider_identity_scopes_and_verification_cache(configured):
     assert configured.authenticate.await_count == 2
 
 
+@pytest.mark.protected_behavior("security-0137")
 @pytest.mark.parametrize("result,status", [(None, 401), ("machine", 403), ("missing_tenant", 403)])
 async def test_rejection_has_no_legacy_fallback(configured, result, status):
     if result is None:
@@ -70,6 +72,7 @@ async def test_rejection_has_no_legacy_fallback(configured, result, status):
     assert error.value.status_code == status
 
 
+@pytest.mark.protected_behavior("security-0133")
 async def test_provider_failure_is_retryable_and_not_cached(configured):
     req = request()
     configured.authenticate.side_effect = RuntimeError("offline")
@@ -80,6 +83,7 @@ async def test_provider_failure_is_retryable_and_not_cached(configured):
     assert configured.authenticate.await_count == 2
 
 
+@pytest.mark.protected_behavior("security-0132")
 async def test_provider_denial_status_is_preserved(configured):
     configured.authenticate.side_effect = HTTPException(403, "Access denied")
     with pytest.raises(HTTPException) as error:
@@ -87,6 +91,7 @@ async def test_provider_denial_status_is_preserved(configured):
     assert error.value.status_code == 403
 
 
+@pytest.mark.protected_behavior("security-0125")
 @pytest.mark.parametrize("depth", [1, 2, 3])
 @pytest.mark.parametrize("has_control_tenant", [True, False])
 async def test_mapping_receives_verified_provider_principal(configured, monkeypatch, depth, has_control_tenant):
@@ -146,8 +151,10 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
     resolver.resolve_validated_scope_path.assert_awaited_once_with(principal=passed, path=path)
 
 
+@pytest.mark.protected_behavior("security-0122")
 def test_custom_provider_production_config_does_not_require_auth0(configured, monkeypatch):
     monkeypatch.setattr(auth.config_settings, "production_like_environment", lambda: True)
+    monkeypatch.setattr(auth.settings, "LOCAL_DEVELOPMENT", False)
     monkeypatch.setenv("ENCRYPTION_KEY", "configured")
     monkeypatch.setattr(auth.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
     monkeypatch.setattr(auth.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
@@ -155,6 +162,7 @@ def test_custom_provider_production_config_does_not_require_auth0(configured, mo
     auth.config_settings._validate_production_security_config()
 
 
+@pytest.mark.protected_behavior("security-0126")
 async def test_missing_provider_fails_closed(configured, monkeypatch):
     from framework.plugins.registry import PluginProviderNotFoundError
 
@@ -167,6 +175,7 @@ async def test_missing_provider_fails_closed(configured, monkeypatch):
     assert error.value.status_code == 503
 
 
+@pytest.mark.protected_behavior("security-0138")
 async def test_runtime_token_keeps_own_trust_and_scopes(configured, monkeypatch):
     monkeypatch.setattr(auth, "_matches_configured_runtime_session_issuer", lambda _claims: True)
     monkeypatch.setattr(
@@ -178,12 +187,14 @@ async def test_runtime_token_keeps_own_trust_and_scopes(configured, monkeypatch)
     configured.authenticate.assert_not_awaited()
 
 
+@pytest.mark.protected_behavior("security-0127")
 async def test_old_direct_trust_is_disabled(configured):
     with pytest.raises(HTTPException) as error:
         await auth._verify_token_against_trust_entries("old", trust_entries=[], principal_label="user")
     assert error.value.status_code == 401
 
 
+@pytest.mark.protected_behavior("security-0139")
 async def test_selected_tenant_without_scope_headers_is_denied(configured, monkeypatch):
     monkeypatch.setattr(auth, "_configured_tenant_mapping_provider_id", lambda: "example")
     req = Request({"type": "http", "headers": [(b"snc-tenant", b"product")]})
@@ -192,6 +203,7 @@ async def test_selected_tenant_without_scope_headers_is_denied(configured, monke
     assert error.value.status_code == 403
 
 
+@pytest.mark.protected_behavior("security-0140")
 @pytest.mark.parametrize("provider_id", ["default", "example"])
 async def test_signed_machine_trust_is_independent_of_admin_provider(monkeypatch, provider_id):
     import time
@@ -252,6 +264,7 @@ async def test_signed_machine_trust_is_independent_of_admin_provider(monkeypatch
     assert error.value.detail == "Direct legacy machine authentication is disabled."
 
 
+@pytest.mark.protected_behavior("security-0123")
 async def test_default_provider_keeps_signed_user_auth(monkeypatch):
     import time
     from types import SimpleNamespace
@@ -282,6 +295,7 @@ async def test_default_provider_keeps_signed_user_auth(monkeypatch):
     provider.authenticate.assert_not_awaited()
 
 
+@pytest.mark.protected_behavior("security-0135")
 @pytest.mark.parametrize(
     "exception_name", ["ExpiredSignatureError", "InvalidSignatureError", "InvalidAudienceError", "DecodeError"]
 )
@@ -295,6 +309,7 @@ async def test_provider_invalid_jwt_is_unauthorized(configured, exception_name):
     assert error.value.detail == "Invalid or expired admin credentials."
 
 
+@pytest.mark.protected_behavior("security-0136")
 async def test_provider_key_network_failure_remains_retryable(configured):
     import jwt
 
@@ -331,6 +346,7 @@ def mapped_admin(configured, monkeypatch):
     return mapper, req
 
 
+@pytest.mark.protected_behavior("security-0130")
 async def test_optional_tenant_uses_verified_mapping_once(configured, mapped_admin):
     mapper, req = mapped_admin
     assert await auth.verified_tenant_from_token(req, "opaque") == "product"
@@ -343,6 +359,7 @@ async def test_optional_tenant_uses_verified_mapping_once(configured, mapped_adm
     assert mapper.resolve_tenant_mapping.call_args.kwargs["principal"] == configured.authenticate.return_value
 
 
+@pytest.mark.protected_behavior("security-0128")
 @pytest.mark.parametrize("failure", ["no_mapping", "wrong_scope", "wrong_provider", "wrong_tenant"])
 async def test_optional_tenant_mapping_must_match_requested_scope(configured, mapped_admin, failure):
     mapper, req = mapped_admin
@@ -362,6 +379,7 @@ async def test_optional_tenant_mapping_must_match_requested_scope(configured, ma
     assert error.value.status_code == 403
 
 
+@pytest.mark.protected_behavior("security-0129")
 async def test_optional_tenant_mapping_outage_is_retryable(configured, mapped_admin):
     from framework.plugins.contracts import PluginProviderUnavailableError
 
@@ -372,6 +390,7 @@ async def test_optional_tenant_mapping_outage_is_retryable(configured, mapped_ad
     assert error.value.status_code == 503
 
 
+@pytest.mark.protected_behavior("security-0131")
 @pytest.mark.parametrize(
     "provider_id,machine_enabled,missing",
     [
@@ -381,6 +400,7 @@ async def test_optional_tenant_mapping_outage_is_retryable(configured, mapped_ad
 )
 def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch, provider_id, machine_enabled, missing):
     monkeypatch.setattr(auth.config_settings, "production_like_environment", lambda: True)
+    monkeypatch.setattr(auth.settings, "LOCAL_DEVELOPMENT", False)
     monkeypatch.setenv("ENCRYPTION_KEY", "configured")
     monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", provider_id)
     monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", machine_enabled)
@@ -390,6 +410,7 @@ def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch,
         auth.config_settings._validate_production_security_config()
 
 
+@pytest.mark.protected_behavior("security-0124")
 @pytest.mark.parametrize(
     "failure",
     [

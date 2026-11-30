@@ -8,8 +8,6 @@ import pytest
 from framework.database.base import ArtifactData, ConversationMarkerData
 from framework.services import artifact_review_markers
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _artifact(
     *,

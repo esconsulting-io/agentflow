@@ -22,7 +22,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-pytestmark = [pytest.mark.system, pytest.mark.live, pytest.mark.real_api, pytest.mark.llm_integration]
+pytestmark = [pytest.mark.live, pytest.mark.real_api]
 
 TIMELINE_POLLS = 30
 QUERY = "Summarize where our recent email conversations with Acme Corp stand."
@@ -113,7 +113,6 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
             assert response.status_code == 204, response.text
 
 
-@pytest.mark.asyncio
 async def test_resolving_sub_agent_receives_the_name_without_a_prior_lookup(client) -> None:
     """Fails if MainAgent pre-resolves a name for a sub-agent whose description says it resolves names."""
     names, inputs = await delegations(client, f"{EMAIL_DESCRIPTION} Resolves account and contact names itself.")
@@ -122,7 +121,6 @@ async def test_resolving_sub_agent_receives_the_name_without_a_prior_lookup(clie
     assert "Acme" in inputs["EmailDesk"], inputs
 
 
-@pytest.mark.asyncio
 async def test_non_resolving_sub_agent_gets_the_name_resolved_first(client) -> None:
     """Fails if MainAgent hands a bare name to a sub-agent that needs the ID and cannot resolve it."""
     names, _ = await delegations(client, f"{EMAIL_DESCRIPTION} Requires the CRM account ID of the account.")

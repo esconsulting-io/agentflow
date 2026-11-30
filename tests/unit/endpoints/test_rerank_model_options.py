@@ -18,7 +18,7 @@ from framework.services.tenant_llm_service import (
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 MODEL = "cohere/rerank-v4.0-fast"
 
 

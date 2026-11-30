@@ -2,26 +2,18 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 
-from jsonschema.exceptions import SchemaError
-from jsonschema.validators import validator_for
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from framework.artifacts.state_models import ArtifactStreamStatus
-from framework.tools.sandbox.deno_argv import deno_executable_ready
+from framework.security.redaction import redact_text
+from framework.tools.draft_preview import ToolDraftPreviewReceipt
+from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
 from framework.tools.sandbox.registration import (
-    DenoToolInputMismatchError,
     DenoToolRegistrationError,
     resolve_deno_tool_registration,
 )
-
-_EXPORTED_FUNCTION_RE = re.compile(
-    r"\bexport\s+(?:(?:async\s+)?function\s+([a-z][a-z0-9_]*)\s*\(|"
-    r"(?:const|let)\s+([a-z][a-z0-9_]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[a-z][a-z0-9_]*)\s*=>)"
-)
-_EXPORTED_DECLARATION_RE = re.compile(r"\bexport\s+(?:(?:async\s+)?function|const|let|var|class)\b")
 
 
 class ToolDraftContent(BaseModel):
@@ -35,23 +27,9 @@ class ToolDraftContent(BaseModel):
     args_schema: dict[str, Any]
     tags: list[str] = Field(default_factory=list)
     group: str | None = Field(default=None, max_length=128)
-    approval_required: StrictBool = False
+    approval_required: StrictBool = True
     sandbox_mode: Literal["deno"] = "deno"
     export_name: str = Field(min_length=1, max_length=128, pattern=r"^[a-z][a-z0-9_]*$")
-
-    @field_validator("function_code")
-    @classmethod
-    def validate_javascript_source(cls, value: str, info) -> str:
-        exports = [match.group(1) or match.group(2) for match in _EXPORTED_FUNCTION_RE.finditer(value)]
-        if len(exports) != 1:
-            raise ValueError("function_code must export exactly one JavaScript function")
-        declarations = _EXPORTED_DECLARATION_RE.findall(value)
-        if len(declarations) != 1:
-            raise ValueError("function_code may export only the tool function")
-        name = info.data.get("name")
-        if name and exports[0] != name:
-            raise ValueError("function_code export must match name")
-        return value
 
     @field_validator("export_name")
     @classmethod
@@ -78,6 +56,7 @@ class ToolDraftState(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    preview: ToolDraftPreviewReceipt | None = None
     stream_status: ArtifactStreamStatus | None = None
     created: StrictBool = False
     created_at: str | None = None
@@ -109,15 +88,11 @@ def validate_generated_tool_draft(content: dict[str, Any]) -> None:
     try:
         draft = ToolDraftContent.model_validate(content)
     except ValidationError as exc:
-        raise ToolDraftGenerationError("The generated code or tool details are incomplete or invalid.") from exc
-    try:
-        validator_for(draft.args_schema).check_schema(draft.args_schema)
-    except SchemaError as exc:
-        raise ToolDraftGenerationError(
-            "The generated input rules are not a valid JSON Schema.", failure_code="invalid_schema"
-        ) from exc
-    if not deno_executable_ready():
-        raise ToolDraftValidationUnavailableError("The tool validation service is unavailable. Please try again later.")
+        issues = "; ".join(
+            f"{'.'.join(str(item) for item in error['loc'])}: {redact_text(error['msg'])}"
+            for error in exc.errors(include_input=False, include_url=False)
+        )
+        raise ToolDraftGenerationError(f"Invalid tool draft: {issues}") from exc
     try:
         resolve_deno_tool_registration(
             name=draft.name,
@@ -126,15 +101,13 @@ def validate_generated_tool_draft(content: dict[str, Any]) -> None:
             sandbox_mode=draft.sandbox_mode,
             export_name=draft.export_name,
             args_schema=draft.args_schema,
+            single_export=True,
         )
-    except DenoToolInputMismatchError as exc:
-        raise ToolDraftGenerationError(exc.safe_message, failure_code=exc.failure_code) from exc
+    except DenoValidationUnavailable as exc:
+        raise ToolDraftValidationUnavailableError(str(exc)) from exc
     except DenoToolRegistrationError as exc:
         # Never expose Deno diagnostics: they can include source code and local paths.
-        raise ToolDraftGenerationError(
-            "The generated code could not pass the JavaScript tool registration checks.",
-            failure_code="registration_failed",
-        ) from exc
+        raise ToolDraftGenerationError(exc.safe_message, failure_code=exc.failure_code) from exc
 
 
 __all__ = ["ToolDraftContent", "ToolDraftState", "ToolDraftGenerationError", "validate_generated_tool_draft"]

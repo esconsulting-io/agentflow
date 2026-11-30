@@ -17,13 +17,12 @@ import json
 from typing import Any, Literal, cast as typing_cast
 import uuid
 
-from sqlalchemy import and_, case, desc, func, or_, select, text
+from sqlalchemy import and_, desc, func, literal_column, or_, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from config.settings import settings
 from framework.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL
 from framework.database.base import (
     SHORTHAND_MEMORY_PREFIX,
@@ -41,6 +40,7 @@ from framework.database.base import (
 from framework.database.migration_models import Memory
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_outgrows_budget
+from framework.memory.listing import MemoryListPosition
 from framework.memory.recall import (
     ArchivalRecall,
     CoreRecall,
@@ -52,6 +52,7 @@ from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
+
 
 # ``(scope, agent_id, kind, content, valid_until, content_embedding_model)``. A memory add reuses an existing row only
 # on an exact key match; core keys carry no expiry or embedding model.
@@ -155,61 +156,52 @@ ORDER BY
 """
 
 
-# Semantic branch. Cosine similarity (``1 - distance``) against the archival
-# row embeddings, ordered by raw distance so the HNSW ``vector_cosine_ops``
-# index is usable. ``min_score`` is the pre-fusion relevance floor on the
-# cosine scale (0..1). Rows embedded by another model are excluded here until
-# the re-embed job rewrites them; the keyword branch still reaches them.
+# Exact ranking within the authorized scope. The materialized boundary prevents
+# a legal incremental-sort/HNSW plan from filtering a tenant-wide ANN sample.
+# Compute distance only for this owner's live, matching-model rows, then apply
+# the semantic floor and stable tie ordering. Keyword recall remains separate.
 ARCHIVAL_VECTOR_SQL = f"""
-SELECT
-    id::text AS id,
-    scope,
-    agent_id,
-    kind,
-    content,
-    source_conversation_id,
-    valid_until,
-    updated_at,
-    (1 - (content_embedding <=> CAST(:query_embedding AS vector))) AS score
-FROM memories
-WHERE {_ARCHIVAL_SCOPE_FILTER}
-  AND content_embedding IS NOT NULL
-  AND content_embedding_model = :embedding_model
-  AND (1 - (content_embedding <=> CAST(:query_embedding AS vector))) >= CAST(:min_score AS double precision)
-ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
+WITH scoped AS MATERIALIZED (
+    SELECT id::text AS id, scope, agent_id, kind, content,
+           source_conversation_id, valid_until, updated_at,
+           content_embedding <=> CAST(:query_embedding AS vector) AS distance
+    FROM memories
+    WHERE {_ARCHIVAL_SCOPE_FILTER}
+      AND content_embedding IS NOT NULL
+      AND content_embedding_model = :embedding_model
+)
+SELECT id, scope, agent_id, kind, content, source_conversation_id,
+       valid_until, updated_at, (1 - distance) AS score
+FROM scoped
+WHERE (1 - distance) >= CAST(:min_score AS double precision)
+ORDER BY distance, id
 LIMIT :limit
 """
-
 
 # Sleep-time consolidation candidate selection: the unexpired archival rows in exactly one scope (``agent_id`` is
 # NULL for user scope and matched exactly for agent scope) nearest the conversation slice's embedding.
 ARCHIVAL_SCOPE_CANDIDATES_SQL = """
-SELECT
-    id::text AS id,
-    owner_user_id,
-    scope,
-    agent_id,
-    kind,
-    content,
-    source_conversation_id,
-    scope_partition_key,
-    valid_until,
-    content_embedding_model,
-    created_at,
-    updated_at
-FROM memories
-WHERE owner_user_id = :user_id
-  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
-  AND kind = 'archival'
-  AND content_embedding IS NOT NULL
-  AND content_embedding_model = :embedding_model
-  AND scope = :scope
-  AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)
-  AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
-ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
+WITH scoped AS MATERIALIZED (
+    SELECT id::text AS id, owner_user_id, scope, agent_id, kind, content,
+           source_conversation_id, scope_partition_key, valid_until,
+           content_embedding_model, created_at, updated_at,
+           content_embedding <=> CAST(:query_embedding AS vector) AS distance
+    FROM memories
+    WHERE owner_user_id = :user_id
+      AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
+      AND kind = 'archival'
+      AND content_embedding IS NOT NULL
+      AND content_embedding_model = :embedding_model
+      AND scope = :scope
+      AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)
+      AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+)
+SELECT id, owner_user_id, scope, agent_id, kind, content, source_conversation_id,
+       scope_partition_key, valid_until, content_embedding_model, created_at, updated_at
+FROM scoped
+ORDER BY distance, id
 LIMIT :limit
 """
-
 
 # Archival rows, across every owner and partition, whose vector is missing or from another model.
 _ARCHIVAL_NEEDS_EMBEDDING_SQL = """
@@ -817,7 +809,9 @@ class _MemoryMixin:
     ) -> list[Any]:
         conditions: list[Any] = [
             Memory.owner_user_id == owner_user_id,
-            Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+            Memory.scope_partition_key.is_(None)
+            if scope_partition_key is None
+            else Memory.scope_partition_key == scope_partition_key,
         ]
         if scope is not None:
             conditions.append(Memory.scope == scope)
@@ -836,11 +830,14 @@ class _MemoryMixin:
         kind: str | None = None,
         limit: int | None = None,
         offset: int = 0,
+        after: MemoryListPosition | None = None,
         scope_partition_key: str | None = None,
     ) -> list[MemoryData]:
         """List a user's memories, expired archival rows included, optionally filtered by scope/kind."""
         try:
             async with self.async_session_factory() as session:
+                kind_rank = literal_column("CASE WHEN kind = 'core' THEN 1 ELSE 0 END")
+                scope_rank = literal_column("CASE WHEN scope = 'user' THEN 1 ELSE 0 END")
                 stmt = (
                     select(Memory)
                     .where(
@@ -853,12 +850,24 @@ class _MemoryMixin:
                         )
                     )
                     .order_by(
-                        case((Memory.kind == "core", 0), else_=1),
-                        case((Memory.scope == "user", 0), else_=1),
+                        desc(kind_rank),
+                        desc(scope_rank),
                         desc(Memory.updated_at),
                         desc(Memory.id),
                     )
                 )
+                if after is not None:
+                    if offset:
+                        raise ValueError("after and a nonzero offset cannot be combined")
+                    stmt = stmt.where(
+                        tuple_(kind_rank, scope_rank, Memory.updated_at, Memory.id)
+                        < tuple_(
+                            1 if after.kind == "core" else 0,
+                            1 if after.scope == "user" else 0,
+                            after.updated_at,
+                            uuid.UUID(after.id),
+                        )
+                    )
                 if offset:
                     stmt = stmt.offset(offset)
                 if limit is not None:
@@ -1281,19 +1290,6 @@ class _MemoryMixin:
                 if query_embedding is None:
                     return ArchivalRecall(matches=keyword_matches, search="list")
 
-                # Raise HNSW ef_search above pgvector's default (40) so the
-                # ANN traversal visits enough candidates that the highly
-                # selective scope post-filter (owner/scope/agent) doesn't drop
-                # the true per-user nearest rows as the tenant table grows.
-                # Floor to the candidate pool, cap at the shared max. SET LOCAL
-                # only survives inside a transaction: the session's autobegin
-                # transaction (opened by the keyword read above and never
-                # committed in this read path) carries it to the vector
-                # SELECT below.
-                effective_ef = min(
-                    max(settings.PGVECTOR_HNSW_EF_SEARCH, candidate_limit), settings.PGVECTOR_HNSW_EF_SEARCH_MAX
-                )
-                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
                 vector_result = await session.execute(
                     text(ARCHIVAL_VECTOR_SQL),
                     {
@@ -1405,15 +1401,6 @@ class _MemoryMixin:
             raise ValueError(f"select_archival_candidates: limit must be a positive integer, got {limit}")
         try:
             async with self.async_session_factory() as session:
-                # Pure-vector probe with no keyword backstop: raise HNSW ef_search
-                # above pgvector's default (40) so the single-scope post-filter
-                # doesn't drop the true nearest candidates at scale. Floor to the
-                # LIMIT, cap at the shared max. SET LOCAL survives only inside a
-                # transaction; the session's autobegin transaction (opened by this
-                # SET LOCAL and never committed on this read path) carries it to
-                # the SELECT below.
-                effective_ef = min(max(settings.PGVECTOR_HNSW_EF_SEARCH, limit), settings.PGVECTOR_HNSW_EF_SEARCH_MAX)
-                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
                 result = await session.execute(
                     text(ARCHIVAL_SCOPE_CANDIDATES_SQL),
                     {

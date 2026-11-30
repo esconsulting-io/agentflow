@@ -34,10 +34,9 @@ from framework.database.connection import get_database
 from framework.llm import litellm_service
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-_PROCESS_HELPER = Path(__file__).parents[1] / "fixtures" / "provider_cost_process.py"
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -53,7 +52,7 @@ async def _run_provider_cost_process(
     payload_path: Path | None = None,
     expected_returncode: int = 0,
 ) -> str:
-    command = [sys.executable, str(_PROCESS_HELPER), action, "--tenant", tenant]
+    command = [sys.executable, "-m", "tests.fixtures.provider_cost_process", action, "--tenant", tenant]
     if payload_path is not None:
         command.extend(("--payload", str(payload_path)))
     process = await asyncio.create_subprocess_exec(
@@ -225,7 +224,6 @@ async def _assert_uncertain_attempt_parked(outbox_id: str, usage_event_key: str)
         assert "uncertain exposure retained" in row["last_error"]
 
 
-@pytest.mark.asyncio
 async def test_dispatch_intent_survives_a_hard_process_exit_and_is_recoverable(
     processing_tenant: str,
     tmp_path: Path,
@@ -265,7 +263,6 @@ async def test_dispatch_intent_survives_a_hard_process_exit_and_is_recoverable(
         await _cleanup(usage_event_key)
 
 
-@pytest.mark.asyncio
 async def test_a_stale_dispatchable_attempt_retains_evidence_without_a_charge(
     processing_tenant: str,
     tmp_path: Path,
@@ -286,7 +283,6 @@ async def test_a_stale_dispatchable_attempt_retains_evidence_without_a_charge(
         await _cleanup(usage_event_key)
 
 
-@pytest.mark.asyncio
 async def test_an_unbounded_stale_dispatch_is_parked_rather_than_invented(
     processing_tenant: str,
     tmp_path: Path,
@@ -332,7 +328,6 @@ async def test_an_unbounded_stale_dispatch_is_parked_rather_than_invented(
         await _cleanup(usage_event_key)
 
 
-@pytest.mark.asyncio
 async def test_a_legacy_reservation_only_dispatch_remains_unresolved(
     processing_tenant: str,
     tmp_path: Path,
@@ -355,7 +350,6 @@ async def test_a_legacy_reservation_only_dispatch_remains_unresolved(
         await _cleanup(usage_event_key)
 
 
-@pytest.mark.asyncio
 async def test_uncertain_recovery_stays_non_charging_across_a_process_restart(
     processing_tenant: str,
     tmp_path: Path,
@@ -378,7 +372,6 @@ async def test_uncertain_recovery_stays_non_charging_across_a_process_restart(
         await _cleanup(usage_event_key)
 
 
-@pytest.mark.asyncio
 async def test_the_provider_is_reached_only_after_the_intent_is_durable(
     processing_tenant: str,
     funded_processing_tenant,

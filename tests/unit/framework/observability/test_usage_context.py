@@ -11,8 +11,6 @@ from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, p
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _principal(user_id: str, *, kind: str = "human") -> AuthenticatedPrincipal:
     if user_id.startswith("afp:v1:"):
@@ -46,7 +44,6 @@ def test_set_and_reset_restore_defaults() -> None:
     assert get_usage_principal_type() == "system"
 
 
-@pytest.mark.asyncio
 async def test_isolation_between_concurrent_requests() -> None:
     observed: dict[str, tuple[str | None, str]] = {}
 
@@ -84,7 +81,6 @@ async def test_isolation_between_concurrent_requests() -> None:
         current_auth_principal.reset(parent_token)
 
 
-@pytest.mark.asyncio
 async def test_child_task_inherits_parent_snapshot_but_edits_are_local() -> None:
     token = current_auth_principal.set(_principal(canonical_test_user_id("auth0|parent")))
 

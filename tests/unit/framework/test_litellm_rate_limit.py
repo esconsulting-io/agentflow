@@ -10,8 +10,6 @@ from framework.llm.litellm_service import (
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = pytest.mark.unit
-
 _ALICE_USER_ID = canonical_test_user_id("auth0|alice")
 
 
@@ -43,17 +41,6 @@ class _RateLimitRedis:
 
     async def delete(self, key: str) -> None:
         self.store.pop(key, None)
-
-
-async def test_recorded_spend_lookup_failure_fails_closed(monkeypatch):
-    async def fail_lookup(_tenant_id: str, _user_id: str | None) -> tuple[float, float]:
-        raise RuntimeError("database unavailable")
-
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(litellm_service, "_recorded_monthly_usage_spends_in_current_tenant", fail_lookup)
-
-    with pytest.raises(RuntimeError, match="refusing budget enforcement"):
-        await litellm_service._recorded_monthly_usage_spends("tenant-a", "user-a")
 
 
 async def test_preflight_uses_authenticated_user_id(monkeypatch):

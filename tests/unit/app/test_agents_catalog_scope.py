@@ -5,13 +5,10 @@ import pytest
 
 from app.endpoints import agents
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("partition_enabled", [False, True])
 async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypatch, partition_enabled):
-    from app.endpoints import execution
+    from app import agent_start_service as execution
     from config import settings
     from framework.models.enums import ExecutionType
     from tests.fixtures.principals import authenticated_principal_fixture

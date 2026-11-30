@@ -8,7 +8,6 @@ import pytest
 from scripts import recover_funder_authority as operator
 
 
-@pytest.mark.asyncio
 async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
     loaded = MagicMock()
 
@@ -28,7 +27,6 @@ async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
     database.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_extension_failure_prevents_worker_start(monkeypatch):
     monkeypatch.setattr(
         "framework.extensions.loader.load_configured_extensions",

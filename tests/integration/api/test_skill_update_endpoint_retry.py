@@ -191,6 +191,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
             first = await client.patch(f"/api/v1/skills/{skill_id}", json=payload)
             assert first.status_code == 409
             assert first.json() == {
+                "request_id": first.headers["X-Request-ID"],
                 "code": "required_tool_conflict",
                 "message": f"Required tools are missing or unavailable: {tool_name}",
                 "details": None,

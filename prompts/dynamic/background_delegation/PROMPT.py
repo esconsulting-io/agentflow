@@ -1,7 +1,7 @@
 """Background sub-agent delegation guidance for the orchestrator.
 
 Only rendered when background dispatch is actually available for the current
-request: it needs tenant + user context AND an INTERNAL_API_TOKEN, the same
+request: it needs tenant + user context and an available installation-owned internal proxy, the same
 prerequisites ``_require_background_internal_auth`` enforces before a
 non-blocking sub-agent dispatch. Without them the parent-facing background
 tools cannot run, so this block omits itself to keep those tokens off every
@@ -13,21 +13,31 @@ per tool so cached content never leaks across availability states.
 from __future__ import annotations
 
 from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
+from framework.extensions.registry import extension_registry
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
-from framework.services.internal_service_credentials import get_internal_api_token
 
 _DELEGATION_TOOL = "get_agent_progress"
 _MESSAGING_TOOL = "message_agent"
 _CANCEL_TOOL = "stop_agent"
 
-_delegation_tool_scope_key = make_tool_scope_key(_DELEGATION_TOOL)
 _messaging_tool_scope_key = make_tool_scope_key(_MESSAGING_TOOL)
 _cancel_tool_scope_key = make_tool_scope_key(_CANCEL_TOOL)
 
 
+def _can_delegate() -> bool:
+    return bool(
+        get_tenant_id()
+        and get_user_id()
+        and tools_available(_DELEGATION_TOOL)
+        and extension_registry.internal_proxy_available()
+    )
+
+
 def _background_delegation_scope_key() -> str:
-    return f"{_delegation_tool_scope_key()}|{_messaging_tool_scope_key()}|{_cancel_tool_scope_key()}"
+    if not _can_delegate():
+        return "unavailable"
+    return f"available|{_messaging_tool_scope_key()}|{_cancel_tool_scope_key()}"
 
 
 _BASE_GUIDANCE = (
@@ -73,18 +83,9 @@ _CANCEL_GUIDANCE = (
     description="How to dispatch and manage background sub-agents, shown only when background dispatch is available.",
     scope_key=_background_delegation_scope_key,
 )
-async def render(ctx: PromptContext | None = None) -> str:
-    if not (get_tenant_id() and get_user_id() and get_internal_api_token()):
+async def render() -> str:
+    if not _can_delegate():
         raise PromptBlockEmpty()
-    ctx = ctx or PromptContext.current(agent_name="MainAgent")
-    if ctx.available_tool_names is None:
-        from framework.registry import tool_registry
-
-        effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
-        if _DELEGATION_TOOL not in effective_tool_names:
-            raise PromptBlockEmpty()
-    if not tools_available(_DELEGATION_TOOL):
-        raise SkipPromptBlockCache("", reason=f"{_DELEGATION_TOOL} unavailable")
     parts = [_BASE_GUIDANCE]
     if tools_available(_MESSAGING_TOOL):
         parts.append(_MESSAGING_GUIDANCE)

@@ -4,38 +4,37 @@
 import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
+import math
 import time
 from typing import Any
 import uuid
 
-import litellm
-
+from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+from framework.billing.pricing import CostBreakdown
+from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_rate_cards import price_provider_rate_card
+from framework.billing.provider_usage_pricing import (
+    apply_estimated_ceiling,
+    captured_rate_card_dimensions,
+    estimated_ceiling_breakdown,
+    rate_card_accounting_model_name,
+    response_model_name,
+)
+from framework.billing.usage_recording import record_llm_usage_event, record_provider_attempt_failure
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError
 from framework.llm.litellm_service import (
-    CostBreakdown,
-    LLMUsageAccountingError,
-    ModelPricingMissingError,
-    ProviderChargePlan,
-    _apply_estimated_ceiling,
-    _captured_rate_card_dimensions,
-    _estimated_ceiling_breakdown,
-    _rate_card_accounting_model_name,
-    _response_model_name,
     admit_llm_request,
-    arm_provider_dispatch_accounting,
     attach_provider_request_correlation,
-    capture_provider_charge_plan,
-    provider_rejection_proves_no_spend,
-    record_llm_usage_event,
-    record_provider_attempt_failure,
     require_provider_execution_accounting,
 )
 from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL
+from framework.llm.providers.errors import provider_rejection_proves_no_spend
+from framework.llm.providers.litellm_transport import send_rerank
 from framework.llm.usage_helpers import rerank_input_pricing, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
@@ -105,9 +104,9 @@ class LiteLLMReranker:
         charge_plan: ProviderChargePlan | None = None,
     ) -> None:
         requested_model = requested_model or self.model
-        served_model = _response_model_name(response, resolved_model) if response is not None else resolved_model
+        served_model = response_model_name(response, resolved_model) if response is not None else resolved_model
         accounting_model = (
-            _rate_card_accounting_model_name(served_model, charge_plan=charge_plan)
+            rate_card_accounting_model_name(served_model, charge_plan=charge_plan)
             if charge_plan is not None and charge_plan.rate_card is not None
             else served_model
         )
@@ -128,8 +127,8 @@ class LiteLLMReranker:
             # unavailable for the model the provider served. Bound the charge
             # rather than raising after the spend and losing it. With no basis
             # at all this still re-raises.
-            ceiling = _apply_estimated_ceiling(
-                _estimated_ceiling_breakdown(
+            ceiling = apply_estimated_ceiling(
+                estimated_ceiling_breakdown(
                     requested_model_name=requested_model,
                     charge_plan=charge_plan,
                     input_tokens=input_tokens,
@@ -190,8 +189,8 @@ class LiteLLMReranker:
                 # The captured card prices the requested model but carries no
                 # meter for the one the provider served. The provider was still
                 # paid, so bound the charge instead of raising after the spend.
-                ceiling = _apply_estimated_ceiling(
-                    _estimated_ceiling_breakdown(
+                ceiling = apply_estimated_ceiling(
+                    estimated_ceiling_breakdown(
                         requested_model_name=requested_model,
                         charge_plan=charge_plan,
                         input_tokens=input_tokens,
@@ -207,7 +206,7 @@ class LiteLLMReranker:
                     rate_card=charge_plan.rate_card,
                     model=accounting_model,
                     operation=charge_plan.operation,
-                    request_dimensions=_captured_rate_card_dimensions(
+                    request_dimensions=captured_rate_card_dimensions(
                         charge_plan=charge_plan,
                         model=accounting_model,
                         service_tier=None,
@@ -352,7 +351,7 @@ class LiteLLMReranker:
             if kwargs.get("success") or kwargs.get("provider_outcome_uncertain"):
                 raise LLMUsageAccountingError("Rerank usage could not be durably recorded") from exc
             logger.warning(
-                f"Rerank usage recording failed (non-fatal): {exc}",
+                f"Rerank usage recording failed ({type(exc).__name__})",
                 event="rerank.usage_recording_failed",
                 data={"model": kwargs.get("resolved_model"), "tenant": kwargs.get("tenant_id")},
             )
@@ -395,16 +394,14 @@ class LiteLLMReranker:
             "query": query,
             "documents": doc_texts,
             "top_n": top_n,
-            "custom_llm_provider": resolved_model_name.split("/", 1)[0],
             "return_documents": self.return_documents,
-            "num_retries": 0,
         }
 
         try:
             credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model_name)
         except Exception as exc:
             logger.warning(
-                f"Rerank API key resolution failed for {resolved_model_name}: {exc}",
+                f"Rerank API key resolution failed for {resolved_model_name} ({type(exc).__name__})",
                 event="rerank.api_key_resolution_failed",
                 data={"model": resolved_model_name, "tenant": tenant_id},
             )
@@ -443,11 +440,11 @@ class LiteLLMReranker:
                 resolved_model_name=resolved_model_name,
             )
             provider_started = True
-            response: Any = await litellm.arerank(**rerank_kwargs)
+            response: Any = await send_rerank(rerank_kwargs)
         except (asyncio.CancelledError, Exception) as exc:
             provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
             logger.warning(
-                f"Rerank provider call failed for {resolved_model_name}: {exc}",
+                f"Rerank provider call failed for {resolved_model_name} ({type(exc).__name__})",
                 event="rerank.provider_call_failed",
                 data={
                     "model": resolved_model_name,
@@ -493,35 +490,36 @@ class LiteLLMReranker:
         )
 
         # Map reranked results back to original documents
-        reranked_docs = []
+        ranked_results: list[tuple[int, float | int]] = []
+        seen_indices: set[int] = set()
 
         for result in response.results:
-            # Handle both object and dict responses
-            if isinstance(result, dict):
-                index = result.get("index")
-                relevance_score = result.get("relevance_score")
-            else:
-                index = result.index
-                relevance_score = result.relevance_score
-
-            # result.index points to original document position. A malformed or
-            # partial provider response (missing/non-int index, or index out of
-            # range) must surface as a typed error naming the model rather than
-            # an opaque TypeError/IndexError, mirroring the provider-call
-            # failure path above.
-            if not isinstance(index, int) or not (0 <= index < len(documents)):
-                logger.warning(
-                    f"Rerank response returned invalid document index {index!r} for {self.model}",
-                    event="rerank.invalid_result_index",
-                    data={"model": self.model, "index": index, "document_count": len(documents)},
-                )
+            index = usage_field(result, "index")
+            relevance_score = usage_field(result, "relevance_score")
+            if type(index) is not int or not (0 <= index < len(documents)):
                 raise VectorDBError(
                     message=(
                         f"Rerank model {self.model} returned an invalid document index "
-                        f"{index!r} (expected 0 <= index < {len(documents)})"
+                        f"(expected 0 <= index < {len(documents)})"
                     ),
                     operation="rerank",
                 )
+            if index in seen_indices:
+                raise VectorDBError(
+                    message=f"Rerank model {self.model} returned a duplicate document index",
+                    operation="rerank",
+                )
+            if type(relevance_score) not in (int, float) or not -math.inf < relevance_score < math.inf:
+                raise VectorDBError(
+                    message=f"Rerank model {self.model} returned an invalid relevance score",
+                    operation="rerank",
+                )
+            seen_indices.add(index)
+            ranked_results.append((index, relevance_score))
+
+        # Validate the complete response before changing shared candidate metadata.
+        reranked_docs = []
+        for index, relevance_score in ranked_results:
             original_doc = documents[index]
 
             # Update score in metadata (metadata is now always a dict)

@@ -8,11 +8,23 @@ create, partial update (including catalog availability), and delete. Agent assig
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from datetime import datetime
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictStr, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictStr,
+    ValidationError,
+    model_validator,
+)
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +36,6 @@ from app.endpoints.catalog_scope import (
     get_catalog_principal,
 )
 from app.endpoints.control_plane_permissions import has_skill_scope_for_machine
-from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.scope_selection import resolve_admin_scope_selection
 from app.endpoints.shared import (
@@ -34,28 +45,42 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
-from framework.agents.access import can_access_admin_agents
 from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
+from framework.database.migration_models import SkillDefinitionVersion
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
-from framework.services.agent_tool_requirements import RequiredResourceError
-from framework.services.brand_profile_service import BRAND_SKILL_NAME
+from framework.services.agent_tool_requirements import (
+    RequiredResourceError,
+    ToolGrantChanges,
+    preview_skill_tool_grants,
+)
+from framework.services.brand_profile_service import is_managed_brand_skill
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
+from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.services.catalog_draft_service import (
+    CatalogDraftError,
+    assign_saved_catalog_draft,
+    lock_catalog_draft,
+    mark_catalog_draft_created,
+    require_catalog_draft,
+)
 from framework.services.catalog_scope_policy import can_manage_catalog_owner
 from framework.skills import (
     Skill,
     SkillFileEntry,
     get_skill_by_id,
     get_skill_file_content,
+    list_skill_file_contents,
     list_skill_file_entries,
     list_skills,
 )
+from framework.skills.content_review import SkillReviewFlag, skill_review_flags
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
@@ -193,24 +218,20 @@ class SkillFile(BaseModel):
     content: str
 
 
-async def _is_skill_admin(current_user: AuthenticatedPrincipal) -> bool:
-    return can_access_admin_agents(current_user) and await is_tenant_admin_principal(
-        current_user, detail=_SKILL_ADMIN_MESSAGE
-    )
-
-
 def _permission_denied() -> ApiError:
     return ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _SKILL_ADMIN_MESSAGE)
 
 
 async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
-    if not await _is_skill_admin(current_user):
+    if not principal_can_administer_agent_resources(current_user):
         raise _permission_denied()
 
 
 async def _can_write_skills(current_user: AuthenticatedPrincipal) -> bool:
     """Whether the caller may change skill definitions, catalog availability, and agent assignments."""
-    return await _is_skill_admin(current_user) and has_skill_scope_for_machine(current_user, "skills:write")
+    return principal_can_administer_agent_resources(current_user) and has_skill_scope_for_machine(
+        current_user, "skills:write"
+    )
 
 
 async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
@@ -234,7 +255,7 @@ async def _require_visible_skill(
 ) -> Skill:
     """A skill the caller may read: unavailable skills are visible to skill admins only."""
     skill = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=include_body, session=session)
-    if skill is None or (not skill.available and not await _is_skill_admin(current_user)):
+    if skill is None or (not skill.available and not principal_can_administer_agent_resources(current_user)):
         raise _skill_not_found(skill_id)
     return skill
 
@@ -249,7 +270,7 @@ async def _require_any_skill(db: PostgreSQLDatabase, skill_id: UUID) -> Skill:
 
 def _is_managed_skill(skill: Skill) -> bool:
     """The brand skill is rendered from the brand profile; direct skill edits would be overwritten."""
-    return skill.name == BRAND_SKILL_NAME
+    return is_managed_brand_skill(skill.name, is_system_skill=skill.is_system_skill)
 
 
 def _guard_editable_definition(skill: Skill) -> None:
@@ -393,26 +414,6 @@ async def _written_skill_detail(
     return await _skill_detail_for_writer(db, skill, current_user=current_user)
 
 
-async def _record_skill_audit(
-    current_user: AuthenticatedPrincipal,
-    *,
-    action: Literal["skill.create", "skill.update", "skill.delete"],
-    skill_id: str,
-    before: SkillDetail | None,
-    after: SkillDetail | None,
-) -> None:
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
-        action=action,
-        resource_type="skill",
-        resource_id=skill_id,
-        before=None if before is None else before.model_dump(mode="json"),
-        after=None if after is None else after.model_dump(mode="json"),
-    )
-
-
 @router.get(
     "/skills",
     summary="List skills",
@@ -435,6 +436,12 @@ async def list_catalog_skills(
         include_unavailable=include_unavailable,
         name=name,
     )
+
+
+@router.post("/skills/review", summary="Review authored skill text", responses=api_error_responses(403))
+async def review_skill(request: SkillDraftContent, current_user: CurrentUser) -> list[SkillReviewFlag]:
+    await _require_skill_write(current_user)
+    return skill_review_flags((request.description, request.body, *request.files.values()))
 
 
 @router.post(
@@ -478,6 +485,153 @@ async def get_skill_detail(skill_id: SkillIdPath, current_user: CurrentUser) -> 
 
 
 @router.get(
+    "/skills/{skill_id}/export",
+    summary="Export a portable skill definition and its support files",
+    response_model=SkillDraftContent,
+    responses=api_error_responses(404),
+)
+async def export_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> SkillDraftContent:
+    """Return a document accepted by skill creation, without tenant grants or owner identity."""
+    include_unavailable = principal_can_administer_agent_resources(current_user)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        # Export definition and file bodies from one revision, even during a concurrent edit.
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        document, _ = await _read_skill_document(db, skill_id, include_unavailable, session)
+    return document
+
+
+async def _read_skill_document(
+    db: PostgreSQLDatabase, skill_id: UUID, include_unavailable: bool, session: AsyncSession
+) -> tuple[SkillDraftContent, int]:
+    skill = await get_skill_by_id(db, skill_id, include_unavailable=include_unavailable, session=session)
+    if skill is None:
+        raise _skill_not_found(skill_id)
+    files = await list_skill_file_contents(db, skill.id, session=session)
+    document = SkillDraftContent(
+        name=skill.name,
+        description=skill.description,
+        body=skill.require_body(),
+        frontmatter=skill.require_frontmatter(),
+        tags=list(skill.tags),
+        required_tools=sorted(skill.required_tools),
+        required_artifacts=sorted(skill.required_artifacts),
+        required_skills=sorted(skill.required_skills),
+        files=dict(files),
+    )
+    return document, skill.revision
+
+
+class SkillVersionSummary(BaseModel):
+    revision: int
+    superseded_at: datetime
+    superseded_by_user_id: str | None
+
+
+class RestoreSkillVersionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(strict=True, ge=1)
+
+
+SkillVersionPath = Annotated[int, Path(ge=1)]
+
+
+async def _require_skill_history_access(
+    db: PostgreSQLDatabase, skill_id: UUID, principal: AuthenticatedPrincipal
+) -> None:
+    await _require_skill_write(principal)
+    _guard_editable_definition(await _require_any_skill(db, skill_id))
+
+
+@router.get("/skills/{skill_id}/versions", responses=api_error_responses(403, 404, 409))
+async def list_skill_versions(
+    skill_id: SkillIdPath,
+    current_user: CurrentUser,
+    before_revision: Annotated[int | None, Query(ge=1)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> list[SkillVersionSummary]:
+    db = await get_database()
+    await _require_skill_history_access(db, skill_id, current_user)
+    version = SkillDefinitionVersion
+    query = select(version.revision, version.superseded_at, version.superseded_by_user_id).where(
+        version.skill_id == skill_id
+    )
+    if before_revision is not None:
+        query = query.where(version.revision < before_revision)
+    async with db.async_session_factory() as session:
+        rows = await session.execute(query.order_by(version.revision.desc()).limit(limit))
+        return [SkillVersionSummary.model_validate(row) for row in rows.mappings()]
+
+
+@router.get("/skills/{skill_id}/versions/{revision}", responses=api_error_responses(403, 404, 409))
+async def get_skill_version(
+    skill_id: SkillIdPath, revision: SkillVersionPath, current_user: CurrentUser
+) -> SkillDraftContent:
+    db = await get_database()
+    await _require_skill_history_access(db, skill_id, current_user)
+    async with db.async_session_factory() as session:
+        document = await session.scalar(
+            select(SkillDefinitionVersion.document).where(
+                SkillDefinitionVersion.skill_id == skill_id, SkillDefinitionVersion.revision == revision
+            )
+        )
+    if document is None:
+        raise ApiError(404, "skill_version_not_found", f"No stored definition for skill revision {revision}.")
+    return SkillDraftContent.model_validate(document)
+
+
+class SkillDefinitionChange(BaseModel):
+    field: str
+    file_path: str | None = None
+    current: JsonValue
+    previous: JsonValue
+
+
+class SkillVersionComparison(BaseModel):
+    current_revision: int
+    changes: list[SkillDefinitionChange]
+
+
+@router.get("/skills/{skill_id}/versions/{revision}/comparison", responses=api_error_responses(403, 404, 409))
+async def compare_skill_version(
+    skill_id: SkillIdPath, revision: SkillVersionPath, current_user: CurrentUser
+) -> SkillVersionComparison:
+    previous = await get_skill_version(skill_id, revision, current_user)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        current, current_revision = await _read_skill_document(db, skill_id, True, session)
+    changes = []
+    for field in SkillDraftContent.model_fields:
+        if field == "files":
+            for path in sorted(previous.files.keys() | current.files.keys()):
+                before, now = previous.files.get(path), current.files.get(path)
+                if before != now:
+                    changes.append(SkillDefinitionChange(field=field, file_path=path, current=now, previous=before))
+        else:
+            before, now = getattr(previous, field), getattr(current, field)
+            if field in {"required_tools", "required_skills", "required_artifacts"}:
+                before, now = sorted(before), sorted(now)
+            if before != now:
+                changes.append(SkillDefinitionChange(field=field, current=now, previous=before))
+    return SkillVersionComparison(current_revision=current_revision, changes=changes)
+
+
+@router.post("/skills/{skill_id}/versions/{revision}/restore", responses=api_error_responses(403, 404, 409, 422))
+async def restore_skill_version(
+    skill_id: SkillIdPath, revision: SkillVersionPath, request: RestoreSkillVersionRequest, current_user: CurrentUser
+) -> SkillDetail:
+    document = await get_skill_version(skill_id, revision, current_user)
+    patch = SkillUpdateRequest.model_validate(
+        {
+            **document.model_dump(exclude={"name"}),
+            "expected_revision": request.expected_revision,
+        }
+    )
+    return await _update_skill(patch, skill_id, current_user, restored_from_revision=revision)
+
+
+@router.get(
     "/skills/{skill_id}/files/{file_path:path}",
     summary="Get one support file of a skill",
     response_model=SkillFile,
@@ -512,13 +666,67 @@ async def create_skill(
     current_user: CurrentUser,
     http_request: Request,
 ) -> SkillDetail:
+    return await _create_skill(request, current_user, http_request)
+
+
+class SkillFromDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft_id: str = Field(min_length=1, max_length=255)
+    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
+        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
+    )
+
+
+@router.post(
+    "/skills/from-draft",
+    response_model=SkillDetail,
+    status_code=201,
+    responses=api_error_responses(403, 404, 409, 422, 503),
+)
+async def create_skill_from_draft(
+    request: SkillFromDraftRequest,
+    current_user: CurrentUser,
+    http_request: Request,
+) -> SkillDetail:
+    await _require_skill_write(current_user)
+    try:
+        draft = await require_catalog_draft(request.draft_id, "skill", current_user.user_id)
+        db = await get_database()
+        saved_id = await assign_saved_catalog_draft(
+            request.draft_id, "skill", draft.content, request.agent_ids, current_user
+        )
+        if saved_id is not None:
+            await invalidate_tenant_runtime_caches(tools=True, operation="skill draft assignment")
+            return await _written_skill_detail(db, UUID(saved_id), current_user=current_user)
+        definition = SkillCreateRequest.model_validate({**draft.content, "agent_ids": request.agent_ids})
+        return await _create_skill(
+            definition, current_user, http_request, draft_id=request.draft_id, draft_content=draft.content
+        )
+    except AgentsNotFoundError as exc:
+        raise ApiError(
+            404, "agent_not_found", "Selected agent does not exist.", {"agent_ids": list(exc.agent_ids)}
+        ) from exc
+    except CatalogDraftError as exc:
+        raise ApiError(409, "catalog_draft_conflict", str(exc)) from exc
+    except ValidationError as exc:
+        raise ApiError(409, "skill_draft_invalid", "The persisted skill draft is invalid.") from exc
+
+
+async def _create_skill(
+    request: SkillCreateRequest,
+    current_user: CurrentUser,
+    http_request: Request,
+    *,
+    draft_id: str | None = None,
+    draft_content: dict[str, Any] | None = None,
+) -> SkillDetail:
     """Create a custom skill and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
     await _require_skill_write(current_user)
     selection = cached_catalog_scope_selection(http_request, current_user)
     if selection is None and selected_scope_headers_present(http_request):
         selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Skill creation")
     creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
-    if request.name == BRAND_SKILL_NAME:
+    if is_managed_brand_skill(request.name, is_system_skill=True):
         # The brand skill row has a deterministic id owned by the brand profile renderer; a tenant row with
         # this name would collide with it on the next render even after the bootstrapped row is gone.
         raise ApiError(
@@ -528,20 +736,44 @@ async def create_skill(
         )
     db = await get_database()
     try:
-        row = await db.create_db_skill(
-            name=request.name,
-            description=request.description,
-            body=request.body,
-            tags=request.tags,
-            required_tools=request.required_tools,
-            required_artifacts=request.required_artifacts,
-            required_skills=request.required_skills,
-            frontmatter=request.frontmatter,
-            files=request.files,
-            created_by_user_id=current_user.user_id,
-            creation_scope_path=creation_scope_path,
-            agent_ids=request.agent_ids,
-        )
+        async with db.async_session_factory() as session:
+            draft = None
+            if draft_id is not None:
+                if draft_content is None:
+                    raise ValueError("A draft finalization requires its persisted content")
+                draft = await lock_catalog_draft(session, draft_id, "skill", draft_content)
+                if draft.state.get("created"):
+                    return await _written_skill_detail(db, UUID(draft.state["skill_id"]), current_user=current_user)
+            ToolGrantChanges.track(session)
+            row = await db.create_db_skill(
+                name=request.name,
+                description=request.description,
+                body=request.body,
+                tags=request.tags,
+                required_tools=request.required_tools,
+                required_artifacts=request.required_artifacts,
+                required_skills=request.required_skills,
+                frontmatter=request.frontmatter,
+                files=request.files,
+                created_by_user_id=current_user.user_id,
+                creation_scope_path=creation_scope_path,
+                agent_ids=request.agent_ids,
+                session=session,
+            )
+            if draft is not None:
+                await mark_catalog_draft_created(session, draft, "skill", row["id"], assigned=bool(request.agent_ids))
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="skill.create",
+                kind="skill",
+                resource_id=row["id"],
+                before=None,
+                after=request.model_dump(mode="json"),
+                skill_text_flags=skill_review_flags((request.description, request.body, *request.files.values())),
+                origin_draft=draft,
+            )
+            await session.commit()
     except AgentsNotFoundError as exc:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
@@ -553,12 +785,49 @@ async def create_skill(
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
         raise ApiError(status.HTTP_409_CONFLICT, "skill_name_taken", f"Skill '{request.name}' already exists.") from exc
-    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     if request.agent_ids:
         await invalidate_tenant_runtime_caches(tools=True, operation="skill creation")
+    elif broadcast := invalidate_tenant_prompt_block_cache(current_user.tenant_name):
+        await broadcast
     response = await _written_skill_detail(db, UUID(row["id"]), current_user=current_user)
-    await _record_skill_audit(current_user, action="skill.create", skill_id=response.id, before=None, after=response)
     return response
+
+
+class SkillToolGrantPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    required_tools: SkillRequiredTools
+    expected_revision: int = Field(strict=True, ge=1)
+
+
+class SkillAgentToolGrant(BaseModel):
+    agent_id: str
+    agent_name: str
+    added_tools: list[str]
+
+
+@router.post(
+    "/skills/{skill_id}/tool-grants/preview",
+    summary="Preview tool grants for a proposed skill edit",
+    responses=api_error_responses(403, 404, 409),
+)
+async def preview_skill_grants(
+    request: SkillToolGrantPreviewRequest, skill_id: SkillIdPath, current_user: CurrentUser
+) -> list[SkillAgentToolGrant]:
+    await _require_skill_write(current_user)
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        skill = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=False, session=session)
+        if skill is None:
+            raise _skill_not_found(skill_id)
+        _guard_editable_definition(skill)
+        if request.expected_revision != skill.revision:
+            raise _revision_conflict(skill.revision)
+        grants = await preview_skill_tool_grants(session, skill.name, request.required_tools)
+        return [
+            SkillAgentToolGrant(agent_id=agent_id, agent_name=name, added_tools=tools)
+            for agent_id, name, tools in grants
+        ]
 
 
 @router.patch(
@@ -569,6 +838,16 @@ async def create_skill(
 )
 async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, current_user: CurrentUser) -> SkillDetail:
     """Atomically update a skill's definition, files, and catalog availability, converging consumers' tools."""
+    return await _update_skill(request, skill_id, current_user)
+
+
+async def _update_skill(
+    request: SkillUpdateRequest,
+    skill_id: UUID,
+    current_user: AuthenticatedPrincipal,
+    *,
+    restored_from_revision: int | None = None,
+) -> SkillDetail:
     await _require_skill_write(current_user)
     db = await get_database()
     skill = await _require_any_skill(db, skill_id)
@@ -582,20 +861,43 @@ async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, curre
     if request.expected_revision is not None and skill.revision != request.expected_revision:
         raise _revision_conflict(skill.revision)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
-    updated = await db.update_db_skill(
-        skill.id,
-        description=request.description,
-        body=request.body,
-        tags=request.tags,
-        required_tools=request.required_tools,
-        required_artifacts=request.required_artifacts,
-        required_skills=request.required_skills,
-        frontmatter=request.frontmatter,
-        upsert_files=request.files,
-        delete_file_paths=request.delete_files,
-        available=request.available,
-        expected_revision=request.expected_revision,
-    )
+    async with db.async_session_factory() as session:
+        ToolGrantChanges.track(session)
+        updated = await db.update_db_skill(
+            skill.id,
+            description=request.description,
+            body=request.body,
+            tags=request.tags,
+            required_tools=request.required_tools,
+            required_artifacts=request.required_artifacts,
+            required_skills=request.required_skills,
+            frontmatter=request.frontmatter,
+            upsert_files=request.files,
+            delete_file_paths=(
+                [entry.path for entry in before.files if entry.path not in request.files]
+                if restored_from_revision is not None and request.files is not None
+                else request.delete_files
+            ),
+            available=request.available,
+            expected_revision=request.expected_revision,
+            actor_user_id=current_user.user_id,
+            session=session,
+        )
+        if updated is not None:
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="skill.restore" if restored_from_revision is not None else "skill.update",
+                restored_from_revision=restored_from_revision,
+                kind="skill",
+                resource_id=skill.id,
+                before=before.model_dump(mode="json"),
+                after=updated,
+                skill_text_flags=skill_review_flags(
+                    (request.description or "", request.body or "", *(request.files or {}).values())
+                ),
+            )
+            await session.commit()
     if updated is None:
         current = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=False)
         if current is None:
@@ -603,9 +905,9 @@ async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, curre
         raise _revision_conflict(current.revision)
     if request.changes_requirements or request.available is not None:
         await invalidate_tenant_runtime_caches(tools=True, operation="skill update")
-    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    elif broadcast := invalidate_tenant_prompt_block_cache(current_user.tenant_name):
+        await broadcast
     response = await _written_skill_detail(db, skill_id, current_user=current_user)
-    await _record_skill_audit(current_user, action="skill.update", skill_id=skill.id, before=before, after=response)
     return response
 
 
@@ -631,10 +933,20 @@ async def delete_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> Resp
     skill = await _require_any_skill(db, skill_id)
     _guard_editable_definition(skill)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
-    await db.delete_db_skill(skill.id)
-    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    async with db.async_session_factory() as session:
+        ToolGrantChanges.track(session)
+        await db.delete_db_skill(skill.id, session=session)
+        await record_catalog_mutation(
+            session,
+            current_user,
+            action="skill.delete",
+            kind="skill",
+            resource_id=skill.id,
+            before=before.model_dump(mode="json"),
+            after=None,
+        )
+        await session.commit()
     await invalidate_tenant_runtime_caches(tools=True, operation="skill deletion")
-    await _record_skill_audit(current_user, action="skill.delete", skill_id=skill.id, before=before, after=None)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -670,11 +982,28 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
             f"Skill '{skill.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:
-        await attach_agent_resource_with_required_tools(db, agent.id, resource_type="skill", resource_id=skill.id)
+        async with db.async_session_factory() as session:
+            ToolGrantChanges.track(session)
+            await attach_agent_resource_with_required_tools(
+                db,
+                agent.id,
+                resource_type="skill",
+                resource_id=skill.id,
+                session=session,
+            )
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="skill.assign",
+                kind="skill",
+                resource_id=skill.id,
+                before=None,
+                after={"name": skill.name, "agent_ids": [agent.id]},
+            )
+            await session.commit()
     except ValueError as exc:
         raise _assignment_conflict(exc) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="skill assignment")
-    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     agents_by_skill = visible_agent_associations(await db.get_agent_refs_by_skill([skill.id]), principal=current_user)
     return SkillSummary(
         **_summary_values(
@@ -687,12 +1016,24 @@ async def _unassign_skill(agent: AgentRef, skill_id: UUID, current_user: Authent
     db = await get_database()
     skill = await _require_any_skill(db, skill_id)
     try:
-        removed = await db.unassign_skill(agent.id, skill.id)
+        async with db.async_session_factory() as session:
+            ToolGrantChanges.track(session)
+            removed = await db.unassign_skill(agent.id, skill.id, session=session)
+            if removed:
+                await record_catalog_mutation(
+                    session,
+                    current_user,
+                    action="skill.unassign",
+                    kind="skill",
+                    resource_id=skill.id,
+                    before={"name": skill.name, "agent_ids": [agent.id]},
+                    after=None,
+                )
+            await session.commit()
     except RequiredResourceError as exc:
         raise _assignment_conflict(exc) from exc
     if removed:
         await invalidate_agent_resource_runtime_cache(agent.id, tools=False, operation="skill unassignment")
-        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
 
 
 router.include_router(

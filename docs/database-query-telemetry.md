@@ -47,3 +47,26 @@ connection resolves to a different database.
 The migration downgrade intentionally leaves the extension and its accumulated statistics in place. Removing an
 observability script must not destructively remove operator-owned telemetry state. If the extension itself must be
 removed, handle that as a separately approved database operation after confirming no other tooling depends on it.
+
+## Request-path query budgets
+
+The following PostgreSQL tests exercise representative read paths. The ceilings cover SQL executed by the
+operation on a bootstrapped tenant. The tests also check the returned resources, permissions or state.
+Use the telemetry report above to identify which paths dominate a particular installation.
+
+| Read path | SQL statements | Connection checkouts | Integration test module |
+| --- | ---: | ---: | --- |
+| Agent catalog | 3 | 2 | `test_agent_catalog_reads` |
+| Agent detail | 6 | 3 | `test_agent_settings_reads` |
+| Assigned artifact types | 5 | 1 | `test_agent_settings_reads` |
+| Assigned skills | 5 | 1 | `test_agent_settings_reads` |
+| Assigned knowledge bases | 4 | 2 | `test_agent_settings_reads` |
+| Assigned guardrails | 5 | 1 | `test_agent_settings_reads` |
+| Assigned prompt blocks | 3 | 2 | `test_agent_settings_reads` |
+| Agent Lab candidate list | 3 | 1 | `test_agent_lab_read_efficiency` |
+| Agent Lab latest run or queued job per lane message | 1 | 1 | `test_agent_lab_read_efficiency` |
+| Conversation cursor page without a viewer attention filter | 3 | — | `test_conversation_cursor_pages` |
+| Approval statistics by approver | 1 | — | `test_approval_statistics_postgres` |
+
+Use `tests.fixtures.query_budget.measure_queries(engine.sync_engine)` around a read to capture its SQL and
+checkouts. Keep fixture setup outside the measurement and vary the number of visible rows to catch per-row reads.

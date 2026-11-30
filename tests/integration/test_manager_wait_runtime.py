@@ -34,6 +34,7 @@ from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.tenant_model_policy import (
     platform_model_policy,
     use_platform_provider_keys,
@@ -43,7 +44,7 @@ from tests.integration.conftest import CompletionIntent, provider_user_text
 from tests.integration.test_parent_sub_agent_stop import stop, subtree_jobs
 from tests.integration.test_root_background_cancellation import ROOT, statuses
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 FINDINGS = {"LEAF_TASK_A": "finding A=11", "LEAF_TASK_B": "finding B=22"}
 
@@ -172,7 +173,7 @@ async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
 async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerTree]:
     """Root → background manager → two background leaves, each a real agent with a real relationship."""
     state = completion_intent
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "manager-wait-internal-token")
+    configure_test_internal_proxy(monkeypatch)
     db = await get_database()
     leaf_id = f"manager_leaf_agent_{uuid.uuid4().hex}"
     leaf_name = f"Leaf_{uuid.uuid4().hex[:12]}"
@@ -234,7 +235,7 @@ async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerT
 
         return chunks()
 
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", provider)
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
     try:
         yield tree
     finally:
@@ -449,18 +450,20 @@ async def test_waiting_manager_survives_a_lost_worker_and_resumes_without_redisp
     }
 
 
-async def test_a_reclaimed_child_whose_final_answer_was_saved_completes_without_another_model_call(
-    completion_intent, monkeypatch
+@pytest.mark.parametrize("committed_final", [True, False], ids=["committed-final", "interrupted-fragment"])
+async def test_reclaimed_child_reuses_only_a_committed_final_answer(
+    completion_intent, monkeypatch, committed_final, litellm_chat_transport
 ):
-    """Fails if a child reclaimed after it saved its final answer calls the model again.
+    """Reuse a committed final answer, but never finish with an interrupted streamed candidate.
 
-    The resumed history ends with that answer, and providers such as Anthropic reject a request whose last message is
-    the assistant's, so the reclaimed attempt must complete with the saved answer instead.
+    A saved final avoids another paid request, including on Anthropic where an
+    assistant-ending request is invalid. A fragment remains durable evidence
+    while recovery asks the model to finish the invocation.
     """
     from framework.batch import processor
 
     state = completion_intent
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "manager-wait-internal-token")
+    configure_test_internal_proxy(monkeypatch)
     manager_call, manager_job = await _create_manager_job(state)
     provider_requests: list[dict] = []
 
@@ -469,8 +472,8 @@ async def test_a_reclaimed_child_whose_final_answer_was_saved_completes_without_
             reply = "Root noted it."
         else:
             provider_requests.append(kwargs)
-            if len(provider_requests) > 1:
-                raise AssertionError("the reclaimed child called its model again")
+            if len(provider_requests) > (1 if committed_final else 2):
+                raise AssertionError("the reclaimed child repeated committed work")
             reply = "SAVED FINAL ANSWER"
         events = [SimpleNamespace(type="response.output_text.delta", output_index=0, delta=reply)]
 
@@ -491,8 +494,8 @@ async def test_a_reclaimed_child_whose_final_answer_was_saved_completes_without_
     async def unexpected_completion(**_kwargs):
         raise AssertionError("the reclaimed child called its model again")
 
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", provider)
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.acompletion", unexpected_completion)
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", unexpected_completion)
     original_await_result = processor._await_background_runner_result
     lost_once: list[bool] = []
 
@@ -512,10 +515,30 @@ async def test_a_reclaimed_child_whose_final_answer_was_saved_completes_without_
         async def lost() -> bool:
             return bool(lost_once) and tree.capacity.active_count == 0
 
-        await drive(tree, lost, worker=worker)
+        # Dispatch once, then wait without another poll: shutdown deliberately
+        # makes the dead claim eligible, so polling could reclaim it before the
+        # test has established the interrupted persistence state.
+        await worker.poll()
+        async with asyncio.timeout(30):
+            while not await lost():
+                await asyncio.sleep(0.01)
+        set_current_tenant(state.tenant)
         assert await manager_claim(tree) == ("processing", 1)
         async with get_async_session() as session:
             child_id = await session.scalar(sa.text("SELECT id FROM agents WHERE name=:n"), {"n": state.child_name})
+            if not committed_final:
+                # A dead worker can leave its streamed candidate before the
+                # final completion checkpoint. Keep that evidence persisted.
+                changed = await session.execute(
+                    sa.text("""UPDATE conversation_parts
+                        SET content='UNFINISHED FRAGMENT', status='streaming',
+                            extra_metadata=extra_metadata-'final_response'
+                        WHERE conversation_id=:cid AND parent_call_id=:call
+                            AND part_type='agent_text' AND extra_metadata->>'final_response'='true'
+                        RETURNING id"""),
+                    {"cid": state.cid, "call": manager_call},
+                )
+                assert len(changed.all()) == 1
             await session.execute(
                 sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=:id"),
                 {"id": manager_job},
@@ -525,7 +548,8 @@ async def test_a_reclaimed_child_whose_final_answer_was_saved_completes_without_
         anthropic_model = "anthropic/claude-haiku-4-5-20251001"
         use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", anthropic_model}))
         use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-        await (await get_database()).update_agent(child_id, {"llm_config": {"model": anthropic_model}})
+        if committed_final:
+            await (await get_database()).update_agent(child_id, {"llm_config": {"model": anthropic_model}})
 
         async def finished() -> bool:
             return await job_status(manager_job) == "completed"
@@ -535,6 +559,118 @@ async def test_a_reclaimed_child_whose_final_answer_was_saved_completes_without_
         await worker.shutdown_background_tasks()
     await drain_background_tasks(timeout=15)
 
-    assert len(provider_requests) == 1
+    assert len(provider_requests) == (1 if committed_final else 2)
+    if not committed_final:
+        assert "UNFINISHED FRAGMENT" not in json.dumps(provider_requests[-1]["input"])
+        async with get_async_session() as session:
+            assert (
+                await session.scalar(
+                    sa.text("""SELECT count(*) FROM conversation_parts WHERE conversation_id=:cid
+                    AND parent_call_id=:call AND content='UNFINISHED FRAGMENT' AND status='streaming'"""),
+                    {"cid": state.cid, "call": manager_call},
+                )
+                == 1
+            )
     assert (await manager_claim(tree))[1] == 2
     assert "SAVED FINAL ANSWER" in await manager_output(tree)
+
+
+async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
+    funded_agent_runtime, monkeypatch, litellm_chat_transport
+):
+    """A dead worker must not give a child another full tool/model budget after its committed tool rounds."""
+    import contextlib
+
+    from framework.agents.agent import Agent
+    from tests.integration.conftest import assign_calculator
+
+    state = funded_agent_runtime
+    configure_test_internal_proxy(monkeypatch)
+    db = await get_database()
+    child = await db.get_agent_by_name(state.child_name)
+    assert child is not None
+    await db.update_agent(child.id, {"max_turns": 2})
+    await assign_calculator(child.id)
+    child_call, child_job = await _create_manager_job(state)
+    model_rounds, forced_rounds = [], []
+    crashed = asyncio.Event()
+
+    async def provider(**kwargs):
+        tools = _tool_names(kwargs)
+        if state.child_name in tools:
+            events = [SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Root noted it.")]
+        elif "calculator" in tools and kwargs.get("tool_choice") != "none":
+            model_rounds.append(kwargs)
+            events = _function_call(0, "calculator", {"number1": 6, "number2": 7, "operator": "*"})
+        else:
+            forced_rounds.append(kwargs)
+            events = [
+                SimpleNamespace(type="response.output_text.delta", output_index=0, delta="The calculation is 42.")
+            ]
+
+        async def chunks():
+            response = SimpleNamespace(
+                id=f"resp_budget_{uuid.uuid4().hex}",
+                status="completed",
+                output=[],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
+            )
+            yield SimpleNamespace(type="response.created", response=response)
+            for event in events:
+                yield event
+            yield SimpleNamespace(type="response.completed", response=response)
+
+        return chunks()
+
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
+    original_turn = Agent._run_turn
+
+    async def crash_after_second_tool_round(self, **kwargs):
+        async with contextlib.aclosing(original_turn(self, **kwargs)) as events:
+            async for event in events:
+                yield event
+        if (
+            kwargs["context"].call_id == child_call
+            and kwargs["run_state"].turn_state.turn == 2
+            and not crashed.is_set()
+        ):
+            crashed.set()
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(Agent, "_run_turn", crash_after_second_tool_round)
+    capacity = BatchJobBackgroundCapacity(1)
+    worker = BatchJobWorker(tenant=state.tenant, background_capacity=capacity)
+    try:
+        await worker.poll()
+        async with asyncio.timeout(15):
+            while not crashed.is_set() or capacity.active_count:
+                await asyncio.sleep(0.01)
+        set_current_tenant(state.tenant)
+        assert len(model_rounds) == 2 and forced_rounds == []
+        async with get_async_session() as session, session.begin():
+            expired = await session.execute(
+                sa.text(
+                    "UPDATE batch_jobs SET lease_expires_at=clock_timestamp()-INTERVAL '1 second' "
+                    "WHERE id=:id AND status='processing' AND claim_generation=1 RETURNING id"
+                ),
+                {"id": child_job},
+            )
+            assert expired.scalar_one() == child_job
+        assert await job_store.recover_stale_async_jobs(tenant_id=state.tenant) == 1
+        async with asyncio.timeout(15):
+            while await job_status(child_job) not in {"completed", "failed"}:
+                await worker.poll()
+                await asyncio.sleep(0.05)
+    finally:
+        await worker.shutdown_background_tasks()
+    set_current_tenant(state.tenant)
+    assert len(model_rounds) == 2, "reclaim reset the admitted model/tool budget"
+    assert len(forced_rounds) == 1
+    assert await job_status(child_job) == "failed"
+    async with get_async_session() as session:
+        saved = await session.scalar(
+            sa.text("SELECT metadata #> '{config,delegated_turn_checkpoint}' FROM batch_jobs WHERE id=:id"),
+            {"id": child_job},
+        )
+    assert saved["executing_agent_id"] == child.id
+    assert (saved["budget"]["base_max_turns"], saved["budget"]["turn"]) == (2, 2)

@@ -2,12 +2,12 @@
 
 from functools import lru_cache
 
-import litellm.exceptions as litellm_exceptions
-
 
 @lru_cache(maxsize=1)
 def litellm_exception_types() -> tuple[type[BaseException], ...]:
     """Return LiteLLM-defined exception classes."""
+    import litellm.exceptions as litellm_exceptions
+
     return tuple(
         value
         for value in vars(litellm_exceptions).values()

@@ -9,10 +9,8 @@ import pytest
 
 from app.endpoints import slack_user_links
 from app.middleware.auth0_middleware import get_current_principal
-from framework.services.slack_user_link_service import SlackUserLinkConflictError
+from framework.slack.user_links import SlackUserLinkConflictError
 from tests.fixtures.principals import authenticated_principal_fixture
-
-pytestmark = [pytest.mark.component, pytest.mark.fast]
 
 
 def _app(principal):

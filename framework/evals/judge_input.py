@@ -20,8 +20,8 @@ from framework.database.base import ArtifactData
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.datasets import QuestionTurn
 from framework.evals.dispatcher import eval_environment_mocked_tools, get_eval_environment_initial_state_value
-from framework.evals.eval_accounts import EVAL_RECORD_COLLECTIONS, eval_record_uuids
 from framework.evals.reference import eval_environment_reference_datetime
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES
 
 JUDGE_SECTION_HEADINGS = ("Context", "Turns", "Candidate trace")
@@ -68,7 +68,8 @@ where the reference names the other is correct on that point. An artifact event 
 candidate produced: its content is part of the candidate's answer, and an artifact-marker in the final answer refers \
 to it by id. Each trace event names the agent that produced it: a sub_agent_request is that agent delegating a \
 message to a sub-agent, the sub-agent's own events follow it, and the sub_agent_response result is what the \
-sub-agent returned to it. A user_message event starts each turn's events. Cost and latency are reported for context.
+sub-agent returned to it. A user_message event starts each turn's events. \
+Agent identities are anonymized; cost, latency and model identity are withheld.
 
 Output: return only the structured verdict: "pass" or "fail" for the conversation, a concise reason that cites the \
 evidence, and turns, one entry per turn in order with that turn's verdict and reason. The conversation verdict is \
@@ -114,9 +115,7 @@ def tool_requirement_failures(turns: Sequence[QuestionTurn], trace: dict[str, An
     return failures
 
 
-def judge_context(
-    *, agent: str | None, candidate_model: str, reasoning: Any, eval_environment: str | None
-) -> dict[str, Any]:
+def judge_context(*, eval_environment: str | None) -> dict[str, Any]:
     """The judge's context section.
 
     In an eval environment the candidate acted for the environment's user at its frozen reference time, so the
@@ -126,26 +125,27 @@ def judge_context(
     the UUID fails as a wrong identifier.
     """
     reference = eval_environment_reference_datetime(eval_environment)
+    entity_aliases = None
+    if (
+        eval_environment is not None
+        and eval_environment_registry.require(eval_environment).interaction_mode == "legacy_demo_v1"
+    ):
+        from framework.evals.eval_accounts import EVAL_RECORD_COLLECTIONS, eval_record_uuids
+
+        entity_aliases = eval_record_uuids(
+            {
+                collection: get_eval_environment_initial_state_value(eval_environment, collection)
+                for collection in EVAL_RECORD_COLLECTIONS
+            }
+        )
     return {
-        "agent": agent,
-        "candidate_model": candidate_model,
-        "reasoning": reasoning,
         "eval_environment": eval_environment,
         "mocked_tools": eval_environment_mocked_tools(eval_environment) if eval_environment is not None else [],
         "eval_reference_datetime": reference.isoformat() if reference is not None else None,
         "eval_user": (
             {"name": eval_actor_name(), "email": eval_actor_email()} if eval_environment is not None else None
         ),
-        "entity_aliases": (
-            eval_record_uuids(
-                {
-                    collection: get_eval_environment_initial_state_value(eval_environment, collection)
-                    for collection in EVAL_RECORD_COLLECTIONS
-                }
-            )
-            if eval_environment is not None
-            else None
-        ),
+        "entity_aliases": entity_aliases,
     }
 
 
@@ -334,6 +334,24 @@ def build_judge_message(
     max_chars: int,
 ) -> str:
     """Render the judge message, truncating trace event payloads to the largest uniform cap that fits."""
+    # Preserve operational metrics on the stored trace while withholding identity and performance cues
+    # from the evaluator. Stable aliases retain delegation relationships across turns.
+    aliases: dict[str, str] = {}
+
+    def agent_alias(name: str) -> str:
+        return aliases.setdefault(name, f"Agent {len(aliases) + 1}")
+
+    context = {key: value for key, value in context.items() if key not in {"agent", "candidate_model", "reasoning"}}
+    trace = {
+        "events": [
+            {
+                key: agent_alias(value) if key in {"agent", "sub_agent"} and isinstance(value, str) else value
+                for key, value in event.items()
+                if key not in {"duration_ms", "cost_usd"}
+            }
+            for event in trace["events"]
+        ]
+    }
     head = [JUDGE_INSTRUCTIONS]
     for heading, body in zip(JUDGE_SECTION_HEADINGS[:-1], (context, list(turns)), strict=True):
         head.append(f"## {heading}\n{_json_line(body)}")

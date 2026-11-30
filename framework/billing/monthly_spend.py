@@ -1,21 +1,7 @@
-"""The single owner of "month-to-date LLM spend".
+"""Recorded and pending monthly spend for administrative usage diagnostics.
 
-Two callers ask this question and must never disagree about the answer: the
-pre-dispatch budget preflight, which compares it against a cap, and the admin
-enforcement diagnostics, which explain that same comparison to a tenant admin.
-They differ only in how much detail they need back, so they share one CTE and
-project it differently.
-
-Spend has two halves:
-
-* **recorded** -- ``tenant_month_spend``, the counter ``0208`` maintains inside
-  the same transaction as the ledger insert. One row per principal active in
-  the month, so reading it does not grow with the tenant's usage history.
-* **pending** -- outbox rows whose usage event has not landed in the ledger yet.
-  That spend is real and already committed to a provider, so enforcement counts
-  it, but the counter has not seen it. The anti-join against
-  ``llm_usage_events`` is what stops a row being counted in both halves as it
-  crosses over.
+The counter and pending outbox rows are read together; a landed usage event
+excludes its matching outbox copy, preserving exact historical-contract spend.
 """
 
 from __future__ import annotations
@@ -79,16 +65,6 @@ _MONTH_SPEND_CTE = """
     )
 """
 
-_TENANT_AND_USER_TOTALS_SQL = sa.text(
-    _MONTH_SPEND_CTE
-    + """
-    SELECT
-        COALESCE(SUM(recorded_cost_usd + pending_cost_usd), 0) AS tenant_spend_usd,
-        COALESCE(SUM(recorded_cost_usd + pending_cost_usd) FILTER (WHERE user_id = :user_id), 0) AS user_spend_usd
-    FROM month_spend
-    """
-)
-
 _BY_PRINCIPAL_SQL = sa.text(
     _MONTH_SPEND_CTE
     + """
@@ -137,30 +113,6 @@ def _bind_parameters(tenant_name: str, month_start: datetime) -> dict[str, objec
     }
 
 
-async def recorded_and_pending_month_spend(
-    session: AsyncSession,
-    *,
-    tenant_name: str,
-    month_start: datetime,
-    user_id: str | None,
-) -> tuple[Decimal, Decimal]:
-    """Return ``(tenant_spend_usd, user_spend_usd)`` for the month.
-
-    Aggregated in PostgreSQL rather than in Python: this runs in front of every
-    LLM call, so it returns one row regardless of how many principals the tenant
-    has active. A ``user_id`` of ``None`` yields zero for the user half,
-    which is the same answer the caller wants when there is no principal to
-    reserve against.
-    """
-    row = (
-        await session.execute(
-            _TENANT_AND_USER_TOTALS_SQL,
-            {**_bind_parameters(tenant_name, month_start), "user_id": user_id},
-        )
-    ).one()
-    return Decimal(str(row.tenant_spend_usd or 0)), Decimal(str(row.user_spend_usd or 0))
-
-
 async def month_spend_by_principal(
     session: AsyncSession,
     *,
@@ -187,5 +139,4 @@ async def month_spend_by_principal(
 __all__ = [
     "MonthSpendByPrincipal",
     "month_spend_by_principal",
-    "recorded_and_pending_month_spend",
 ]

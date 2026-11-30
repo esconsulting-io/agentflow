@@ -8,8 +8,6 @@ from framework.llm import model_registry
 from framework.llm.response_formats import strict_json_schema
 from framework.utils.kwargs_utils import build_execution_kwargs
 
-pytestmark = pytest.mark.unit
-
 
 def _response_format() -> dict:
     return strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})

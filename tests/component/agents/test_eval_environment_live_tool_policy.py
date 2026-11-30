@@ -24,8 +24,6 @@ from framework.tools.tool import Tool
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
-pytestmark = [pytest.mark.core, pytest.mark.mock_only]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -66,9 +64,7 @@ def _parent_agent(live_calls: list[str]) -> Agent:
         name="EvalParent", description="Parent agent for eval policy tests", llm_config={"model": "openai/gpt-5.4"}
     )
     for func in (delete_wiki, search_current_conversation, recall_memory):
-        parent.register_tool(
-            Tool(name=func.__name__, description=func.__name__, func=func, strict_runtime_contract=True)
-        )
+        parent.register_tool(Tool(name=func.__name__, description=func.__name__, func=func))
     parent.register_sub_agent(_RecordingSubAgent("WarehouseAgent", live_calls))
     return parent
 

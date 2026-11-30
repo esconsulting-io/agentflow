@@ -14,27 +14,33 @@ from framework.services.scoped_config_effective_service import (
 from framework.services.scoped_config_override_service import ScopedConfigOverride
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _FakeOverrideService:
     def __init__(self, overrides: dict[tuple[str, str, str], ScopedConfigOverride]) -> None:
         self._overrides = overrides
-        self.calls: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[str, tuple[ScopeRef, ...]]] = []
 
-    async def get_override(self, *, provider: str, scope_type: str, scope_id: str) -> ScopedConfigOverride | None:
-        self.calls.append((provider, scope_type, scope_id))
-        return self._overrides.get((provider, scope_type, scope_id))
+    async def list_overrides_for_path(self, *, provider: str, path: tuple[ScopeRef, ...]):
+        self.calls.append((provider, path))
+        return [
+            self._overrides[(provider, scope.scope_type, scope.scope_id)]
+            for scope in path
+            if (provider, scope.scope_type, scope.scope_id) in self._overrides
+        ]
 
 
 class _FakeBindingService:
     def __init__(self, bindings: dict[tuple[str, str, str], list[ScopedResourceBinding]]) -> None:
         self._bindings = bindings
-        self.calls: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[str, tuple[ScopeRef, ...]]] = []
 
-    async def list_bindings(self, *, provider: str, scope_type: str, scope_id: str, **_: Any):
-        self.calls.append((provider, scope_type, scope_id))
-        return self._bindings.get((provider, scope_type, scope_id), [])
+    async def list_bindings_for_path(self, *, provider: str, path: tuple[ScopeRef, ...]):
+        self.calls.append((provider, path))
+        return [
+            binding
+            for scope in path
+            for binding in self._bindings.get((provider, scope.scope_type, scope.scope_id), [])
+        ]
 
 
 def _override(
@@ -85,14 +91,36 @@ def _binding(
 
 
 def test_merge_json_objects_deep_merges_without_mutating_inputs() -> None:
-    base = {"theme": {"mode": "light", "density": "comfortable"}, "enabled": False}
-    override = {"theme": {"density": "compact"}, "enabled": True}
-
+    base = {
+        "theme": {"mode": "light", "density": "comfortable"},
+        "enabled": False,
+        "items": [{"name": "base"}],
+        "section": {"old": True},
+    }
+    override = {"theme": {"density": "compact"}, "enabled": True, "new": [{"name": "override"}], "section": None}
     merged = merge_json_objects(base, override)
-
-    assert merged == {"theme": {"mode": "light", "density": "compact"}, "enabled": True}
-    assert base == {"theme": {"mode": "light", "density": "comfortable"}, "enabled": False}
-    assert override == {"theme": {"density": "compact"}, "enabled": True}
+    assert merged == {
+        "theme": {"mode": "light", "density": "compact"},
+        "enabled": True,
+        "items": [{"name": "base"}],
+        "new": [{"name": "override"}],
+        "section": None,
+    }
+    merged["theme"]["mode"] = "dark"
+    merged["items"][0]["name"] = "changed"
+    merged["new"][0]["name"] = "changed"
+    assert base == {
+        "theme": {"mode": "light", "density": "comfortable"},
+        "enabled": False,
+        "items": [{"name": "base"}],
+        "section": {"old": True},
+    }
+    assert override == {
+        "theme": {"density": "compact"},
+        "enabled": True,
+        "new": [{"name": "override"}],
+        "section": None,
+    }
 
 
 def test_hq_knowledge_base_deny_cannot_be_resurrected_by_child_add() -> None:
@@ -123,7 +151,6 @@ def test_non_kb_resource_policy_remains_last_write_wins() -> None:
     assert compute_effective_resource_decisions(bindings, leaf_scope=leaf)[0].enabled is True
 
 
-@pytest.mark.asyncio
 async def test_effective_config_applies_override_documents_in_path_order() -> None:
     override_service = _FakeOverrideService(
         {
@@ -148,9 +175,9 @@ async def test_effective_config_applies_override_documents_in_path_order() -> No
     )
 
     result = await service.get_effective_config(
-        provider=" External ",
+        provider="external",
         path=[
-            ScopeRef(provider="External", scope_type="Product", scope_id="product-a"),
+            ScopeRef(provider="external", scope_type="product", scope_id="product-a"),
             ScopeRef(provider="external", scope_type="account", scope_id="hq"),
         ],
         tenant_baseline={"features": {"chat": True}, "theme": {"mode": "light"}},
@@ -167,31 +194,28 @@ async def test_effective_config_applies_override_documents_in_path_order() -> No
     assert [binding.resource_id for binding in result.resource_bindings] == ["kb-1"]
     assert [binding.resource_id for binding in result.effective_resource_bindings] == ["kb-1"]
     assert [source.source_type for source in result.resource_binding_sources] == ["local"]
-    assert override_service.calls == [
-        ("external", "product", "product-a"),
-        ("external", "account", "hq"),
-    ]
-    assert binding_service.calls == [
-        ("external", "product", "product-a"),
-        ("external", "account", "hq"),
-    ]
+    assert override_service.calls == [("external", result.path)]
+    assert binding_service.calls == [("external", result.path)]
 
 
-@pytest.mark.asyncio
-async def test_effective_config_rejects_mixed_provider_paths() -> None:
-    service = ScopedConfigEffectiveService(
-        override_service=_FakeOverrideService({}),
-        resource_binding_service=_FakeBindingService({}),
-    )
+@pytest.mark.parametrize(
+    "path,message",
+    [
+        ([ScopeRef(provider="other", scope_type="account", scope_id="hq")], "path scope providers must match provider"),
+        (
+            [ScopeRef(provider="external", scope_type="account", scope_id="hq")] * 2,
+            "path must not contain duplicate scope references",
+        ),
+    ],
+)
+async def test_effective_config_rejects_invalid_paths_before_storage_reads(path, message) -> None:
+    overrides, bindings = _FakeOverrideService({}), _FakeBindingService({})
+    service = ScopedConfigEffectiveService(override_service=overrides, resource_binding_service=bindings)
+    with pytest.raises(ValueError, match=message):
+        await service.get_effective_config(provider="external", path=path)
+    assert overrides.calls == bindings.calls == []
 
-    with pytest.raises(ValueError, match="path scope providers must match provider"):
-        await service.get_effective_config(
-            provider="external",
-            path=[ScopeRef(provider="other", scope_type="account", scope_id="hq")],
-        )
 
-
-@pytest.mark.asyncio
 async def test_effective_config_falls_back_to_inherited_override_when_leaf_is_deleted() -> None:
     override_service = _FakeOverrideService(
         {
@@ -222,10 +246,7 @@ async def test_effective_config_falls_back_to_inherited_override_when_leaf_is_de
         "features": {"chat": True, "wiki": True},
     }
     assert [source.scope_id for source in result.sources[1:]] == ["engineering"]
-    assert override_service.calls == [
-        ("external", "team", "engineering"),
-        ("external", "user", "avery"),
-    ]
+    assert override_service.calls == [("external", result.path)]
 
 
 def test_effective_resource_bindings_apply_add_remove_and_override_in_path_order() -> None:
@@ -262,6 +283,42 @@ def test_effective_resource_bindings_apply_add_remove_and_override_in_path_order
     assert effective[0].binding_document == {"label": "Avery KB"}
     assert effective[1].source_type == "local"
     assert effective[1].binding_document == {"limits": {"top_k": 3}}
+
+
+def test_override_after_removal_does_not_inherit_removed_document_or_implicitly_reenable():
+    leaf = ScopeRef(provider="external", scope_type="account", scope_id="athens")
+    bindings = [
+        _binding(
+            "product",
+            "product-a",
+            resource_type="branding",
+            resource_id="default",
+            binding_document={"theme": {"density": "comfortable"}},
+        ),
+        _binding(
+            "hq",
+            "hq-a",
+            resource_type="branding",
+            resource_id="default",
+            binding_action="remove",
+            binding_document={"assets": {"logo_url": "https://cdn.example/retired.svg"}},
+        ),
+        _binding(
+            "account",
+            "athens",
+            resource_type="branding",
+            resource_id="default",
+            binding_action="override",
+            binding_document={"theme": {"accent": "blue"}},
+        ),
+    ]
+    [decision] = compute_effective_resource_decisions(bindings, leaf_scope=leaf)
+    [binding] = compute_effective_resource_bindings(bindings, leaf_scope=leaf)
+    assert decision.binding_document == binding.binding_document == {"theme": {"accent": "blue"}}
+    assert decision.enabled is False
+    assert decision.binding_action == "override"
+    assert decision.binding_id == binding.binding_id == bindings[-1].id
+    assert decision.source_type == binding.source_type == "local"
 
 
 def test_effective_resource_decisions_preserve_remove_empty_and_provenance_for_all_strategies() -> None:

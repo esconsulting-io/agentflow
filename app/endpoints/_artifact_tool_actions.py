@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
 from app.endpoints._artifact_response import ArtifactResponse, artifact_to_response
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -41,7 +42,6 @@ from framework.artifacts.tool_action_execution import (
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 
 logger = get_logger()

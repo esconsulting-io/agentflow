@@ -2,13 +2,9 @@
 
 import asyncio
 
-import pytest
-
 from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.models.executable import Event, ExecutionContext
 from framework.utils.async_tasks import drain_background_tasks
-
-pytestmark = pytest.mark.unit
 
 
 def _end_phase_event(context: ExecutionContext) -> Event:
@@ -16,7 +12,6 @@ def _end_phase_event(context: ExecutionContext) -> Event:
     return phase.end_event(context, result={"model": "x"})
 
 
-@pytest.mark.asyncio
 async def test_trace_phase_write_is_queued_and_drained(monkeypatch):
     context = ExecutionContext(
         call_id="c1",

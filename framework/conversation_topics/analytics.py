@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from framework.conversation_topics.population import TOPIC_POPULATION_SQL
 from framework.database.connection import get_async_session
 from framework.database.migration_models import visible_root_message_sql
 
@@ -38,7 +39,7 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
     while week < end:
         weeks.append(week)
         week += timedelta(days=7)
-    predicate = """c.is_active AND c.origin_type NOT IN ('agent_lab', 'system_chat')
+    predicate = f"""{TOPIC_POPULATION_SQL}
         AND c.created_at >= :start AND c.created_at < :end"""
     params = {"start": start, "end": end}
     async with get_async_session() as session:

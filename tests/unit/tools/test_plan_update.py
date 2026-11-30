@@ -3,16 +3,16 @@ from unittest.mock import AsyncMock, patch
 from pydantic import ValidationError
 import pytest
 
+from framework.artifacts import plans
+from framework.artifacts.plans import PlanStepNotFoundError, StepUpdate, UserStepUpdate, is_plan_steps_payload
 from framework.database.base import ArtifactData
 from framework.exceptions import OptimisticLockError, ToolError, ToolValidationError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import plan_update as plan_update_module
-from tools.internal.plan_contract import is_plan_steps_payload
-from tools.internal.plan_update import PlanStepNotFoundError, StepUpdate, UserStepUpdate
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _CONV_ID = "conv_test"
 _MSG_ID = "msg_test"
@@ -267,8 +267,7 @@ async def test_update_plan_rejects_too_many_updates_at_the_schema_boundary():
         update_plan.get().validate_parameters(
             {
                 "artifact_id": _ART_ID,
-                "updates": [{"operation": "complete_step", "step_id": "step_1"}]
-                * (plan_update_module.MAX_PLAN_UPDATES + 1),
+                "updates": [{"operation": "complete_step", "step_id": "step_1"}] * (plans.MAX_PLAN_UPDATES + 1),
             }
         )
 
@@ -276,6 +275,7 @@ async def test_update_plan_rejects_too_many_updates_at_the_schema_boundary():
 @pytest.mark.parametrize(
     "steps",
     [
+        None,
         [{"id": "step_1", "content": "First", "status": "blocked", "order": 0}],
         [{"id": "step_1", "content": "First", "status": "pending"}],
         [{"id": "step_1", "content": "First", "status": "pending", "order": True}],
@@ -292,6 +292,8 @@ async def test_update_plan_rejects_too_many_updates_at_the_schema_boundary():
 )
 async def test_update_plan_rejects_invalid_plan_artifact_payload(steps):
     plan = _make_plan(version=1, steps=steps)
+    if steps is None:
+        del plan.content["steps"]
 
     with (
         _patch_get(plan),
@@ -422,7 +424,7 @@ async def test_set_status_completes_without_demoting_others():
         {"id": "step_1", "content": "First", "status": "in_progress", "order": 0},
         {"id": "step_2", "content": "Second", "status": "pending", "order": 1},
     ]
-    result = plan_update_module._apply_update(
+    result = plans._apply_update(
         steps, UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_2", status=StepStatus.COMPLETED)
     )
     assert {s["id"]: s["status"] for s in result} == {"step_1": "in_progress", "step_2": "completed"}
@@ -433,7 +435,7 @@ async def test_set_status_in_progress_leaves_other_in_progress_steps_untouched()
         {"id": "step_1", "content": "First", "status": "in_progress", "order": 0},
         {"id": "step_2", "content": "Second", "status": "pending", "order": 1},
     ]
-    result = plan_update_module._apply_update(
+    result = plans._apply_update(
         steps, UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_2", status=StepStatus.IN_PROGRESS)
     )
     assert {s["id"]: s["status"] for s in result} == {"step_1": "in_progress", "step_2": "in_progress"}
@@ -442,7 +444,7 @@ async def test_set_status_in_progress_leaves_other_in_progress_steps_untouched()
 async def test_apply_update_missing_target_raises_step_not_found():
     steps = [{"id": "step_1", "content": "First", "status": "pending", "order": 0}]
     with pytest.raises(PlanStepNotFoundError, match="step_9 not found"):
-        plan_update_module._apply_update(steps, StepUpdate(operation=PlanOperation.COMPLETE_STEP, step_id="step_9"))
+        plans._apply_update(steps, StepUpdate(operation=PlanOperation.COMPLETE_STEP, step_id="step_9"))
 
 
 async def test_update_plan_rejects_set_status_operation():
@@ -468,7 +470,7 @@ async def test_agent_step_update_schema_excludes_user_only_status_operation() ->
 async def test_update_plan_accepts_step_update_models_and_trims_content():
     plan = _make_plan(version=1)
     updated = _make_plan(version=2)
-    update = plan_update_module.StepUpdate(
+    update = plans.StepUpdate(
         operation=PlanOperation.UPDATE_STEP,
         step_id="step_1",
         step_content="  Revised step  ",

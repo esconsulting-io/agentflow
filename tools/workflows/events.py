@@ -23,7 +23,6 @@ from framework.decorators.tool import tool
 from framework.evals.context import active_eval_environment
 from framework.exceptions import ToolError
 from framework.extensions.workflow_events import require_workflow_event_provider
-from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog
 from framework.utils.validation import validate_exact_string
 
 WorkflowEventSurface = Literal["automation", "goal_wait"]
@@ -234,11 +233,11 @@ def _cached_catalog(
 async def load_workflow_event_catalog(surface: WorkflowEventSurface, *, tool_name: str) -> dict[str, Any]:
     """Cache validated provider responses only inside the same caller authority."""
     global _catalog_cache
+    provider = require_workflow_event_provider()
     if active_eval_environment() is not None:
         return parse_workflow_event_catalog(
-            await fetch_workflow_event_catalog(tool_name=tool_name), surface=surface, tool_name=tool_name
+            await provider.fetch_event_catalog(tool_name=tool_name), surface=surface, tool_name=tool_name
         )
-    provider = require_workflow_event_provider()
     context_key = _catalog_context_key()
     cached = _cached_catalog(surface, tool_name=tool_name, context_key=context_key, provider=provider)
     if cached is not None:
@@ -247,7 +246,7 @@ async def load_workflow_event_catalog(surface: WorkflowEventSurface, *, tool_nam
         cached = _cached_catalog(surface, tool_name=tool_name, context_key=context_key, provider=provider)
         if cached is not None:
             return cached
-        response = await fetch_workflow_event_catalog(tool_name=tool_name)
+        response = await provider.fetch_event_catalog(tool_name=tool_name)
         parsed = parse_workflow_event_catalog(response, surface=surface, tool_name=tool_name)
         if context_key is not None:
             _catalog_cache = _CatalogCacheEntry(monotonic(), context_key, provider, response)

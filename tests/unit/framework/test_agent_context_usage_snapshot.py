@@ -9,8 +9,7 @@ from framework import context_usage
 from framework.agents.agent import Agent
 from framework.models.executable import ExecutionContext
 from framework.services import ServiceRegistry
-
-pytestmark = [pytest.mark.unit]
+from tests.fixtures.agent_chat import model_turn_inputs
 
 
 class _StreamOpeningLLMService:
@@ -50,7 +49,6 @@ def _services():
     ServiceRegistry.clear()
 
 
-@pytest.mark.asyncio
 async def test_context_usage_snapshot_counts_tokens_after_stream_open_off_loop(_services, monkeypatch):
     main_thread_id = threading.get_ident()
     token_counter_threads: list[int] = []
@@ -69,13 +67,12 @@ async def test_context_usage_snapshot_counts_tokens_after_stream_open_off_loop(_
     monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 128_000)
     agent = Agent(name="SnapshotAgent", llm_config={"model": "openai/gpt-5.4-mini"})
 
-    with patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_token_counter):
+    with patch("framework.llm.usage_helpers.count_local_tokens", side_effect=_token_counter):
         payload = None
         async for _event, turn_payload in agent.chat(
-            messages=messages,
-            context=context,
-            tools=tools,
-            context_usage_snapshot_tasks=snapshot_tasks,
+            **model_turn_inputs(
+                agent, messages=messages, context=context, tools=tools, context_usage_snapshot_tasks=snapshot_tasks
+            )
         ):
             if turn_payload is not None:
                 payload = turn_payload

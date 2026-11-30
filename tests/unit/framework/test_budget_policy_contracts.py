@@ -11,8 +11,6 @@ from framework.budget.policy import (
     registered_counter_rule_types,
 )
 
-pytestmark = pytest.mark.unit
-
 
 def test_money_amount_contract_rounds_usage_amounts_up_to_counter_precision() -> None:
     assert exact_usd("0.000000001") == Decimal("0.00000001")
@@ -99,8 +97,15 @@ def test_policy_rule_map_is_bounded() -> None:
         BudgetPolicyDocument(monthly_cap_usd="100", counter_rules=rules)
 
 
-def test_registered_rule_vocabulary_is_bounded_and_server_advertised() -> None:
-    advertised = registered_counter_rule_types()
-    kinds = {entry["counter_kind"] for entry in advertised}
-    assert {"team", "model_family", "provider", "operation"} <= kinds
-    assert "served_model" not in kinds
+def test_admin_writes_do_not_advertise_or_accept_unenforced_rules() -> None:
+    from app.endpoints.budget import BudgetPolicyTemplateUpdateRequest, BudgetUpdateRequest
+
+    rules = {"p": {"counter_kind": "provider", "selector": {"provider": "openai"}, "monthly_cap_usd": 10}}
+    assert not registered_counter_rule_types()
+    with pytest.raises(ValueError):
+        BudgetUpdateRequest.model_validate({"counter_rules": rules})
+    with pytest.raises(ValueError):
+        BudgetPolicyTemplateUpdateRequest.model_validate(
+            {"expected_lock_version": 1, "document": {"monthly_cap_usd": 100, "counter_rules": rules}}
+        )
+    assert BudgetPolicyDocument.model_validate({"monthly_cap_usd": 100, "counter_rules": rules}).counter_rules

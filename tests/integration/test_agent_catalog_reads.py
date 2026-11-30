@@ -82,10 +82,12 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden_runtime)
     statements, checkouts, opens = [], [], []
+    statement_parameters = {}
     engine = db.engine.sync_engine
 
     def query(_conn, _cursor, statement, _params, _context, _many):
         statements.append(statement)
+        statement_parameters[statement] = _params
 
     def checkout(*_args):
         checkouts.append(1)
@@ -133,7 +135,12 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             # not enlarge the inputs aggregated for the visible catalog.
             projection = next(sql for sql in statements if "AS tool_rows" in sql and "LEFT JOIN" in sql)
             async with db.async_session_factory() as session:
-                plan = (await session.execute(text("EXPLAIN (ANALYZE, FORMAT JSON) " + projection))).scalar_one()
+                connection = await session.connection()
+                plan = (
+                    await connection.exec_driver_sql(
+                        "EXPLAIN (ANALYZE, FORMAT JSON) " + projection, statement_parameters[projection]
+                    )
+                ).scalar_one()
 
             def plan_nodes(node):
                 yield node

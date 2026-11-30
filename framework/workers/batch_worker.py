@@ -7,11 +7,10 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
-import math
-import os
-import time
 from typing import Any
 
+from config import settings
+from config.settings import settings as process_settings
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
@@ -21,6 +20,8 @@ from framework.batch.job_store import (
     ASYNC_JOB_OPERATIONS,
     SubmittedProviderJobClaim,
     claim_submitted_provider_jobs,
+    defer_queued_job_if_generation,
+    expire_stopped_dispatch_claim,
     fail_queued_job_if_generation,
     get_pending_jobs,
     recover_stale_async_jobs,
@@ -36,11 +37,11 @@ from framework.batch.processor import (
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
+from framework.database.errors import DatabaseBusyError
 from framework.evals.run_job import evaluation_run_job_processor
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
-from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
 from framework.services.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.batch_capacity import (
@@ -51,8 +52,6 @@ from framework.workers.batch_capacity import (
 
 logger = get_logger()
 _metrics = MetricsClient.get()
-DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 2.0
-DEFAULT_GOAL_RECONCILE_INTERVAL_SECONDS = 60.0
 _DISPATCH_FAILURE_ERRORS = (AgentRegistryUnavailable, ConnectionError, ProviderBatchError, TimeoutError)
 _ROOT_FOLLOW_UP_OPERATIONS = frozenset(
     {
@@ -62,15 +61,22 @@ _ROOT_FOLLOW_UP_OPERATIONS = frozenset(
     }
 )
 _KB_INDEX_OPERATIONS = frozenset({"kb_refresh", "kb_reindex"})
-# Operations that run as background tasks under process-wide capacity; every other job is processed inline.
+# Specialized background processors; remaining completion jobs use the same process-wide capacity.
 _BACKGROUND_OPERATIONS = (
     frozenset(
         {
             "kb_ingest",
+            "kb_purge",
+            "kb_object_purge",
+            "kb_legacy_extraction",
             "system_kb_reindex",
             "memory_reembed",
             "slide_deck_prepare",
             "agent_lab_recommendation",
+            "agent_lab_lane",
+            "foreground_approval",
+            "foreground_continuation",
+            "goal_wait_setup",
             "evaluation_run",
             "decision",
             "slack_turn",
@@ -85,25 +91,21 @@ _BACKGROUND_OPERATIONS = (
 _METADATA_OWNED_PAYLOAD_KEYS = ("model_policy_overlay", "runtime_scope_snapshot", "budget_context")
 # Their processors receive ``budget_context`` from job metadata as an argument, never through the payload.
 _PAYLOAD_EXCLUDES_BUDGET_CONTEXT_OPERATIONS = frozenset(
-    {"evaluation_run", "agent_lab_recommendation", "kb_ingest", "kb_refresh", "kb_reindex"}
+    {
+        "evaluation_run",
+        "agent_lab_recommendation",
+        "kb_ingest",
+        "kb_refresh",
+        "kb_reindex",
+        "kb_purge",
+        "kb_object_purge",
+        "kb_legacy_extraction",
+    }
 )
 
 
-def _positive_float_env(name: str, default: float) -> float:
-    value = os.environ.get(name)
-    if value is None:
-        return default
-    try:
-        parsed = float(value)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1") from exc
-    if not math.isfinite(parsed) or parsed < 0.1:
-        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1")
-    return parsed
-
-
 def batch_worker_poll_interval_seconds() -> float:
-    return _positive_float_env("BATCH_WORKER_POLL_INTERVAL_SECONDS", DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS)
+    return process_settings.BATCH_WORKER_POLL_INTERVAL_SECONDS
 
 
 def _request_payload_from_job(job: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
@@ -138,19 +140,15 @@ class BatchJobWorker:
 
     Long-lived operations (``_BACKGROUND_OPERATIONS``) are dispatched as asyncio tasks so they can run for
     minutes without blocking the poll; each holds a slot of the shared ``BatchJobBackgroundCapacity`` until it
-    finishes. Regular batch completions and provider batch submissions are awaited inline.
+    finishes. Batch completions and provider submissions use the same capacity-managed dispatch.
     """
 
     def __init__(self, tenant: str, *, background_capacity: BatchJobBackgroundCapacity | None = None) -> None:
         self.tenant = tenant
+        self._prefer_interactive = True
         self._async_job_tasks: dict[str, asyncio.Task] = {}
         self._background_capacity = background_capacity or get_batch_job_background_capacity()
         self._capacity_deferred_during_poll = False
-        self._goal_reconcile_interval_seconds = _positive_float_env(
-            "GOAL_CONTINUATION_RECONCILE_INTERVAL_SECONDS",
-            DEFAULT_GOAL_RECONCILE_INTERVAL_SECONDS,
-        )
-        self._next_goal_reconcile_at = 0.0
 
     def _reap_finished_tasks(self) -> None:
         finished = [job_id for job_id, task in self._async_job_tasks.items() if task.done()]
@@ -228,7 +226,32 @@ class BatchJobWorker:
         try:
             await awaitable_factory()
         except asyncio.CancelledError:
+            # The awaited processor has finished unwinding its producer and heartbeat.
+            # Its next claim is exactly one generation beyond the queued dispatch snapshot.
+            try:
+                await expire_stopped_dispatch_claim(job_id=job_id, claim_generation=claim_generation + 1)
+            except Exception as exc:  # noqa: BLE001 - retain crash recovery if shutdown storage is unavailable.
+                logger.warning(
+                    "Could not expire stopped background job claim during shutdown",
+                    event="batch_job_shutdown_claim_expiry_failed",
+                    data={"job_id": job_id, "tenant": self.tenant, "error_type": type(exc).__name__},
+                )
             raise
+        except DatabaseBusyError as exc:
+            delay_seconds = max(1, min(60, exc.retry_after_seconds))
+            logger.info(
+                "Deferred batch dispatch while database capacity is unavailable",
+                event="batch_job_preclaim_capacity_deferred",
+                data={"job_id": job_id, "tenant": self.tenant, "retry_after_seconds": delay_seconds},
+            )
+            try:
+                await defer_queued_job_if_generation(
+                    job_id=job_id, claim_generation=claim_generation, delay_seconds=delay_seconds
+                )
+            except DatabaseBusyError:
+                # Admission can also refuse the deferral write. Keep the queued row intact
+                # and retain this supervised task through a cancellable cooldown.
+                await asyncio.sleep(delay_seconds)
         except Exception as exc:
             expected = isinstance(exc, _DISPATCH_FAILURE_ERRORS)
             logger.error(
@@ -294,9 +317,8 @@ class BatchJobWorker:
             return
         for task in active_tasks:
             task.cancel()
-        try:
-            await asyncio.wait_for(asyncio.gather(*active_tasks, return_exceptions=True), timeout=timeout_seconds)
-        except asyncio.TimeoutError:
+        _done, pending = await asyncio.wait(active_tasks, timeout=timeout_seconds)
+        if pending:
             logger.warning(
                 "Timed out waiting for background batch tasks to stop",
                 event="batch_worker_shutdown_timeout",
@@ -306,8 +328,7 @@ class BatchJobWorker:
                     "timeout_seconds": timeout_seconds,
                 },
             )
-        finally:
-            self._reap_finished_tasks()
+        self._reap_finished_tasks()
 
     async def poll(self) -> None:
         """Recover stale jobs, poll submitted provider batches, process pending jobs, and reconcile goals."""
@@ -332,6 +353,19 @@ class BatchJobWorker:
                     data={"tenant": self.tenant, "recovered_jobs": recovered_jobs},
                 )
 
+            if (
+                settings.AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED
+                or settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED
+            ):
+                from framework.services.approval_dispatch_waits import queue_resolved_dispatch_waits
+
+                await queue_resolved_dispatch_waits()
+
+            if settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED:
+                from framework.services.foreground_approvals import reconcile_foreground_approval_lifecycle
+
+                await reconcile_foreground_approval_lifecycle()
+
             submitted_claims = await claim_submitted_provider_jobs(tenant_id=self.tenant)
             for claim in submitted_claims:
                 try:
@@ -348,7 +382,9 @@ class BatchJobWorker:
                         tags=[f"tenant:{self.tenant}", "reason:error"],
                     )
 
-            pending_jobs = await get_pending_jobs(tenant_id=self.tenant, include_request_payload=False)
+            pending_jobs = await get_pending_jobs(
+                tenant_id=self.tenant, include_request_payload=False, prefer_interactive=self._prefer_interactive
+            )
             if pending_jobs:
                 oldest_created_at = min(job["created_at"] for job in pending_jobs)
                 _metrics.histogram(
@@ -357,32 +393,13 @@ class BatchJobWorker:
                     tags=tags,
                 )
                 logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
+                tasks_before = len(self._async_job_tasks)
                 for job in pending_jobs:
                     await self._process_job(job)
+                if len(self._async_job_tasks) > tasks_before:
+                    # Grant the oldest job first admission on alternate successful dispatch polls.
+                    self._prefer_interactive = not self._prefer_interactive
 
-            if time.monotonic() >= self._next_goal_reconcile_at:
-                self._next_goal_reconcile_at = time.monotonic() + self._goal_reconcile_interval_seconds
-                try:
-                    reconciled = await reconcile_stale_goal_continuations()
-                    if reconciled.closed or reconciled.reassessed:
-                        logger.warning(
-                            "Reconciled stale goal continuations",
-                            event="goal_continuations_reconciled",
-                            data={
-                                "tenant": self.tenant,
-                                "scanned": reconciled.scanned,
-                                "closed": reconciled.closed,
-                                "reassessed": reconciled.reassessed,
-                                "orphaned_waits": reconciled.orphaned_waits,
-                            },
-                        )
-                except Exception:  # noqa: BLE001 - reconciliation must not stop batch dispatch.
-                    logger.error(
-                        "Stale goal continuation reconciliation failed",
-                        event="goal_continuation_reconciliation_failed",
-                        exc_info=True,
-                        data={"tenant": self.tenant},
-                    )
         finally:
             self._background_capacity.finish_tenant_poll(
                 tenant=self.tenant,
@@ -419,6 +436,22 @@ class BatchJobWorker:
         """Return the processor call for a background operation."""
         job_id: str = job["id"]
         user_id: str | None = job["created_by_user_id"]
+        if operation == "kb_legacy_extraction":
+            from framework.knowledge.legacy_extraction_backfill import process_legacy_extraction_job
+
+            return lambda: process_legacy_extraction_job(
+                job_id=job_id, request_payload=request_payload, tenant_id=self.tenant
+            )
+        if operation == "kb_object_purge":
+            from framework.knowledge.kb_object_purge import process_kb_object_purge_job
+
+            return lambda: process_kb_object_purge_job(
+                job_id=job_id, request_payload=request_payload, tenant_id=self.tenant
+            )
+        if operation == "kb_purge":
+            from framework.knowledge.kb_purge import process_kb_purge_job
+
+            return lambda: process_kb_purge_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
         if operation == "kb_ingest":
             return lambda: process_kb_ingest_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
         if operation in _KB_INDEX_OPERATIONS:
@@ -442,6 +475,34 @@ class BatchJobWorker:
             from framework.services.slide_deck_jobs import process_slide_deck_job
 
             return lambda: process_slide_deck_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
+        if operation == "agent_lab_lane":
+            from framework.services.agent_lab_dispatch_jobs import lab_lane_job_processor
+
+            process_agent_lab_lane_job = lab_lane_job_processor()
+
+            return lambda: process_agent_lab_lane_job(
+                job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
+            )
+        if operation == "goal_wait_setup":
+            from framework.services.goal_wait_setup import process_goal_wait_setup_job
+
+            return lambda: process_goal_wait_setup_job(
+                job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
+            )
+        if operation == "foreground_approval":
+            from framework.services.foreground_approvals import foreground_approval_processor
+
+            processor = foreground_approval_processor()
+            return lambda: processor(
+                job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
+            )
+        if operation == "foreground_continuation":
+            from framework.services.foreground_continuations import foreground_continuation_processor
+
+            processor = foreground_continuation_processor()
+            return lambda: processor(
+                job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
+            )
         if operation == "agent_lab_recommendation":
             from framework.services.agent_lab_recommendation_jobs import process_agent_lab_recommendation_job
 
@@ -494,7 +555,7 @@ class BatchJobWorker:
         )
 
     async def _process_job(self, job: dict[str, Any]) -> None:
-        """Dispatch one queued job to its background task or process it inline.
+        """Dispatch one queued job under process-wide background capacity.
 
         Any exception while preparing the job for dispatch terminalizes that job at its observed claim generation,
         so one malformed job cannot hold its place among the oldest queued jobs and stall the tenant's queue.
@@ -515,6 +576,21 @@ class BatchJobWorker:
             request_payload = _request_payload_from_job(job, metadata)
             if operation in _BACKGROUND_OPERATIONS:
                 awaitable_factory = self._background_job_factory(job, operation, metadata, request_payload)
+            else:
+
+                async def run_completion() -> None:
+                    provider_batch = is_provider_batch_request(request_payload)
+                    processor = process_provider_batch_submission if provider_batch else process_batch_job
+                    await processor(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
+                        user_id=job["created_by_user_id"],
+                    )
+                    metric = "provider_jobs_submitted" if provider_batch else "jobs_processed"
+                    _metrics.increment(f"worker.batch.{metric}", tags=[f"tenant:{self.tenant}"])
+
+                awaitable_factory = run_completion
         except Exception as exc:
             logger.error(
                 "Batch job failed before dispatch",
@@ -532,36 +608,20 @@ class BatchJobWorker:
             await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)
             return
         try:
-            if awaitable_factory is not None:
-                dispatched = self._dispatch_background_job(
-                    job_id=job_id,
-                    operation=operation,
-                    awaitable_factory=awaitable_factory,
-                    claim_generation=claim_generation,
-                    on_preclaim_failure=on_preclaim_failure,
+            assert awaitable_factory is not None
+            dispatched = self._dispatch_background_job(
+                job_id=job_id,
+                operation=operation,
+                awaitable_factory=awaitable_factory,
+                claim_generation=claim_generation,
+                on_preclaim_failure=on_preclaim_failure,
+            )
+            if dispatched:
+                logger.info(
+                    "Dispatched batch job as background task",
+                    event="batch_job_background_dispatched",
+                    data={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                 )
-                if dispatched:
-                    logger.info(
-                        "Dispatched batch job as background task",
-                        event="batch_job_background_dispatched",
-                        data={"job_id": job_id, "operation": operation, "tenant": self.tenant},
-                    )
-            elif is_provider_batch_request(request_payload):
-                await process_provider_batch_submission(
-                    job_id=job_id,
-                    request_payload=request_payload,
-                    tenant_id=self.tenant,
-                    user_id=job["created_by_user_id"],
-                )
-                _metrics.increment("worker.batch.provider_jobs_submitted", tags=[f"tenant:{self.tenant}"])
-            else:
-                await process_batch_job(
-                    job_id=job_id,
-                    request_payload=request_payload,
-                    tenant_id=self.tenant,
-                    user_id=job["created_by_user_id"],
-                )
-                _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])
         except _DISPATCH_FAILURE_ERRORS as exc:
             logger.error(
                 f"Batch job {job_id} failed in worker dispatch: {exc}",

@@ -18,7 +18,7 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
 )
-from framework.observability.llmobs import _llmobs_enabled, sanitize_llmobs_value
+from framework.observability.llmobs import _llmobs_enabled
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -81,6 +81,8 @@ class _FakeMemoryManager:
 
 
 class _FakeTool:
+    args_schema = None
+    side_effects = "read"
     name = "search_web"
     auth = None
     supports_async = False
@@ -119,6 +121,8 @@ class _FailingTool(_FakeTool):
 
 
 class _CancelledTool:
+    args_schema = None
+    side_effects = "read"
     name = "cancel_me"
     auth = None
     supports_async = False
@@ -211,25 +215,6 @@ def test_llmobs_enabled_accepts_on(monkeypatch):
     monkeypatch.setenv("DD_LLMOBS_ENABLED", "on")
 
     assert _llmobs_enabled()
-
-
-@pytest.mark.asyncio
-async def test_sanitize_llmobs_value_redacts_sensitive_keys_and_truncates_strings():
-    payload = {
-        "api_key": "secret-123",
-        "nested": {"password": "hunter2"},
-        "session_id": "keep-me",
-        "notes": "x" * 5000,
-        "items": list(range(30)),
-    }
-
-    sanitized = sanitize_llmobs_value(payload, max_string=1000)
-
-    assert sanitized["api_key"] == "[REDACTED]"
-    assert sanitized["nested"]["password"] == "[REDACTED]"
-    assert sanitized["session_id"] == "keep-me"
-    assert len(sanitized["notes"]) < len(payload["notes"])
-    assert sanitized["items"][-1] == "<truncated 5 items>"
 
 
 @pytest.mark.asyncio
@@ -376,7 +361,11 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
 
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch(
+            "framework.observability.llmobs._load_llmobs",
+            return_value=SimpleNamespace(annotate=fake_annotate_llmobs_span),
+        ),
+        patch("config.settings.settings.DD_LLMOBS_CAPTURE_CONTENT", True),
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),

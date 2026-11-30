@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,7 +18,15 @@ from framework.tools.sandbox.host_bridge import (
     integration_dependencies_from_configuration,
 )
 
-pytestmark = pytest.mark.unit
+
+@pytest.fixture(autouse=True)
+def legacy_saved_tool_capability(monkeypatch):
+    # This layer qualifies integration scope and RPC transport; real source/cutover admission is DB-backed.
+    @asynccontextmanager
+    async def admitted(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr("framework.tools.sandbox.host_bridge.raw_credential_admission", admitted)
 
 
 async def test_host_bridge_rejects_missing_tenant_context() -> None:

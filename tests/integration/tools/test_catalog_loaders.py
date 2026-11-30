@@ -507,6 +507,38 @@ async def _as(
     return await asyncio.create_task(bound())
 
 
+async def test_scoped_load_of_static_base_brand_uses_assigned_content(children, monkeypatch, tmp_path):
+    from framework.services import brand_profile_service
+    from framework.skills.defaults import scan_skill_root
+
+    harness: BackgroundChildren = await children(CallOnCue())
+    base = tmp_path / "brand"
+    base.mkdir()
+    (base / "SKILL.md").write_text("---\ndescription: Static install brand.\n---\nInstallation guidelines.")
+    (base / "usage.md").write_text("Approved installation reference.")
+    [static] = scan_skill_root(tmp_path)
+    monkeypatch.setattr(brand_profile_service, "load_skill_defaults", lambda: [static])
+    db = await get_database()
+    await db.upsert_db_skill(
+        id=static.id,
+        name=static.name,
+        description=static.description,
+        body=static.body,
+        files=static.files,
+        is_system_skill=True,
+    )
+    principal = _hq_principal(harness, []).model_copy(update={"runtime_context": {}})
+
+    async def read():
+        return await harness.run_tool("load_skill", {"skill_name": "brand"}, harness.runtime())
+
+    loaded = await _as(harness, principal, frozenset({"load_skill"}), read)
+    assert (
+        loaded.ok()
+        == "Installation guidelines.\n\n---\nAvailable files (use load_skill with file_path to read):\n  usage.md"
+    )
+
+
 async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(children) -> None:
     """Fails when an HQ decision that removes a bound skill or artifact type still lets it load (or leaks its
     spec), when an HQ addition grants a skill the agent is not bound to, or when a skill whose required tools

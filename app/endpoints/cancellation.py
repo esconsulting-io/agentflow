@@ -21,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 from sqlalchemy import text
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 
+from app.api_errors import api_error_content
+from app.conversation_access import require_conversation_access
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -49,13 +51,12 @@ from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, Conversation
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import parse_canonical_principal_id
-from framework.logging.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.models.approval_models import ApprovalRequest
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.models.executable import EventType
 from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
 from framework.security.redaction import redact_value
-from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import conversation_interaction_marker_id
 from framework.services.approval_manager import get_approval_manager
 from framework.services.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
@@ -359,6 +360,7 @@ async def _cancel_conversation_run(
     its own tenant and exact runtime partition; the stop is then delivered to the run's
     owner's execution (registry handles, background jobs) and audited as the admin.
     """
+    request_id = request_id_var.get(None) or "unknown"
     run = await ConversationService.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"Conversation run '{run_id}' not found")
@@ -420,7 +422,7 @@ async def _cancel_conversation_run(
             "authority": authority,
         }
         if receipt is not None:
-            response["cancellation_receipt"] = receipt.model_dump(mode="json")
+            response["cancellation_receipt"] = receipt
         return response
 
     async def terminal_response(
@@ -465,7 +467,16 @@ async def _cancel_conversation_run(
             )
         return JSONResponse(
             status_code=409,
-            content={"detail": conflict_detail, "cancellation_receipt": receipt.model_dump(mode="json")},
+            content={
+                **api_error_content(
+                    code="conflict",
+                    message=conflict_detail,
+                    request_id=request_id,
+                ),
+                "detail": conflict_detail,
+                "cancellation_receipt": receipt.model_dump(mode="json"),
+            },
+            headers={"X-Request-ID": request_id},
         )
 
     def already_finished(status: str) -> str:
@@ -544,15 +555,17 @@ async def _mark_active_execution_children_cancelled(
     # Cancellation cares about runtime execution state, not UI visibility:
     # rows whose turn was just cascade-replaced by a regenerate may still
     # be queued/running and need their cancel tokens flipped.
-    all_parts = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
+    turn_parts = await db.get_conversation_parts(conversation_id, root_call_id=root_call_id, include_replaced=True)
     all_children_confirmed = True
     approval_call_ids: set[str] = set()
     settled_request_ids: list[str] = []
 
-    for part in all_parts:
-        if part.root_call_id != root_call_id:
+    for part in turn_parts:
+        scoped_call_id = getattr(part, "call_id", None)
+        if scoped_call_id is not None and (not scoped_call_id or scoped_call_id != scoped_call_id.strip()):
+            if is_execution_request_part_type(part.part_type) and part.status in {"queued", "running"}:
+                all_children_confirmed = False
             continue
-        scoped_call_id = (getattr(part, "call_id", None) or "").strip()
         if scoped_call_id:
             approval_call_ids.add(scoped_call_id)
         if not is_execution_request_part_type(part.part_type):
@@ -572,7 +585,8 @@ async def _mark_active_execution_children_cancelled(
                 )
                 job = await get_status(job_id) if user_id is not None else None
                 if job is not None and job["created_by_user_id"] != user_id:
-                    # Another user's background work under this root is not this Stop's to end.
+                    # Another user's work cannot be cancelled or treated as settled by this Stop.
+                    all_children_confirmed = False
                     continue
                 cancellation_delivered = await cancel_call(job_id, tenant=tenant, user_id=user_id)
                 job_cancelled = await mark_cancelled(job_id, reason=_ROOT_EXECUTION_CANCELLATION_REASON)
@@ -707,31 +721,39 @@ async def cancel_active_runs_for_conversation(
     runs = await ConversationService.list_runs(
         conversation_id,
         statuses=CONVERSATION_RUN_OPEN_STATUSES,
+        include_runs_with_active_children=require_settled,
+        origin_type=origin_type,
+        limit=None,
     )
     cancelled_root_call_ids: list[str] = []
+    observed_roots: set[str] = set()
     unconfirmed_root_call_ids: list[str] = []
     runs_without_cancellation_handle: list[str] = []
     for run in runs:
-        if origin_type is not None and run.metadata.get("origin_type") != origin_type:
-            continue
-        root_call_id = (run.root_call_id or "").strip()
-        if not root_call_id:
+        root_call_id = run.root_call_id
+        if not root_call_id or root_call_id != root_call_id.strip():
             if require_settled:
                 runs_without_cancellation_handle.append(run.id)
             continue
+        observed_roots.add(root_call_id)
         requested = await cancel_call(root_call_id, tenant=tenant, user_id=user_id)
         if requested:
             cancelled_root_call_ids.append(root_call_id)
-            await _safe_mark_children_cancelled(conversation_id, root_call_id, tenant=tenant, user_id=user_id)
-        elif require_settled:
+        elif require_settled and run.status in CONVERSATION_RUN_OPEN_STATUSES:
             unconfirmed_root_call_ids.append(root_call_id)
+        if requested or require_settled:
+            children_settled = await _safe_mark_children_cancelled(
+                conversation_id, root_call_id, tenant=tenant, user_id=user_id
+            )
+            if require_settled and not children_settled:
+                unconfirmed_root_call_ids.append(root_call_id)
 
-    if not cancelled_root_call_ids and not unconfirmed_root_call_ids and not runs_without_cancellation_handle:
+    if not runs:
         return []
 
     deadline = asyncio.get_running_loop().time() + max(0.0, settle_timeout_seconds)
     pending = unconfirmed_root_call_ids
-    for call_id in cancelled_root_call_ids:
+    for call_id in observed_roots if require_settled else cancelled_root_call_ids:
         if not await wait_for_call_inactive(call_id, timeout=max(0.0, deadline - asyncio.get_running_loop().time())):
             pending.append(call_id)
 
@@ -753,7 +775,57 @@ async def cancel_active_runs_for_conversation(
     return cancelled_root_call_ids
 
 
-@router.post("/all")
+class CancelAllResponse(BaseModel):
+    success: Literal[True]
+    message: str
+    cancelled_calls: list[str]
+    count: int
+    system_event_written: bool
+
+
+class ActiveCallsResponse(BaseModel):
+    success: Literal[True]
+    active_calls: list[str]
+    count: int
+
+
+class TaskCancellationResponse(BaseModel):
+    success: Literal[True]
+    task_id: str
+    status: Literal["cancelled", "cancellation_requested"]
+    message: str
+
+
+class RunCancellationResponse(BaseModel):
+    success: Literal[True]
+    message: str
+    run_id: str
+    conversation_id: str
+    message_id: str | None
+    root_call_id: str | None
+    status: Literal["cancelled", "cancellation_requested"]
+    fully_cancelled: bool
+    retryable: bool
+    system_event_written: bool
+    authority: CancellationAuthority
+    cancellation_receipt: RetainedRunCancellationReceipt | None = None
+
+
+class RunCallCancellationResponse(RunCancellationResponse):
+    call_id: str
+
+
+class CallCancellationResponse(BaseModel):
+    success: Literal[True]
+    message: str
+    call_id: str
+    fully_cancelled: bool
+    retryable: bool
+    system_event_written: bool
+    status: Literal["cancellation_requested"] | None = None
+
+
+@router.post("/all", response_model=CancelAllResponse)
 async def cancel_all_executions(
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
@@ -774,47 +846,38 @@ async def cancel_all_executions(
     # Each affected conversation gets a single system_event whose
     # ``cancelled_call_ids`` lists only roots — matching the "roots only"
     # contract the SPA timeline renders against.
-    roots_by_conversation: dict[str, list[str]] = {}
-    seen_root_by_conversation: dict[str, set[str]] = {}
-    for call_id in cancelled_calls:
-        try:
-            parts = await _single_conversation_parts_of_call(call_id)
-        except Exception as exc:  # noqa: BLE001 — best-effort lookup; cancel succeeded regardless
-            logger.warning(f"Failed to resolve conversation for cancelled call {call_id}: {redact_value(str(exc))}")
-            continue
-        if not parts:
-            continue
-        conversation_id = parts[0].conversation_id
-        await _safe_mark_children_cancelled(
-            conversation_id,
-            call_id,
-            tenant=current_user.tenant_name,
-            user_id=current_user.user_id,
-        )
-        # ``root_call_id`` is set on every part; on a root's own request part
-        # it equals ``call_id``. Falling back to ``call_id`` covers legacy
-        # rows that never populated ``root_call_id``.
-        root_call_id = parts[0].root_call_id or call_id
-        seen_roots = seen_root_by_conversation.setdefault(conversation_id, set())
-        if root_call_id in seen_roots:
-            continue
-        seen_roots.add(root_call_id)
-        roots_by_conversation.setdefault(conversation_id, []).append(root_call_id)
-
-    # ``system_event_written`` is true only when every per-conversation event
-    # landed. The SPA uses this to decide whether to keep its synthesized pill
-    # (a partial write means at least one conversation has no durable event,
-    # so the SPA must hold onto its in-memory pill for both).
     all_events_written = True
-    for conversation_id, conv_root_call_ids in roots_by_conversation.items():
-        event_written = await _record_user_cancellation_event(
+    targets: dict[str, tuple[str, str]] = {}
+    if cancelled_calls:
+        try:
+            db = await get_database()
+            targets = await db.get_cancelled_call_roots(cancelled_calls)
+        except SQLAlchemyError:
+            logger.exception("Failed to resolve cancelled calls", event="cancelled_call_lookup_failed")
+            all_events_written = False
+
+    roots_by_conversation: dict[str, dict[str, None]] = {}
+    for call_id in cancelled_calls:
+        target = targets.get(call_id)
+        if target is None:
+            continue
+        conversation_id, root_call_id = target
+        roots_by_conversation.setdefault(conversation_id, {})[root_call_id] = None
+        if root_call_id == call_id:
+            await _safe_mark_children_cancelled(
+                conversation_id,
+                root_call_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.user_id,
+            )
+    for conversation_id, roots in roots_by_conversation.items():
+        if not await _record_user_cancellation_event(
             conversation_id=conversation_id,
-            cancelled_call_ids=conv_root_call_ids,
+            cancelled_call_ids=list(roots),
             scope="all",
             triggered_by_user_id=current_user.user_id,
             authority="owner",
-        )
-        if not event_written:
+        ):
             all_events_written = False
 
     logger.info(f"Cancellation requested for {len(cancelled_calls)} active calls")
@@ -827,7 +890,7 @@ async def cancel_all_executions(
     }
 
 
-@router.get("/active-calls")
+@router.get("/active-calls", response_model=ActiveCallsResponse)
 async def get_active_executions(
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
@@ -849,7 +912,7 @@ async def get_active_executions(
     }
 
 
-@router.post("/run/{run_id}")
+@router.post("/run/{run_id}", response_model=RunCancellationResponse, response_model_exclude_unset=True)
 async def cancel_conversation_run(
     run_id: str = Path(..., description="The server-side conversation run ID", min_length=1, max_length=128),
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
@@ -859,7 +922,7 @@ async def cancel_conversation_run(
     return await _cancel_conversation_run(run_id, current_user, authority=authority)
 
 
-@router.post("/conversation-message")
+@router.post("/conversation-message", response_model=RunCancellationResponse, response_model_exclude_unset=True)
 async def cancel_conversation_message(
     request: CancelConversationMessageRequest,
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
@@ -916,7 +979,7 @@ async def cancel_conversation_message(
     )
 
 
-@router.post("/background-task/{task_id}")
+@router.post("/background-task/{task_id}", response_model=TaskCancellationResponse)
 async def cancel_background_task(
     task_id: str = Path(
         ...,
@@ -1092,7 +1155,11 @@ async def cancel_durable_client_request(
         raise HTTPException(status_code=503, detail="Client-request cancellation state is unavailable.") from exc
 
 
-@router.post("/{call_id}")
+@router.post(
+    "/{call_id}",
+    response_model=RunCallCancellationResponse | CallCancellationResponse,
+    response_model_exclude_unset=True,
+)
 async def cancel_execution(
     call_id: str = Path(..., description="The call ID of the execution to cancel", min_length=1, max_length=128),
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),

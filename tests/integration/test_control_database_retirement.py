@@ -13,6 +13,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 async def test_tenant_routing_and_background_usage_stay_in_the_selected_database(monkeypatch):
     from dataclasses import replace
+    from decimal import Decimal
     from types import SimpleNamespace
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -41,7 +42,20 @@ async def test_tenant_routing_and_background_usage_stay_in_the_selected_database
                 async with connection.tenant_context(tenant):
                     db = await connection.get_database()
                     assert db is databases[tenant]
-                    event = replace(_usage_event(), tenant_name=tenant, installation_id=None)
+                    # A provider rejection supplies a valid zero-cost event for the routing flow.
+                    event = replace(
+                        _usage_event(),
+                        tenant_name=tenant,
+                        installation_id=None,
+                        success=False,
+                        error_type="ProviderRejected",
+                        input_tokens=0,
+                        output_tokens=0,
+                        total_cost_usd=Decimal("0"),
+                        execution_charge=None,
+                        billing_scope_id=None,
+                        credential_version_id=None,
+                    )
                     async with db.async_session_factory() as session:
                         await outbox_service.enqueue_outbox_in_session(session, "record_llm_usage", event.to_payload())
                         await session.commit()

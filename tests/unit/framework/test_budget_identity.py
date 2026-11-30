@@ -17,8 +17,6 @@ from framework.budget.identity import (
     validate_counter_set,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _counter(*, subject_key: str, kind: str, dimensions: dict[str, str]) -> BudgetCounterSpec:
     return BudgetCounterSpec(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 import os
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
@@ -76,6 +77,7 @@ _SUMMARY_FIELDS = {
     "locked_arguments",
     "bound_arguments",
     "lockable_arguments",
+    "runtime_issue",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "parameters",
@@ -179,7 +181,6 @@ async def _runtime_tool_names(agent_id: str) -> set[str]:
     return set(assignments[agent_id].tool_names)
 
 
-@pytest.mark.asyncio
 async def test_unavailable_tool_leaves_every_run_and_cannot_be_assigned(client: AsyncClient, agent: str) -> None:
     created = await _create(client, agent_ids=[agent])
     assert set(created) == _DETAIL_FIELDS
@@ -222,7 +223,6 @@ async def test_unavailable_tool_leaves_every_run_and_cannot_be_assigned(client: 
     assert created["name"] in await _runtime_tool_names(agent)
 
 
-@pytest.mark.asyncio
 async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_read(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -299,7 +299,6 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
     }
 
 
-@pytest.mark.asyncio
 async def test_assignment_body_sets_overrides_and_bodyless_put_keeps_them(client: AsyncClient, agent: str) -> None:
     created = await _create(client)
     path = f"/api/v1/agents/{agent}/tools/{created['id']}"
@@ -331,7 +330,6 @@ async def test_assignment_body_sets_overrides_and_bodyless_put_keeps_them(client
     assert created["name"] not in await _runtime_tool_names(agent)
 
 
-@pytest.mark.asyncio
 async def test_system_tool_accepts_only_availability_and_approval(client: AsyncClient) -> None:
     listed = await client.get("/api/v1/tools")
     assert listed.status_code == 200, listed.text
@@ -365,7 +363,6 @@ async def _system_tool(client: AsyncClient, name: str) -> dict:
     return tool
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("argument_lock_probes")
 async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_defaults(
     client: AsyncClient, agent: str, monkeypatch: pytest.MonkeyPatch
@@ -496,7 +493,6 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
     assert (await client.patch(path, json={"locked_arguments": {"model": None}})).status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_catalog_resolves_lockable_defaults_from_one_model_policy_read(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -518,12 +514,15 @@ async def test_catalog_resolves_lockable_defaults_from_one_model_policy_read(
     assert policy_reads == 1
 
 
-@pytest.mark.asyncio
 async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(client: AsyncClient, agent: str) -> None:
+    creator = _member()
+    elevated = creator.model_copy(update={"token_scopes": ("agentflow:admin",)})
+    _act_as(elevated)
     created = await _create(client, agent_ids=[agent])
     refused = await client.delete(f"/api/v1/tools/{created['id']}")
     assert refused.status_code == 409
     assert refused.json() == {
+        "request_id": refused.headers["X-Request-ID"],
         "code": "tool_assigned",
         "message": (
             f"Tool '{created['name']}' is assigned to 1 agent(s); unassign it from every agent before deleting."
@@ -532,6 +531,13 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(clie
     }
     assert (await client.delete(f"/api/v1/agents/{agent}/tools/{created['id']}")).status_code == 204
 
+    # The original author's current tenant role controls deletion after demotion.
+    _act_as(creator)
+    denied_creator = await client.delete(f"/api/v1/tools/{created['id']}")
+    assert denied_creator.status_code == 403, denied_creator.text
+    assert denied_creator.json()["code"] == "permission_denied"
+
+    _act_as(elevated)
     assert (await client.delete(f"/api/v1/tools/{created['id']}")).status_code == 204
     missing = await client.get(f"/api/v1/tools/{created['id']}")
     assert missing.status_code == 404
@@ -548,13 +554,36 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(clie
     assert recreated.json()["available"] is True
 
 
-@pytest.mark.asyncio
+async def test_export_keeps_tool_source_and_approval_without_transferring_grants(client: AsyncClient, agent) -> None:
+    original = await _create(client, agent_ids=[agent], approval_required=True)
+    route = f"/api/v1/tools/{original['id']}/export"
+    _act_as(_member())
+    denied = await client.get(route)
+    assert denied.status_code == 403, denied.text
+    _act_as(_admin())
+    exported = await client.get(route)
+    assert exported.status_code == 200, exported.text
+    document = exported.json()
+    assert document["function_code"] == _draft(original["name"])["function_code"]
+    assert document["approval_required"] is True
+    assert not {"agent_ids", "id", "created_by_user_id", "permission_review_fingerprint"} & document.keys()
+    # A same-tenant copy needs a new name and a matching JavaScript export.
+    copy_name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
+    document.update(name=copy_name, export_name=copy_name, function_code=_draft(copy_name)["function_code"])
+    copied = await client.post("/api/v1/tools", json=document)
+    assert copied.status_code == 201, copied.text
+    assert copied.json()["agents"] == []
+    readback = await client.get(f"/api/v1/tools/{copied.json()['id']}/export")
+    assert readback.json() == document
+
+
 async def test_create_with_unknown_agent_writes_nothing(client: AsyncClient) -> None:
     name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
     missing_agent = str(uuid4())
     response = await client.post("/api/v1/tools", json=_draft(name, agent_ids=[missing_agent]))
     assert response.status_code == 404
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "agent_not_found",
         "message": f"Agents not found: {missing_agent}.",
         "details": {"agent_ids": [missing_agent]},
@@ -563,7 +592,6 @@ async def test_create_with_unknown_agent_writes_nothing(client: AsyncClient) -> 
         assert await session.scalar(text("SELECT count(*) FROM tools WHERE name = :name"), {"name": name}) == 0
 
 
-@pytest.mark.asyncio
 async def test_non_admin_is_refused_before_the_tool_is_loaded(client: AsyncClient, agent: str) -> None:
     _act_as(_member())
     unknown = uuid4()
@@ -575,6 +603,7 @@ async def test_non_admin_is_refused_before_the_tool_is_loaded(client: AsyncClien
     ):
         assert response.status_code == 403
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "permission_denied",
             "message": "Tenant admin permission required to access tool configuration.",
             "details": None,
@@ -585,12 +614,32 @@ async def test_non_admin_is_refused_before_the_tool_is_loaded(client: AsyncClien
     assert visible.json() == []
 
 
-@pytest.mark.asyncio
 async def test_validate_reports_draft_problems_without_saving(client: AsyncClient) -> None:
     name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
     valid = await client.post("/api/v1/tools/validate", json=_draft(name))
     assert valid.status_code == 200, valid.text
-    assert valid.json() == {"valid": True, "errors": [], "sandbox_unavailable": False, "message": None}
+    result = valid.json()
+    permissions = result.pop("permissions")
+    fingerprint = permissions.pop("fingerprint")
+    assert len(fingerprint) == 64 and all(character in "0123456789abcdef" for character in fingerprint)
+    assert permissions == {
+        "network_hosts": [],
+        "integrations": [],
+        "parameters": ["value"],
+        "execution_timeout": 300.0,
+        "approval_required": False,
+    }
+    assert result == {"valid": True, "errors": [], "sandbox_unavailable": False, "message": None}
+
+    inferred = _draft(f"{name}_inferred")
+    del inferred["args_schema"]
+    del inferred["export_name"]
+    saved_inferred = await client.post("/api/v1/tools", json=inferred)
+    assert saved_inferred.status_code == 201, saved_inferred.text
+    inferred_preview = await client.post("/api/v1/tools/validate", json=inferred)
+    assert inferred_preview.status_code == 200, inferred_preview.text
+    assert inferred_preview.json()["valid"] is True, inferred_preview.text
+    assert inferred_preview.json()["permissions"]["parameters"] == ["value"]
 
     invalid = await client.post("/api/v1/tools/validate", json=_draft(name, export_name="other_name"))
     assert invalid.status_code == 200, invalid.text
@@ -598,6 +647,32 @@ async def test_validate_reports_draft_problems_without_saving(client: AsyncClien
     assert [error["field"] for error in invalid.json()["errors"]] == ["export_name"]
     async with (await get_database()).async_session_factory() as session:
         assert await session.scalar(text("SELECT count(*) FROM tools WHERE name = :name"), {"name": name}) == 0
+
+
+async def test_tool_creation_reports_author_error_and_rolls_back_internal_failure(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
+    invalid = _draft(name, auth="user", supports_async=True)
+    preview = await client.post("/api/v1/tools/validate", json=invalid)
+    assert preview.json()["errors"][0]["field"] == "auth"
+    refusal = await client.post("/api/v1/tools", json=invalid)
+    assert (refusal.status_code, refusal.json()["code"]) == (422, "tool_invalid")
+
+    monkeypatch.setattr("app.asgi.local_development_features_enabled", lambda: False)
+    existing = await _create(client)
+    failure = "catalog audit serialization failed"
+    monkeypatch.setattr("app.endpoints.tools.record_catalog_mutation", AsyncMock(side_effect=TypeError(failure)))
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as transport:
+        response = await transport.post("/api/v1/tools", json=_draft(name))
+        patched = await transport.patch(f"/api/v1/tools/{existing['id']}", json={"available": False})
+    assert response.status_code == patched.status_code == 500
+    assert failure not in response.text and failure not in patched.text
+    assert (await client.get(f"/api/v1/tools/{existing['id']}")).json()["available"] is True
+    async with (await get_database()).async_session_factory() as session:
+        assert await session.scalar(text("SELECT count(*) FROM tools WHERE name=:name"), {"name": name}) == 0
 
 
 def _admin_machine(*scopes: str):
@@ -610,7 +685,6 @@ def _admin_machine(*scopes: str):
     )
 
 
-@pytest.mark.asyncio
 async def test_admin_machine_needs_the_tool_scope_for_each_kind_of_write(client: AsyncClient) -> None:
     created = await _create(client)
     path = f"/api/v1/tools/{created['id']}"
@@ -627,7 +701,6 @@ async def test_admin_machine_needs_the_tool_scope_for_each_kind_of_write(client:
     assert approved.json()["approval_required"] is True
 
 
-@pytest.mark.asyncio
 async def test_stats_of_a_tool_without_approvals_are_zero(client: AsyncClient) -> None:
     created = await _create(client)
     stats = await client.get(f"/api/v1/tools/{created['id']}/stats")

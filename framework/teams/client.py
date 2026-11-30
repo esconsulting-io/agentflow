@@ -1,20 +1,27 @@
 """Microsoft authenticated activity validation and bounded connector calls."""
 
+from __future__ import annotations
+
 import asyncio
 from functools import lru_cache
+from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
 import jwt
-from microsoft_teams.apps.auth.token_validator import InboundActivityTokenValidator
 
 from framework.database.migration_models import TeamsBot
 from framework.utils.encryption import get_encryption_service
 
+if TYPE_CHECKING:
+    from microsoft_teams.apps.auth.token_validator import InboundActivityTokenValidator
+
 
 @lru_cache(maxsize=128)
 def activity_validator(client_id: UUID) -> InboundActivityTokenValidator:
+    from microsoft_teams.apps.auth.token_validator import InboundActivityTokenValidator
+
     return InboundActivityTokenValidator(str(client_id))
 
 

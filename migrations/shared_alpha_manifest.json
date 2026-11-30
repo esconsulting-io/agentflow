@@ -64,6 +64,64 @@
     "0306_evaluation_judges": "ab446335ae1a8300822a204d5c07fe0c68b0e81532f0d250c017ef76a1dad908",
     "0307_evaluation_lab_configurations": "f80afb7c3e3e81a430654fbf6b88513ae048c4330906798a80cff73cae112b8c",
     "0346_budget_cap_intent": "ee1c126e5924f18664d88b57c028fe161245448ff6427af129244ae74462d4a6",
+    "0131_prompt_builder_authoring": "9b23f707bcef0534a77bbe4220fc3c69ef47b3a84aa047775b35ccf977f43603",
+    "0366_kb_fixed_vector_fields": "1ce252a4c01e7fb9599f62728ed411770051954c7ba0174ec41beab1a82cf18e",
+    "0367_kb_exact_settings": "221eb8abe720913049a98e4a89e83ac4f9c6ef1c8fda928d291de9adfc2413db",
+    "0231_legacy_attempt_cutoff": "b6a339dc7603a5e2e36f5382e98b986b5d78483738026b72c6b1ae16326924fa",
+    "0232_budget_lookup_indexes": "38da56de0674707d2732f6e0bd1ce080417fe681ec851d47dd4ee8d248f37972",
+    "0350_retire_claude_4_direct_models": "dd3d3b92a511d33fa7eda977287596d7540ace33beec00eda9cf9deead6e68f7",
+    "0351_retire_gemini_2_5_models": "9a25db10aea137310971d65d0c41e89d8bf37bdc19dbf15aaa93a364d753b2f5",
+    "0388_retire_bedrock_claude_eol_models": "75b3a78aa695456a7d46fdae3bf73374f33c43994d2bd1919f388b63984c4278",
     "0392_stopped_question_markers": "1603394dc1e88ef3ab0bd0658bc51f0604a326f1106bbe6ff9e694ddd8e38460"
+  },
+  "frozen_executions": {
+    "0131_prompt_builder_authoring": {
+      "module": "migrations.frozen_0131_prompt_builder_v1",
+      "files": {
+        "frozen_0131_prompt_builder_v1.py": "761bf9e57382ff1ef3cc94e30ba409d65976c902ee825f261271c7a4845a5ce7",
+        "prompt_template_contract_v1.py": "04474f24711a32b0ff275d1cdb52f0f6775d6077b04269ee8f74d688fc919da1"
+      },
+      "reason": "Freeze migration-owned prompt validation while retaining original immutable revision source and SQL effects.",
+      "source_path": "versions/0131_prompt_builder_authoring.py"
+    },
+    "0366_kb_fixed_vector_fields": {
+      "module": "migrations.frozen_0366_kb_vectors_v1",
+      "source_path": "versions/0366_kb_fixed_vector_fields.py",
+      "files": {
+        "frozen_0366_kb_vectors_v1.py": "2c249a1fa69e8fb02a2a754adbb54385acc2c7267b0475d9e29b7b5a5e538e3a",
+        "frozen_kb_fingerprint_v1.py": "4a7f9d038322192076dddcdfcd724d2ada0b222e4595f7505bf113523857d718",
+        "frozen_enrichment_model_v1.py": "ce018d2167157e4226bc29f4433f5a912b6ca31bc7ce565c9b00bd4fb635ea75",
+        "kb_cache_fingerprint_v1.py": "2f59640cc5e2105d1e4bd6985cc3f11b7f8440021a4fe3326cb0e949b0bab0a7"
+      },
+      "reason": "Pin the complete reviewed enrichment, chunker-default and engine-identity fingerprint graph; retain original SQL effects and revision identity."
+    },
+    "0367_kb_exact_settings": {
+      "module": "migrations.frozen_0367_kb_settings_v1",
+      "source_path": "versions/0367_kb_exact_settings.py",
+      "files": {
+        "frozen_0367_kb_settings_v1.py": "57f02dbcf7198f13b56d664023359359268eee76c8d513a30bfa95142d0f808b",
+        "frozen_kb_fingerprint_v1.py": "4a7f9d038322192076dddcdfcd724d2ada0b222e4595f7505bf113523857d718",
+        "frozen_enrichment_model_v1.py": "ce018d2167157e4226bc29f4433f5a912b6ca31bc7ce565c9b00bd4fb635ea75",
+        "kb_cache_fingerprint_v1.py": "2f59640cc5e2105d1e4bd6985cc3f11b7f8440021a4fe3326cb0e949b0bab0a7"
+      },
+      "reason": "Pin the complete reviewed enrichment, chunker-default and engine-identity fingerprint graph; retain original SQL effects and revision identity."
+    }
+  },
+  "execution_dependencies": {
+    "0231_legacy_attempt_cutoff": {
+      "budget_lookup_indexes.py": "a97a618cc74c2081dabc65dbb0d12370e6d9da161ab006578293a27f5a044237"
+    },
+    "0232_budget_lookup_indexes": {
+      "budget_lookup_indexes.py": "a97a618cc74c2081dabc65dbb0d12370e6d9da161ab006578293a27f5a044237"
+    },
+    "0350_retire_claude_4_direct_models": {
+      "model_retirement.py": "86dc4884f58fe2bba181db8d0efb6f186710915da6d158e3270e4a7b3a63f2d8"
+    },
+    "0351_retire_gemini_2_5_models": {
+      "model_retirement.py": "86dc4884f58fe2bba181db8d0efb6f186710915da6d158e3270e4a7b3a63f2d8"
+    },
+    "0388_retire_bedrock_claude_eol_models": {
+      "model_retirement.py": "86dc4884f58fe2bba181db8d0efb6f186710915da6d158e3270e4a7b3a63f2d8"
+    }
   }
 }

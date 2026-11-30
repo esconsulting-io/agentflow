@@ -68,9 +68,9 @@ def test_connector_never_receives_credentials_at_unapproved_destinations(url):
 async def test_access_token_email_is_resolved_only_from_the_matching_verified_profile(
     monkeypatch, subject, verified, status
 ):
-    from fastapi import HTTPException
     import httpx
 
+    from framework.domain_errors import DomainOperationError
     from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
     from framework.teams.identity import current_user_email
 
@@ -95,8 +95,8 @@ async def test_access_token_email_is_resolved_only_from_the_matching_verified_pr
     if status is None:
         assert await current_user_email(principal, "disposable-test-bearer") == "member@example.test"
     else:
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(DomainOperationError) as error:
             await current_user_email(principal, "disposable-test-bearer")
-        assert error.value.status_code == status
+        assert error.value.reason == "conflict"
     assert [str(request.url) for request in requests] == ["https://identity.example.test/userinfo"]
     assert requests[0].headers["Authorization"] == "Bearer disposable-test-bearer"

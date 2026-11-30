@@ -28,12 +28,13 @@ from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _isolate():
+    from framework.database.connection import set_current_tenant
+
     clear_context()
+    set_current_tenant("tenant-a")
     kb_registry.clear(global_clear=True)
     yield
     clear_context()
@@ -155,7 +156,7 @@ def _mock_embedding_io(admitted_budget_context):
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
+            "litellm.aembedding",
             side_effect=_fake_aembedding,
         ),
         patch(
@@ -186,7 +187,6 @@ def _mock_embedding_io(admitted_budget_context):
         yield aembedding_calls
 
 
-@pytest.mark.asyncio
 async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_embedding_io):
     """Turn 2 reuses the same KB + embedder instance; the query embeds once."""
     set_full_context_fixture(
@@ -227,10 +227,8 @@ async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_em
     # The embedder's per-instance LRU survived the second turn, so the query
     # hit the provider exactly once instead of being re-embedded every turn.
     assert len(_mock_embedding_io) == 1
-    assert ("openai/text-embedding-3-small", "what is the policy?") in built.embedder._query_cache
 
 
-@pytest.mark.asyncio
 async def test_load_from_database_hydrates_updated_at(monkeypatch):
     """Production load_from_database must hydrate updated_at for stale checks."""
     created_at = datetime(2026, 5, 16, 11, 0, 0, tzinfo=timezone.utc)
@@ -266,7 +264,6 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
     assert kb.owner_scope == ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown")
 
 
-@pytest.mark.asyncio
 async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_embedding_io):
     """A bumped ``updated_at`` (any KB config change) forces a one-time
     reload+re-register so a stale instance is never served."""
@@ -309,7 +306,6 @@ async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_e
     refreshed.initialize.assert_awaited_once_with()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
 async def test_concurrent_cold_runtime_loads_single_flight(monkeypatch):
     """Concurrent cold readers hydrate and connect exactly one KB instance."""
     set_full_context_fixture(
@@ -343,7 +339,6 @@ async def test_concurrent_cold_runtime_loads_single_flight(monkeypatch):
     built.initialize.assert_awaited_once_with()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
 async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
     """Concurrent stale readers publish one replacement and close the old instance once."""
     set_full_context_fixture(
@@ -383,7 +378,6 @@ async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
     stale.close.assert_awaited_once()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("source_paths", [["https://example.com/docs"], []])
 async def test_registration_connects_persisted_kbs_without_loading_sources(source_paths: list[str]) -> None:
     """Registration opens PGVector without crawling or downloading sources."""
@@ -402,9 +396,8 @@ async def test_registration_connects_persisted_kbs_without_loading_sources(sourc
     kb.build_or_load.assert_not_awaited()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
-async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mock_embedding_io):
-    """A transient refresh init failure must not destroy the still-serving cached KB."""
+async def test_stale_refresh_failure_refuses_to_serve_obsolete_configuration(monkeypatch, _mock_embedding_io):
+    """A failed replacement must surface instead of serving an obsolete embedding or access configuration."""
     set_full_context_fixture(
         bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
     )
@@ -429,16 +422,17 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
     assert cached is first
 
     rows[0].updated_at = t0 + timedelta(minutes=5)
-    after_failed_refresh = (await _runtime_kbs(rows))[0]
-
-    assert after_failed_refresh is first
+    kbs, failures = await kb_lookup.resolve_knowledge_base_records(rows)
+    assert kbs == []
+    assert [(failure.kb_id, failure.error_type, failure.message) for failure in failures] == [
+        ("kb-1", "TimeoutError", "init failed")
+    ]
     assert kb_registry.get_by_id("kb-1") is first
     first._vector_db.close.assert_not_awaited()  # type: ignore[union-attr]
     fresh._vector_db.close.assert_awaited_once()  # type: ignore[union-attr]
     fresh.initialize.assert_awaited_once()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
 async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _mock_embedding_io):
     """Write endpoints may leave cached timestamps naive; stale checks normalize to UTC."""
     set_full_context_fixture(
@@ -466,7 +460,6 @@ async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _
     assert load_calls == 1
 
 
-@pytest.mark.asyncio
 async def test_registry_replace_removes_stale_name_alias():
     """Renamed KB refreshes should not leave the old name resolving in the registry."""
     stale = _real_kb("kb-1", "Old Name", datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc))
@@ -480,7 +473,6 @@ async def test_registry_replace_removes_stale_name_alias():
     assert kb_registry.get_by_name("Old Name") is None
 
 
-@pytest.mark.asyncio
 async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
     first = _real_kb("kb-1", "Parking Policy", datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc))
     second = _real_kb("kb-2", "Parking Policy", datetime(2026, 5, 16, 12, 1, 0, tzinfo=timezone.utc))
@@ -497,7 +489,6 @@ async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
     assert kb_registry.get_by_name("Parking Policy") is first
 
 
-@pytest.mark.asyncio
 async def test_registry_evict_closes_removed_knowledge_base():
     knowledge_base = _real_kb(
         "kb-1",
@@ -513,10 +504,10 @@ async def test_registry_evict_closes_removed_knowledge_base():
     knowledge_base.close.assert_awaited_once()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
 async def test_batched_query_embedding_single_provider_call(_mock_embedding_io):
     """LiteLLMEmbedder.embed_queries collapses K queries into one provider
     round trip while keeping the per-query LRU (audit H7)."""
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("embedding-batch"))
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
     queries = ["alpha question", "beta question", "gamma question"]
@@ -534,7 +525,6 @@ async def test_batched_query_embedding_single_provider_call(_mock_embedding_io):
     assert len(_mock_embedding_io) == 1
 
 
-@pytest.mark.asyncio
 async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_misses(monkeypatch):
     """A failed batch call must not send cache hits or blank queries through fallback."""
     set_full_context_fixture(
@@ -542,12 +532,13 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
     )
 
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-    embedder._query_cache[("openai/text-embedding-3-small", "cached question")] = [0.9, 0.8, 0.7]
 
     aembedding_calls: list[dict] = []
 
     async def _fake_aembedding(**kwargs):
         aembedding_calls.append(kwargs)
+        if kwargs["input"] == ["cached question"]:
+            return MagicMock(data=[{"embedding": [0.9, 0.8, 0.7]}])
         if kwargs["input"] == ["miss one", "miss two"]:
             raise ValueError("batch failed")
         return MagicMock(data=[{"embedding": [float(len(aembedding_calls)), 0.2, 0.3]}])
@@ -557,7 +548,7 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
+            "litellm.aembedding",
             side_effect=_fake_aembedding,
         ),
         patch(
@@ -579,6 +570,10 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
         ),
         patch("framework.observability.metrics.MetricsClient.get", return_value=metrics_client),
     ):
+        await embedder.embed_query("cached question")
+        aembedding_calls.clear()
+        capacity.reset_mock()
+        metrics_client.reset_mock()
         out = await embedder.embed_queries(["cached question", "  ", "miss one", "miss two"])
 
     assert out[0] == [0.9, 0.8, 0.7]

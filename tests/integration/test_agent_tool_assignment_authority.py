@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 from types import SimpleNamespace
 from uuid import uuid4
@@ -13,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.extensions.contributions import extension_contribution_registry
 from framework.registry import TenantToolState, tool_registry
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
@@ -46,13 +48,21 @@ async def _restore_bundled_tool_catalog_after_test(monkeypatch: pytest.MonkeyPat
         finally:
             await database.close()
 
+    contribution_snapshot = extension_contribution_registry.snapshot()
     # Required infrastructure is a fixture prerequisite, including standalone runs.
     await restore_catalog()
     yield
     monkeypatch.undo()
+    extension_contribution_registry.restore(contribution_snapshot)
     await restore_catalog()
 
 
+def _set_composed_tool_defaults(defaults: dict[str, frozenset[str]]) -> None:
+    snapshot = extension_contribution_registry.snapshot()
+    extension_contribution_registry.restore(replace(snapshot, agent_tool_defaults=dict(defaults)))
+
+
+@pytest.mark.protected_behavior("security-0015")
 async def test_canonical_reader_counts_only_active_direct_catalog_assignments() -> None:
     database = await _make_database()
     suffix = uuid4().hex
@@ -127,17 +137,16 @@ async def _make_database() -> PostgreSQLDatabase:
     return database
 
 
+@pytest.mark.protected_behavior("security-0019")
 async def test_main_agent_can_read_saved_drafts_after_tool_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reopened drafts must be readable rather than reconstructed from summaries."""
-    from agents.tool_defaults import get_system_agent_tool_defaults
-
-    author_defaults = get_system_agent_tool_defaults()["MainAgent"]
+    author_defaults = extension_contribution_registry.agent_tool_defaults()["MainAgent"]
     database = await _make_database()
     agent_id = f"draft-reader-{uuid4().hex}"
     agent_name = f"DraftReader{uuid4().hex}"
     # Redirect the real bundled defaults to a test-owned agent. No seeded tenant
     # agent or user assignment is required or modified by this regression.
-    monkeypatch.setattr("agents.tool_defaults.get_system_agent_tool_defaults", lambda: {agent_name: author_defaults})
+    _set_composed_tool_defaults({agent_name: author_defaults})
     async with database.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=agent_name, is_system_agent=True))
         await session.commit()
@@ -147,8 +156,9 @@ async def test_main_agent_can_read_saved_drafts_after_tool_convergence(monkeypat
         await TenantToolState().sync_system_tools_to_db(database)
         await sync_agent_tool_requirements(database, agent_ids=[agent_id])
         assignments = await get_active_agent_tool_assignments(database, [agent_id])
-        assert "get_cached_result" in assignments[agent_id].tool_names
-        assert await _assignment(database, agent_id, "get_cached_result") == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
+        assert {"get_cached_result", "read_artifact"} <= set(assignments[agent_id].tool_names)
+        for name in ("get_cached_result", "read_artifact"):
+            assert await _assignment(database, agent_id, name) == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
     finally:
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
@@ -167,6 +177,7 @@ async def _tool_updated_at(database: PostgreSQLDatabase, tool_name: str):
     return row.updated_at if row is not None else None
 
 
+@pytest.mark.protected_behavior("security-0020")
 async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch: pytest.MonkeyPatch) -> None:
     """A repeated no-op tool sync must not bump ``tools.updated_at``.
 
@@ -184,7 +195,7 @@ async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
-    monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {})
+    _set_composed_tool_defaults({})
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
@@ -264,6 +275,7 @@ async def _artifact_assignment(
     return (bool(row.is_active), str(row.assignment_source)) if row is not None else None
 
 
+@pytest.mark.protected_behavior("security-0023")
 async def test_user_choices_override_extension_default_through_later_convergence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -286,10 +298,7 @@ async def test_user_choices_override_extension_default_through_later_convergence
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
-    monkeypatch.setattr(
-        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
-        {},
-    )
+    _set_composed_tool_defaults({})
     extension_contribution_registry.register_agent_tool_defaults(agent_name, {tool_name})
 
     with tool_registry._lock:
@@ -330,6 +339,7 @@ async def test_user_choices_override_extension_default_through_later_convergence
         await database.close()
 
 
+@pytest.mark.protected_behavior("security-0021")
 async def test_removed_domain_default_prunes_only_system_owned_assignments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -355,10 +365,7 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
-    monkeypatch.setattr(
-        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
-        {agent_name: frozenset({tool_name}) for agent_name in agent_names.values()},
-    )
+    _set_composed_tool_defaults({agent_name: frozenset({tool_name}) for agent_name in agent_names.values()})
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
@@ -381,10 +388,7 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
         await database.assign_tool_to_agent(agent_ids["user_active"], tool_id)
         await database.unassign_tool_from_agent(agent_ids["user_inactive"], tool_id)
 
-        monkeypatch.setattr(
-            "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
-            {agent_name: frozenset() for agent_name in agent_names.values()},
-        )
+        _set_composed_tool_defaults({agent_name: frozenset() for agent_name in agent_names.values()})
         await state.sync_system_tools_to_db(database)
 
         assert await _assignment(database, agent_ids["system"], tool_name) is None
@@ -410,6 +414,7 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
         await database.close()
 
 
+@pytest.mark.protected_behavior("security-0024")
 async def test_user_snapshot_preserves_existing_choices_and_receives_future_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -462,14 +467,13 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
-    monkeypatch.setattr(
-        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
+    _set_composed_tool_defaults(
         {
             empty_agent_name: frozenset({future_tool_name}),
             partial_agent_name: frozenset({future_tool_name}),
             full_agent_name: frozenset({future_tool_name}),
             control_agent_name: frozenset({future_tool_name}),
-        },
+        }
     )
 
     with tool_registry._lock:
@@ -503,6 +507,7 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
         await database.close()
 
 
+@pytest.mark.protected_behavior("security-0018")
 async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -564,10 +569,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
-    monkeypatch.setattr(
-        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
-        {agent_name: frozenset({future_tool_name})},
-    )
+    _set_composed_tool_defaults({agent_name: frozenset({future_tool_name})})
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
@@ -595,6 +597,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         await database.close()
 
 
+@pytest.mark.protected_behavior("security-0016")
 async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
     database = await _make_database()
     suffix = uuid4().hex
@@ -683,6 +686,7 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
         await database.close()
 
 
+@pytest.mark.protected_behavior("security-0013")
 async def test_agent_configuration_rolls_back_scalar_and_tools_when_approval_override_is_missing() -> None:
     database = await _make_database()
     suffix = uuid4().hex
@@ -763,6 +767,7 @@ async def _seed_assignment(
         await session.commit()
 
 
+@pytest.mark.protected_behavior("security-0022")
 async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -806,10 +811,7 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
             "framework.tools.discovery.import_tool_modules",
             lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
         )
-        monkeypatch.setattr(
-            "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
-            {agent_name: frozenset({future_tool_name})},
-        )
+        _set_composed_tool_defaults({agent_name: frozenset({future_tool_name})})
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
             original_ids = dict(tool_registry._tools_by_id)
@@ -840,6 +842,7 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
         await database.close()
 
 
+@pytest.mark.protected_behavior("security-0017")
 async def test_explicit_tool_update_flips_snapshot_to_user_owned() -> None:
     """An explicit tool_ids update writes an exact user-owned snapshot: it deactivates
     the omitted rows (including a prior system_default) and flips their provenance."""
@@ -880,6 +883,7 @@ async def test_explicit_tool_update_flips_snapshot_to_user_owned() -> None:
         await database.close()
 
 
+@pytest.mark.protected_behavior("security-0014")
 async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> None:
     """An assigned tool disabled at the catalog survives a hydrate -> save exact
     snapshot, while a never-assigned inactive tool still fails loudly."""

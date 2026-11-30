@@ -4,10 +4,8 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import llm
-from framework.services.bedrock_llm import BedrockModelDiscoveryError
+from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
 
 
 def _admin_principal():
@@ -18,7 +16,6 @@ def _admin_principal():
     )
 
 
-@pytest.mark.asyncio
 async def test_model_options_surfaces_bedrock_discovery_as_upstream_failure(monkeypatch):
     monkeypatch.setattr(
         llm,
@@ -33,7 +30,6 @@ async def test_model_options_surfaces_bedrock_discovery_as_upstream_failure(monk
     assert raised.value.detail == "Bedrock discovery failed."
 
 
-@pytest.mark.asyncio
 async def test_unsaved_bedrock_discovery_preserves_provider_timeout_status(monkeypatch):
     service = type(
         "TenantService",
@@ -61,7 +57,6 @@ async def test_unsaved_bedrock_discovery_preserves_provider_timeout_status(monke
     assert raised.value.detail == "Bedrock discovery timed out."
 
 
-@pytest.mark.asyncio
 async def test_bedrock_key_test_does_not_report_upstream_timeout_as_bad_credentials(monkeypatch):
     service = type(
         "TenantService",

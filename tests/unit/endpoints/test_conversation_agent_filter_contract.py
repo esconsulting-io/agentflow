@@ -17,8 +17,6 @@ from framework.models.agent_models import AgentConfig
 import framework.services.agent_catalog_service as catalog_service
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = pytest.mark.unit
-
 AGENT_ID = "11111111-1111-1111-1111-111111111111"
 USER = authenticated_principal_fixture(user_id="agent-filter-reader", tenant_name="contoso")
 LIST_ALL = {
@@ -85,7 +83,6 @@ def agent_row(monkeypatch):
     return db
 
 
-@pytest.mark.asyncio
 async def test_agent_filter_reports_invalid_agent_metadata_as_registry_unavailable(agent_row) -> None:
     """A malformed agent row stays a retryable 503, never a 400 with internal detail or a 500."""
     agent_row.get_agent.return_value = AgentConfig(
@@ -109,7 +106,6 @@ INVALID_FILTERS = [
 ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("invalid", "filter_status"), INVALID_FILTERS)
 async def test_unknown_agent_filter_is_reported_before_other_filter_errors(agent_row, invalid, filter_status) -> None:
     """A request that is invalid twice keeps answering 404 for its unknown agent."""
@@ -134,7 +130,6 @@ async def test_unknown_agent_filter_is_reported_before_other_filter_errors(agent
     assert raised.value.status_code == filter_status
 
 
-@pytest.mark.asyncio
 async def test_valid_agent_filtered_read_validates_the_agent_once_on_the_read_lease(agent_row) -> None:
     agent_row.get_agent.return_value = AgentConfig(
         id=AGENT_ID, name="Custom Helper", description="d", is_system_agent=False

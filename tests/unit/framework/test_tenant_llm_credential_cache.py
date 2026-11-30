@@ -27,8 +27,6 @@ from framework.services.tenant_llm_service import (
     store_tenant_litellm_credentials,
 )
 
-pytestmark = pytest.mark.unit
-
 _MODEL = "openai/gpt-5.4"
 _OTHER_MODEL = "anthropic/claude-sonnet-4-5"
 

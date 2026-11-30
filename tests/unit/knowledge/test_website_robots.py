@@ -18,8 +18,6 @@ from framework.knowledge.sources.website import (
     WebsiteKnowledgeSource,
 )
 
-pytestmark = pytest.mark.unit
-
 SEED_HTML = """
 <html>
   <title>Home</title>
@@ -207,7 +205,7 @@ async def _allow_loopback(url: str) -> str:
 
 @pytest.fixture
 def loopback_fetch_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("framework.knowledge.sources.url_safety.assert_url_fetch_allowed", _allow_loopback)
+    monkeypatch.setattr("framework.security.url_safety.assert_url_fetch_allowed", _allow_loopback)
     monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_loopback)
     monkeypatch.setattr("framework.knowledge.sources.website.PublicNetworkResolver", aiohttp.DefaultResolver)
 

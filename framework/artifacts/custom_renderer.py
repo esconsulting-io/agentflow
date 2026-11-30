@@ -662,6 +662,9 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
     contracts: dict[str, set[str]] = {}
     for match in _TAG_RE.finditer(_parse_a2mdx_blocks(mdx_source).root):
         closing, component, raw_attributes, _ = match.groups()
+        attributes = _parse_attributes(raw_attributes)
+        if not closing and component == "Dropdown":
+            contracts.setdefault(component, set()).add(attributes["bind"][1:])
         attribute = {
             "Calendar": "rows",
             "Timeline": "rows",
@@ -673,7 +676,6 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
         }.get(component)
         if closing or attribute is None:
             continue
-        attributes = _parse_attributes(raw_attributes)
         attributes_to_check = (
             ("markers", "regions")
             if component == "Map"

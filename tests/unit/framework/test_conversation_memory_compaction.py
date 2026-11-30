@@ -7,8 +7,6 @@ durable visibility event that surfaces compaction in the timeline.
 from datetime import datetime, timezone
 import types
 
-import pytest
-
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
@@ -138,7 +136,6 @@ def _main_agent_history(num_user_turns: int, total_messages: int) -> list[dict]:
     return history
 
 
-@pytest.mark.asyncio
 async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
     _install_checkpoint_store(monkeypatch)
     _capture_system_events(monkeypatch)
@@ -164,7 +161,6 @@ async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
     assert any(_is_summary_message(m) for m in pruned)
 
 
-@pytest.mark.asyncio
 async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypatch):
     """End-to-end: recent slice from full compaction never orphans a tool message."""
     _install_checkpoint_store(monkeypatch)
@@ -209,7 +205,6 @@ async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypa
     assert not has_orphan_tool, "tool message rendered without its assistant tool_calls"
 
 
-@pytest.mark.asyncio
 async def test_history_one_message_over_threshold_compacts_to_target(monkeypatch):
     _install_checkpoint_store(monkeypatch)
     _capture_system_events(monkeypatch)
@@ -236,7 +231,6 @@ async def test_history_one_message_over_threshold_compacts_to_target(monkeypatch
     assert body_count <= 6  # target=4 + small tool-boundary slack
 
 
-@pytest.mark.asyncio
 async def test_visibility_event_written_for_main_agent(monkeypatch):
     _install_checkpoint_store(monkeypatch)
     captured = _capture_system_events(monkeypatch)
@@ -478,7 +472,6 @@ def test_timeline_builder_logs_when_compaction_marker_fields_malformed(monkeypat
     assert any("missing/malformed compacted_count" in w for w in warnings)
 
 
-@pytest.mark.asyncio
 async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
     """Calling compact_history twice on the same history must not double-write events."""
     _install_checkpoint_store(monkeypatch)
@@ -512,7 +505,6 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
     assert len(second_visible) == 1
 
 
-@pytest.mark.asyncio
 async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
     """The hidden ``history_compacted`` marker must not be re-summarized.
 
@@ -601,7 +593,6 @@ def test_strip_history_compaction_markers_drops_only_the_marker():
     assert lookalike in kept
 
 
-@pytest.mark.asyncio
 async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(monkeypatch):
     """A losing CAS writer must report it did not win so the caller suppresses
     a duplicate compaction event."""
@@ -641,7 +632,6 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
     assert won is False
 
 
-@pytest.mark.asyncio
 async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(keep_messages=10),
@@ -677,7 +667,6 @@ async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
     assert written_context == [(50, 9)]
 
 
-@pytest.mark.asyncio
 async def test_racing_compactions_emit_single_visible_event(monkeypatch):
     """Two concurrent turns compacting the same boundary emit exactly one
     visible "Compacted N messages" event — only the CAS winner surfaces it."""

@@ -6,8 +6,6 @@ import framework.mcp.catalog as mcp_catalog
 from framework.mcp.catalog import get_mcp_catalog_manifest, list_mcp_catalog_manifests
 from framework.mcp.models import validate_streamable_http_endpoint
 
-pytestmark = pytest.mark.unit
-
 
 def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:
     catalog_ids = [item.catalog_id for item in list_mcp_catalog_manifests()]

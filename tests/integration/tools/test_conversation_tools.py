@@ -22,24 +22,25 @@ import pytest_asyncio
 from sqlalchemy import event, text
 
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.memory.auto_recall import auto_recall_conversations
+from framework.memory.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.models.enums import SYSTEM_CHAT_ORIGIN_TYPE
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsPatch, SettingsService
+from framework.tools.builtins.read_conversation import read_conversation
+from framework.tools.builtins.search_current_conversation import search_current_conversation
+from framework.tools.builtins.search_past_conversations import search_past_conversations
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
-from tools.conversations._render import RECALL_RECORDS_PREFACE, format_conversation_recall
-from tools.conversations.read_conversation import read_conversation
-from tools.conversations.search_current_conversation import search_current_conversation
-from tools.conversations.search_past_conversations import search_past_conversations
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
@@ -61,6 +62,7 @@ async def tenant() -> AsyncIterator[Tenant]:
     """Provision, migrate, and bootstrap one disposable tenant database."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("conversation tool integration tests require DATABASE_URL for a disposable tenant database")
+    clear_context()
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     await clone_migrated_tenant(name)

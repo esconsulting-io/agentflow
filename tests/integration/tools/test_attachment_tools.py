@@ -13,6 +13,7 @@ import asyncio
 import base64
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import threading
@@ -27,12 +28,21 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.attachments import get_attachment_metadata
 from framework.attachments.ingestion import ingest_file
 from framework.attachments.metadata import metadata_conversation_id
+from framework.citations.authority import admitted_citation_authority
+from framework.citations.egress import prepare_citation_invocation
+from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.models.executable import ExecutionContext
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import READ_PAGE_CHARS, tool_result_to_json_string
+from framework.tools.builtins import attachment_reads as attachment_tools
+from framework.tools.builtins.attachment_reads import read_attachment, search_attachment_text, search_attachments
+from framework.tools.result_serialization import (
+    READ_PAGE_CHARS,
+    tool_result_storage_metadata,
+    tool_result_to_json_string,
+)
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
     InMemoryS3,
@@ -43,14 +53,7 @@ from tests.integration.tools.kb_files_world import (
     tool_error,
     tool_result,
 )
-from tools.basic import attachment_tools
-from tools.basic.attachment_tools import (
-    edit_file,
-    read_attachment,
-    search_attachment_text,
-    search_attachments,
-    write_file,
-)
+from tools.basic.attachment_tools import edit_file, write_file
 
 pytestmark = [
     pytest.mark.integration,
@@ -225,6 +228,81 @@ async def test_read_attachment_start_line_and_max_lines_select_a_window(world: W
     assert page.splitlines()[-1] == "**Next:** start_line=106"
 
 
+async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_page(world: World):
+    events = await run_tool(
+        read_attachment,
+        {"file_id": world.notes_id, "start_line": 1, "max_lines": 2},
+        tenant=world.tenant,
+        user_id=_U1,
+        conversation_id=world.conversation_a,
+    )
+    page = tool_result(events)
+    hint = tool_result_storage_metadata(page)[CITATION_SOURCE_HINT_KEY]
+    message = {
+        "role": "tool",
+        "tool_call_id": hint["source_call_id"],
+        "content": tool_result_to_json_string(page, tool_name="read_attachment"),
+        CITATION_SOURCE_HINT_KEY: hint,
+    }
+    authority = admitted_citation_authority(
+        [message], conversation_id=world.conversation_a, call_id="attachment-reader"
+    )
+    assert authority.ordinals == tuple(hint["ordinals"])
+    assert _numbered_lines(page) == [(1, "# Heronfield rollout"), (2, "")]
+    async with tenant_context(world.tenant):
+        invocation = await prepare_citation_invocation(authority, surface="test")
+    tag = invocation.expand(f'<cite ref="c{authority.ordinals[0]}"/>')
+    assert tag == (
+        f'<cite type="file" id="{world.notes_id}" file="rollout_notes.md" '
+        f'start_line="1" end_line="2" text_sha256="{hashlib.sha256(_NOTES.encode()).hexdigest()}"></cite>'
+    )
+    from fastapi import FastAPI
+    import httpx
+
+    from app.api_errors import ApiError, api_error_handler
+    from app.endpoints.document_viewer import router
+    from app.middleware.auth0_middleware import get_current_user
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    application = FastAPI()
+    application.include_router(router, prefix="/api/v1")
+    application.add_exception_handler(ApiError, api_error_handler)
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+    application.dependency_overrides[get_current_user] = lambda: principal
+    params = {
+        "file_id": world.notes_id,
+        "text_sha256": hashlib.sha256(_NOTES.encode()).hexdigest(),
+        "start_line": 1,
+        "end_line": 2,
+    }
+    async with (
+        tenant_context(world.tenant),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client,
+    ):
+        exact = await client.get("/api/v1/documents/attachment-citation-text", params=params)
+        assert exact.status_code == 200, exact.text
+        assert exact.json() == {
+            "content": "# Heronfield rollout\n",
+            "start_line": 1,
+            "end_line": 2,
+            "text_sha256": params["text_sha256"],
+        }
+        altered = await client.get(
+            "/api/v1/documents/attachment-citation-text", params={**params, "text_sha256": "0" * 64}
+        )
+        assert altered.status_code == 404 and altered.json()["code"] == "document_citation_unavailable"
+        principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+        denied = await client.get("/api/v1/documents/attachment-citation-text", params=params)
+        assert denied.status_code == 404 and denied.json() == {"detail": "Conversation not found"}
+    trimmed = {**message, "content": json.dumps(str(page)[:60])}
+    assert (
+        admitted_citation_authority(
+            [trimmed], conversation_id=world.conversation_a, call_id="attachment-reader"
+        ).ordinals
+        == ()
+    )
+
+
 async def test_a_start_line_past_the_end_is_a_validation_error_naming_the_range(world: World) -> None:
     """Fails when a start_line past the end returns an empty page or an untyped error."""
     total = len(_TRACE.splitlines())
@@ -260,6 +338,27 @@ async def test_another_users_attachment_reads_exactly_like_a_missing_one(world: 
         assert (error["error_type"], error["error_message"]) == ("NOT_FOUND", _NOT_FOUND)
 
     assert world.s3.reads() == reads_before
+
+
+async def test_signed_tenant_admin_agent_reads_and_searches_another_users_private_attachment(world: World) -> None:
+    """The tenant administrator's agent shares API/Lab signed authority even without an ambient admin flag."""
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    principal = authenticated_principal_fixture(
+        user_id=_U1, tenant_name=world.tenant, token_scopes=("agentflow:admin",)
+    )
+    read = tool_result(
+        await run_tool(
+            read_attachment, {"file_id": world.u2_file_id}, tenant=world.tenant, user_id=_U1, auth_principal=principal
+        )
+    )
+    assert "not for U1" in read
+    found = tool_result(
+        await run_tool(
+            search_attachments, {"query": "plover_budget"}, tenant=world.tenant, user_id=_U1, auth_principal=principal
+        )
+    )
+    assert world.u2_file_id in found
 
 
 async def test_an_unreachable_object_store_is_a_retryable_storage_error_without_exception_text(world: World) -> None:

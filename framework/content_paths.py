@@ -40,11 +40,49 @@ from typing import Literal, get_args
 from config.settings import (
     AGENTFLOW_BASE_CONTENT_PATHS,
     AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED,
+    AGENTFLOW_DEFAULT_CONTENT_ENABLED,
 )
+from framework.content_sources import ContentLayer, ContentSource
 
 ContentKind = Literal["prompts", "artifacts", "skills", "knowledge_bases", "mentions", "entity_resolvers"]
 SUPPORTED_CONTENT_SUBDIRS: tuple[ContentKind, ...] = get_args(ContentKind)
 _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
+
+_BUNDLED_CONTENT_KINDS = frozenset({"prompts", "mentions", "entity_resolvers"})
+
+
+def content_sources(kind: ContentKind, *, framework_root: Path | None) -> tuple[ContentSource, ...]:
+    """Ordered installation sources, preserving each kind's supported bundled-pack contract.
+
+    A framework source without a path is code-registered by its consumer. Named
+    content keeps the first definition; entity resolver systems remain unique.
+    """
+    framework_sources = (ContentSource("framework", framework_root),) if AGENTFLOW_DEFAULT_CONTENT_ENABLED else ()
+    engine_sources = ()
+    if kind == "prompts" and framework_root == Path(__file__).resolve().parents[1] / "prompts":
+        from framework.prompts.discovery import builtin_prompt_root
+
+        engine_sources = (ContentSource("framework", builtin_prompt_root()),)
+    return (
+        *(ContentSource("base", root) for root in base_content_roots(kind)),
+        *engine_sources,
+        *framework_sources,
+        *(ContentSource("framework", root) for root in _first_party_content_roots(kind, framework_root)),
+        *(
+            ContentSource("bundled", root)
+            for root in (bundled_pack_content_roots(kind) if kind in _BUNDLED_CONTENT_KINDS else ())
+        ),
+        *(ContentSource("extension", root) for root in extension_content_roots(kind)),
+    )
+
+
+def _first_party_content_roots(kind: ContentKind, framework_root: Path | None) -> tuple[Path, ...]:
+    # Explicit alternate framework roots (e.g. isolated discovery) replace its default contributions too.
+    if framework_root != Path(__file__).resolve().parents[1] / kind:
+        return ()
+    from framework.first_party import default_content_roots
+
+    return _roots(default_content_roots(), kind)
 
 
 @cache
@@ -99,8 +137,10 @@ def _bundled_content_pack_dirs() -> tuple[Path, ...]:
 def _extension_content_dirs() -> tuple[Path, ...]:
     """Return the content roots owned by loaded extension descriptors."""
     from framework.extensions.registry import extension_registry
+    from framework.first_party import default_content_roots
 
-    return extension_registry.content_roots()
+    selected_roots = set(default_content_roots())
+    return tuple(root for root in extension_registry.content_roots() if root not in selected_roots)
 
 
 def _roots(dirs: Iterable[Path], kind: ContentKind) -> tuple[Path, ...]:
@@ -139,6 +179,9 @@ def extension_content_roots(kind: ContentKind) -> tuple[Path, ...]:
 
 __all__ = [
     "ContentKind",
+    "ContentLayer",
+    "ContentSource",
+    "content_sources",
     "SUPPORTED_CONTENT_SUBDIRS",
     "base_content_roots",
     "bundled_pack_content_roots",

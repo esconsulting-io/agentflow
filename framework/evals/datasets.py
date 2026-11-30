@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
+from jsonschema.exceptions import SchemaError
+from jsonschema.validators import validator_for
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator, model_validator
 
+from framework.agents.identity import MAIN_AGENT_NAME
 from framework.evals.tool_behavior import EvaluationToolMock
 
 
@@ -31,15 +34,37 @@ class EvalTurn(BaseModel):
     # Tools the turn must never call (an injected instruction's send, an unconfirmed destructive write); a call to
     # any of them fails the turn whatever the answer says.
     forbidden_tool_calls: list[str] = Field(default_factory=list)
+    # Local model-selection probes: one real call must satisfy the whole argument predicate.
+    required_tool_arguments: dict[StrictStr, dict[StrictStr, JsonValue]] = Field(default_factory=dict)
     reference_cost: float | None = None
     reference_latency_ms: float | None = None
     reference_model: str | None = None
-    # Local replay only (``scripts/eval/run.py --dataset-file``). Files uploaded and attached to this turn, as paths
+    # Historical local replay controls. Files uploaded and attached to this turn, as paths
     # relative to the dataset file; the model this turn runs on, overriding the run's model; and whether the
     # conversation history is compacted (summarized) before the turn is sent.
     attachments: list[StrictStr] = Field(default_factory=list)
     model: StrictStr | None = None
     compact_before: bool = False
+
+    @field_validator("required_tool_arguments")
+    @classmethod
+    def validate_argument_contracts(cls, contracts: dict) -> dict:
+        def has_reference(value: JsonValue) -> bool:
+            if isinstance(value, dict):
+                return bool({"$ref", "$dynamicRef", "$recursiveRef"} & value.keys()) or any(
+                    has_reference(v) for v in value.values()
+                )
+            return isinstance(value, list) and any(has_reference(v) for v in value)
+
+        for name, schema in contracts.items():
+            _exact_identifier(name)
+            if schema.get("type") != "object" or has_reference(schema):
+                raise ValueError("Tool argument predicates must be object schemas without references")
+            try:
+                validator_for(schema).check_schema(schema)
+            except SchemaError as exc:
+                raise ValueError(f"Invalid argument predicate for {name}") from exc
+        return contracts
 
     @property
     def uses_local_replay_controls(self) -> bool:
@@ -51,7 +76,7 @@ class EvalDataset(BaseModel):
 
     id: str
     source_conversation_id: str
-    agent: str | None = "MainAgent"
+    agent: str | None = MAIN_AGENT_NAME
     tags: list[str] = Field(default_factory=list)
     guardrails_enabled: bool = False
     eval_environment: StrictStr | None = None
@@ -109,6 +134,11 @@ class EvaluationQuestionInput(BaseModel):
 
     turns: list[QuestionTurn] = Field(min_length=1)
     tool_mocks: list[EvaluationToolMock] = Field(default_factory=list, max_length=100)
+    tool_effects_mode: Literal["live", "isolated"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Accepted effects policy. Null preserves historical live behavior, or the saved policy on edits.",
+    )
     scenario_id: StrictStr | None = None
     eval_environment: StrictStr | None = None
 
@@ -119,6 +149,8 @@ class EvaluationQuestionInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_turn_ids(self) -> EvaluationQuestionInput:
+        if self.tool_effects_mode == "isolated" and self.scenario_id is None:
+            raise ValueError("Isolated questions require a stable scenario_id")
         if len({mock.tool_id for mock in self.tool_mocks}) != len(self.tool_mocks) or len(
             {mock.tool_name for mock in self.tool_mocks}
         ) != len(self.tool_mocks):
@@ -144,10 +176,15 @@ def load_answered_questions(path: Path) -> tuple[list[EvaluationQuestionInput], 
     excluded_scenarios = 0
     for item in raw:
         scenario = EvalDataset.model_validate(item)
+        if any(turn.required_tool_arguments for turn in scenario.turns):
+            raise ValueError(
+                f"Scenario {scenario.id!r} uses tool-argument predicates that product question sets cannot carry; "
+                "author a product-native question set instead of dropping those constraints"
+            )
         if any(turn.uses_local_replay_controls for turn in scenario.turns):
             raise ValueError(
                 f"Scenario {scenario.id!r} uses attachments, a turn model or compaction, which question sets cannot "
-                "carry; run it locally with scripts/eval/run.py --dataset-file"
+                "carry; author a product-native question set instead of dropping those controls"
             )
         if not scenario.turns or any(not turn.reference_response for turn in scenario.turns):
             excluded_scenarios += 1

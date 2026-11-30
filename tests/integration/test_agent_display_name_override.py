@@ -18,7 +18,7 @@ from framework.database.migration_models import Agent
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @asynccontextmanager

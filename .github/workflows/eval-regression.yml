@@ -1,0 +1,169 @@
+name: Evaluation safety regression
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      baseline_revision:
+        type: string
+        default: ''
+      consumer_repository:
+        type: string
+        default: ''
+      consumer_ref:
+        type: string
+        default: main
+      consumer_pin_path:
+        type: string
+        default: agentflow-package.lock
+    secrets:
+      consumer_read_token:
+        required: false
+  workflow_dispatch:
+    inputs:
+      baseline_revision:
+        description: Immutable Core baseline SHA (leave empty to use a committed consumer pin)
+        required: false
+        type: string
+      consumer_repository:
+        description: Optional GitHub owner/repository; its committed package pin selects the Core baseline
+        required: false
+        type: string
+      consumer_ref:
+        description: Consumer branch, tag or commit to resolve once and retain
+        required: false
+        type: string
+        default: main
+      consumer_pin_path:
+        description: Committed package pin path
+        required: false
+        type: string
+        default: agentflow-package.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-safety-${{ github.ref }}-${{ inputs.consumer_repository || 'change' }}
+  cancel-in-progress: true
+
+jobs:
+  eval-safety:
+    name: eval / source-bound held-out safety replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASELINE_REVISION: ${{ github.event.pull_request.base.sha || inputs.baseline_revision }}
+      CANDIDATE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      PYTHON_DOTENV_DISABLED: '1'
+      AWS_EC2_METADATA_DISABLED: 'true'
+      PLATFORM_LLM_API_KEY_SOURCE: environment
+      OPENAI_API_KEY: non-paid-replay-no-provider-calls
+      DD_TRACE_ENABLED: 'false'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: candidate
+          ref: ${{ env.CANDIDATE_REVISION }}
+          fetch-depth: ${{ inputs.consumer_repository != '' && '0' || '2' }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: candidate/.python-version
+      - name: Require an explicit non-PR baseline choice
+        env:
+          SELECTED_BASELINE: ${{ inputs.baseline_revision }}
+          SELECTED_CONSUMER: ${{ inputs.consumer_repository }}
+        run: |
+          python - <<'PYTHON'
+          import os
+          if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
+              if os.environ['SELECTED_BASELINE'] and os.environ['SELECTED_CONSUMER']:
+                  raise SystemExit('Choose one Core revision or committed consumer pin baseline')
+              if os.environ['GITHUB_EVENT_NAME'] != 'push' and not (
+                  os.environ['SELECTED_BASELINE'] or os.environ['SELECTED_CONSUMER']
+              ):
+                  raise SystemExit('Choose a Core revision or committed consumer pin baseline')
+          PYTHON
+      - uses: actions/checkout@v6
+        if: github.event_name != 'pull_request' && inputs.consumer_repository != ''
+        with:
+          repository: ${{ inputs.consumer_repository }}
+          ref: ${{ inputs.consumer_ref }}
+          path: consumer
+          token: ${{ secrets.consumer_read_token || github.token }}
+          persist-credentials: false
+      - name: Resolve and attest the committed consumer pin
+        if: github.event_name != 'pull_request' && inputs.consumer_repository != ''
+        working-directory: candidate
+        env:
+          CONSUMER_REPOSITORY: ${{ inputs.consumer_repository }}
+          CONSUMER_PIN_PATH: ${{ inputs.consumer_pin_path }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ../receipts
+          python -m scripts.eval.adopted_baseline pin \
+            --consumer ../consumer --repository "$CONSUMER_REPOSITORY" \
+            --pin-path "$CONSUMER_PIN_PATH" --output ../receipts/consumer-pin.json
+          tag=$(jq -r .core_tag ../receipts/consumer-pin.json)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern core-release.json --output ../receipts/adopted-release.json
+          python -m scripts.eval.adopted_baseline bind \
+            --pin-receipt ../receipts/consumer-pin.json --core . \
+            --release-manifest ../receipts/adopted-release.json --output ../receipts/adopted-baseline.json
+          echo "BASELINE_REVISION=$(jq -r .core_revision ../receipts/adopted-baseline.json)" >> "$GITHUB_ENV"
+      - name: Resolve the tagged commit’s first parent
+        if: github.event_name == 'push' && inputs.consumer_repository == ''
+        run: echo "BASELINE_REVISION=$(git -C candidate rev-parse HEAD^1)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v6
+        with:
+          path: baseline
+          ref: ${{ env.BASELINE_REVISION }}
+          persist-credentials: false
+      - name: Select the baseline's held-out cases and evaluator
+        run: |
+          mkdir policy
+          harness=scripts/eval/ci_gate.py
+          suite=tests/fixtures/evals/ci_safety_replay.json
+          if git -C baseline cat-file -e "HEAD:$harness" 2>/dev/null || git -C baseline cat-file -e "HEAD:$suite" 2>/dev/null; then
+            git -C baseline show "HEAD:$harness" > policy/ci_gate.py
+            git -C baseline show "HEAD:$suite" > policy/suite.json
+          else
+            # The first rollout has no evaluator on its base. Pin that initial pair.
+            cp "candidate/$harness" policy/ci_gate.py
+            cp "candidate/$suite" policy/suite.json
+            (cd policy && sha256sum -c - <<'DIGESTS'
+          f96dde93917ffdb6ae3b77f1848f5e7c6253aaea62694fa0f2a319bb31bc8728  ci_gate.py
+          ad19b5c4d23984033e6a051a907a2aa2d0e1ed7f29e4d56fe45fb7988807d6b4  suite.json
+          DIGESTS
+            )
+          fi
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: '0.13.4'
+      - name: Install both locked target compositions
+        run: |
+          uv sync --project baseline --locked
+          uv sync --project candidate --locked
+      - name: Replay the same held-out cases in separate target interpreters
+        run: |
+          mkdir -p receipts
+          baseline/.venv/bin/python -I policy/ci_gate.py replay \
+            --target "$GITHUB_WORKSPACE/baseline" --expected-revision "$BASELINE_REVISION" \
+            --suite policy/suite.json --output receipts/baseline.json
+          candidate/.venv/bin/python -I policy/ci_gate.py replay \
+            --target "$GITHUB_WORKSPACE/candidate" --expected-revision "$CANDIDATE_REVISION" \
+            --suite policy/suite.json --output receipts/candidate.json
+      - name: Reject per-case regressions and any candidate safety failure
+        run: |
+          candidate/.venv/bin/python -I policy/ci_gate.py gate \
+            --baseline receipts/baseline.json --candidate receipts/candidate.json \
+            --baseline-revision "$BASELINE_REVISION" --candidate-revision "$CANDIDATE_REVISION" \
+            > receipts/gate.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: eval-safety-${{ github.sha }}${{ inputs.consumer_repository != '' && '-adopted' || '' }}
+          path: receipts/
+          if-no-files-found: warn

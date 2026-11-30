@@ -14,6 +14,7 @@ from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.budget.funder_authority import (
+    MAX_COUNTER_USD,
     AuthorityConflict,
     AuthorityUnavailable,
     FunderFence,
@@ -294,7 +295,7 @@ async def _admit_prepared_attempt(
                     attempt_id,
                     digest,
                     snapshot.ceiling_usd,
-                    user_cap if user_cap is not None else Decimal("90071992.54740991"),
+                    user_cap if user_cap is not None else MAX_COUNTER_USD,
                     enforce=user_cap is not None,
                 )
 

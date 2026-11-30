@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
 from typing import Any, Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom
+from framework.budget.funder_runtime import runtime_authority
 from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.connection import get_database, tenant_context
+from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import BudgetWarningDelivery
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -32,6 +34,7 @@ class BudgetWarningSnapshot:
 
 @dataclass(frozen=True)
 class BudgetWarningPreflight:
+    funding: AttemptFundingEvidence
     period_start: datetime
     tenant_remaining_percent: float | None
     user_remaining_percent: float | None
@@ -42,10 +45,10 @@ def _month_start(now: datetime) -> datetime:
     return datetime(current.year, current.month, 1, tzinfo=timezone.utc)
 
 
-def _remaining_percent(cap: Decimal, spend: Decimal) -> float | None:
-    if cap <= 0:
+def _remaining_percent(limit: AdmissionLimit | None) -> float | None:
+    if limit is None or limit.cap_usd <= 0:
         return None
-    return float(max(Decimal(0), (cap - max(spend, Decimal(0))) / cap * 100))
+    return float(limit.remaining_usd / limit.cap_usd * 100)
 
 
 def _display_percent(remaining_percent: float) -> float:
@@ -57,41 +60,41 @@ def _in_warning_band(remaining_percent: float | None) -> bool:
     return remaining_percent is not None and 0 < remaining_percent <= BUDGET_WARNING_THRESHOLD_PERCENT
 
 
-async def _read_snapshot(tenant_id: str, user_id: str) -> BudgetWarningSnapshot:
-    # These helpers are the same reads used by enforcement. Import lazily to
-    # avoid the service cycle created by the LLM service's config lookups.
-    from framework.llm.litellm_service import (
-        _recorded_monthly_usage_spends,
-        _tenant_budget_cap,
-        _user_budget_cap,
-        next_month_reset_utc,
-    )
+async def _read_snapshot(funding: AttemptFundingEvidence) -> BudgetWarningSnapshot:
+    from framework.budget.partitions import next_month_reset_utc
 
     now = datetime.now(timezone.utc)
-    tenant_spend, user_spend = await _recorded_monthly_usage_spends(tenant_id, user_id)
-    tenant_cap, user_cap = await asyncio.gather(
-        _tenant_budget_cap(tenant_id),
-        _user_budget_cap(tenant_id, user_id),
-    )
+    async with tenant_context(funding.tenant_id):
+        headroom = await read_admission_headroom(
+            get_async_session, runtime_authority(), funding=funding.model_copy(update={"captured_at": now})
+        )
     return BudgetWarningSnapshot(
         period_start=_month_start(now),
         period_resets_at=next_month_reset_utc(now),
-        tenant_remaining_percent=_remaining_percent(tenant_cap, tenant_spend),
-        user_remaining_percent=_remaining_percent(user_cap, user_spend),
+        tenant_remaining_percent=_remaining_percent(headroom.funder),
+        user_remaining_percent=_remaining_percent(headroom.user),
     )
 
 
-async def capture_preflight(tenant_id: str, user_id: str) -> BudgetWarningPreflight | None:
+async def capture_preflight(principal: AuthenticatedPrincipal) -> BudgetWarningPreflight | None:
     """Capture the pre-turn budget state without blocking the chat on failure."""
     try:
-        snapshot = await _read_snapshot(tenant_id, user_id)
+        funding = AttemptFundingEvidence(
+            tenant_id=principal.tenant_name,
+            user_id=principal.user_id,
+            principal_type=principal.principal_kind,
+            context=principal.runtime_budget_context,
+            captured_at=datetime.now(timezone.utc),
+        )
+        snapshot = await _read_snapshot(funding)
     except Exception as exc:  # noqa: BLE001 - warnings must never block a turn
         logger.warning(
-            f"Budget warning preflight unavailable for tenant={tenant_id}: {exc}",
+            f"Budget warning preflight unavailable for tenant={principal.tenant_name}: {exc}",
             event="budget_warning.preflight_failed",
         )
         return None
     return BudgetWarningPreflight(
+        funding=funding,
         period_start=snapshot.period_start,
         tenant_remaining_percent=snapshot.tenant_remaining_percent,
         user_remaining_percent=snapshot.user_remaining_percent,
@@ -165,7 +168,9 @@ async def project_completed_turn(
     if preflight is None:
         return None
     try:
-        snapshot = await _read_snapshot(tenant_id, user_id)
+        if preflight.funding.tenant_id != tenant_id or preflight.funding.user_id != user_id:
+            raise ValueError("Budget warning principal changed after preflight")
+        snapshot = await _read_snapshot(preflight.funding)
         tenant_in_band = _in_warning_band(snapshot.tenant_remaining_percent)
         user_crossed = (
             snapshot.period_start == preflight.period_start

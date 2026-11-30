@@ -45,7 +45,6 @@ class _FakeSessionFactory:
         return _FakeSession(self._captured)
 
 
-@pytest.mark.asyncio
 async def test_conversation_service_parts_default_to_unbounded_history(monkeypatch):
     captured: dict[str, object] = {}
 
@@ -58,6 +57,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             limit: int | None = None,
             offset: int = 0,
             min_seq: int | None = None,  # noqa: ARG002
+            max_seq: int | None = None,
             part_type: str | None = None,
             part_types=None,
             root_call_id: str | None = None,
@@ -76,6 +76,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             captured["offset"] = offset
             captured["part_type"] = part_type
             captured["part_types"] = part_types
+            captured["max_seq"] = max_seq
             captured["root_call_id"] = root_call_id
             captured["extra_metadata_contains"] = extra_metadata_contains
             captured["include_replaced"] = include_replaced
@@ -98,6 +99,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
         "parent_call_id": "__unset__",
         "limit": None,
         "offset": 0,
+        "max_seq": None,
         "part_type": None,
         "part_types": None,
         "root_call_id": None,
@@ -109,7 +111,6 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
     }
 
 
-@pytest.mark.asyncio
 async def test_postgresql_reader_omits_limit_clause_when_unbounded():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -122,7 +123,6 @@ async def test_postgresql_reader_omits_limit_clause_when_unbounded():
     assert getattr(stmt, "_limit_clause", None) is None
 
 
-@pytest.mark.asyncio
 async def test_postgresql_reader_min_seq_uses_strict_greater_than():
     """Regression for the Bugbot finding on #216: ``min_seq`` must filter
     with strict ``>``, not ``>=``. Callers pass ``min_seq`` expecting parts
@@ -148,7 +148,6 @@ async def test_postgresql_reader_min_seq_uses_strict_greater_than():
     assert "seq >= 42" not in compiled, f"Must NOT use '>=' filter, got: {compiled}"
 
 
-@pytest.mark.asyncio
 async def test_verify_conversation_access_scopes_to_viewer_grants_when_user_id_provided():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -168,7 +167,6 @@ async def test_verify_conversation_access_scopes_to_viewer_grants_when_user_id_p
     assert " OR " in where_clause
 
 
-@pytest.mark.asyncio
 async def test_conversation_exists_checks_only_the_tenant_local_row():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -185,7 +183,6 @@ async def test_conversation_exists_checks_only_the_tenant_local_row():
     assert "grantee_id =" not in where_clause
 
 
-@pytest.mark.asyncio
 async def test_verify_conversation_access_rejects_missing_identity():
     captured: dict[str, object] = {}
     db = make_postgresql_db()

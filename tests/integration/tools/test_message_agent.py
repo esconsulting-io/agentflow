@@ -18,6 +18,7 @@ from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
 from framework.services import agent_message_service
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
@@ -26,7 +27,7 @@ from tests.integration.tools.background_children import (
     background_children,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration]
 
 
 @pytest_asyncio.fixture
@@ -320,7 +321,7 @@ async def test_root_update_recovers_lost_dispatch_and_deduplicates_a_replayed_se
     from tools.conversations import message_agent as message_tool
 
     destination = ""
-    monkeypatch.setenv("CONVERSATION_WAKE_BUDGET", "1")
+    configure_process_settings(monkeypatch, CONVERSATION_WAKE_BUDGET="1")
     receipts = []
     queue = agent_message_service.queue_agent_message
 
@@ -371,7 +372,7 @@ async def test_root_update_recovers_lost_dispatch_and_deduplicates_a_replayed_se
 
 async def test_independent_updates_have_fresh_budgets_but_forwarding_keeps_the_chain(children, monkeypatch) -> None:
     """Recurring activations keep working; a receiving agent cannot reset the fuse by forwarding."""
-    monkeypatch.setenv("CONVERSATION_WAKE_BUDGET", "1")
+    configure_process_settings(monkeypatch, CONVERSATION_WAKE_BUDGET="1")
     destination = ""
     rejected = []
 

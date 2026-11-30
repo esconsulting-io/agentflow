@@ -5,9 +5,10 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from inspect import isawaitable
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, and_, bindparam, case, func, or_, select, text
+from sqlalchemy import Select, String, and_, any_, bindparam, case, func, or_, select, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +23,7 @@ from framework.database.base import (
     TRACE_PHASE_PART_TYPES,
     AttachmentLinkingError,
     ConversationPartData,
+    ConversationTruncationBlocked,
     compare_variant_group,
     is_user_visible_part,
 )
@@ -29,6 +31,7 @@ from framework.database.migration_models import (
     ArtifactInstance,
     Attachment,
     ConversationPart,
+    ConversationRun,
     active_parts_filter,
     visible_message_flag_predicates,
     visible_root_message_part_filter,
@@ -36,6 +39,11 @@ from framework.database.migration_models import (
 from framework.exceptions import OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.observability.trace_payloads import (
+    TracePhasePayloadWrite,
+    decode_trace_phase_payload,
+    encode_trace_phase_payload,
+)
 from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS
 from framework.services.child_notice_receipts import REGISTER_RECEIPT_SQL, is_root_receipt
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -47,12 +55,10 @@ from framework.services.execution_contract import (
     is_terminal_status,
     response_part_type_for_request,
 )
-from framework.services.trace_phase_payloads import (
-    TracePhasePayloadWrite,
-    decode_trace_phase_payload,
-    encode_trace_phase_payload,
+from framework.streaming.conversation_stream_notifications import (
+    notify_conversation_stream_changed,
+    notify_conversation_streams_changed,
 )
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
 from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
@@ -264,38 +270,29 @@ class _ConversationPartsMixin:
         )
 
     async def _bump_conversation_activity_for_artifact(self, session: AsyncSession, conversation_id: str) -> None:
-        """Bump durable stream/replay cursors after an artifact row changes."""
-        try:
-            get_connection = getattr(session, "connection", None)
-            if callable(get_connection):
-                connection = await cast(Callable[[], Awaitable[Any]], get_connection)()
-                async with connection.begin_nested():
-                    await self._execute_artifact_conversation_activity_bump(connection, conversation_id)
-            else:
-                await self._execute_artifact_conversation_activity_bump(session, conversation_id)
-        except SQLAlchemyError as exc:
-            logger.warning(
-                f"Failed to bump conversation activity for artifact conversation {conversation_id}: {exc}",
-                exc_info=True,
-            )
+        """Update required stream/replay cursors in the artifact writer's transaction."""
+        await self._execute_artifact_conversation_activity_bump(session, conversation_id)
 
     async def _upsert_trace_phase_payloads_in_session(
         self,
         session: AsyncSession,
         payloads: Sequence[TracePhasePayloadWrite],
-    ) -> None:
+    ) -> list[str]:
         """Upsert payload links/blobs inside a transaction savepoint."""
         # Keep a trace event's sidecar rows all-or-nothing while preserving the
         # caller's surrounding transaction.
+        changed = []
         async with session.begin_nested():
             for payload in payloads:
-                await self._upsert_trace_phase_payload_in_session(session, payload)
+                if await self._upsert_trace_phase_payload_in_session(session, payload):
+                    changed.append(payload.part_id)
+        return changed
 
     async def _upsert_trace_phase_payload_in_session(
         self,
         session: AsyncSession,
         payload: TracePhasePayloadWrite,
-    ) -> None:
+    ) -> bool:
         if not isinstance(payload.part_id, str) or not payload.part_id:
             raise ValueError("trace phase payload part_id must be a non-empty string")
         if not isinstance(payload.payload, dict):
@@ -342,24 +339,30 @@ class _ConversationPartsMixin:
             "created_at": payload.created_at,
         }
         if payload.created_at is not None:
-            await session.execute(
+            link_result = await session.execute(
                 text(
                     "INSERT INTO agent_lab_trace_phase_payloads (part_id, content_hash, created_at) "
                     "VALUES (:part_id, :content_hash, :created_at) "
                     "ON CONFLICT (part_id) DO UPDATE SET "
-                    "content_hash = EXCLUDED.content_hash, created_at = EXCLUDED.created_at"
+                    "content_hash = EXCLUDED.content_hash, created_at = EXCLUDED.created_at "
+                    "WHERE ROW(agent_lab_trace_phase_payloads.content_hash, agent_lab_trace_phase_payloads.created_at) "
+                    "IS DISTINCT FROM ROW(EXCLUDED.content_hash, EXCLUDED.created_at) RETURNING part_id"
                 ),
                 params,
             )
         else:
-            await session.execute(
+            link_result = await session.execute(
                 text(
                     "INSERT INTO agent_lab_trace_phase_payloads (part_id, content_hash) "
                     "VALUES (:part_id, :content_hash) "
-                    "ON CONFLICT (part_id) DO UPDATE SET content_hash = EXCLUDED.content_hash"
+                    "ON CONFLICT (part_id) DO UPDATE SET content_hash = EXCLUDED.content_hash "
+                    "WHERE agent_lab_trace_phase_payloads.content_hash IS DISTINCT FROM EXCLUDED.content_hash "
+                    "RETURNING part_id"
                 ),
                 params,
             )
+
+        return link_result.scalar_one_or_none() is not None
 
     async def upsert_trace_phase_payloads(
         self,
@@ -382,8 +385,23 @@ class _ConversationPartsMixin:
 
         try:
             async with self.async_session_factory() as own_session:
-                await self._upsert_trace_phase_payloads_in_session(own_session, payloads)
+                changed = await self._upsert_trace_phase_payloads_in_session(own_session, payloads)
+                conversations = (
+                    list(
+                        (
+                            await own_session.scalars(
+                                select(ConversationPart.conversation_id)
+                                .where(ConversationPart.id.in_(changed))
+                                .distinct()
+                            )
+                        ).all()
+                    )
+                    if changed
+                    else []
+                )
                 await own_session.commit()
+            if conversations:
+                await notify_conversation_streams_changed(conversations)
         except SQLAlchemyError as exc:
             logger.error(f"Failed to persist compressed trace phase payloads: {exc}")
             raise
@@ -397,23 +415,15 @@ class _ConversationPartsMixin:
         if not phase_part_ids:
             return []
 
-        try:
-            result = await session.execute(
-                text(
-                    "SELECT p.part_id, p.content_hash, b.content "
-                    "FROM agent_lab_trace_phase_payloads p "
-                    "JOIN agent_lab_trace_phase_blobs b ON b.hash = p.content_hash "
-                    "WHERE p.part_id IN :part_ids"
-                ).bindparams(bindparam("part_ids", expanding=True)),
-                {"part_ids": phase_part_ids},
-            )
-        except SQLAlchemyError as exc:
-            logger.warning(
-                f"Failed to load compressed trace phase payloads: {exc}",
-                event="trace_phase_payload.lookup_failed",
-                data={"part_ids": phase_part_ids, "error": str(exc)},
-            )
-            return []
+        result = await session.execute(
+            text(
+                "SELECT p.part_id, p.content_hash, b.content "
+                "FROM agent_lab_trace_phase_payloads p "
+                "JOIN agent_lab_trace_phase_blobs b ON b.hash = p.content_hash "
+                "WHERE p.part_id IN :part_ids"
+            ).bindparams(bindparam("part_ids", expanding=True)),
+            {"part_ids": phase_part_ids},
+        )
 
         return result.mappings().all()
 
@@ -1019,6 +1029,7 @@ class _ConversationPartsMixin:
         include_replaced: bool = False,
         newest_first: bool = False,
         root_scope_only: bool = False,
+        max_seq: int | None = None,
     ) -> Select[tuple[ConversationPart]]:
         stmt = select(ConversationPart).where(
             ConversationPart.conversation_id == conversation_id,
@@ -1031,6 +1042,8 @@ class _ConversationPartsMixin:
             # the last summarised part in the checkpoint window and
             # always falling the rebuilder through to a full rebuild.
             stmt = stmt.where(ConversationPart.seq > min_seq)
+        if max_seq is not None:
+            stmt = stmt.where(ConversationPart.seq <= max_seq)
         if part_type is not None:
             stmt = stmt.where(ConversationPart.part_type == part_type)
         if part_types is not None:
@@ -1079,6 +1092,49 @@ class _ConversationPartsMixin:
             stmt = stmt.offset(offset)
         return stmt
 
+    async def is_visible_feedback_assistant_part(self, conversation_id: str, part_id: str) -> bool:
+        """Project only the target turn's root metadata, then reuse canonical timeline grouping."""
+        from framework.services.timeline_service import TimelineBuilder
+
+        # Content and tool payloads never cross this query boundary. User/background roots
+        # delimit the same turns as TimelineBuilder, including compare-variant siblings.
+        statement = text("""
+            WITH roots AS NOT MATERIALIZED (
+                SELECT id, seq, part_type, root_call_id,
+                       jsonb_strip_nulls(jsonb_build_object(
+                           'background', extra_metadata->'background',
+                           'interaction_event_type', extra_metadata->'interaction_event_type',
+                           'approval_event_type', extra_metadata->'approval_event_type'
+                       )) AS extra_metadata
+                FROM conversation_parts
+                WHERE conversation_id=:conversation_id AND parent_call_id IS NULL
+                  AND replaced_at IS NULL AND (status IS NULL OR status <> 'pending_reflection')
+            ), boundaries AS NOT MATERIALIZED (
+                SELECT *, part_type='user' OR (
+                    part_type='agent_text'
+                    AND COALESCE(extra_metadata->>'interaction_event_type',
+                                 extra_metadata->>'approval_event_type', '') = ''
+                    AND extra_metadata->'background' IS NOT NULL
+                    AND extra_metadata->'background' NOT IN ('false'::jsonb, 'null'::jsonb, '0'::jsonb, '""'::jsonb)
+                ) AS starts_turn FROM roots
+            ), target AS (SELECT * FROM boundaries WHERE id=:part_id), bounds AS (
+                SELECT COALESCE((SELECT seq FROM boundaries WHERE starts_turn AND seq<=target.seq
+                                 ORDER BY seq DESC LIMIT 1), 0) AS first_seq,
+                       COALESCE((SELECT seq FROM boundaries WHERE starts_turn AND seq>target.seq
+                                 ORDER BY seq LIMIT 1),
+                                9223372036854775807) AS end_seq
+                FROM target
+            )
+            SELECT roots.* FROM roots, bounds WHERE roots.seq>=bounds.first_seq AND roots.seq<bounds.end_seq
+            ORDER BY roots.seq, roots.id
+        """)
+        async with self.async_session_factory() as session:
+            rows = (
+                await session.execute(statement, {"conversation_id": conversation_id, "part_id": part_id})
+            ).mappings()
+            parts = [ConversationPartData(conversation_id=conversation_id, **dict(row)) for row in rows]
+        return part_id in TimelineBuilder(parts, []).visible_assistant_part_ids()
+
     async def get_conversation_parts(
         self,
         conversation_id: str,
@@ -1093,6 +1149,8 @@ class _ConversationPartsMixin:
         include_replaced: bool = False,
         omit_summarized_tool_output: bool = False,
         *,
+        max_seq: int | None = None,
+        part_ids: Collection[str] | None = None,
         hydrate_trace_payloads: bool = True,
         newest_first: bool = False,
         root_scope_only: bool = False,
@@ -1111,6 +1169,7 @@ class _ConversationPartsMixin:
                 (strict greater, matching the ``DatabaseBackend`` contract
                 and the "parts newer than what's cached" semantics the
                 history rebuilder and memory-checkpoint callers expect).
+            max_seq: If provided, include only parts at or before this sequence.
             part_type: If provided, only return parts with this exact type.
             part_types: If provided, only return parts whose type is in this set.
             root_call_id: If provided, only return parts for this root call.
@@ -1134,6 +1193,7 @@ class _ConversationPartsMixin:
                 limit=limit,
                 offset=offset,
                 min_seq=min_seq,
+                max_seq=max_seq,
                 part_type=part_type,
                 part_types=part_types,
                 root_call_id=root_call_id,
@@ -1142,6 +1202,10 @@ class _ConversationPartsMixin:
                 newest_first=newest_first,
                 root_scope_only=root_scope_only,
             )
+            if part_ids is not None:
+                stmt = stmt.where(
+                    ConversationPart.id == any_(bindparam("recovery_part_ids", list(part_ids), type_=ARRAY(String)))
+                )
             if omit_summarized_tool_output:
                 # The cached summary renders in place of these outputs, which can hold every
                 # row of a dataset; never transfer them for summary-only readers.
@@ -1543,8 +1607,15 @@ class _ConversationPartsMixin:
                 await session.scalar(text("SELECT " + PENDING_ROOT_WAKE_SQL), {"conversation_id": conversation_id})
             )
 
-    async def get_conversation_stream_change_token(self, conversation_id: str) -> dict[str, Any] | None:
+    async def get_conversation_stream_change_token(
+        self, conversation_id: str, *, recovery_snapshot: str | None = None
+    ) -> dict[str, Any] | None:
         """Return cheap scalar fields that change when stream change state may need a refresh."""
+        from framework.database._conversation_recovery_mixin import RECOVERY_CHANGE_IDS_SQL
+
+        recovery_changed_sql = (
+            ", EXISTS (" + RECOVERY_CHANGE_IDS_SQL + ") AS recovery_changed " if recovery_snapshot is not None else " "
+        )
         try:
             async with self.async_session_factory() as session:
                 row = (
@@ -1552,14 +1623,21 @@ class _ConversationPartsMixin:
                         await session.execute(
                             text(
                                 "SELECT c.replay_version, c.updated_at, "
-                                "       (SELECT max(cr.updated_at) FROM conversation_runs cr "
-                                "        WHERE cr.conversation_id = c.id) AS runs_updated_at, "
+                                "       (SELECT cr.updated_at FROM conversation_runs cr "
+                                "        WHERE cr.conversation_id = c.id "
+                                "        ORDER BY cr.updated_at DESC, cr.id DESC LIMIT 1) AS runs_updated_at, "
                                 "       (SELECT max(cm.updated_at) FROM conversation_markers cm "
                                 "        WHERE cm.conversation_id = c.id) AS markers_updated_at, "
-                                "(" + PENDING_ROOT_WAKE_SQL + ") AS pending_collaboration "
-                                "FROM conversations c WHERE c.id = :conversation_id"
+                                "("
+                                + PENDING_ROOT_WAKE_SQL
+                                + ") AS pending_collaboration"
+                                + recovery_changed_sql
+                                + "FROM conversations c WHERE c.id = :conversation_id"
                             ),
-                            {"conversation_id": conversation_id},
+                            {
+                                "conversation_id": conversation_id,
+                                **({"snapshot": recovery_snapshot} if recovery_snapshot is not None else {}),
+                            },
                         )
                     )
                     .mappings()
@@ -1569,6 +1647,33 @@ class _ConversationPartsMixin:
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation stream change token for {conversation_id}: {e}")
             raise
+
+    async def get_cancelled_call_roots(self, call_ids: list[str]) -> dict[str, tuple[str, str]]:
+        """Resolve registry handles in one narrow query. A reused handle cannot select a conversation."""
+        if not call_ids:
+            return {}
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(ConversationPart.call_id, ConversationPart.conversation_id, ConversationPart.root_call_id)
+                .where(ConversationPart.call_id.in_(call_ids))
+                .distinct()
+            )
+            matches: dict[str, set[tuple[str, str | None]]] = {}
+            for call_id, conversation_id, root in result:
+                matches.setdefault(call_id, set()).add((conversation_id, root))
+        roots: dict[str, tuple[str, str]] = {}
+        for call_id, candidates in matches.items():
+            if len(candidates) == 1:
+                conversation_id, root = next(iter(candidates))
+                if root is not None:
+                    roots[call_id] = conversation_id, root
+            else:
+                logger.warning(
+                    "Cancelled handle has ambiguous conversation ancestry",
+                    event="cancelled_call_conversation_ambiguous",
+                    data={"call_id": call_id},
+                )
+        return roots
 
     async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
         """Get parts produced within a given call_id scope ordered by seq ASC."""
@@ -1864,6 +1969,37 @@ class _ConversationPartsMixin:
             raise
         return self._conversation_part_to_data(db_part) if db_part is not None else None
 
+    async def get_completed_follow_up_root_call_id(
+        self, conversation_id: str, seed_part_id: str, original_root_call_id: str | None
+    ) -> str | None:
+        """Find one completed final response across the durable attempts of a hidden seed."""
+        attempts = select(ConversationRun.root_call_id).where(
+            ConversationRun.conversation_id == conversation_id,
+            ConversationRun.message_id == seed_part_id,
+        )
+        roots = ConversationPart.root_call_id.in_(attempts)
+        if original_root_call_id is not None:
+            roots = or_(roots, ConversationPart.root_call_id == original_root_call_id)
+        statement = (
+            select(ConversationPart.root_call_id)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.parent_call_id.is_(None),
+                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                ConversationPart.extra_metadata["final_response"].astext == "true",
+                or_(
+                    ConversationPart.status == "completed",
+                    and_(ConversationPart.status.is_(None), ConversationPart.completed_at.is_not(None)),
+                ),
+                active_parts_filter(),
+                roots,
+            )
+            .order_by(ConversationPart.seq.desc(), ConversationPart.id.desc())
+            .limit(1)
+        )
+        async with self.async_session_factory() as session:
+            return (await session.execute(statement)).scalar_one_or_none()
+
     async def get_conversation_part(
         self,
         part_id: str,
@@ -1954,9 +2090,17 @@ class _ConversationPartsMixin:
                         )
                     ).scalars()
                 )
-                from framework.services.conversation_root_turn_service import current_root_turn
+                from framework.services.conversation_root_turn_service import (
+                    current_root_turn,
+                    fence_root_turn_transaction,
+                )
 
                 lease = current_root_turn()
+                if lease is not None:
+                    lease.check()
+                    if lease.authority.conversation_id != conversation_id:
+                        raise ValueError("Truncation belongs to a different root turn")
+                    await fence_root_turn_transaction(session, lease.authority)
                 run_ids = list(
                     (
                         await session.execute(
@@ -1989,6 +2133,21 @@ class _ConversationPartsMixin:
                     text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                     {"conversation_id": conversation_id},
                 )
+                unsettled = await session.scalar(
+                    text("""
+                    SELECT EXISTS (SELECT 1 FROM conversation_parts
+                    WHERE conversation_id=:conversation_id AND seq>=:from_seq
+                      AND part_type IN ('tool_request','sub_agent_request')
+                      AND status IN ('queued','running')
+                      AND id IS DISTINCT FROM CAST(:preserve_part_id AS varchar))
+                """),
+                    {"conversation_id": conversation_id, "from_seq": from_seq, "preserve_part_id": preserve_part_id},
+                )
+                if unsettled:
+                    raise ConversationTruncationBlocked(
+                        "An execution in this turn has not settled; "
+                        "wait for cancellation or reconcile it before retrying"
+                    )
                 result = await session.execute(
                     text(
                         """
@@ -2017,27 +2176,28 @@ class _ConversationPartsMixin:
                         "now": now,
                         "conversation_id": conversation_id,
                     }
-                    # ``ConversationData.metadata`` maps to the ``extra_metadata``
-                    # JSON column on ``conversations``. The ``-`` (key-strip)
-                    # operator is only defined on JSONB, so cast in/out around
-                    # the subtraction chain to keep the column type stable.
-                    if clear_metadata_keys:
-                        inner_expr = "extra_metadata::jsonb"
-                        for index, key in enumerate(clear_metadata_keys):
-                            placeholder = f"metadata_key_{index}"
-                            inner_expr = f"({inner_expr} - :{placeholder})"
-                            params[placeholder] = key
-                        metadata_assignment = f"extra_metadata = ({inner_expr})::json"
-                    else:
-                        metadata_assignment = None
+                    inner_expr = "extra_metadata::jsonb"
+                    for index, key in enumerate(clear_metadata_keys):
+                        placeholder = f"metadata_key_{index}"
+                        inner_expr = f"({inner_expr} - :{placeholder})"
+                        params[placeholder] = key
+                    checkpoint_base = inner_expr
+                    metadata_assignment = (
+                        "extra_metadata = CASE WHEN "
+                        "jsonb_typeof(extra_metadata::jsonb->'llm_memory_checkpoint'->'covered_until_seq') = 'number' "
+                        "AND extra_metadata::jsonb->'llm_memory_checkpoint'->'covered_until_seq' "
+                        ">= to_jsonb(CAST(:from_seq AS bigint)) "
+                        f"THEN jsonb_set({checkpoint_base}, '{{llm_memory_checkpoint}}', 'null'::jsonb) "
+                        f"ELSE {checkpoint_base} END"
+                    )
+                    params["from_seq"] = from_seq
                     set_clauses = [
                         "replay_version = replay_version + 1",
                         "append_seq = append_seq + 1",
                         "structural_version = structural_version + 1",
                         "updated_at = :now",
                     ]
-                    if metadata_assignment is not None:
-                        set_clauses.append(metadata_assignment)
+                    set_clauses.append(metadata_assignment)
                     update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"
                     await session.execute(text(update_sql), params)
             if replaced_parts:

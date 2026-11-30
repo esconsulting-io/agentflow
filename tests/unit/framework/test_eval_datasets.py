@@ -7,8 +7,6 @@ import pytest
 
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn, load_answered_questions
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _scenario(scenario_id: str, *turns: tuple[str, str]) -> dict:
     return {
@@ -104,4 +102,16 @@ def test_loader_rejects_unstripped_text_on_any_turn(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="invalid reference_response"):
+        load_answered_questions(dataset)
+
+
+def test_loader_refuses_to_drop_historical_tool_argument_predicates(tmp_path: Path) -> None:
+    dataset = tmp_path / "selection.json"
+    scenario = _scenario("typed-probe", ("Compute the power.", "343"))
+    scenario["turns"][0]["required_tool_arguments"] = {
+        "calculator": {"type": "object", "properties": {"operator": {"const": "^"}}}
+    }
+    dataset.write_text(json.dumps([scenario]))
+
+    with pytest.raises(ValueError, match="tool-argument predicates that product question sets cannot carry"):
         load_answered_questions(dataset)

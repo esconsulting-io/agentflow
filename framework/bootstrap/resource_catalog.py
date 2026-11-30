@@ -130,8 +130,6 @@ async def _sync_resource_defaults(
             "supports_streaming": default.supports_streaming,
             "display_mode": default.display_mode,
             "summarizer_name": default.summarizer_name,
-            "render_spec": None,
-            "example_content": None,
             "mdx_source": None,
             "example_data": None,
             "available": True,

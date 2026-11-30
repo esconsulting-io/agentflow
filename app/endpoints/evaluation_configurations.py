@@ -64,6 +64,8 @@ async def _selected_configuration(
     run_id: str, position: int, current_user: AuthenticatedPrincipal, *, verify_current: bool = True
 ) -> tuple[Any, Any, dict[str, Any]]:
     run = await evals.require_tenant_evaluation_run(run_id, current_user)
+    if run.agent_configuration is not None and run.agent_configuration.get("skill_preview") is not None:
+        raise HTTPException(409, "Save the skill from its draft before adopting an agent configuration")
     if run.source_evaluation is not None:
         raise HTTPException(409, "Review this agent draft in Lab before creating an improved agent")
     if cast(str, run.status) != "completed" or not run.questions:

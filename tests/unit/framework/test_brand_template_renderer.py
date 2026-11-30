@@ -10,11 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
-from framework.services.brand_template_renderer import render_brand_skill
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from framework.first_party.brand.rendering import render_brand_skill
 
 
 def _default(body: str, files: dict[str, str] | None = None) -> SimpleNamespace:

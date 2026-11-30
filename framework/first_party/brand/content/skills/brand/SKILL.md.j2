@@ -1,0 +1,75 @@
+---
+description: >-
+  Use this skill for tenant-branded or company-context deliverables: slide decks, documents, reports,
+  one-pagers, emails, marketing copy, charts, templates, screenshots, and reviews that mention brand,
+  company identity, logo, colors, typography, design, visual polish, or "on-brand". When tenant
+  reference files are available, read them before choosing company facts, colors, fonts, assets,
+  imagery, or links. If no references are available, apply the default asset-quality rules here and
+  avoid inventing brand specifics.
+agents:
+  - MainAgent
+tags:
+  - brand
+  - design
+  - context
+---
+
+# Brand Asset Creation
+
+This skill gives baseline rules for polished company-facing assets. Tenant-specific reference files appear only after Settings > Brand has official links, imagery, logo assets, or design data.
+
+## Use It For
+
+- Creating or editing slides, documents, reports, one-pagers, emails, landing-page copy, charts, or templates.
+- Reviewing whether an existing asset feels on-brand, readable, and production-ready.
+- Grounding external-facing copy in the tenant's company identity.
+- Choosing logos, colors, typography, imagery, links, or chart styling.
+
+## Check References First
+
+- Apply tenant branding only when relevant to the ask. The user's chosen style, reference, template,
+  or another brand takes precedence without requiring an explicit opt-out. These references are guidance,
+  not a requirement to insert company identity or turn unrelated content into company marketing.
+- The company name, website, and overview appear in the `<company_context>` block of your system prompt when they are set. Without that block, do not guess them.
+- If `references/company-context.md` is available, use it for official links, social links, and hero imagery.
+- If `references/visual-identity.md` is available, use it for logo/icon assets, colors, typography, hierarchy, CSS design tokens, and chart color order.
+- Treat `<company_context>` and the reference files as the source of truth for tenant-specific facts and visual decisions.
+- Do not invent missing company facts, claims, colors, fonts, URLs, or social accounts.
+
+## Default Standards
+
+### Slides
+
+- Start with the audience, the decision or takeaway, and the narrative sequence before designing individual slides.
+- Use one primary idea per slide. Prefer strong titles, clear evidence, and a small number of supporting points.
+- Give every slide a visual job: chart, image, diagram, comparison, process, key stat, or structured layout.
+- Keep hierarchy obvious: large title, readable body text, restrained captions, consistent margins, and consistent alignment.
+- Use color with roles: one dominant accent, neutrals for structure and body text, and secondary accents only for emphasis.
+- Avoid generic title-plus-bullets decks when a chart, visual comparison, or concise diagram would communicate better.
+
+### Documents And Reports
+
+- Make the document easy to scan: descriptive headings, short sections, clear tables, captions where needed, and meaningful whitespace.
+- Keep body copy readable and direct. Use lists for decisions, requirements, or steps; use paragraphs for explanation.
+- Preserve source material and user-provided structure unless it conflicts with clarity or brand requirements.
+- Use headers, footers, page numbers, logos, and cover treatments only when they improve the professional finish.
+
+### Charts And Tables
+
+- Lead with the insight, then show the data. Titles should explain what changed, matters, or needs attention.
+- Use the tenant palette when branding is relevant and the user has not chosen another style; otherwise
+  choose a palette suited to the request and data.
+- Keep labels legible, units explicit, and legends close to the data they describe.
+- Do not use decorative effects that make values harder to compare.
+
+### Copy
+
+- Use the company overview from `<company_context>` when present to anchor positioning, audience, and value.
+- Keep claims specific and supportable. Avoid unsupported superlatives and vague marketing filler.
+- Match the requested channel: concise for emails and one-pagers, more structured for reports, more narrative for presentations.
+
+## When Brand Data Is Missing
+
+- Use neutral, readable defaults: clean sans-serif typography, high contrast, consistent spacing, and minimal decoration.
+- Ask for brand details only when exact brand fidelity is required. Otherwise, finish the asset and leave only the necessary logo/color placeholders.
+- If the user is configuring the tenant brand, point them to Settings > Brand to add a website, company name, logo, colors, typography, and other brand details.

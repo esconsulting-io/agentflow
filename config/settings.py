@@ -6,13 +6,19 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 import math
 import os
 import re
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
+from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from config.agent_execution import (
+    DEFAULT_MAX_TURNS as DEFAULT_MAX_TURNS,
+    TURN_BUDGET_WARNING_REMAINING_TURNS as TURN_BUDGET_WARNING_REMAINING_TURNS,
+)
+from framework.agents.identity import MAIN_AGENT_NAME as MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.registry import is_builtin_provider
 
@@ -24,6 +30,18 @@ _HOSTNAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+
+def _env_bool(name: str, *, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
 
 
 def _positive_int_env(name: str, default: str) -> int:
@@ -43,15 +61,7 @@ def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
-    """Read a strictly positive, finite float setting, failing fast on bad values.
-
-    ``float()`` accepts ``inf`` and ``nan``, and a budget cap holding either is
-    not enforcement with an unusual limit — it is enforcement silently switched
-    off. The reservation script admits while ``recorded + reserved < cap``, so
-    ``inf`` admits every request and ``nan`` makes every comparison false. A cap
-    ``<= 0`` refuses every request. None of the three is a supported budget, so
-    they are rejected here rather than being discovered at dispatch.
-    """
+    """Read a finite positive setting before creating budgets, timers, or retry loops."""
     value = float(os.getenv(name, default))
     if not math.isfinite(value) or value <= 0.0:
         raise ValueError(f"{name} must be a finite float greater than 0")
@@ -143,8 +153,8 @@ GOAL_ATTENTION_NUDGE_AFTER_SECONDS = int(
 )
 GOAL_ATTENTION_REMINDER_AFTER_SECONDS = int(os.getenv("GOAL_ATTENTION_REMINDER_AFTER_SECONDS", str(2 * 24 * 60 * 60)))
 GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS = int(os.getenv("GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS", str(3 * 24 * 60 * 60)))
-GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS = int(os.getenv("GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS", "3"))
-GOAL_BACKGROUND_JOB_MAX_ATTEMPTS = int(os.getenv("GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", "3"))
+ASYNC_STALE_RECOVERY_MAX_ATTEMPTS = _positive_int_env("ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", "3")
+GOAL_BACKGROUND_JOB_MAX_ATTEMPTS = _positive_int_env("GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", "3")
 GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS = _positive_int_env("GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS", "3600")
 GOAL_MAX_BACKGROUND_TURNS_PER_DAY = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_PER_DAY", "20")
 GOAL_MAX_BACKGROUND_TURNS_TOTAL = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_TOTAL", "200")
@@ -154,6 +164,9 @@ GOAL_MAX_BACKGROUND_TURNS_TOTAL = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_T
 DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
 # Actual tool operations share these caps across all branches of a root and
 # across roots in a tenant. Redis coordinates API/background worker replicas.
+if "AGENTFLOW_MAX_CONCURRENT_TOOLS" in os.environ:
+    raise ValueError("AGENTFLOW_MAX_CONCURRENT_TOOLS is retired; configure TOOL_ROOT_CONCURRENCY_LIMIT")
+SUB_AGENT_MAX_DEPTH = _positive_int_env("SUB_AGENT_MAX_DEPTH", "4")
 TOOL_ROOT_CONCURRENCY_LIMIT = _positive_int_env("TOOL_ROOT_CONCURRENCY_LIMIT", "10")
 TOOL_TENANT_CONCURRENCY_LIMIT = _positive_int_env("TOOL_TENANT_CONCURRENCY_LIMIT", "40")
 TOOL_CONCURRENCY_WAIT_SECONDS = _positive_int_env("TOOL_CONCURRENCY_WAIT_SECONDS", "30")
@@ -178,33 +191,29 @@ AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS = _positive_int_env("AGENTFLOW_EVALUAT
 # finite pool caps how many leaked/abandoned tool threads can accumulate
 # across cancel/timeout (a best-effort bound — threads are never forcibly
 # killed).
-TOOL_THREADPOOL_MAX_WORKERS = int(os.getenv("TOOL_THREADPOOL_MAX_WORKERS", "96"))
-SANDBOX_TOOL_THREADPOOL_MAX_WORKERS = int(os.getenv("SANDBOX_TOOL_THREADPOOL_MAX_WORKERS", "32"))
+TOOL_THREADPOOL_MAX_WORKERS = _positive_int_env("TOOL_THREADPOOL_MAX_WORKERS", "96")
+SANDBOX_TOOL_THREADPOOL_MAX_WORKERS = _positive_int_env("SANDBOX_TOOL_THREADPOOL_MAX_WORKERS", "32")
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_EXECUTABLE_TIMEOUT = 300  # 5 minutes — base Executable class default
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
-DEFAULT_LLM_TIMEOUT = 300  # 5 minutes — total budget for an LLM turn
+DEFAULT_LLM_TIMEOUT = 300  # Stream-open timeout and outer bound on retrying before visible output.
 
 # Long-running artifact tools have larger tool-level execution budgets but still
 # use the shared LiteLLM service underneath. Keep the global provider request
 # timeout short for normal chat while letting those tools opt into a larger
 # per-request window.
-LLM_LONG_TOOL_REQUEST_TIMEOUT = float(os.getenv("LLM_LONG_TOOL_REQUEST_TIMEOUT", "240"))
+LLM_LONG_TOOL_REQUEST_TIMEOUT = _positive_finite_float_env("LLM_LONG_TOOL_REQUEST_TIMEOUT", "240")
 
-# Idle timeout applied to the gap *between* streamed chunks, after the first
-# chunk has arrived. ``DEFAULT_LLM_TIMEOUT`` only bounds stream *opening* (the
-# ``asyncio.wait_for`` around ``create_response``); once the provider starts
-# streaming, a stalled connection that never sends another chunk would
-# otherwise hang the chat forever. This bounds the inter-chunk gap so a wedged
-# provider fails fast instead of pinning a global LLM concurrency slot.
+# After the first chunk, each subsequent gap has its own idle timeout. A
+# continuously progressing stream can outlive DEFAULT_LLM_TIMEOUT.
 # On the Responses path the gap is measured between *raw Responses events*,
 # not adapted chunks — the stream adapter legitimately consumes events for
 # long stretches without yielding (tool-call argument accumulation, reasoning
 # without summary text), and that silence is not a stall.
-# Distinct from (and much smaller than) the 300s total budget, but large
+# Distinct from (and much smaller than) the 300s stream-open timeout, but large
 # enough to absorb the bursty token cadence of tool-heavy generations.
-LLM_STREAM_IDLE_TIMEOUT = float(os.getenv("LLM_STREAM_IDLE_TIMEOUT", "60"))
+LLM_STREAM_IDLE_TIMEOUT = _positive_finite_float_env("LLM_STREAM_IDLE_TIMEOUT", "60")
 
 # Separate, larger budget for the gap *before the first chunk* — the window
 # where the provider is doing server-side work that emits nothing on the wire
@@ -213,51 +222,35 @@ LLM_STREAM_IDLE_TIMEOUT = float(os.getenv("LLM_STREAM_IDLE_TIMEOUT", "60"))
 # ``LLM_STREAM_IDLE_TIMEOUT`` here would abort legitimate long reasoning, so
 # the pre-first-chunk wait gets its own, more generous bound. Still finite so
 # a provider that never responds at all can't pin a slot indefinitely.
-LLM_STREAM_FIRST_CHUNK_TIMEOUT = float(os.getenv("LLM_STREAM_FIRST_CHUNK_TIMEOUT", "300"))
+LLM_STREAM_FIRST_CHUNK_TIMEOUT = _positive_finite_float_env("LLM_STREAM_FIRST_CHUNK_TIMEOUT", "300")
+# Total receipt collection after a consumer exits; a chatty provider cannot renew this deadline.
+LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT = _positive_finite_float_env("LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", "5")
 # Request timeout (seconds) for the process-wide LiteLLMService.
-LITELLM_TIMEOUT = int(os.getenv("LITELLM_TIMEOUT", str(int(LLM_STREAM_FIRST_CHUNK_TIMEOUT))))
+LITELLM_TIMEOUT = _positive_int_env("LITELLM_TIMEOUT", str(math.ceil(LLM_STREAM_FIRST_CHUNK_TIMEOUT)))
+LITELLM_DEBUG = _env_bool("LITELLM_DEBUG", default=False)
 
-# Interactive streaming-open retry policy (single source of truth).
-#
-# litellm's *internal* retries are disabled (num_retries=0) on the interactive
-# streaming chat/responses path; that path's retries are owned by ONE jittered
-# RetryManager layer wrapping the stream *open* only. This removes the
-# stacking/no-jitter/zero-delay failure modes of litellm's per-exception
-# retry strategy and gives the hot path the jitter the codebase already wants
-# (one philosophy, no double-retry).
-#
-# Constraints baked into the defaults:
-#  - The streaming path holds a global LLM concurrency slot for the whole
-#    request, so retries must stay cheap and the slot must be released before
-#    any backoff (the open is retried *around* the slot, not inside it). Keep
-#    attempts low on the latency-sensitive chat path.
-#  - The whole sequence (all opens + jittered backoffs) must fit inside the
-#    agent's DEFAULT_LLM_TIMEOUT total turn budget; LLM_STREAM_RETRY_MAX_TOTAL
-#    is the wall-clock ceiling enforced via tenacity stop_after_delay, well
-#    inside the 300s envelope.
-#  - Only idempotent transient provider failures are retried (rate limit /
-#    timeout / connection / 5xx); non-transient errors
-#    (ContextWindowExceeded / Auth / budget) propagate immediately.
-LLM_STREAM_RETRY_MAX_ATTEMPTS = int(os.getenv("LLM_STREAM_RETRY_MAX_ATTEMPTS", "3"))
-LLM_STREAM_RETRY_BASE_DELAY = float(os.getenv("LLM_STREAM_RETRY_BASE_DELAY", "0.5"))
-LLM_STREAM_RETRY_BACKOFF_FACTOR = float(os.getenv("LLM_STREAM_RETRY_BACKOFF_FACTOR", "2.0"))
-LLM_STREAM_RETRY_MAX_DELAY = float(os.getenv("LLM_STREAM_RETRY_MAX_DELAY", "8.0"))
-LLM_STREAM_RETRY_MAX_TOTAL = float(os.getenv("LLM_STREAM_RETRY_MAX_TOTAL", "30.0"))
+# The active retry owner handles transient opens and releases capacity before backoff.
+# Explicit Retry-After takes precedence over jitter. The total window limits when a new
+# attempt may start; each provider call also has its own request and stream deadlines.
+LLM_STREAM_RETRY_MAX_ATTEMPTS = _positive_int_env("LLM_STREAM_RETRY_MAX_ATTEMPTS", "3")
+LLM_STREAM_RETRY_BASE_DELAY = _positive_finite_float_env("LLM_STREAM_RETRY_BASE_DELAY", "0.5")
+LLM_STREAM_RETRY_BACKOFF_FACTOR = _positive_finite_float_env("LLM_STREAM_RETRY_BACKOFF_FACTOR", "2.0")
+LLM_STREAM_RETRY_MAX_DELAY = _positive_finite_float_env("LLM_STREAM_RETRY_MAX_DELAY", "8.0")
+LLM_STREAM_RETRY_MAX_TOTAL = _positive_finite_float_env("LLM_STREAM_RETRY_MAX_TOTAL", "30.0")
+
+if LLM_STREAM_RETRY_BASE_DELAY > LLM_STREAM_RETRY_MAX_DELAY:
+    raise ValueError("LLM_STREAM_RETRY_BASE_DELAY must be at most LLM_STREAM_RETRY_MAX_DELAY")
+if LLM_STREAM_RETRY_BACKOFF_FACTOR < 1:
+    raise ValueError("LLM_STREAM_RETRY_BACKOFF_FACTOR must be at least 1")
 
 # ============ LLM CONCURRENCY ============
-# Cap on concurrent outbound LLM calls per LiteLLMService instance. Originally
-# set to 30 to prevent TCP connection thrashing against OpenAI/Anthropic during
-# burst traffic. Since the shared HTTP/2 client landed, the connection-churn
-# motivation is weaker — we can afford more concurrency as long as providers'
-# rate limits allow. Bumping this requires matching the tenant's provider tier:
-#   - OpenAI Tier 2: 500 RPM / 30k TPM → 50 concurrent is safe
-#   - Anthropic Tier 2: 1000 RPM / 40k TPM → 60 concurrent is safe
-# Tune via LLM_CONCURRENCY_LIMIT env var; log line at service init shows the
-# effective value so ops can confirm it's wired correctly.
-DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
+# Local chat/Responses provider capacity. Each tenant can use up to half (rounded up).
+# Durable jobs and bulk chat share the remaining half and leave one tenant slot for
+# foreground traffic. Limits of one permit allow both kinds of work serially.
+DEFAULT_LLM_CONCURRENCY_LIMIT = _positive_int_env("LLM_CONCURRENCY_LIMIT", "30")
 # Usage-budget reads and durable usage writes share each tenant's SQLAlchemy
 # pool with request traffic. Keep their independent admission limit below the
-# default pool size (DB_POOL_SIZE=5 with DB_MAX_OVERFLOW=0) so batch fan-out
+# tenant admission limit (default 11; pool_size=1, max_overflow=10) so batch fan-out
 # cannot consume every checkout slot. 2 was sized against a spend read that
 # scanned the tenant-month of llm_usage_events and held its slot for the whole
 # scan; the tenant_month_spend counter makes it a primary-key lookup, so a slot
@@ -269,14 +262,17 @@ DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CON
 # per-process backpressure.
 LLM_RATE_LIMIT_RPM_PER_TENANT = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_TENANT", "0"))
 LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
+HEAVY_ROUTE_PRINCIPAL_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM", "15"))
+if HEAVY_ROUTE_PRINCIPAL_RPM < 1:
+    raise ValueError("AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM must be positive")
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
 # ============ SSE STREAMING ============
 # Seconds of producer silence before an SSE stream sends a heartbeat comment.
-SSE_HEARTBEAT_INTERVAL_SECONDS = float(os.getenv("SSE_HEARTBEAT_INTERVAL_SECONDS", "15"))
+SSE_HEARTBEAT_INTERVAL_SECONDS = _positive_finite_float_env("SSE_HEARTBEAT_INTERVAL_SECONDS", "15")
 # Age after which a distributed SSE slot lease counts as stale: the 30-minute
 # SSE connection timeout plus a 5-minute margin.
-SSE_CONNECTION_SLOT_TTL_SECONDS = int(os.getenv("SSE_CONNECTION_SLOT_TTL_SECONDS", str(30 * 60 + 5 * 60)))
+SSE_CONNECTION_SLOT_TTL_SECONDS = _positive_int_env("SSE_CONNECTION_SLOT_TTL_SECONDS", str(30 * 60 + 5 * 60))
 # Concurrent SSE stream caps: per replica and fleet-wide (Redis) for the global
 # cap, fleet-wide only for the per-tenant and per-user caps.
 MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
@@ -294,12 +290,7 @@ if not 30 <= UNATTENDED_APPROVAL_TIMEOUT_SECONDS <= 86400:
 # ============ PER-TENANT LLM BUDGET ============
 LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
 LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
-LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+LLM_BUDGET_PER_USER_ENABLED_DEFAULT = _env_bool("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", default=True)
 # Opt-in deadline for GET /admin/usage/metrics, covering the wait for the
 # reporting gate, the pool wait, and the queries. Disabled by default: a slow
 # or overlapping report completes. When set, a report still unfinished after
@@ -311,12 +302,7 @@ USAGE_METRICS_DEADLINE_SECONDS = _optional_deadline_seconds_env("USAGE_METRICS_D
 # sessions, so a fast report is not queued behind a slow one. With
 # DB_TENANT_REGISTRY_ENABLED the gate is always shared, because bounded
 # admission waits would otherwise fail overlapping reports.
-USAGE_METRICS_SHARED_GATE = os.getenv("USAGE_METRICS_SHARED_GATE", "false").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+USAGE_METRICS_SHARED_GATE = _env_bool("USAGE_METRICS_SHARED_GATE", default=False)
 AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS = _positive_int_env(
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
     "1000",
@@ -334,8 +320,8 @@ AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS = _positive_int_env(
     "1000",
 )
 # How long a dispatched call whose charge is still unknown keeps its budget
-# hold. After this the hold is released with an audited expiry; the call stays
-# unknown and a late provider receipt still settles it.
+# hold. At expiry its budget charge is estimated at the captured ceiling.
+# A late provider receipt replaces the estimate.
 AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS = _positive_int_env(
     "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
     "24",
@@ -361,12 +347,7 @@ WEB_BASE_URL = _web_base_url_env()
 # refreshable oauth credentials before they expire so the request path rarely
 # pays the refresh round trip. Enabled by default; set to false to disable on
 # replicas that should not run it.
-MCP_TOKEN_REFRESH_WORKER_ENABLED = os.getenv("MCP_TOKEN_REFRESH_WORKER_ENABLED", "true").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+MCP_TOKEN_REFRESH_WORKER_ENABLED = _env_bool("MCP_TOKEN_REFRESH_WORKER_ENABLED", default=True)
 MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS", "120")
 # Refresh credentials that expire within this lead time on each scan.
 MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECONDS", "600")
@@ -380,9 +361,7 @@ MCP_TOOL_PROJECTION_TTL_SECONDS = _positive_int_env("MCP_TOOL_PROJECTION_TTL_SEC
 # schema digests remain mandatory throughout this bounded grace period.
 MCP_TOOL_PROJECTION_MAX_STALE_SECONDS = _positive_int_env("MCP_TOOL_PROJECTION_MAX_STALE_SECONDS", "86400")
 MCP_TOOL_PROJECTION_CONVERSATION_LIMIT = _positive_int_env("MCP_TOOL_PROJECTION_CONVERSATION_LIMIT", "4")
-MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED = os.getenv(
-    "MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED", "true"
-).strip().lower() in {"1", "true", "yes", "on"}
+MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED = _env_bool("MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED", default=True)
 MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env(
     "MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS", "60"
 )
@@ -394,12 +373,7 @@ MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY = _positive_int_env("MCP_TOOL_PROJECTION
 # serialized tool schema, and the provider request) for every LLM call, enqueued
 # via the same outbox path as the usage event. Default ON; set to false to disable
 # capture entirely.
-LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+LLM_REQUEST_SNAPSHOT_ENABLED = _env_bool("LLM_REQUEST_SNAPSHOT_ENABLED", default=True)
 
 # The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
@@ -444,12 +418,7 @@ AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME
 # fails closed so a rollout can enable claim repair deliberately.
 AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
-DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
-
-# ============ AGENT EXECUTION DEFAULTS ============
-DEFAULT_MAX_TURNS = 25
-TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============
 # Compaction threshold as a percentage of the model's context window. Before
@@ -489,9 +458,6 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
     'Output strictly in JSON with the following schema: {"index": number, "reason": string}. '
     "The index must be the zero-based index of the best candidate."
 )
-
-# ============ AGENT NAMES ============
-MAIN_AGENT_NAME = "MainAgent"
 
 # Auth0 custom-claim namespace + key. Override via env vars when AgentFlow
 # is deployed with a different Auth0 configuration.
@@ -553,18 +519,6 @@ def _env_path_list(name: str) -> list[str]:
     return [p.strip() for p in os.getenv(name, "").split(",") if p.strip()]
 
 
-def _env_bool(name: str, *, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    normalized = raw.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
-
-
 def _env_identifier_list(name: str) -> tuple[str, ...]:
     """A comma-separated list of distinct lowercase identifiers; unset or blank is the empty list."""
     raw = os.getenv(name)
@@ -592,6 +546,48 @@ def _runtime_scope_partitioning_activation() -> tuple[bool, bool]:
 
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
+# The default installation composes bundled agents; an explicit empty value is extension-only.
+AGENTFLOW_AGENT_PACKAGES: list[str] = [
+    module.strip() for module in os.getenv("AGENTFLOW_AGENT_PACKAGES", "agents").split(",") if module.strip()
+]
+AGENTFLOW_TOOL_PACKAGES: list[str] = [
+    module.strip() for module in os.getenv("AGENTFLOW_TOOL_PACKAGES", "tools").split(",") if module.strip()
+]
+AGENTFLOW_DEFAULT_CONTENT_ENABLED = _env_bool("AGENTFLOW_DEFAULT_CONTENT_ENABLED", default=True)
+DEFAULT_FIRST_PARTY_MODULES = ("framework.first_party.brand", "framework.first_party.model_council")
+
+
+def _first_party_modules_env() -> tuple[str, ...]:
+    raw = os.getenv("AGENTFLOW_FIRST_PARTY_MODULES")
+    if raw is None:
+        return DEFAULT_FIRST_PARTY_MODULES if AGENTFLOW_DEFAULT_CONTENT_ENABLED else ()
+    modules = tuple(raw.split(",")) if raw else ()
+    if len(set(modules)) != len(modules) or any(module not in DEFAULT_FIRST_PARTY_MODULES for module in modules):
+        raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths")
+    return modules
+
+
+AGENTFLOW_FIRST_PARTY_MODULES = _first_party_modules_env()
+# Activate only after all approval API readers and workers support durable dispatch waits.
+AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED = _env_bool(
+    "AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED", default=False
+)
+AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED = _env_bool(
+    "AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED", default=False
+)
+
+# Capture new approval phases and fully joined ordinary roots; historical work remains outcome-unknown.
+AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = _env_bool("AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED", default=False)
+# Older reconcilers treat a completed predecessor as failure of the still-waiting run.
+# Enable only after all readers/workers support linked successor checkpoints.
+AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED = _env_bool(
+    "AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED", default=False
+)
+if AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED and not (
+    AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED and AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED
+):
+    raise ValueError("Foreground approval successors require durable foreground approvals and step recovery")
+
 AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED = _env_bool("AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", default=True)
 # Health/docs-only mode: start the API with no database configuration; readiness stays unhealthy.
 AGENTFLOW_ALLOW_NO_DATABASE = _env_bool("AGENTFLOW_ALLOW_NO_DATABASE", default=False)
@@ -641,10 +637,67 @@ logger = get_logger()
 
 
 # ============ SETTINGS ============
+DEFAULT_MAX_REQUEST_BODY_BYTES = 104 * 1024 * 1024
+
+
 class Settings(BaseSettings):
     """Environment-based settings that can override defaults."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    CUSTOMER_TOOLKITS_ENABLED: bool = True
+    CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER: bool | None = None
+    SEMAPHORE_LIMIT: int = Field(default=10, gt=0)
+    AGENTFLOW_TOOL_EVENT_MAX_CHARS: int = Field(default=262144, gt=0)
+    QUESTION_TIMEOUT_SECONDS: int | None = Field(default=None, gt=0)
+    QUESTION_REDIS_POLL_INTERVAL_SECONDS: float = Field(default=0.5, gt=0, allow_inf_nan=False)
+    LOG_LEVEL: Literal["CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "NOTSET"] = "INFO"
+    CORS_ALLOWED_ORIGINS: str = ""
+    CORS_ALLOWED_ORIGIN_REGEX: str | None = None
+    WORKER_CONCURRENCY: int = Field(default=5, gt=0)
+    WORKER_MODE: Literal["web", "worker", "both"] | None = None
+    UVICORN_WORKERS: int | None = Field(default=None, gt=0)
+    WEB_CONCURRENCY: int | None = Field(default=None, gt=0)
+    GUNICORN_WORKERS: int | None = Field(default=None, gt=0)
+    BATCH_WORKER_MAX_BACKGROUND_TASKS: int = Field(default=20, gt=0)
+    BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT: int | None = Field(default=None, gt=0)
+    BATCH_WORKER_POLL_INTERVAL_SECONDS: float = Field(default=2.0, ge=0.1, allow_inf_nan=False)
+    INTERIM_WAKE_CONCURRENCY: int = Field(default=8, gt=0)
+    CONVERSATION_WAKE_BUDGET: int = Field(default=60, gt=0)
+    AGENTFLOW_ENABLE_PUBLIC_DOCS: bool | None = None
+    AGENTFLOW_MAX_REQUEST_BODY_BYTES: int = Field(default=DEFAULT_MAX_REQUEST_BODY_BYTES, ge=0)
+    AGENTFLOW_CHAT_SERVICE_TIER: Literal["auto", "default", "flex", "priority"] | None = None
+    AGENTFLOW_BACKGROUND_SERVICE_TIER: Literal["auto", "default", "flex", "priority"] | None = None
+    ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL: Literal["5m", "1h"] | None = None
+    ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL: Literal["5m", "1h"] | None = None
+    ANTHROPIC_PRIOR_TURN_CACHE: bool = True
+    ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS: int = Field(default=4, gt=0)
+    OPENAI_PROMPT_CACHE_RETENTION: Literal["in_memory", "24h"] = "24h"
+    AGENTFLOW_PYODIDE_DIR: str | None = None
+    AGENTFLOW_DENO_PATH: str | None = None
+    AGENTFLOW_SANDBOX_RUNNER_ENTRY: str | None = None
+    AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE: str | None = Field(default=None, min_length=1)
+    BUCKET_PREFIX: str | None = None
+    S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT: bool = False
+    S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS: str = ""
+    AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED: bool = False
+    APPROVAL_REDIS_POLL_INTERVAL_SECONDS: float = Field(default=0.5, gt=0, allow_inf_nan=False)
+    DOCUMENT_PARSER_CONCURRENCY: int = Field(default=2, ge=1, le=16)
+    DOCUMENT_PARSER_CPU_SECONDS: int = Field(default=60, ge=1, le=600)
+    DOCUMENT_PARSER_WALL_SECONDS: int = Field(default=120, ge=1, le=900)
+    DOCUMENT_PARSER_MEMORY_MB: int = Field(default=1024, ge=256, le=8192)
+
+    # PostgreSQL timeout settings are bounded by a signed 32-bit millisecond value.
+    AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=2_147_483)
+    AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS: int = Field(default=1800, ge=0, le=2_147_483)
+
+    AWS_REGION: str = "us-east-1"
+    AGENTFLOW_SECRET_PREFIX: str = "agentflow"
+    BEDROCK_API_KEY_SECRET_ID: str = ""
+    SECRETS_CACHE_TTL_SEC: int = Field(default=3600, ge=0)
+    PLATFORM_LLM_API_KEY_SOURCE: Literal["secrets_manager_then_environment", "secrets_manager", "environment"] = (
+        "secrets_manager_then_environment"
+    )
 
     # Auth0 Configuration (for multi-tenant settings)
     AUTH0_DOMAIN: str | None = None
@@ -683,6 +736,7 @@ class Settings(BaseSettings):
     AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None
     AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
     AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = None
+    AGENTFLOW_TENANT_ROUTING_MODE: Literal["configured", "context"] = "configured"
     AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES: Annotated[int, Field(gt=0, le=256 * 1024 * 1024)] = 64 * 1024 * 1024
 
     # KB semantic search over the shared pgvector HNSW indexes
@@ -703,6 +757,8 @@ class Settings(BaseSettings):
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
     DEV_AUTH_BYPASS: bool = False
+    SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED: bool = True
+
     LOCAL_DEVELOPMENT: bool = False
 
     # Environment (dev, staging, prod) - used for S3 bucket naming
@@ -785,6 +841,77 @@ class Settings(BaseSettings):
     # since run start exceeds this ceiling.
     DETACHED_RUN_HARD_CEILING_SECONDS: float = 21600
 
+    @property
+    def http_worker_count(self) -> int:
+        for count in (self.UVICORN_WORKERS, self.WEB_CONCURRENCY, self.GUNICORN_WORKERS):
+            if count is not None:
+                return count
+        return 1
+
+    @field_validator(
+        "WORKER_MODE", "ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL", mode="before"
+    )
+    @classmethod
+    def _optional_process_policy(cls, value: object) -> object:
+        return value.strip().lower() or None if isinstance(value, str) else value
+
+    @field_validator("AGENTFLOW_CHAT_SERVICE_TIER", "AGENTFLOW_BACKGROUND_SERVICE_TIER", mode="before")
+    @classmethod
+    def _optional_service_tier(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator(
+        "AGENTFLOW_PYODIDE_DIR", "AGENTFLOW_DENO_PATH", "AGENTFLOW_SANDBOX_RUNNER_ENTRY", "BUCKET_PREFIX", mode="before"
+    )
+    @classmethod
+    def _optional_installation_path(cls, value: object) -> object:
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("INTERIM_WAKE_CONCURRENCY", "CONVERSATION_WAKE_BUDGET", mode="before")
+    @classmethod
+    def _exact_wake_limit(cls, value: object) -> object:
+        if isinstance(value, str) and (not value.isascii() or not value.isdecimal()):
+            raise ValueError("Wake limits must be positive ASCII integers")
+        if isinstance(value, bool):
+            raise ValueError("Wake limits must be positive integers")
+        return value
+
+    @field_validator("ANTHROPIC_PRIOR_TURN_CACHE", mode="before")
+    @classmethod
+    def _prior_turn_cache_switch(cls, value: object) -> object:
+        if isinstance(value, str):
+            raw = value.strip().lower()
+            if not raw:
+                raise PydanticUseDefault()
+            return raw
+        return value
+
+    @field_validator("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", mode="before")
+    @classmethod
+    def _prior_turn_cache_threshold(cls, value: object) -> object:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                raise PydanticUseDefault()
+            if not raw.isascii() or not raw.isdecimal():
+                raise ValueError("Prior-turn cache threshold must be a positive ASCII integer")
+        return value
+
+    @field_validator("LOG_LEVEL", mode="before")
+    @classmethod
+    def _parse_log_level(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
+
+    @field_validator("CORS_ALLOWED_ORIGIN_REGEX")
+    @classmethod
+    def _validate_cors_origin_regex(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise ValueError("CORS_ALLOWED_ORIGIN_REGEX must be a valid regular expression") from exc
+        return value
+
     @field_validator("AUTH0_ALGORITHMS", mode="before")
     @classmethod
     def _parse_auth0_algorithms(cls, value: Any) -> list[str]:
@@ -844,7 +971,7 @@ PRODUCTION_LIKE_ENVIRONMENTS = {"prod", "production", "prod-next", "stage", "sta
 
 def local_development_features_enabled() -> bool:
     """Return true only when local-only convenience features may be enabled."""
-    return bool(settings.LOCAL_DEVELOPMENT) or settings.ENVIRONMENT.strip().lower() in LOCAL_DEVELOPMENT_ENVIRONMENTS
+    return bool(settings.LOCAL_DEVELOPMENT)
 
 
 def production_like_environment() -> bool:
@@ -852,18 +979,9 @@ def production_like_environment() -> bool:
     return settings.ENVIRONMENT.strip().lower() in PRODUCTION_LIKE_ENVIRONMENTS
 
 
-# Create settings instance. Non-production keeps the best-effort fallback so
-# local tooling can still import the app while a developer repairs env vars.
-# Production must fail loudly instead of booting with partial defaults.
-try:
-    settings = Settings()  # type: ignore
-    logger.info("Settings loaded successfully")
-except (ValueError, TypeError, OSError) as e:
-    logger.critical(f"Failed to load settings: {e}")
-    raw_environment = os.getenv("ENVIRONMENT", "dev").lower()
-    if raw_environment not in NON_PRODUCTION_ENVIRONMENTS:
-        raise
-    settings = Settings.model_construct()  # type: ignore
+# Invalid installation configuration must fail startup in every environment.
+settings = Settings()  # type: ignore
+logger.info("Settings loaded successfully")
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
 if settings.DEV_AUTH_BYPASS and not local_development_features_enabled():
@@ -880,10 +998,6 @@ def _validate_production_security_config() -> None:
         raise RuntimeError("LOCAL_DEVELOPMENT=true is not allowed in production-like environments")
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
-    if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
-        raise RuntimeError(
-            "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED=true is not allowed in production-like environments"
-        )
     required: dict[str, object] = {"ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY")}
     if is_builtin_provider(AGENTFLOW_ADMIN_AUTH_PROVIDER):
         required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES

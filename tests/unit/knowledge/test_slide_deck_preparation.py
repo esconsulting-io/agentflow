@@ -1,18 +1,18 @@
 """Cold preparation must publish reusable, original-bound slide evidence."""
 
 import asyncio
+import base64
 import hashlib
 import io
-import itertools
 from pathlib import Path
-import subprocess
+import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 from xml.etree import ElementTree
 import zipfile
 
 from botocore.exceptions import ClientError
-from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches
 import pytest
@@ -27,7 +27,7 @@ from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class AssetStore:
@@ -44,7 +44,9 @@ class AssetStore:
         assert len(payload) <= max_bytes
         return payload
 
-    async def upload_bytes_if_absent(self, payload: bytes, key: str, *, content_type: str) -> bool:
+    async def upload_bytes_if_absent(
+        self, payload: bytes, key: str, *, content_type: str, expected_kb_created_at=None
+    ) -> bool:
         assert content_type == "application/zip"
         if key in self.objects:
             return False
@@ -69,6 +71,9 @@ def write_deck(path: Path, count: int = 2) -> None:
 
 @pytest.fixture
 def cold_deck(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "framework.knowledge.kb_storage_writes.capture_kb_storage_identity", AsyncMock(return_value=None)
+    )
     path = tmp_path / "source.pptx"
     write_deck(path)
     original = path.read_bytes()
@@ -77,41 +82,45 @@ def cold_deck(tmp_path, monkeypatch):
     store = AssetStore(key, original)
     conversions = []
     monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr(slide_deck.shutil, "which", lambda _name: "/test/soffice")
+    # Use actual child processes at the converter/OCR boundary, preserving the native worker's isolation.
+    converted_pdf = build_pdf(
+        [Page([Text((30, 50), f"Image-only evidence {number}: control 7391")], (640, 360)) for number in (1, 2)]
+    )
+    converter_path = tmp_path / "soffice-fixture"
+    converter_path.write_text(
+        f"#!{sys.executable}\n"
+        "import base64,sys\nfrom pathlib import Path\n"
+        "args=sys.argv[1:]\n"
+        "directory=Path(args[args.index('--outdir')+1])\n"
+        "source=Path(args[-1])\n"
+        f"(directory/(source.stem+'.pdf')).write_bytes(base64.b64decode({base64.b64encode(converted_pdf).decode()!r}))\n"
+    )
+    converter_path.chmod(0o700)
+    ocr_path = tmp_path / "tesseract-fixture"
+    ocr_path.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\nfrom pathlib import Path\nfrom PIL import Image\n"
+        "image,*options=sys.argv[1:]\n"
+        "assert options==['stdout','-l','eng','--dpi','150','-c','page_separator=']\n"
+        "with Image.open(image) as rendered: assert rendered.size==(1334,750)\n"
+        "number=int(Path(image).stem.rsplit('-',1)[1])\n"
+        "print(f'Image-only evidence {number}: control 7391')\n"
+    )
+    ocr_path.chmod(0o700)
+    monkeypatch.setattr(
+        slide_deck.shutil, "which", lambda name: {"soffice": str(converter_path), "tesseract": str(ocr_path)}.get(name)
+    )
+    actual_runner = slide_deck.run_native_parser
 
-    async def converter(*arguments, **_kwargs):
-        conversions.append(arguments)
-        directory = Path(arguments[arguments.index("--outdir") + 1])
-        source = Path(arguments[-1])
-        (directory / (source.stem + ".pdf")).write_bytes(
-            build_pdf(
-                [Page([Text((30, 50), f"Image-only evidence {number}: control 7391")], (640, 360)) for number in (1, 2)]
-            )
-        )
+    async def record_conversion(reader, source_path, **options):
+        if reader == "office_convert":
+            conversions.append((options["executable"], *options["arguments"]))
+        return await actual_runner(reader, source_path, **options)
 
-        async def wait():
-            return 0
-
-        return SimpleNamespace(returncode=0, wait=wait)
-
-    # Each preparation OCRs slides 1 and 2 in order.
-    ocr_texts = itertools.cycle(f"Image-only evidence {number}: control 7391\n" for number in (1, 2))
-
-    def tesseract(arguments, **kwargs):
-        executable, image, *options = arguments
-        assert executable == "/test/soffice"
-        assert options == ["stdout", "-l", "eng", "--dpi", "150", "-c", "page_separator="]
-        assert kwargs == {"check": True, "capture_output": True}
-        # A 640x360pt slide renders at 150 DPI before OCR.
-        with Image.open(image) as rendered:
-            assert rendered.size == (1334, 750)
-        return SimpleNamespace(stdout=next(ocr_texts).encode())
-
-    # The Office converter and OCR processes are controlled; the owned
-    # rendering, native reader, archive, publication and subsequent loading remain real.
-    monkeypatch.setattr(slide_deck.asyncio, "create_subprocess_exec", converter)
-    monkeypatch.setattr(slide_deck.subprocess, "run", tesseract)
-    return SimpleNamespace(path=path, key=key, checksum=checksum, store=store, conversions=conversions)
+    monkeypatch.setattr(slide_deck, "run_native_parser", record_conversion)
+    return SimpleNamespace(
+        path=path, key=key, checksum=checksum, store=store, conversions=conversions, ocr_path=ocr_path
+    )
 
 
 async def test_concurrent_cold_preparation_publishes_one_reusable_original_bound_archive(cold_deck):
@@ -133,6 +142,49 @@ async def test_concurrent_cold_preparation_publishes_one_reusable_original_bound
     images = slide_deck.render_pages(warm.pdf, [1, 2])
     assert all(image.startswith(b"\x89PNG") for image in images)
     assert images[0] != images[1]
+
+
+async def test_warm_slide_archive_decodes_in_worker_with_exact_evidence_and_identity(cold_deck, monkeypatch):
+    pdf = build_pdf([Page([Text((30, 50), "Retained slide evidence")], (640, 360))])
+    manifest = slide_deck.DeckManifest(
+        original_key=cold_deck.key,
+        original_sha256=cold_deck.checksum,
+        pdf_sha256=hashlib.sha256(pdf).hexdigest(),
+        slides=[slide_deck.SlideEvidence(number=1, native_text="Retained native evidence", ocr_text="OCR café 7391")],
+    )
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+        output.writestr("manifest.json", manifest.model_dump_json())
+        output.writestr("slides.pdf", pdf)
+    payload = archive.getvalue()
+    cold_deck.store.objects[slide_deck.asset_key(cold_deck.key, cold_deck.checksum)] = payload
+
+    def host_decode_forbidden(*_args):
+        raise AssertionError("A cached slide archive was decoded in the host")
+
+    monkeypatch.setattr(slide_deck, "_read_archive", host_decode_forbidden)
+    spawn = asyncio.create_subprocess_exec
+    children = []
+
+    async def record_spawn(*args, **kwargs):
+        child = await spawn(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record_spawn)
+    result = await slide_deck.load_slide_deck("review", cold_deck.key, cold_deck.checksum)
+    assert result is not None
+    assert result.pdf == pdf
+    assert result.manifest == manifest
+    assert result.checksum == hashlib.sha256(payload).hexdigest()
+    assert len(children) == 1 and children[0].returncode == 0
+    # An ordinary stale retained reference must still fail; a read must not rebuild or publish replacements.
+    stale_checksum = "0" * 64
+    cold_deck.store.objects[slide_deck.asset_key(cold_deck.key, stale_checksum)] = payload
+    with pytest.raises(ValueError, match="Slide assets do not match their original or rendered checksum"):
+        await slide_deck.load_slide_deck("review", cold_deck.key, stale_checksum)
+    assert cold_deck.store.writes == []
+    assert cold_deck.conversions == []
 
 
 async def test_warm_assets_cannot_hide_changed_local_original(cold_deck):
@@ -200,11 +252,10 @@ async def test_valid_kb_deck_retains_actionable_preparation_error(cold_deck, mon
     assert cold_deck.conversions == []
 
 
-async def test_failed_ocr_publishes_no_slide_evidence(cold_deck, monkeypatch):
-    def failed_tesseract(arguments, **_kwargs):
-        raise subprocess.CalledProcessError(1, arguments, stderr=b"Failed loading language 'eng'")
-
-    monkeypatch.setattr(slide_deck.subprocess, "run", failed_tesseract)
+async def test_failed_ocr_publishes_no_slide_evidence(cold_deck):
+    cold_deck.ocr_path.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stderr.write(\"Failed loading language 'eng'\")\nsys.exit(1)\n"
+    )
 
     with pytest.raises(SlidePreparationError, match="^Slide OCR is unavailable or failed. Contact an administrator.$"):
         await slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum, file_path=str(cold_deck.path))
@@ -254,7 +305,7 @@ async def test_cached_ocr_preview_marks_prompt_partial_without_mutating_stored_m
         message="What did the slide show?", attachments=[attached_document(result)]
     )
     assert 'status="partial"' in context.llm_input
-    assert "Read the complete original with read_attachment(file_id=<this UUID>)" in context.llm_input
+    assert "Read the complete original with read_attachment(file_id=&lt;this UUID&gt;)" in context.llm_input
 
 
 async def test_replacing_original_at_same_key_cannot_reuse_prior_visuals(cold_deck):

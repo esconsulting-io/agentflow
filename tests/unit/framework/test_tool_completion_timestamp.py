@@ -14,16 +14,12 @@ from datetime import datetime, timedelta
 import json
 from typing import Any
 
-import pytest
-
 from framework.agents._models import LLMCallOverrides
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
-
-pytestmark = pytest.mark.unit
 
 
 class _EchoTool:
@@ -34,6 +30,8 @@ class _EchoTool:
     id = "tool_echo"
     name = "echo"
     role = ExecutionType.TOOL
+    args_schema = None
+    side_effects = "unclassified"
     auth = None
     supports_async = False
 
@@ -123,7 +121,6 @@ async def _capture_outbox_payloads(monkeypatch) -> list[dict[str, Any]]:
     return payloads
 
 
-@pytest.mark.asyncio
 async def test_tool_completion_is_stamped_by_the_executor_not_the_outbox_worker(monkeypatch):
     """The payload must carry the completion instant, or the worker invents one."""
     before = datetime.utcnow() - timedelta(seconds=1)

@@ -137,8 +137,8 @@ def _tenant_context() -> None:
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CUSTOMER_TOOLKITS_ENABLED", "true")
-    monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "false")
+    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
+    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", False)
 
 
 @pytest.fixture(autouse=True)
@@ -712,6 +712,7 @@ async def test_create_tool_for_unknown_agent_returns_404_and_writes_nothing(admi
 
     assert response.status_code == 404, response.text
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "agent_not_found",
         "message": f"Agents not found: {bogus_agent_id}.",
         "details": {"agent_ids": [bogus_agent_id]},

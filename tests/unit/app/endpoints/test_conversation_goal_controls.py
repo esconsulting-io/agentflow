@@ -17,43 +17,9 @@ from framework.services.goal_background_run_guard import GoalBackgroundRunInFlig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 CONVERSATION_ID = RealTestDataFactory.create_unique_id("goal-control-conversation")
 GOAL_ID = RealTestDataFactory.create_unique_id("goal-control")
 USER_ID = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('goal-controller')}")
-
-
-@pytest.mark.parametrize("origin_type", [None, "goal_progress"])
-async def test_cancels_waiting_user_runs_without_touching_terminal_or_other_origin_runs(
-    monkeypatch: pytest.MonkeyPatch, origin_type: str | None
-) -> None:
-    root = RealTestDataFactory.create_unique_id("waiting-root")
-    terminal_root = RealTestDataFactory.create_unique_id("finished-root")
-    other_root = RealTestDataFactory.create_unique_id("other-origin-root")
-    runs = [
-        SimpleNamespace(root_call_id=root, status="waiting_for_user", metadata={"origin_type": "goal_progress"}),
-        SimpleNamespace(root_call_id=terminal_root, status="completed", metadata={"origin_type": "goal_progress"}),
-        SimpleNamespace(root_call_id=other_root, status="running", metadata={"origin_type": "user_chat"}),
-    ]
-
-    async def list_runs(_conversation_id, *, statuses):
-        return [run for run in runs if run.status in statuses]
-
-    monkeypatch.setattr(cancellation.ConversationService, "list_runs", list_runs)
-    cancel = AsyncMock(return_value=True)
-    monkeypatch.setattr(cancellation, "cancel_call", cancel)
-    monkeypatch.setattr(cancellation, "_safe_mark_children_cancelled", AsyncMock())
-    monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=True))
-
-    result = await cancellation.cancel_active_runs_for_conversation(
-        CONVERSATION_ID, tenant="contoso", user_id=USER_ID, origin_type=origin_type
-    )
-
-    assert root in result
-    assert terminal_root not in result
-    assert (other_root in result) is (origin_type is None)
-    cancel.assert_any_await(root, tenant="contoso", user_id=USER_ID)
 
 
 @pytest.mark.parametrize("delivered", [True, False])
@@ -153,24 +119,11 @@ async def test_cancel_conversation_goal_uses_user_checkpoint_action(monkeypatch:
 
 
 async def test_goal_cancel_targets_only_hidden_goal_progress_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    interactive_root_call_id = RealTestDataFactory.create_unique_id("interactive-root")
     goal_root_call_id = RealTestDataFactory.create_unique_id("goal-root")
-    monkeypatch.setattr(
-        cancellation.ConversationService,
-        "list_runs",
-        AsyncMock(
-            return_value=[
-                SimpleNamespace(
-                    root_call_id=interactive_root_call_id,
-                    metadata={"origin_type": "user_chat"},
-                ),
-                SimpleNamespace(
-                    root_call_id=goal_root_call_id,
-                    metadata={"origin_type": "goal_progress"},
-                ),
-            ]
-        ),
+    list_runs = AsyncMock(
+        return_value=[SimpleNamespace(root_call_id=goal_root_call_id, metadata={"origin_type": "goal_progress"})]
     )
+    monkeypatch.setattr(cancellation.ConversationService, "list_runs", list_runs)
     cancel_call = AsyncMock(return_value=True)
     monkeypatch.setattr(cancellation, "cancel_call", cancel_call)
     mark_children = AsyncMock()
@@ -186,6 +139,13 @@ async def test_goal_cancel_targets_only_hidden_goal_progress_runs(monkeypatch: p
     )
 
     assert cancelled == [goal_root_call_id]
+    list_runs.assert_awaited_once_with(
+        CONVERSATION_ID,
+        statuses=cancellation.CONVERSATION_RUN_OPEN_STATUSES,
+        include_runs_with_active_children=False,
+        origin_type="goal_progress",
+        limit=None,
+    )
     cancel_call.assert_awaited_once_with(goal_root_call_id, tenant="contoso", user_id=USER_ID)
     mark_children.assert_awaited_once_with(CONVERSATION_ID, goal_root_call_id, tenant="contoso", user_id=USER_ID)
 

@@ -43,12 +43,7 @@ from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = [
-    pytest.mark.usefixtures("no_prompt_block_sources"),
-    pytest.mark.core,
-    pytest.mark.sub_agents,
-    pytest.mark.streaming,
-]
+pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 @pytest.fixture(autouse=True)
@@ -240,7 +235,6 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
             description="Sync blocking lookup",
             func=blocking_lookup,
             secure_execution=False,
-            strict_runtime_contract=True,
         )
     )
     parent_token = asyncio.Event()

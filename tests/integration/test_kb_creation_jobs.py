@@ -712,6 +712,7 @@ async def test_edit_conflicts_only_with_a_write_committed_between_its_read_and_i
 
     assert refused.status_code == 409, refused.text
     assert refused.json() == {
+        "request_id": refused.headers["X-Request-ID"],
         "code": "knowledge_base_changed",
         "message": "This knowledge base changed while your update was being saved. Reload it and try again.",
         "details": {"knowledge_base_id": kb_id},

@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from artifacts.saved_file.content import SavedFileResult
 from framework.artifacts import artifact
+from framework.attachments.saved_file import SavedFileResult
 
 
 @artifact(

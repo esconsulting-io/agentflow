@@ -30,8 +30,6 @@ from framework.integrations.shared_provider import (
     SharedIntegrationSubject,
 )
 
-pytestmark = [pytest.mark.core, pytest.mark.mock_only]
-
 
 @pytest.fixture
 def binding(tmp_path, monkeypatch):

@@ -11,8 +11,6 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
-import pytest
-
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.transition_events import (
@@ -23,8 +21,6 @@ from framework.goals.transition_events import (
 )
 from framework.models.enums import MessageRole
 from framework.services.system_events import SystemEventKind, build_system_event
-
-pytestmark = pytest.mark.unit
 
 
 def _goal(*, status: str = "in_progress", summary: str | None = None) -> GoalRunData:

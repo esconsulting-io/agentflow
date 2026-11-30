@@ -3,8 +3,7 @@ from __future__ import annotations
 import pytest
 
 from framework.tools.sandbox.deno_argv import build_deno_run_argv
-
-pytestmark = pytest.mark.unit
+from tests.fixtures.process_settings import configure_process_settings
 
 
 def test_build_deno_run_argv_uses_deny_net_by_default(tmp_path) -> None:
@@ -23,7 +22,7 @@ def test_build_deno_run_argv_uses_deny_net_by_default(tmp_path) -> None:
 def test_require_deno_executable_uses_configured_path(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     deno_bin = tmp_path / "deno"
     deno_bin.write_text("", encoding="utf-8")
-    monkeypatch.setenv("AGENTFLOW_DENO_PATH", str(deno_bin))
+    configure_process_settings(monkeypatch, AGENTFLOW_DENO_PATH=str(deno_bin))
 
     from framework.tools.sandbox.deno_argv import require_deno_executable
 
@@ -31,7 +30,7 @@ def test_require_deno_executable_uses_configured_path(monkeypatch: pytest.Monkey
 
 
 def test_require_deno_executable_raises_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENTFLOW_DENO_PATH", "/tmp/does-not-exist-deno")
+    configure_process_settings(monkeypatch, AGENTFLOW_DENO_PATH="/tmp/does-not-exist-deno")
 
     from framework.tools.sandbox.deno_argv import require_deno_executable
 
@@ -40,7 +39,7 @@ def test_require_deno_executable_raises_when_missing(monkeypatch: pytest.MonkeyP
 
 
 def test_build_deno_run_argv_allowlists_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    monkeypatch.setenv("AGENTFLOW_SANDBOX_RUNNER_ENTRY", "/opt/agentflow/runner/main.ts")
+    configure_process_settings(monkeypatch, AGENTFLOW_SANDBOX_RUNNER_ENTRY="/opt/agentflow/runner/main.ts")
     bundle_dir = str(tmp_path)
     (tmp_path / "deno.json").write_text('{"imports": {}}', encoding="utf-8")
     argv = build_deno_run_argv(
@@ -48,7 +47,8 @@ def test_build_deno_run_argv_allowlists_hosts(monkeypatch: pytest.MonkeyPatch, t
         network_allowlist=["api.example.com", "api.other.com"],
         daemon=True,
     )
-    assert "--allow-net=api.example.com,api.other.com" in argv
+    assert "--deny-net" in argv
+    assert not any(argument.startswith("--allow-net") for argument in argv)
     config_index = argv.index("--config")
     runner_index = argv.index("/opt/agentflow/runner/main.ts")
     assert config_index < runner_index

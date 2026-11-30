@@ -13,9 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, fiel
 
 from config.settings import (
     DEFAULT_MAX_TURNS,
-    MAIN_AGENT_NAME,
 )
-from framework.knowledge.retrieval_mode import RetrievalMode
+from framework.agents.identity import MAIN_AGENT_NAME, is_main_agent_name
+from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import build_llm_config
 from framework.models.core_models import BaseAgentInfo
 from framework.models.kb_retrieval_options import KBRetrievalOptions
@@ -40,6 +40,7 @@ SYSTEM_AGENT_OVERRIDDEN_FIELDS = "system_agent_overridden_fields"
 SYSTEM_AGENT_EDITABLE_METADATA = frozenset(
     {"label", "require_approval", "icon_color", "animation_type", "locked_arguments"}
 )
+DEFAULT_KEEP_MESSAGES = 5
 
 
 class StepStatus(str, Enum):
@@ -81,6 +82,8 @@ class AgentConfig(BaseAgentInfo):
     - Direct instantiation (Agent(**kwargs))
     """
 
+    revision: int = Field(default=1, ge=1)
+
     # Internal decorator label — persisted to ``agents.extra_metadata.label``
     # and used by :func:`framework.agents.display_name.resolve_agent_display_name`
     # as the second-priority fallback after the per-tenant override. Not
@@ -108,7 +111,7 @@ class AgentConfig(BaseAgentInfo):
     llm_config: dict[str, Any] = Field(default_factory=dict)
     _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
-    retrieval_mode: RetrievalMode = "both"
+    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
     voice: str = DEFAULT_VOICE
@@ -127,14 +130,14 @@ class AgentConfig(BaseAgentInfo):
     exclude_prompt_block_ids: tuple[str, ...] = ()
 
     # Memory management configuration
-    keep_messages: int = 5  # Recent user messages a compaction handoff carries verbatim
+    keep_messages: int = DEFAULT_KEEP_MESSAGES  # Recent user messages a compaction handoff carries verbatim
 
     # Strict schema enforcement to catch invalid keys at validation time.
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
     @model_validator(mode="after")
     def require_main_agent_available(self) -> Self:
-        if not self.available and self.name == MAIN_AGENT_NAME:
+        if not self.available and is_main_agent_name(self.name):
             raise ValueError(f"{MAIN_AGENT_NAME} is always available")
         return self
 
@@ -152,7 +155,7 @@ class AgentConfig(BaseAgentInfo):
     def validate_llm_config(cls, value: Any) -> dict[str, Any]:
         # Stored agents must remain readable after catalog capabilities change.
         # Authoring and dispatch enforce model compatibility.
-        validated = build_llm_config(value, check_response_format_model=False)
+        validated = build_llm_config(value, check_response_format_model=False, check_temperature_model=False)
         if validated.get("top_p") is not None and "model" not in validated:
             raise ValueError("llm_config.top_p requires llm_config.model")
         return validated

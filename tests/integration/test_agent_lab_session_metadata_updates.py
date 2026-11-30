@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from fastapi import HTTPException
 import pytest
 
 from app.endpoints import agent_lab
@@ -22,7 +23,7 @@ async def _lab_session(owner_user_id: str):
     agent_id = uuid4().hex
     db = await get_database()
     async with db.async_session_factory() as session:
-        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4"}))
         await session.commit()
     child = await ConversationService.create_conversation(
         owner_user_id=owner_user_id, agent_id=agent_id, origin_type=AGENT_LAB_ORIGIN_TYPE
@@ -53,10 +54,66 @@ async def _lab_session(owner_user_id: str):
     return conversation, candidate["id"]
 
 
-async def test_clearing_candidate_overrides_keeps_title_state_and_other_metadata(processing_tenant):
+async def test_owner_delete_erases_lab_children_and_keeps_unrelated_conversations(processing_tenant):
     owner = authenticated_principal_fixture(user_id=_OWNER_SUBJECT, tenant_name=processing_tenant)
+    stranger = authenticated_principal_fixture(user_id="lab-delete-stranger", tenant_name=processing_tenant)
+    parent, _ = await _lab_session(owner.user_id)
+    [candidate] = parent.metadata[agent_lab.AGENT_LAB_METADATA_KEY][agent_lab.AGENT_LAB_CANDIDATES_KEY]
+    child_id = candidate["conversation_id"]
+    await ConversationService.update_conversation(
+        child_id,
+        metadata={agent_lab.AGENT_LAB_METADATA_KEY: {"experiment_id": parent.id, "candidate_id": candidate["id"]}},
+    )
+    unrelated = await ConversationService.create_conversation(
+        owner_user_id=owner.user_id, agent_id=candidate["agent_id"], origin_type=AGENT_LAB_ORIGIN_TYPE
+    )
+    await ConversationService.upsert_grant(
+        conversation_id=parent.id, grantee_type="user", grantee_id=stranger.user_id, access_level="editor"
+    )
+    with pytest.raises(HTTPException) as refusal:
+        await agent_lab.delete_agent_lab_session(parent.id, stranger)
+    assert refusal.value.status_code == 404
+    assert await ConversationService.get_conversation(parent.id) is not None
+    assert await ConversationService.get_conversation(child_id) is not None
+
+    assert await agent_lab.delete_agent_lab_session(parent.id, owner) is None
+    assert await ConversationService.get_conversation(parent.id) is None
+    assert await ConversationService.get_conversation(child_id) is None
+    assert await ConversationService.get_conversation(unrelated.id) is not None
+
+
+async def test_clearing_candidate_overrides_keeps_title_state_and_other_metadata(processing_tenant):
+    owner = authenticated_principal_fixture(
+        user_id=_OWNER_SUBJECT, tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
     conversation, candidate_id = await _lab_session(owner.user_id)
     title_state = conversation.metadata[TITLE_STATE_KEY]
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "lab_result",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+                "required": ["answer"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    await agent_lab.update_agent_lab_candidate_overrides(
+        agent_lab.AgentLabUpdateCandidateOverridesRequest(runtime_overrides={"response_format": response_format}),
+        None,
+        session_id=conversation.id,
+        candidate_id=candidate_id,
+        current_user=owner,
+    )
+    configured = await agent_lab.get_agent_lab_session(conversation.id, owner)
+    [configured_candidate] = configured.candidates
+    assert configured_candidate.runtime_overrides.response_format == response_format
+    stored = await ConversationService.get_conversation(conversation.id)
+    assert stored.metadata[TITLE_STATE_KEY] == title_state
+    assert stored.metadata["unrelated_metadata"] == {"must_survive": True}
 
     response = await agent_lab.update_agent_lab_candidate_overrides(
         agent_lab.AgentLabUpdateCandidateOverridesRequest(runtime_overrides=None),

@@ -25,15 +25,15 @@ from framework.extensions.budget_context import (
 from framework.plugins.contracts import ScopeRef
 from framework.workers import funder_recovery_worker as worker
 from tests.integration.test_budget_repair_cli import operator_stack, scoped_context, setup_scope
-from tests.integration.test_durable_attempt_evidence import arm
-from tests.integration.test_funder_cutover import historical_event
+from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
+from tests.integration.test_funder_enrollment import historical_event
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize("kind", ["hq_pool", "account"])
 async def test_historical_scope_converges_without_operator_repair(monkeypatch, kind):
-    async with operator_stack(monkeypatch) as (sessions, database, _, original, authority, _):
+    async with operator_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, original, authority, _):
         context = scoped_context()
         context = context.model_copy(
             update={"funder_subject": context.funder_subject.model_copy(update={"subject_type": kind})}
@@ -41,6 +41,8 @@ async def test_historical_scope_converges_without_operator_repair(monkeypatch, k
         await setup_scope(sessions, database, context)
         fence = replace(original, subject_key=canonical_budget_subject_key(context))
         await historical_event(sessions, fence, "0.10")
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
         instant = datetime.now(timezone.utc)
         with pytest.raises(AuthorityUnavailable, match="Existing accounting requires recovery"):
             await ensure_runtime_fence(sessions, authority, context=context, instant=instant)
@@ -59,11 +61,13 @@ async def test_historical_scope_converges_without_operator_repair(monkeypatch, k
 
 
 async def test_repeated_pooled_access_deduplicates_and_preserves_current_cap(monkeypatch):
-    async with operator_stack(monkeypatch) as (sessions, database, _, original, authority, _):
+    async with operator_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, original, authority, _):
         context = scoped_context()
         await setup_scope(sessions, database, context)
         subject = canonical_budget_subject_key(context)
         await historical_event(sessions, replace(original, subject_key=subject), "4.25")
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
         await asyncio.gather(
             *(
                 requests.request_funder_enrollment(sessions, context=context, period_start=original.period_start)
@@ -93,24 +97,22 @@ async def test_repeated_pooled_access_deduplicates_and_preserves_current_cap(mon
         assert await requests.reconcile_requested_funders(sessions, authority) == {}
 
 
-@pytest.mark.parametrize("blocker", ["pending_accounting", "unresolved_provider"])
-async def test_blocked_history_retains_request_without_resetting_spend(monkeypatch, blocker):
-    async with operator_stack(monkeypatch) as (sessions, database, _, original, authority, _):
+async def test_blocked_history_retains_request_without_resetting_spend(monkeypatch):
+    async with operator_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, original, authority, _):
         context = scoped_context()
         await setup_scope(sessions, database, context)
         subject = canonical_budget_subject_key(context)
         await historical_event(sessions, replace(original, subject_key=subject), "0.10")
-        if blocker == "unresolved_provider":
-            await arm(context)
-        else:
-            async with sessions() as session:
-                await session.execute(
-                    sa.text("""INSERT INTO persistence_outbox
-                        (handler,payload,usage_budget_subject_key,usage_budget_period_start)
-                        VALUES('record_llm_usage','{}',:subject,:period)"""),
-                    {"subject": subject, "period": original.period_start},
-                )
-                await session.commit()
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
+        async with sessions() as session:
+            await session.execute(
+                sa.text("""INSERT INTO persistence_outbox
+                    (handler,payload,usage_budget_subject_key,usage_budget_period_start)
+                    VALUES('record_llm_usage','{}',:subject,:period)"""),
+                {"subject": subject, "period": original.period_start},
+            )
+            await session.commit()
         with pytest.raises(AuthorityUnavailable):
             await ensure_runtime_fence(sessions, authority, context=context, instant=datetime.now(timezone.utc))
         assert await requests.reconcile_requested_funders(sessions, authority) == {"blocked": 1}
@@ -118,9 +120,7 @@ async def test_blocked_history_retains_request_without_resetting_spend(monkeypat
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
             assert await session.scalar(sa.text("SELECT sum(total_cost_usd) FROM llm_usage_events")) == Decimal("0.10")
             assert await session.scalar(sa.text("SELECT last_error FROM funder_enrollment_requests"))
-            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == (
-                1 if blocker == "pending_accounting" else 0
-            )
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 1
         assert await requests.reconcile_requested_funders(sessions, authority) == {}
 
 
@@ -163,13 +163,15 @@ async def test_cancelled_worker_claim_is_resumed_after_lease_expiry(monkeypatch)
 async def test_captured_month_survives_delayed_enrollment(monkeypatch):
     from datetime import timedelta
 
-    async with operator_stack(monkeypatch) as (sessions, database, _, original, authority, _):
+    async with operator_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, original, authority, _):
         context = scoped_context()
         await setup_scope(sessions, database, context)
         prior = (original.period_start - timedelta(days=1)).replace(day=1)
         await historical_event(
             sessions, replace(original, subject_key=canonical_budget_subject_key(context), period_start=prior), "2"
         )
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
         await requests.request_funder_enrollment(sessions, context=context, period_start=prior)
         assert await requests.reconcile_requested_funders(sessions, authority) == {"initialized": 1}
         instant = datetime.combine(prior, datetime.min.time(), tzinfo=timezone.utc)
@@ -238,11 +240,27 @@ async def test_worker_requires_recovery_role_before_claiming_requests(monkeypatc
 
 
 async def test_one_blocked_scope_does_not_starve_another_funder(monkeypatch):
-    async with operator_stack(monkeypatch) as (sessions, database, tenant, original, authority, _):
+    async with operator_stack(monkeypatch, opening_ledger=False) as (
+        sessions,
+        database,
+        tenant,
+        original,
+        authority,
+        _,
+    ):
         context = scoped_context()
         await setup_scope(sessions, database, context)
-        await arm(context)
         await historical_event(sessions, original, "2.50")
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
+        async with sessions() as session:
+            await session.execute(
+                sa.text("""INSERT INTO persistence_outbox
+                    (handler,payload,usage_budget_subject_key,usage_budget_period_start)
+                    VALUES ('record_llm_usage','{}',:subject,:period)"""),
+                {"subject": canonical_budget_subject_key(context), "period": original.period_start},
+            )
+            await session.commit()
         await requests.request_funder_enrollment(sessions, context=context, period_start=original.period_start)
         await requests.request_funder_enrollment(sessions, context=tenant, period_start=original.period_start)
         assert await requests.reconcile_requested_funders(sessions, authority) == {"blocked": 1, "initialized": 1}
@@ -276,7 +294,14 @@ async def test_application_rollback_retains_pending_enrollment(monkeypatch):
 
 
 async def test_product_path_uses_tenant_funder_without_inventing_a_product_cap_owner(monkeypatch):
-    async with operator_stack(monkeypatch) as (sessions, _, tenant, original, authority, _):
+    async with operator_stack(monkeypatch, opening_ledger=False) as (
+        sessions,
+        database,
+        tenant,
+        original,
+        authority,
+        _,
+    ):
         context = tenant.model_copy(
             update={"override_path": (ScopeRef(provider=tenant.provider, scope_type="product", scope_id="qa-product"),)}
         )
@@ -286,6 +311,8 @@ async def test_product_path_uses_tenant_funder_without_inventing_a_product_cap_o
 
         register_budget_primary_context_provider(primary)
         await historical_event(sessions, original, "0.10")
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
         with pytest.raises(AuthorityUnavailable, match="Existing accounting requires recovery"):
             await ensure_runtime_fence(sessions, authority, context=context, instant=datetime.now(timezone.utc))
         assert await requests.reconcile_requested_funders(sessions, authority) == {"initialized": 1}
@@ -333,7 +360,7 @@ async def test_preexisting_request_yields_to_an_in_progress_first_use(monkeypatc
 
 @pytest.mark.parametrize("registered", [True, False])
 async def test_normal_worker_provisions_only_registered_missing_scoped_policies(monkeypatch, registered):
-    async with operator_stack(monkeypatch) as (sessions, database, _, original, authority, _):
+    async with operator_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, original, authority, _):
         template = f"qa-{uuid.uuid4().hex}"
         context = scoped_context().model_copy(update={"policy_template_id": template})
         await setup_scope(sessions, database, context)
@@ -341,6 +368,8 @@ async def test_normal_worker_provisions_only_registered_missing_scoped_policies(
             register_budget_policy_template_default(template, BudgetPolicyDocument(monthly_cap_usd="137"))
         fence = replace(original, subject_key=canonical_budget_subject_key(context))
         await historical_event(sessions, fence, "0.10")
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
         await requests.request_funder_enrollment(sessions, context=context, period_start=original.period_start)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_enrollment_requests")) == 1

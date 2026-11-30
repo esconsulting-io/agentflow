@@ -9,8 +9,6 @@ from sqlalchemy.exc import ProgrammingError
 
 from app.endpoints import llm as llm_endpoint
 
-pytestmark = pytest.mark.unit
-
 
 class _DatabaseError(Exception):
     def __init__(self, message: str, sqlstate: str) -> None:

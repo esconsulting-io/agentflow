@@ -18,8 +18,6 @@ from framework.knowledge.kb_config import KnowledgeBaseSettings
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _auth_user(tenant_name: str):
     return authenticated_principal_fixture(

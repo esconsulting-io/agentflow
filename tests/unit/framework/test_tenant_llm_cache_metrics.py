@@ -15,8 +15,6 @@ import pytest
 
 from framework.services.tenant_llm_service import TenantLLMService, _emit_cache_metric, _TenantModelPolicyState
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture()
 def _mock_metrics_client():
@@ -45,7 +43,6 @@ def test_emit_cache_metric_swallows_metrics_client_errors():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_tenant_key_cache_expired_entry_counts_as_miss(_mock_metrics_client):
     svc = TenantLLMService()
     svc._key_cache[("tenant-a", "openai")] = ("sk-stale", time.monotonic() - 1)
@@ -74,7 +71,6 @@ async def test_tenant_key_cache_expired_entry_counts_as_miss(_mock_metrics_clien
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_repeated_tenant_key_reads_hit_cache_after_first(_mock_metrics_client):
     """Audit assertion: after the first call, repeated reads of the same
     (tenant, provider) skip the expensive fetch path. The metrics should
@@ -111,7 +107,6 @@ async def test_repeated_tenant_key_reads_hit_cache_after_first(_mock_metrics_cli
     ]
 
 
-@pytest.mark.asyncio
 async def test_update_model_preferences_filters_to_active_configuration():
     svc = TenantLLMService()
     config = SimpleNamespace(

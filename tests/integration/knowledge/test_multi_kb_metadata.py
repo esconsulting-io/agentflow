@@ -19,7 +19,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database, pytest.mark.asyncio]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 
 @pytest.fixture
@@ -277,6 +277,7 @@ async def test_metadata_and_list_have_same_scope_and_read_boundary(catalog, case
         assert response.json()["samples"] == [{"kb_id": kb_id, "sample_count": 100}]
     else:
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "knowledge_bases_unavailable",
             "message": "One or more selected knowledge bases are unavailable.",
             "details": None,
@@ -329,6 +330,7 @@ async def test_admin_catalog_mode_preserves_machine_authority_without_widening_m
     response = await request(principal, "POST", json={"kb_ids": [kb_id]})
     assert response.status_code == 404
     assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
         "code": "knowledge_bases_unavailable",
         "message": "One or more selected knowledge bases are unavailable.",
         "details": None,

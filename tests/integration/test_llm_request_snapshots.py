@@ -22,6 +22,7 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager
 import gzip
+import json
 import os
 from types import SimpleNamespace
 
@@ -160,7 +161,7 @@ async def _fetch_snapshots() -> list[dict]:
         result = await session.execute(
             sa.text(
                 "SELECT usage_event_key, call_id, system_hash, tools_hash, messages_hash, "
-                "capture_reason, history_scope, params, created_at "
+                "capture_reason, history_scope, provider_request_hash, params, created_at "
                 "FROM llm_request_snapshots ORDER BY created_at ASC"
             )
         )
@@ -335,6 +336,32 @@ class TestRecordLlmRequestSnapshotHandler:
             await _record_llm_request_snapshot(payload)
 
         assert await _fetch_snapshots() == []
+
+    @pytest.mark.asyncio
+    async def test_native_retry_receipts_survive_outbox_apply_without_auth_or_pixels(
+        self, monkeypatch, admitted_budget_context
+    ):
+        from tests.component.llm.test_native_request_provenance import exercise_native_request_provenance
+
+        async def persist(kwargs):
+            await record_llm_request_snapshot(
+                **(kwargs | {"tenant_id": get_current_tenant(), "context": SimpleNamespace(call_id="native-pg")})
+            )
+
+        receipts, _wire = await exercise_native_request_provenance(
+            "bedrock/anthropic.claude-sonnet-5-5", monkeypatch, persist=persist
+        )
+        await _drain_until_clear()
+        loaded = await get_request_snapshots_by_usage_event_keys([key for key, _ in receipts])
+        assert set(loaded) == {"native-attempt", "native-attempt:retry:2"}
+        for key, params in receipts:
+            assert loaded[key].provider_request == params["provider_request"]
+            assert loaded[key].params["provider_request_representation"] == "native_http_json_request"
+            assert loaded[key].call_id == "native-pg"
+            serialized = json.dumps(loaded[key].provider_request)
+            assert "opaque-signed-replay" in serialized
+            assert "image_omitted" in serialized
+            assert "private-api-key" not in serialized and "dW5pcXVlLXByaXZhdGUtcGl4ZWxz" not in serialized
 
     @pytest.mark.asyncio
     async def test_end_to_end_via_outbox_inline_apply(self):
@@ -794,6 +821,19 @@ class TestGetRequestSnapshotReadPath:
             )
         await _drain_until_clear()
 
+        # Rows written by a previous-release worker store the redacted request inline.
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    """UPDATE llm_request_snapshots
+                       SET provider_request_hash = NULL,
+                           params = params || '{"provider_request":{"input":"first delta"}}'::jsonb
+                       WHERE usage_event_key = 'usage_same_call_1'"""
+                )
+            )
+            await session.commit()
+
         snapshots = await get_request_snapshots_by_usage_event_keys(["usage_same_call_1", "usage_same_call_2"])
 
         assert set(snapshots) == {"usage_same_call_1", "usage_same_call_2"}
@@ -805,16 +845,23 @@ class TestSnapshotReaper:
     @pytest.mark.asyncio
     async def test_reaper_deletes_aged_snapshots_and_orphan_blobs_only(self):
         shared_system = [{"role": "system", "content": "Shared prompt."}]
+        shared_params = {"provider_request": {"input": "shared redacted wire request"}}
         # Aged snapshot with a prefix blob also used by a fresh snapshot.
         await _record_llm_request_snapshot(
             _payload(
-                messages=[*shared_system, {"role": "user", "content": "old"}], usage_event_key="k_old", call_id="c_old"
+                messages=[*shared_system, {"role": "user", "content": "old"}],
+                usage_event_key="k_old",
+                call_id="c_old",
+                params=shared_params,
             )
         )
         # Fresh snapshot sharing the same prefix blob.
         await _record_llm_request_snapshot(
             _payload(
-                messages=[*shared_system, {"role": "user", "content": "new"}], usage_event_key="k_new", call_id="c_new"
+                messages=[*shared_system, {"role": "user", "content": "new"}],
+                usage_event_key="k_new",
+                call_id="c_new",
+                params=shared_params,
             )
         )
         # Aged snapshot whose prefix blob is referenced by nothing else (orphan after prune).
@@ -823,6 +870,7 @@ class TestSnapshotReaper:
                 messages=[{"role": "system", "content": "Lonely prompt."}, {"role": "user", "content": "x"}],
                 usage_event_key="k_lonely",
                 call_id="c_lonely",
+                params={"provider_request": {"input": "aged private request"}},
             )
         )
 
@@ -836,13 +884,18 @@ class TestSnapshotReaper:
             )
             await session.commit()
 
+        stored = {row["usage_event_key"]: row for row in await _fetch_snapshots()}
+        assert stored["k_old"]["provider_request_hash"] == stored["k_new"]["provider_request_hash"]
+        assert all("provider_request" not in row["params"] for row in stored.values())
         result = await handle_llm_request_snapshot_reaper(os.environ["TENANT"], {"retention_days": 30})
-        assert result == {"deleted_snapshots": 2, "deleted_blobs": 3}
+        assert result == {"deleted_snapshots": 2, "deleted_blobs": 4}
 
         rows = await _fetch_snapshots()
         assert {r["usage_event_key"] for r in rows} == {"k_new"}
-        # Shared prefix and k_new's exact messages survive; old request blobs are swept.
-        assert await _count_blobs() == 2
+        assert await _count_blobs() == 3
+        snapshot = await get_request_snapshot("c_new")
+        assert snapshot is not None
+        assert snapshot.provider_request == shared_params["provider_request"]
 
 
 async def _drain_until_clear() -> None:

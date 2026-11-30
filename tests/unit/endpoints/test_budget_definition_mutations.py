@@ -14,8 +14,6 @@ from app.middleware.auth0_middleware import get_current_principal
 from framework.budget.policy import BudgetPolicyDocument
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_budget_mutation_metadata_normalizes_reason(monkeypatch):
     principal = authenticated_principal_fixture(user_id="admin", tenant_name="tenant-a")
@@ -55,7 +53,7 @@ async def test_mutations_reject_unauthorized_context_before_persistence(monkeypa
     app = FastAPI()
     app.include_router(budget.router)
     app.include_router(admin_scopes.router)
-    app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+    app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
     app.dependency_overrides[get_current_principal] = lambda: principal
     app.dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: None
     monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant-b" if failure == "foreign_tenant" else "tenant-a")

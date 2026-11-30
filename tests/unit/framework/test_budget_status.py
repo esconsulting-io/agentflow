@@ -36,7 +36,6 @@ def _counter(*, kind: str = "primary", cap: str = "100", authorized: str = "0", 
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("counters", "expected"),
     [
@@ -74,7 +73,6 @@ async def test_context_budget_status_uses_balance_projection_and_worst_counter(
     assert result.period_start == "2026-08-01"
 
 
-@pytest.mark.asyncio
 async def test_context_budget_status_uses_effective_override_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     scope = ScopeRef(provider="default", scope_type="tenant", scope_id="tenant-a")
     context = tenant_budget_context("tenant-a").model_copy(
@@ -103,7 +101,6 @@ async def test_context_budget_status_uses_effective_override_cap(monkeypatch: py
     assert result.effective_source["kind"] == "scoped_override"
 
 
-@pytest.mark.asyncio
 async def test_context_budget_status_rejects_naive_clock() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         await budget_status.load_context_budget_status_in_session(

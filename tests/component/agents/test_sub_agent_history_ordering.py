@@ -36,15 +36,11 @@ from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.agent_dispatch import execute_agent_sub_agent
-
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.sub_agents,
-]
 
 
 @pytest.fixture(autouse=True)
@@ -255,7 +251,7 @@ class TestInitialSeqPropagation:
 
     @pytest.fixture
     def _background_execution_context(self, monkeypatch):
-        monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+        configure_test_internal_proxy(monkeypatch)
         set_full_context_fixture(
             bearer_token="foreground-token-not-persisted",
             tenant_id="tenant_component",

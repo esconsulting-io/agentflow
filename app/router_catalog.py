@@ -1,0 +1,157 @@
+"""Explicit HTTP router catalog, loaded by ASGI rather than package imports."""
+
+# Endpoints module
+
+# Endpoint modules split out of ``execution`` that register routes on the shared
+# ``execution_router`` / ``internal_execution_router`` objects via decorators.
+# Imported for their registration side effects so the routers carry every route.
+from app.endpoints import (  # noqa: F401
+    conversation_compression as _conversation_compression,
+    direct_runs as _direct_runs,
+    internal_evals as _internal_evals,
+)
+from app.endpoints.admin import router as admin_router
+from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
+from app.endpoints.agent_lab import router as agent_lab_router
+from app.endpoints.agent_lab_comparisons import router as agent_lab_comparisons_router
+from app.endpoints.agent_lab_datasets import (
+    conversation_router as conversation_dataset_questions_router,
+    router as agent_lab_datasets_router,
+)
+from app.endpoints.agent_lab_evaluations import router as agent_lab_evaluations_router
+from app.endpoints.agent_lab_post_promotion import router as agent_lab_post_promotion_router
+from app.endpoints.agent_lab_source_changes import router as agent_lab_source_changes_router
+from app.endpoints.agent_mcp_exposure import router as agent_mcp_exposure_router
+from app.endpoints.agent_portability import router as agent_portability_router
+from app.endpoints.agent_versions import router as agent_versions_router
+from app.endpoints.agents import router as agents_router
+from app.endpoints.artifact_type_versions import router as artifact_type_versions_router
+from app.endpoints.artifact_types import router as artifact_types_router
+from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
+from app.endpoints.batches import router as batches_router
+from app.endpoints.brand_profile import router as brand_profile_router
+from app.endpoints.budget import router as budget_router
+from app.endpoints.cancellation import router as cancellation_router
+from app.endpoints.catalog_origins import router as catalog_origins_router
+from app.endpoints.connections import (
+    oauth_callback_router as connections_oauth_callback_router,
+    router as connections_router,
+)
+from app.endpoints.conversation_topics import router as conversation_topics_router
+from app.endpoints.conversations import router as conversations_router
+from app.endpoints.delegation_events import router as delegation_events_router
+from app.endpoints.document_viewer import router as document_viewer_router
+from app.endpoints.evals import router as evals_router
+from app.endpoints.evaluation_configurations import router as evaluation_configurations_router
+from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
+from app.endpoints.files import router as files_router
+from app.endpoints.goal_continuations import router as goal_continuations_internal_router
+from app.endpoints.guardrails import router as guardrails_router
+from app.endpoints.integrations import router as integrations_router
+from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
+from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
+from app.endpoints.llm_decisions import router as decisions_router
+from app.endpoints.manifests import router as manifests_router
+from app.endpoints.mcp_servers import oauth_callback_router as mcp_oauth_callback_router, router as mcp_servers_router
+from app.endpoints.memory import router as memory_router
+from app.endpoints.mention_types import router as mention_types_router
+from app.endpoints.meta import router as meta_router
+from app.endpoints.outbox_operations import router as outbox_operations_router
+from app.endpoints.prompt_block_versions import router as prompt_block_versions_router
+from app.endpoints.prompt_blocks import router as prompt_blocks_router
+from app.endpoints.prompts import router as prompts_router
+from app.endpoints.runs import router as runs_router
+from app.endpoints.runtime_auth import router as runtime_auth_router
+from app.endpoints.scheduled_jobs import router as scheduled_jobs_internal_router
+from app.endpoints.settings import router as settings_router
+from app.endpoints.skill_draft_preview import router as skill_draft_preview_router
+from app.endpoints.skills import router as skills_router
+from app.endpoints.slack_admin import router as slack_admin_router
+from app.endpoints.slack_events import router as slack_events_router
+from app.endpoints.slack_user_links import router as slack_user_links_router
+from app.endpoints.teams import router as teams_router
+from app.endpoints.tenant_provisioning import (
+    internal_router as tenant_provisioning_internal_router,
+    router as tenant_provisioning_router,
+)
+from app.endpoints.tenant_settings import router as tenant_settings_router
+from app.endpoints.tool_draft_preview import router as tool_draft_preview_router
+from app.endpoints.tool_versions import router as tool_versions_router
+from app.endpoints.toolkits import router as toolkits_router
+from app.endpoints.tools import router as tools_router
+from app.endpoints.usage import router as usage_router
+from app.endpoints.wiki import router as wiki_router
+
+# Export all routers
+__all__ = [
+    "outbox_operations_router",
+    "decisions_router",
+    "budget_router",
+    "admin_router",
+    "admin_scopes_router",
+    "scopes_runtime_router",
+    "agent_lab_router",
+    "agents_router",
+    "agent_versions_router",
+    "agent_portability_router",
+    "agent_lab_evaluations_router",
+    "agent_lab_post_promotion_router",
+    "agent_lab_comparisons_router",
+    "agent_lab_datasets_router",
+    "agent_lab_source_changes_router",
+    "conversation_dataset_questions_router",
+    "agent_mcp_exposure_router",
+    "manifests_router",
+    "meta_router",
+    "memory_router",
+    "mention_types_router",
+    "connections_oauth_callback_router",
+    "connections_router",
+    "mcp_oauth_callback_router",
+    "mcp_servers_router",
+    "execution_router",
+    "internal_execution_router",
+    "knowledge_bases_catalog_router",
+    "cancellation_router",
+    "delegation_events_router",
+    "attachments_router",
+    "universal_attachments_router",
+    "conversations_router",
+    "prompts_router",
+    "prompt_blocks_router",
+    "prompt_block_versions_router",
+    "runs_router",
+    "runtime_auth_router",
+    "scheduled_jobs_internal_router",
+    "settings_router",
+    "slack_admin_router",
+    "slack_events_router",
+    "teams_router",
+    "slack_user_links_router",
+    "tenant_provisioning_internal_router",
+    "tenant_provisioning_router",
+    "usage_router",
+    "llm_router",
+    "llm_internal_router",
+    "batches_router",
+    "files_router",
+    "goal_continuations_internal_router",
+    "integrations_router",
+    "skills_router",
+    "guardrails_router",
+    "artifact_types_router",
+    "document_viewer_router",
+    "evals_router",
+    "evaluation_configurations_router",
+    "brand_profile_router",
+    "tenant_settings_router",
+    "conversation_topics_router",
+    "toolkits_router",
+    "tools_router",
+    "tool_draft_preview_router",
+    "skill_draft_preview_router",
+    "tool_versions_router",
+    "artifact_type_versions_router",
+    "catalog_origins_router",
+    "wiki_router",
+]

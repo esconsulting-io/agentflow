@@ -1,0 +1,303 @@
+"""A new per-question failure cannot be hidden by aggregate improvement or mismatched receipts."""
+
+import copy
+import hashlib
+import json
+
+import httpx
+import pytest
+
+from framework.evals.judge_contract import capture_judge_contract
+from framework.evals.regression import (
+    IncomparableRuns,
+    ProductRunReceipt,
+    compare_product_runs,
+    request_overrides_digest,
+)
+from scripts.eval import product
+
+
+def receipt(run_id, verdicts=("pass", "fail")):
+    contract = capture_judge_contract(
+        instructions="Score substance", role="Judge only", response_format={}
+    ).model_dump()
+    return {
+        "id": run_id,
+        "status": "completed",
+        "agent_configuration": {"fingerprint": "a" * 64},
+        "questions": [
+            {
+                "position": position,
+                "scenario_id": f"scenario-{position}",
+                "turns": [{"question": "What happened?", "expected_answer": "A verified answer"}],
+                "eval_environment": "generic",
+                "tool_mocks": [],
+                "candidate_attempts": [
+                    {
+                        "id": f"{run_id}-candidate-{position}",
+                        "candidate_position": 0,
+                        "attempt_number": 1,
+                        "model_id": "candidate-model",
+                        "reasoning": {"mode": "omitted"},
+                        "request_overrides": None,
+                        "status": "completed",
+                        "judge_attempts": [
+                            {
+                                "id": f"{run_id}-judge-{position}",
+                                "attempt_number": 1,
+                                "model_id": "judge-model",
+                                "reasoning": {"mode": "omitted"},
+                                "status": "completed",
+                                "verdict": {"verdict": verdict, "reason": "Evidence"},
+                                "turn_verdicts": [{"turn": 1, "verdict": verdict, "reason": "Evidence"}],
+                                "judge_contract": copy.deepcopy(contract),
+                            }
+                        ],
+                    }
+                ],
+            }
+            for position, verdict in enumerate(verdicts)
+        ],
+    }
+
+
+@pytest.mark.parametrize("invalid", ["unversioned", "pending", "ambiguous", "position"])
+def test_cli_score_refuses_unscored_product_evidence_without_contacting_a_judge(tmp_path, monkeypatch, capsys, invalid):
+    run = receipt("scoring")
+    candidate = run["questions"][0]["candidate_attempts"][0]
+    judge = candidate["judge_attempts"][0]
+    if invalid == "unversioned":
+        judge["judge_contract"] = None
+    elif invalid == "pending":
+        judge["status"] = "pending"
+    elif invalid == "ambiguous":
+        candidate["judge_attempts"].append(copy.deepcopy(judge))
+    snapshot = tmp_path / "product.json"
+    snapshot.write_text(json.dumps({"schema_version": 1, "run": run}))
+    args = product.parse_args(
+        ["score", "--receipt", str(snapshot), "--candidate-position", "1" if invalid == "position" else "0"]
+    )
+    monkeypatch.setattr(product, "parse_args", lambda: args)
+    monkeypatch.setattr(product, "ProductEvalClient", lambda *_: pytest.fail("Offline scoring contacted the API"))
+
+    with pytest.raises(SystemExit) as result:
+        product.main()
+
+    assert result.value.code == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "incomparable"
+    assert "questions" not in report
+
+
+def test_cli_diff_fails_a_new_failed_question_even_when_the_pass_rate_is_unchanged(tmp_path, monkeypatch, capsys):
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    before.write_text(json.dumps({"schema_version": 1, "run": receipt("before")}))
+    after.write_text(json.dumps({"schema_version": 1, "run": receipt("after", ("fail", "pass"))}))
+    args = product.parse_args(["compare", "--baseline", str(before), "--candidate", str(after)])
+    monkeypatch.setattr(product, "parse_args", lambda: args)
+    with pytest.raises(SystemExit) as result:
+        product.main()
+    assert result.value.code == 1
+    report = json.loads(capsys.readouterr().out)
+    assert (report["status"], report["regressions"], report["improvements"]) == ("regression", 1, 1)
+    assert [item["regression"] for item in report["decisions"]] == [True, False]
+    assert len(report["baseline_receipt_sha256"]) == len(report["candidate_receipt_sha256"]) == 64
+
+
+@pytest.mark.parametrize(
+    "drift", ["reference", "fixture", "effects", "configuration", "rubric", "unversioned", "judge", "partial", "turns"]
+)
+def test_incomparable_or_incomplete_evidence_cannot_pass(drift):
+    baseline, candidate = receipt("baseline"), receipt("candidate")
+    question = candidate["questions"][0]
+    attempt = question["candidate_attempts"][0]
+    judge = attempt["judge_attempts"][0]
+    if drift == "reference":
+        question["turns"][0]["expected_answer"] = "Changed reference"
+    elif drift == "fixture":
+        question["tool_mocks"] = [{"tool_name": "mutated-fixture"}]
+    elif drift == "effects":
+        question["tool_effects_mode"] = "isolated"
+    elif drift == "configuration":
+        candidate["agent_configuration"]["fingerprint"] = "b" * 64
+    elif drift == "rubric":
+        judge["judge_contract"] = capture_judge_contract(
+            instructions="Other", role="Judge only", response_format={}
+        ).model_dump()
+    elif drift == "unversioned":
+        judge["judge_contract"] = None
+    elif drift == "judge":
+        judge["model_id"] = "other-model"
+    elif drift == "partial":
+        judge["status"] = "unknown"
+    else:
+        judge["turn_verdicts"] = []
+    with pytest.raises(IncomparableRuns):
+        compare_product_runs(ProductRunReceipt.model_validate(baseline), ProductRunReceipt.model_validate(candidate))
+
+
+def test_latest_rerun_is_scored_and_unversioned_older_attempts_are_not_silently_selected():
+    baseline, candidate = receipt("baseline"), receipt("candidate")
+    attempt = candidate["questions"][0]["candidate_attempts"][0]
+    latest = copy.deepcopy(attempt["judge_attempts"][0])
+    latest.update(id="latest", attempt_number=2, judge_contract=None)
+    attempt["judge_attempts"].append(latest)
+    with pytest.raises(IncomparableRuns, match="unversioned"):
+        compare_product_runs(ProductRunReceipt.model_validate(baseline), ProductRunReceipt.model_validate(candidate))
+    latest["judge_contract"] = copy.deepcopy(attempt["judge_attempts"][0]["judge_contract"])
+    report = compare_product_runs(
+        ProductRunReceipt.model_validate(baseline), ProductRunReceipt.model_validate(candidate)
+    )
+    assert report["status"] == "pass" and report["decisions"][0]["candidate_judge_id"] == "latest"
+
+
+def test_start_requires_explicit_spend_confirmation_and_request_identity():
+    with pytest.raises(SystemExit) as result:
+        product.parse_args(
+            ["--base-url", "https://example.test", "start", "--request-file", "run.json", "--idempotency-key", "key"]
+        )
+    assert result.value.code == 2
+
+
+def test_product_client_preserves_server_request_identity_and_never_follows_a_redirect():
+    observed = []
+
+    def server(request):
+        observed.append(request)
+        return httpx.Response(307, headers={"Location": "https://other.test/credentials"})
+
+    client = product.ProductEvalClient("https://example.test", "private-token", transport=httpx.MockTransport(server))
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            client.request("POST", "runs", body={"question_set_ids": ["saved"]}, key="stable-request")
+    finally:
+        client.close()
+    assert len(observed) == 1
+    assert observed[0].url == "https://example.test/api/v1/evals/runs"
+    assert observed[0].headers["Idempotency-Key"] == "stable-request"
+    assert json.loads(observed[0].content) == {"question_set_ids": ["saved"]}
+
+
+def test_calibration_cli_accepts_the_empty_current_review_export_as_diagnostic(tmp_path, monkeypatch, capsys):
+    snapshot, labels = tmp_path / "product.json", tmp_path / "labels.json"
+    snapshot.write_text(json.dumps({"schema_version": 1, "run": receipt("unreviewed")}))
+    labels.write_text(json.dumps({"labels": []}))
+    args = product.parse_args(["calibrate", "--receipt", str(snapshot), "--labels", str(labels)])
+    monkeypatch.setattr(product, "parse_args", lambda: args)
+    monkeypatch.setattr(product, "ProductEvalClient", lambda *_: pytest.fail("Offline calibration contacted the API"))
+
+    with pytest.raises(SystemExit) as result:
+        product.main()
+
+    assert result.value.code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert {key: report[key] for key in ("status", "label_count", "groups")} == {
+        "status": "diagnostic",
+        "label_count": 0,
+        "groups": [],
+    }
+    assert report["receipt_sha256"] == [hashlib.sha256(snapshot.read_bytes()).hexdigest()]
+    assert report["labels_sha256"] == hashlib.sha256(labels.read_bytes()).hexdigest()
+
+
+def test_calibration_cli_uses_exact_product_attempts_and_separates_rubric_versions(tmp_path, monkeypatch, capsys):
+    run = receipt("calibration", ("pass", "fail", "pass", "fail", "pass"))
+    changed = capture_judge_contract(instructions="New rubric", role="Judge only", response_format={}).model_dump()
+    run["questions"][4]["candidate_attempts"][0]["judge_attempts"][0]["judge_contract"] = changed
+    # A later rejudge must not replace the exact attempt the human labelled.
+    later = copy.deepcopy(run["questions"][0]["candidate_attempts"][0]["judge_attempts"][0])
+    later.update(id="unlabelled-rejudge", attempt_number=2, judge_contract=None)
+    run["questions"][0]["candidate_attempts"][0]["judge_attempts"].append(later)
+    snapshot, labels = tmp_path / "product.json", tmp_path / "labels.json"
+    snapshot.write_text(json.dumps({"schema_version": 1, "run": run}))
+    annotations = [
+        {
+            "run_id": run["id"],
+            "judge_attempt_id": f"calibration-judge-{i}",
+            "annotator_id": "reviewer",
+            "verdict": verdict,
+        }
+        for i, verdict in enumerate(("pass", "fail", "fail", "pass", "pass"))
+    ]
+    labels.write_text(json.dumps({"labels": annotations}))
+    args = product.parse_args(["calibrate", "--receipt", str(snapshot), "--labels", str(labels)])
+    monkeypatch.setattr(product, "parse_args", lambda: args)
+    monkeypatch.setattr(product, "ProductEvalClient", lambda *_: pytest.fail("Offline calibration contacted the API"))
+    with pytest.raises(SystemExit) as result:
+        product.main()
+    assert result.value.code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "diagnostic" and report["label_count"] == 5
+    older, newer = report["groups"]
+    assert older["count"] == 4 and older["agreement"] == 0.5 and older["cohen_kappa"] == 0.0
+    assert older["tpr"] == older["tnr"] == 0.5
+    assert newer["tpr"] == 1.0 and newer["tnr"] is None
+    assert older["confusion_matrix"] == {
+        "both_pass": 1,
+        "both_fail": 1,
+        "judge_pass_human_fail": 1,
+        "judge_fail_human_pass": 1,
+    }
+    assert newer["count"] == 1 and newer["agreement"] == 1.0 and newer["cohen_kappa"] is None
+    assert older["judge_contract_sha256"] != newer["judge_contract_sha256"]
+    assert older["labels"] == [
+        {**label, "judge_verdict": verdict}
+        for label, verdict in zip(annotations[:4], ("pass", "fail", "pass", "fail"), strict=True)
+    ]
+    assert len(report["receipt_sha256"][0]) == len(report["labels_sha256"]) == 64
+
+
+@pytest.mark.parametrize("invalid", ["unknown", "unversioned", "pending", "duplicate_label", "duplicate_receipt"])
+def test_product_calibration_refuses_unattributable_or_ambiguous_labels(invalid):
+    from framework.evals.calibration import HumanJudgeLabels, calibrate_product_judges
+
+    run = receipt("labelled")
+    judge = run["questions"][0]["candidate_attempts"][0]["judge_attempts"][0]
+    labels = [{"run_id": "labelled", "judge_attempt_id": judge["id"], "annotator_id": "reviewer", "verdict": "pass"}]
+    if invalid == "unknown":
+        labels[0]["judge_attempt_id"] = "missing"
+    elif invalid == "unversioned":
+        judge["judge_contract"] = None
+    elif invalid == "pending":
+        judge["status"] = "pending"
+    elif invalid == "duplicate_label":
+        labels.append({**labels[0], "annotator_id": "another-reviewer", "verdict": "fail"})
+    runs = [ProductRunReceipt.model_validate(run)]
+    if invalid == "duplicate_receipt":
+        runs *= 2
+    with pytest.raises(IncomparableRuns):
+        calibrate_product_judges(runs, HumanJudgeLabels(labels=labels))
+
+
+def test_product_comparison_does_not_ignore_persisted_candidate_request_overrides():
+    before, after = receipt("parameters-before"), receipt("parameters-after")
+    for run, maximum in ((before, 1000), (after, 2000)):
+        for question in run["questions"]:
+            question["candidate_attempts"][0]["request_overrides"] = {"max_tokens": maximum}
+    with pytest.raises(IncomparableRuns, match="request settings"):
+        compare_product_runs(ProductRunReceipt.model_validate(before), ProductRunReceipt.model_validate(after))
+
+    # The public export binds the same settings without exposing their raw payload.
+    for question in after["questions"]:
+        candidate = question["candidate_attempts"][0]
+        del candidate["request_overrides"]
+        candidate["request_overrides_sha256"] = request_overrides_digest({"max_tokens": 1000})
+    assert (
+        compare_product_runs(ProductRunReceipt.model_validate(before), ProductRunReceipt.model_validate(after))[
+            "status"
+        ]
+        == "pass"
+    )
+
+    for question in after["questions"]:
+        del question["candidate_attempts"][0]["request_overrides_sha256"]
+    historical = ProductRunReceipt.model_validate(after)
+    assert historical.id == "parameters-after"  # Ordinary historical reads still work.
+    with pytest.raises(IncomparableRuns, match="snapshot the saved run again"):
+        compare_product_runs(ProductRunReceipt.model_validate(before), historical)
+
+    candidate = after["questions"][0]["candidate_attempts"][0]
+    candidate["request_overrides"] = {"max_tokens": 1000}
+    candidate["request_overrides_sha256"] = request_overrides_digest({"max_tokens": 2000})
+    with pytest.raises(IncomparableRuns, match="do not match"):
+        compare_product_runs(ProductRunReceipt.model_validate(before), ProductRunReceipt.model_validate(after))

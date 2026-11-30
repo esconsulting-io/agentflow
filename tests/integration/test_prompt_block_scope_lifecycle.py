@@ -105,7 +105,6 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
             agent_id=agent_id,
             agent_name=agent_id,
             block_ids=[block_name],
-            custom_instructions=None,
             actor_user_id=canonical_test_user_id("auth0|block-scope-test"),
             expected_revision=1,
             db_backed_block_ids=[block_name],

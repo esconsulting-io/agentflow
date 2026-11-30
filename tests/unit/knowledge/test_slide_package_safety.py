@@ -17,8 +17,6 @@ from framework.knowledge.sources.slide_deck import RENDER_WIDTH
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.sources.slide_package import prepare_render_package
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def svg_deck(svg: bytes, *, declared_extension: str = "svg") -> bytes:
     thumbnail = io.BytesIO()
@@ -42,6 +40,7 @@ def svg_deck(svg: bytes, *, declared_extension: str = "svg") -> bytes:
     return result.getvalue()
 
 
+@pytest.mark.protected_behavior("security-0504")
 @pytest.mark.parametrize("extension", ["svg", "png"])
 def test_embedded_svg_is_rasterized_even_when_the_declared_type_is_png(extension):
     svg = (
@@ -70,10 +69,10 @@ def test_embedded_svg_is_rasterized_even_when_the_declared_type_is_png(extension
     assert loaded.slides[0].shapes[0].image.content_type == "image/png"
 
 
+@pytest.mark.protected_behavior("security-0506")
 @pytest.mark.parametrize(
     "reference", ["file:///outside-deck/canary.png", "https://example.invalid/image.png", "../canary.png"]
 )
-@pytest.mark.asyncio
 async def test_svg_linked_resources_are_rejected_before_office_conversion(reference, monkeypatch):
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
@@ -92,12 +91,13 @@ async def test_svg_linked_resources_are_rejected_before_office_conversion(refere
     monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: SourceStore())
     monkeypatch.setattr(slide_deck.shutil, "which", lambda _name: "/test/soffice")
     converter = AsyncMock(side_effect=AssertionError("Unprepared SVG reached Office conversion"))
-    monkeypatch.setattr(slide_deck.asyncio, "create_subprocess_exec", converter)
+    monkeypatch.setattr(slide_deck, "_convert", converter)
     with pytest.raises(SlidePreparationError, match="linked resources are not loaded"):
         await slide_deck.prepare_slide_deck("review", key, hashlib.sha256(payload).hexdigest())
     converter.assert_not_awaited()
 
 
+@pytest.mark.protected_behavior("security-0505")
 @pytest.mark.parametrize(
     "body",
     [
@@ -121,6 +121,7 @@ def test_svg_css_resources_are_rejected_before_rasterization(body, monkeypatch):
     renderer.assert_not_called()
 
 
+@pytest.mark.protected_behavior("security-0503")
 def test_binary_font_prefix_does_not_become_an_xml_document():
     svg = (
         b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'

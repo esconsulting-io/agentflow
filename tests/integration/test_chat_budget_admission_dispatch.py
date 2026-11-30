@@ -10,6 +10,8 @@ import sqlalchemy as sa
 
 import config.settings as config_settings
 from framework.budget.funder_delivery import deliver_funder_events
+from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import recovery_stack
 
@@ -18,20 +20,20 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.mark.parametrize("operation", ["chat_completion", "responses_api", "embedding"])
 async def test_missing_authority_never_dispatches(monkeypatch, operation):
+    from framework.billing import dispatch_admission
     from framework.budget import funder_admission, funder_runtime
-    from framework.llm import litellm_service as llm
     from framework.observability.usage_context import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
-    from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
+    from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, authority):
         logger = MagicMock()
         dispatch_logger = MagicMock()
         monkeypatch.setattr(funder_admission, "logger", logger)
-        monkeypatch.setattr(llm, "logger", dispatch_logger)
+        monkeypatch.setattr(dispatch_admission, "logger", dispatch_logger)
         monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
-        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+        monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         from framework.budget import funder_first_use
 
         monkeypatch.setattr(
@@ -43,7 +45,7 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
             "tenant_id": "budget-disposable",
             "model": "openai/gpt-5.4-mini",
             "usage_event_key": uuid.uuid4().hex,
-            "price_snapshot": _price_snapshot(),
+            "price_snapshot": captured_chat_price_snapshot(),
             "charge_plan": replace(
                 _local_charge_plan("openai/gpt-5.4-mini"),
                 billing_scope_id="local-development",
@@ -68,20 +70,19 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
 async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypatch):
     from config import settings as config
     from framework.budget import funder_runtime
-    from framework.llm import litellm_service as llm
     from framework.observability.usage_context import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
-    from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
+    from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
-        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
-        free = _price_snapshot()
+        monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
+        free = captured_chat_price_snapshot()
         free = replace(free, rates=tuple(replace(rate, unit_price=Decimal(0)) for rate in free.rates))
         async with sessions() as session:
             baseline = (
-                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+                await session.execute(sa.text("SELECT generation, status, opening_revision FROM funder_authorities"))
             ).one()
 
         attempt = await llm.arm_provider_dispatch_accounting(
@@ -103,7 +104,7 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
         assert (state.reserved_usd, state.active_attempts) == (0, 1)
         async with sessions() as session:
             assert (
-                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+                await session.execute(sa.text("SELECT generation, status, opening_revision FROM funder_authorities"))
             ).one() == baseline
             assert await session.scalar(
                 sa.text("SELECT ceiling_usd FROM funder_attempt_bindings WHERE attempt_id=:id"),
@@ -118,7 +119,6 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
 async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_authority_rebuild(monkeypatch):
     from config import settings as config
     from framework.budget import funder_runtime
-    from framework.llm import litellm_service as llm
     from framework.observability.usage_context import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
@@ -126,10 +126,10 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
-        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+        monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         async with sessions() as session:
             baseline = (
-                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+                await session.execute(sa.text("SELECT generation, status, opening_revision FROM funder_authorities"))
             ).one()
 
         # MainAgent dispatches xAI through the Responses API; the receipt-priced
@@ -154,7 +154,7 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
         assert state.active_attempts == 1 and state.reserved_usd > 0
         async with sessions() as session:
             assert (
-                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+                await session.execute(sa.text("SELECT generation, status, opening_revision FROM funder_authorities"))
             ).one() == baseline
             assert (
                 await session.scalar(

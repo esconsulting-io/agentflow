@@ -105,6 +105,7 @@ async def test_continuation_close_actor_survives_persistence_and_overview_serial
         assert current is not None
         events = await GoalService.list_recent_events(snapshot.goal.id, limit=20)
         response = goal_overview_response(
+            reference_time=current.goal.updated_at,
             conversation_id=conversation_id,
             snapshot=current,
             timeline_total=events[-1].sequence,

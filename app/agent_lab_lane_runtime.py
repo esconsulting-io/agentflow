@@ -1,0 +1,299 @@
+"""HTTP-owned Lab dispatch and the recoverable worker entry point."""
+
+import asyncio
+from contextlib import contextmanager
+from typing import Any, Iterator, TypeVar
+
+from fastapi import BackgroundTasks
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel
+
+from framework.batch.job_store import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    defer_processing_job,
+    expire_stopped_dispatch_claim,
+    get_job,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+    mark_completed,
+    mark_failed,
+    mark_processing,
+    parse_job_metadata,
+    run_with_processing_lease,
+)
+from framework.budget.context import BudgetContext
+from framework.database.connection import get_database, tenant_context
+from framework.execution.runtime_partition import bound_scope_partition
+from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.identity.principal import AuthenticatedPrincipal
+from framework.security.redaction import redact_text
+from framework.services.agent_lab_conversations import agent_lab_lane_job_id
+from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim, lane_principal_snapshot
+from framework.services.agent_lab_tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
+from framework.services.conversation_service import ConversationService
+from framework.workers.batch_capacity import job_capacity_context
+
+
+@contextmanager
+def request_lane_publication(
+    background_tasks: BackgroundTasks | None,
+    principal: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> Iterator[list[RequestLaneClaim] | None]:
+    claims: list[RequestLaneClaim] | None = [] if background_tasks is not None else None
+    try:
+        yield claims
+    except BaseException:
+        for claim in claims or ():
+            claim.capacity.release()
+        raise
+    else:
+        if background_tasks is not None and claims:
+            background_tasks.add_task(_run_request_owned_lanes, tuple(claims), principal, credentials)
+
+
+async def _run_request_owned_lanes(
+    claims: tuple[RequestLaneClaim, ...],
+    principal: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> None:
+    async def run(claim: RequestLaneClaim) -> None:
+        claim.started = True
+        try:
+            async with tenant_context(principal.tenant_name):
+                job = await get_job(claim.ownership.job_id)
+                if job is None:
+                    return
+                from framework.workers.batch_worker import _request_payload_from_job
+
+                payload = _request_payload_from_job(job, parse_job_metadata(job))
+                await process_agent_lab_lane_job(
+                    job_id=claim.ownership.job_id,
+                    request_payload=payload,
+                    tenant_id=principal.tenant_name,
+                    user_id=principal.user_id,
+                    ownership=claim.ownership,
+                    credentials=credentials,
+                    request_principal=principal,
+                )
+        finally:
+            claim.capacity.release()
+
+    tasks = [
+        asyncio.create_task(run(claim), context=job_capacity_context(claim.ownership.job_id, claim.capacity))
+        for claim in claims
+    ]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    for claim, result in zip(claims, results, strict=True):
+        if isinstance(result, BaseException):
+            from framework.logging.enhanced_logger import get_logger
+
+            get_logger().error(
+                "Request-owned Lab dispatch interrupted",
+                data={
+                    "job_id": claim.ownership.job_id,
+                    "error_type": type(result).__name__,
+                },
+            )
+
+
+class RequestOwnedLabResponse(JSONResponse):
+    """Release admission when send fails before Starlette can start background work."""
+
+    def __init__(self, result: BaseModel, *, tasks: BackgroundTasks, claims: list[RequestLaneClaim], tenant: str):
+        super().__init__(result.model_dump(mode="json", by_alias=True), background=tasks)
+        self.claims = tuple(claims)
+        self.tenant = tenant
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            for claim in self.claims:
+                claim.capacity.release()
+            # A response-send failure must not leave undispatched claims waiting for their full lease.
+            undispatched = [claim for claim in self.claims if not claim.started]
+            if undispatched:
+                try:
+                    async with tenant_context(self.tenant):
+                        for claim in undispatched:
+                            await expire_stopped_dispatch_claim(
+                                job_id=claim.ownership.job_id, claim_generation=claim.ownership.generation
+                            )
+                except Exception as exc:  # noqa: BLE001 - expiry remains backed by the durable lease.
+                    from framework.logging.enhanced_logger import get_logger
+
+                    get_logger().warning(
+                        "Could not expire undispatched Lab claims", data={"error_type": type(exc).__name__}
+                    )
+
+
+_Result = TypeVar("_Result", bound=BaseModel)
+
+
+def request_owned_lab_response(
+    result: _Result,
+    *,
+    tasks: BackgroundTasks | None,
+    claims: list[RequestLaneClaim] | None,
+    principal: AuthenticatedPrincipal,
+) -> _Result | JSONResponse:
+    if tasks is None or not claims:
+        return result
+    return RequestOwnedLabResponse(result, tasks=tasks, claims=claims, tenant=principal.tenant_name)
+
+
+async def process_agent_lab_lane_job(
+    *,
+    job_id: str,
+    request_payload: dict[str, Any],
+    tenant_id: str,
+    user_id: str | None,
+    ownership: BatchJobOwnership | None = None,
+    credentials: HTTPAuthorizationCredentials | None = None,
+    request_principal: AuthenticatedPrincipal | None = None,
+) -> None:
+    from app import agent_lab_sessions
+    from app.agent_start_service import start_agent_chat
+    from app.api_errors import ApiError
+    from app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint
+    from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT, SubAgentCallRequest
+    from app.sub_agent_start_service import start_sub_agent
+    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+    from framework.services.access_control_service import require_conversation_access
+
+    async with tenant_context(tenant_id):
+        if ownership is None:
+            ownership = await mark_processing(job_id)
+        if ownership is None:
+            return
+        try:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                await lock_processing_claim_in_session(session, ownership)
+            if credentials is not None:
+                if (
+                    request_principal is None
+                    or lane_principal_snapshot(request_principal) != request_payload["principal"]
+                ):
+                    raise ValueError("The active request does not match the accepted Lab actor and scope")
+                if (
+                    request_principal.runtime_budget_context is None
+                    or request_principal.runtime_budget_context.model_dump(mode="json", by_alias=True)
+                    != request_payload["budget_context"]
+                ):
+                    raise ValueError("The active request budget differs from the accepted Lab action")
+                active_overlay = capture_runtime_model_policy_overlay(request_principal)
+                if (active_overlay.to_payload() if active_overlay is not None else None) != request_payload.get(
+                    "model_policy_overlay"
+                ):
+                    raise ValueError("The active request model policy differs from the accepted Lab action")
+            principal = AuthenticatedPrincipal.model_validate(
+                {
+                    **request_payload["principal"],
+                    "runtime_budget_context": BudgetContext.model_validate(request_payload["budget_context"]),
+                    "runtime_model_policy_overlay": (
+                        overlay.to_payload()
+                        if (overlay := require_runtime_model_policy_overlay(request_payload, owner="Lab lane"))
+                        is not None
+                        else None
+                    ),
+                }
+            )
+            if (
+                principal.tenant_name != tenant_id
+                or principal.user_id != user_id
+                or principal.user_id != request_payload["requested_by_user_id"]
+            ):
+                raise ValueError("Lab lane actor does not match its tenant and job owner")
+            from framework.context.tool_context import set_full_context
+
+            set_full_context(bearer_token=None, auth_principal=principal)
+            parent = await ConversationService.get_conversation(request_payload["session_id"])
+            if parent is None:
+                raise ValueError("Lab session is unavailable")
+            with bound_scope_partition(parent.scope_partition_key, creation_scope=parent.creation_scope):
+                await require_conversation_access(parent.id, principal.user_id, required_access_level="editor")
+                await agent_lab_sessions.require_writable_agent_lab_session(parent)
+                candidate = next(
+                    c for c in agent_lab_sessions.stored_candidates(parent) if c.id == request_payload["candidate_id"]
+                )
+                if candidate.conversation_id != request_payload["conversation_id"]:
+                    raise ValueError("Lab candidate conversation changed")
+                part = await ConversationService.get_conversation_part(
+                    request_payload["summary_id"], conversation_id=parent.id
+                )
+                if part is None or not isinstance(part.content, str):
+                    raise ValueError("Lab prompt is unavailable")
+                response = next(
+                    r
+                    for r in agent_lab_sessions.stored_message_responses(part)
+                    if r.candidate_id == candidate.id and r.message_id == request_payload["message_id"]
+                )
+                if response.observed or job_id != agent_lab_lane_job_id(candidate.conversation_id, response.message_id):
+                    raise ValueError("Lab response is not this job's dispatch target")
+                if (
+                    stored_dispatch_fingerprint(
+                        candidate,
+                        response,
+                        prompt=part.content,
+                        attachment_ids=[a["file_id"] for a in part.extra_metadata.get("attachments", [])],
+                        tool_behavior=stored_tool_behavior(part.extra_metadata),
+                    )
+                    != request_payload["dispatch_fingerprint"]
+                ):
+                    raise ValueError(
+                        "Lab configuration changed after dispatch was accepted. Use Retry to run the new configuration."
+                    )
+                runs = await ConversationService.list_runs(
+                    candidate.conversation_id, message_id=response.message_id, limit=1
+                )
+                if runs:
+                    if (
+                        runs[0].status in {"queued", "running", "waiting_for_user"}
+                        and await ConversationService.reap_orphaned_run(runs[0]) is None
+                    ):
+                        await defer_processing_job(ownership, "Waiting for the accepted Lab run", delay_seconds=2)
+                    else:
+                        await mark_completed(ownership)
+                    return
+                behavior = stored_tool_behavior(part.extra_metadata)
+                if behavior is not None:
+                    from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
+
+                    await validate_saved_tool_mocks(behavior.tool_mocks)
+                request = build_stored_dispatch_request(
+                    candidate,
+                    response,
+                    prompt=part.content,
+                    attachment_ids=[a["file_id"] for a in part.extra_metadata.get("attachments", [])],
+                    stream=False,
+                )
+                with job_claim_scope(ownership), agent_lab_tool_behavior_scope(behavior):
+                    if candidate.kind == "agent":
+                        work = start_agent_chat(
+                            request, id=candidate.agent_id, current_user=principal, credentials=credentials
+                        )
+                    else:
+                        if candidate.parent_agent_id is None:
+                            raise ValueError("Lab sub-agent is missing its parent")
+                        work = start_sub_agent(
+                            SubAgentCallRequest.model_validate(request.model_dump(exclude_none=True)),
+                            id=candidate.parent_agent_id,
+                            subagent_id=candidate.agent_id,
+                            current_user=principal,
+                            credentials=credentials,
+                        )
+                    await run_with_processing_lease(work, ownership)
+                await mark_completed(ownership)
+        except ApiError as exc:
+            if exc.body.code in {ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT}:
+                await defer_processing_job(ownership, "Waiting for the candidate conversation", delay_seconds=2)
+            else:
+                await mark_failed(ownership, f"{exc.body.code}: {redact_text(exc.body.message, max_chars=512)}")
+        except BatchJobClaimLost:
+            return
+        except Exception as exc:  # noqa: BLE001 - terminal job boundary persists safe failure.
+            await mark_failed(ownership, redact_text(str(exc), max_chars=512))

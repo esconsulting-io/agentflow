@@ -38,7 +38,7 @@ from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker as Re
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget, fetch_chunk_embeddings, search_chunks
-from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
+from framework.llm.embedding_dimensions import EmbeddingDimensionError, require_storable_dimension
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import (
     annotate_llmobs_span,
@@ -110,7 +110,7 @@ def _without_failures(
 
 
 async def _embed_queries(embedder: Any, queries: list[str], *, search_type: str) -> tuple[list[float], ...]:
-    """One storage-width query vector per query from ``embedder``.
+    """One native-width query vector per query; the storage adapter pads it once.
 
     A provider failure, a missing vector or a vector wider than the storage column is a ``SearchError``, so it fails
     only the KBs embedded with this model.
@@ -124,7 +124,9 @@ async def _embed_queries(embedder: Any, queries: list[str], *, search_type: str)
             message="The embedder did not return one vector per query", query=queries[0], search_type=search_type
         )
     try:
-        return tuple(pad_to_storage_dimension(vector, native_dimension=len(vector)) for vector in vectors)
+        for vector in vectors:
+            require_storable_dimension(len(vector), model="query embedding")
+        return tuple([float(value) for value in vector] for vector in vectors)
     except EmbeddingDimensionError as exc:
         raise SearchError(
             message=f"Query embedding cannot be searched: {exc}", query=queries[0], search_type=search_type
@@ -145,10 +147,8 @@ def _is_readable(principal: Any, doc: Document) -> bool:
     return runtime_managed_file_is_enabled(
         principal,
         kb_id=str(metadata["kb_id"]),
-        document_id=str(metadata.get("document_id") or metadata.get("source_file") or doc.id),
-        resource_name=str(
-            metadata.get("filename") or metadata.get("source_file") or metadata.get("document_id") or doc.id
-        ),
+        document_id=metadata["document_id"],
+        resource_name=metadata.get("filename") or metadata["source_file"],
     )
 
 
@@ -280,6 +280,7 @@ async def search_knowledge_bases(
                             params.field_alphas if params.field_alphas is not None else kb.default_field_alphas
                         ),
                         denied_resource_ids=_denied_resource_ids(principal, kb, params),
+                        text_search_config=kb.text_search_config,
                     )
                     for kb in searchable
                 ],
@@ -538,7 +539,7 @@ def _format_search_results(
             raise ValueError(f"Search result {doc.id!r} references unknown kb_id {kb_id!r}")
         kb_name = metadata.get("kb_name", matching_kb.name)
 
-        document_id = metadata.get("document_id") or metadata.get("doc_id") or ""
+        document_id = metadata.get("document_id")
 
         stored_chunk_id = getattr(doc, "id", None)
         chunk_id = stored_chunk_id or f"doc_{i}"

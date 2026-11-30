@@ -29,7 +29,7 @@ from framework.mcp.service import McpService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 TENANT = os.getenv("TENANT", "syncly")
 ISSUER = "https://auth.binding.example.com"

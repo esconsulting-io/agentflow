@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections import defaultdict
 import json
 from pathlib import Path
 
@@ -9,39 +10,55 @@ _ROOT = Path(__file__).resolve().parents[1]
 _CATALOG = _ROOT / "verification/protected_security_tests.json"
 
 
-def test_names(source: str) -> set[str]:
-    def collect(nodes: list[ast.stmt], prefix: str = "") -> set[str]:
-        names = set()
+def protected_behaviors(source: str) -> dict[str, list[int]]:
+    """Read stable behavior ownership without importing application test modules."""
+
+    def tests(nodes: list[ast.stmt]):
         for node in nodes:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                names.add(prefix + node.name)
-            elif isinstance(node, ast.ClassDef):
-                names.update(collect(node.body, prefix + node.name + "::"))
-        return names
+                yield node
+            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                yield from tests(node.body)
 
-    return collect(ast.parse(source).body)
+    behaviors: dict[str, list[int]] = defaultdict(list)
+    for node in tests(ast.parse(source).body):
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call) or ast.unparse(decorator.func) != "pytest.mark.protected_behavior":
+                continue
+            if (
+                len(decorator.args) != 1
+                or decorator.keywords
+                or not isinstance(decorator.args[0], ast.Constant)
+                or not isinstance(decorator.args[0].value, str)
+                or not decorator.args[0].value
+            ):
+                raise ValueError(f"line {decorator.lineno}: protected_behavior requires one stable string ID")
+            behaviors[decorator.args[0].value].append(node.lineno)
+    return behaviors
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Keep identified security tests when replacing implementation tests.")
+    parser = argparse.ArgumentParser(description="Retain security behaviors across test renames and moves.")
     parser.add_argument("--root", type=Path, default=_ROOT)
-    parser.add_argument("paths", nargs="*")
     args = parser.parse_args()
-    catalog: dict[str, list[str]] = json.loads(_CATALOG.read_text())
-    unknown = set(args.paths) - catalog.keys()
-    if unknown:
-        parser.error(f"Paths are not in the protected-test catalog: {', '.join(sorted(unknown))}")
-    failures = 0
-    for relative in sorted(args.paths or catalog):
-        path = args.root / relative
-        present = test_names(path.read_text()) if path.is_file() else set()
-        for name in sorted(set(catalog[relative]) - present):
-            failures += 1
-            print(
-                f"{relative}: AF005 restore protected security test {name}; "
-                "adapt its body to the new API instead of deleting it"
+    required: dict[str, str] = json.loads(_CATALOG.read_text())
+    owners: dict[str, list[str]] = defaultdict(list)
+    for path in sorted((args.root / "tests").rglob("*.py")):
+        for identifier, lines in protected_behaviors(path.read_text()).items():
+            owners[identifier].extend(f"{path.relative_to(args.root)}:{line}" for line in lines)
+    errors = []
+    for identifier in sorted(required.keys() | owners.keys()):
+        if identifier not in required:
+            errors.append(f"{identifier}: AF005 register the protected security behavior")
+        elif not owners[identifier]:
+            errors.append(f"{identifier}: AF005 restore protected security behavior: {required[identifier]}")
+        elif len(owners[identifier]) != 1:
+            errors.append(
+                f"{identifier}: AF005 duplicate protected behavior ownership: {', '.join(owners[identifier])}"
             )
-    return int(failures > 0)
+    for error in errors:
+        print(error)
+    return int(bool(errors))
 
 
 if __name__ == "__main__":

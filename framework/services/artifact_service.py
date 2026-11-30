@@ -45,7 +45,7 @@ from framework.artifacts.defaults import (
 )
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.json_contract import json_values_equal
-from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
+from framework.artifacts.progress import terminal_artifact_state
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
@@ -361,8 +361,6 @@ def _validate_custom_content(spec: Artifact, content: dict[str, Any]) -> dict[st
     try:
         if spec.mdx_source is not None and spec.example_data is not None:
             validate_custom_artifact_runtime_data(spec.example_data, content, mdx_source=spec.mdx_source)
-        elif spec.render_spec is not None:
-            validate_legacy_custom_artifact_content(spec.render_spec, content)
     except ValueError as exc:
         raise ArtifactContentValidationError(
             spec.name,
@@ -1054,6 +1052,20 @@ class ArtifactService:
         return artifacts, total
 
     @staticmethod
+    async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
+        """Retire rejected drafts, continuing with other drafts after a storage failure."""
+        for artifact_id in artifact_ids:
+            try:
+                artifact = await ArtifactService.get_artifact(artifact_id)
+                if artifact is None or artifact.state.get("stream_status") == "error":
+                    continue
+                await ArtifactService.update_artifact_state(
+                    artifact_id, terminal_artifact_state(artifact.artifact_type, "error")
+                )
+            except (OSError, sa.exc.DBAPIError, sa.exc.TimeoutError):
+                logger.warning(f"Failed to supersede rejected-draft artifact {artifact_id}", exc_info=True)
+
+    @staticmethod
     async def delete_artifact(artifact_id: str) -> bool:
         """Hard-delete an artifact instance."""
         db = await get_database()
@@ -1490,10 +1502,12 @@ class ArtifactService:
                 "tool_id": request.tool_id,
                 "tool_name": request.tool_name,
                 "arguments": request.arguments,
+                "arguments_editable": request.arguments_editable,
                 "description": request.description,
-                "user_id": request.user_id,
+                "user_id": _approval_artifact_exact_string(request.user_id, "content.user_id"),
                 "agent_name": request.agent_name,
                 "call_id": request.call_id,
+                **({"dispatch_wait_job_id": request.dispatch_wait_job_id} if request.dispatch_wait_job_id else {}),
                 "timestamp": request.timestamp.isoformat(),
                 "timeout_seconds": request.timeout_seconds,
                 "expires_at": request.expires_at.isoformat() if request.expires_at is not None else None,
@@ -1519,10 +1533,8 @@ class ArtifactService:
         state = artifact.state
         if type(content) is not dict:
             raise TypeError(f"Approval artifact {artifact.id} content must be a JSON object")
-        if frozenset(content) not in (
-            _APPROVAL_REQUEST_CONTENT_FIELDS,
-            _APPROVAL_REQUEST_CONTENT_FIELDS | {"server_evidence"},
-        ):
+        optional = {"server_evidence", "dispatch_wait_job_id", "arguments_editable"}
+        if content.keys() - optional != _APPROVAL_REQUEST_CONTENT_FIELDS:
             raise ValueError(
                 f"Approval artifact {artifact.id} content fields must be {sorted(_APPROVAL_REQUEST_CONTENT_FIELDS)}"
             )
@@ -1565,6 +1577,8 @@ class ArtifactService:
             tool_id=tool_id,
             tool_name=tool_name,
             arguments=arguments,
+            # Older artifacts cannot prove whether their tool ran a preflight.
+            arguments_editable=content.get("arguments_editable", False),
             server_evidence=content.get("server_evidence"),
             description=description,
             status=status,
@@ -1572,6 +1586,7 @@ class ArtifactService:
             user_id=user_id,
             agent_name=agent_name,
             call_id=call_id,
+            dispatch_wait_job_id=content.get("dispatch_wait_job_id"),
             timestamp=timestamp,
             timeout_seconds=timeout_seconds,
             expires_at=expires_at,
@@ -1632,6 +1647,8 @@ class ArtifactService:
     async def update_approval_artifact_state_if_pending(
         approval_id: str,
         state: dict[str, Any],
+        *,
+        required_dispatch_job_id: str | None = None,
     ) -> tuple[ArtifactData | None, bool]:
         """Atomically apply a terminal approval state only while it is pending."""
         db = await get_database()
@@ -1642,6 +1659,11 @@ class ArtifactService:
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             },
             {"status": ApprovalStatus.PENDING.value},
+            **(
+                {"required_approval_dispatch_job_id": required_dispatch_job_id}
+                if required_dispatch_job_id is not None
+                else {}
+            ),
             review_marker_projection=ApprovalArtifactPersistenceProjection(
                 artifact_type=APPROVAL_ARTIFACT_TYPE,
             ),
@@ -1833,8 +1855,8 @@ class ArtifactService:
         ``OptimisticLockError`` (optimistic lock exhausted) for the endpoint to map to
         400/409.
         """
-        from tools.internal import plan_update
-        from tools.internal.plan_contract import PLAN_ARTIFACT_TYPE
+        from framework.artifacts import plans
+        from framework.artifacts.plans import PLAN_ARTIFACT_TYPE
 
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
@@ -1848,10 +1870,10 @@ class ArtifactService:
         if not has_access:
             return None
         if artifact.artifact_type != PLAN_ARTIFACT_TYPE:
-            raise plan_update.UserPlanOpError(f"Step ops are only supported for {PLAN_ARTIFACT_TYPE} artifacts")
+            raise plans.UserPlanOpError(f"Step ops are only supported for {PLAN_ARTIFACT_TYPE} artifacts")
         for update in updates:
-            if update.operation not in plan_update.USER_PLAN_OPERATIONS:
-                raise plan_update.UserPlanOpError(
+            if update.operation not in plans.USER_PLAN_OPERATIONS:
+                raise plans.UserPlanOpError(
                     f"operation {update.operation.value} is not available for user plan edits; "
                     "use set_status to change status"
                 )
@@ -1866,15 +1888,16 @@ class ArtifactService:
             )
 
         try:
-            result = await plan_update.apply_plan_step_updates(
+            result = await plans.apply_plan_step_updates(
                 artifact=artifact,
                 updates=list(updates),
                 persist=_persist,
+                reload_artifact=ArtifactService.get_artifact,
             )
-        except plan_update.PlanArtifactMissingError:
+        except plans.PlanArtifactMissingError:
             return None
         except ToolError as exc:
-            raise plan_update.UserPlanOpError(exc.message) from exc
+            raise plans.UserPlanOpError(exc.message) from exc
 
         return result.updated_artifact
 

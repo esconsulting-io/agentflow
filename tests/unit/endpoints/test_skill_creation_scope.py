@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
@@ -11,8 +11,6 @@ from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.skills import build_skill
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _detail_response(skill: Skill) -> skills.SkillDetail:
@@ -58,13 +56,16 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     )
     db = AsyncMock()
     db.create_db_skill.return_value = {"id": created.id}
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    db.async_session_factory = Mock(return_value=session)
     selection = AsyncMock(return_value=("external", path))
     monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", selection)
     monkeypatch.setattr(skills, "resolve_admin_scope_selection", selection, raising=False)
     monkeypatch.setattr(skills, "_require_skill_write", AsyncMock())
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(skills, "_written_skill_detail", AsyncMock(return_value=_detail_response(created)))
-    monkeypatch.setattr(skills, "record_audit_event", AsyncMock())
+    monkeypatch.setattr(skills, "record_catalog_mutation", AsyncMock())
     monkeypatch.setattr(skills, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     app = FastAPI()
     app.include_router(skills.router)
@@ -81,6 +82,8 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     assert selection.await_args.args[0].headers["x-agentflow-scope-id"] == leaf.scope_id
     assert selection.await_args.args[1] == principal
     assert db.create_db_skill.await_args.kwargs["creation_scope_path"] == (root, leaf)
+    assert db.create_db_skill.await_args.kwargs["session"] is session
+    session.commit.assert_awaited_once()
 
 
 async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):

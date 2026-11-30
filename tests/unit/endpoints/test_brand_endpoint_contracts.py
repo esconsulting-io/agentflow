@@ -8,12 +8,11 @@ import pytest
 from app.endpoints.brand_profile import BrandProfileBase
 from app.endpoints.tenant_settings import TenantBrandAssets
 
-pytestmark = pytest.mark.unit
 
-
-def test_brand_profile_rejects_unknown_top_level_fields() -> None:
+@pytest.mark.parametrize("field,value", [("tagline", "We make things"), ("autofill_available", True)])
+def test_brand_profile_rejects_unknown_top_level_fields(field, value) -> None:
     with pytest.raises(ValidationError):
-        BrandProfileBase.model_validate({"tagline": "We make things"})
+        BrandProfileBase.model_validate({field: value})
 
 
 def test_brand_profile_rejects_unknown_nested_fields() -> None:

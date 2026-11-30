@@ -16,8 +16,6 @@ from framework.services.system_events import (
     validate_system_event_internal_action,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_registered_event_build_owns_visibility_version_and_internal_action() -> None:
     artifact_id = f"art_{uuid4().hex}"
@@ -155,10 +153,13 @@ def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
         "artifact_action",
         "artifact_summary",
         "artifact_validation",
+        "assigned_tool_unavailable",
         "chat_configuration_changed",
         "goal_completed",
         "goal_transition",
         "history_compaction",
+        "model_fallback",
+        "model_setting_omitted",
         "question_answered",
         "user_cancellation",
         "wiki_update",

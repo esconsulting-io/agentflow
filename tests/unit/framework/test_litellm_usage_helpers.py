@@ -7,8 +7,6 @@ import pytest
 
 from framework.llm.usage_helpers import embedding_input_pricing, rerank_input_pricing, usage_details, usage_int
 
-pytestmark = pytest.mark.unit
-
 
 def test_usage_int_rejects_malformed_preferred_alias_even_when_later_alias_is_numeric() -> None:
     with pytest.raises(ValueError, match="input_tokens"):
@@ -66,4 +64,6 @@ def test_litellm_projection_cannot_override_json_prices(monkeypatch) -> None:
     assert price["rate"] == Decimal("0.00000002")
     assert price["pricing_version"] == OPERATION_CATALOG_DIGEST
     assert price["cost_source"] == "code_model_catalog"
+    assert embedding_input_pricing("OPENAI/TEXT-EMBEDDING-3-SMALL") is None
+    assert embedding_input_pricing("unreviewed/text-embedding-3-small") is None
     assert rerank_input_pricing("provider/projected-rerank") is None

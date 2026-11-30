@@ -35,9 +35,15 @@ from framework.tools.runtime_context import (
     ToolRuntimeContext,
 )
 from framework.tools.sandbox.deno_executor import deno_runtime_available
-from framework.tools.sandbox.pyodide_assets import PyodideAssetError, pyodide_assets_available, resolve_pyodide_dir
+from framework.tools.sandbox.pyodide_assets import (
+    PyodideAssetError,
+    pyodide_assets_available,
+    require_pyodide_dir,
+    resolve_pyodide_dir,
+)
 from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool, shutdown_sandbox_worker_pool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.process_settings import configure_process_settings
 from tools.data import python_analysis as python_analysis_module
 from tools.data.python_analysis import python_analysis, python_stats
 
@@ -355,10 +361,10 @@ async def test_altered_pyodide_assets_are_refused(tenant, tmp_path, monkeypatch)
     altered = tmp_path / "pyodide"
     shutil.copytree(resolve_pyodide_dir(), altered)
     Path(altered, "extra.js").write_text("globalThis.injected = true;")
-    monkeypatch.setenv("AGENTFLOW_PYODIDE_DIR", str(altered))
 
+    configure_process_settings(monkeypatch, AGENTFLOW_PYODIDE_DIR=str(altered))
     with pytest.raises(PyodideAssetError, match=r"unexpected \['extra.js'\]"):
-        await python_analysis(code="result = 1", runtime=_runtime(tenant))
+        require_pyodide_dir()
 
     os.remove(altered / "extra.js")
     with Path(altered, "pyodide.mjs").open("a") as handle:

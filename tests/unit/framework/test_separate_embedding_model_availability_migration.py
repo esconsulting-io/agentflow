@@ -5,8 +5,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_separate_embedding_availability_migration_is_on_current_head() -> None:
     migration = importlib.import_module("migrations.versions.0202_separate_embedding_model_availability")

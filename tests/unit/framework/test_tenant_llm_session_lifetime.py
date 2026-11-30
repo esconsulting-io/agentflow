@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from framework.llm.model_registry import get_default_enabled_model_ids
-from framework.services.bedrock_llm import (
+from framework.llm.providers.bedrock_access import (
     BedrockCredentialPayload,
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
@@ -24,8 +24,6 @@ from framework.services.tenant_llm_service import (
     _TenantModelPolicyState,
 )
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
-
-pytestmark = pytest.mark.unit
 
 _BEDROCK_MODEL_ID = "bedrock/anthropic.claude-sonnet-5-5"
 _BEDROCK_PROFILE_ID = "bedrock/us.anthropic.claude-sonnet-4-6"
@@ -145,7 +143,6 @@ def _stub_policy_write(
     return session
 
 
-@pytest.mark.asyncio
 async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
     service = TenantLLMService()
     session = SimpleNamespace(execute=AsyncMock())
@@ -175,7 +172,6 @@ async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
     assert "FOR UPDATE" in lock_sql
 
 
-@pytest.mark.asyncio
 async def test_model_policy_rejects_missing_tenant_config_row() -> None:
     service = TenantLLMService()
     session = _stub_policy_query(service, [])
@@ -186,7 +182,6 @@ async def test_model_policy_rejects_missing_tenant_config_row() -> None:
     session.execute.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query() -> None:
     service = TenantLLMService()
     selected_model = "openrouter/example/new-model"
@@ -222,7 +217,6 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
     session.execute.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
     service = TenantLLMService()
     _stub_policy_query(
@@ -247,7 +241,6 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
         await service.get_model_policy("tenant-a")
 
 
-@pytest.mark.asyncio
 async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> None:
     service = TenantLLMService()
     _stub_policy_query(
@@ -272,7 +265,6 @@ async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> Non
         await service.get_model_policy("tenant-a")
 
 
-@pytest.mark.asyncio
 async def test_platform_availability_write_removes_omitted_unavailable_model() -> None:
     service = TenantLLMService()
     selected_model = "anthropic/claude-haiku-4-5-20251001"
@@ -316,7 +308,6 @@ async def test_platform_availability_write_removes_omitted_unavailable_model() -
     assert json.loads(persisted["disabled_models"]) == [non_chat_restriction]
 
 
-@pytest.mark.asyncio
 async def test_platform_availability_write_rejects_new_model_unpriced_for_platform_scope() -> None:
     service = TenantLLMService()
     retained_model = "openai/gpt-5.4"
@@ -360,7 +351,6 @@ async def test_platform_availability_write_rejects_new_model_unpriced_for_platfo
     session.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retained_unavailable_model() -> None:
     service = TenantLLMService()
     retained_model = "openai/gpt-5.4"
@@ -430,7 +420,6 @@ async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retai
     session.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_helper_assignment_write_persists_the_complete_map(monkeypatch) -> None:
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     service = TenantLLMService()
@@ -453,7 +442,6 @@ async def test_helper_assignment_write_persists_the_complete_map(monkeypatch) ->
     session.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("helper", "model", "enabled_models", "error"),
     [
@@ -501,7 +489,6 @@ async def test_invalid_helper_assignment_does_not_write(
     session.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
     service = TenantLLMService()
     config = _bedrock_config()
@@ -563,9 +550,8 @@ async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
     assert validation_args["billing_scope_id"]
 
 
-@pytest.mark.asyncio
 async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id() -> None:
-    from framework.services.bedrock_llm import BedrockDiscoveryEvidence
+    from framework.llm.providers.bedrock_access import BedrockDiscoveryEvidence
 
     service = TenantLLMService()
     service.resolve_litellm_credentials = AsyncMock(
@@ -614,9 +600,8 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
     )
 
 
-@pytest.mark.asyncio
 async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm() -> None:
-    from framework.services.bedrock_llm import BedrockDiscoveryEvidence
+    from framework.llm.providers.bedrock_access import BedrockDiscoveryEvidence
 
     service = TenantLLMService()
     service.resolve_litellm_credentials = AsyncMock(
@@ -650,7 +635,6 @@ async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm(
     await asyncio.wait_for(finished.wait(), timeout=0.1)
 
 
-@pytest.mark.asyncio
 async def test_delete_uses_locked_policy_state_and_aborts_invalid_byo_policy() -> None:
     service = TenantLLMService()
     config = SimpleNamespace(provider="openai", key_source="tenant")
@@ -698,7 +682,6 @@ async def test_delete_uses_locked_policy_state_and_aborts_invalid_byo_policy() -
     assert not hasattr(config, "deleted_at")
 
 
-@pytest.mark.asyncio
 async def test_bedrock_discovery_failure_closes_read_session_without_opening_write_session() -> None:
     service = TenantLLMService()
     config = _bedrock_config()
@@ -735,7 +718,6 @@ async def test_bedrock_discovery_failure_closes_read_session_without_opening_wri
     service._lock_model_policy_state_in_session.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_bedrock_credential_change_after_discovery_aborts_write() -> None:
     service = TenantLLMService()
     read_config = _bedrock_config()

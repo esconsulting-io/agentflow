@@ -26,8 +26,6 @@ from framework.llm.reasoning import (
     resolve_reasoning,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCANNED_PACKAGES = ("app", "framework", "tools")
 _DISPATCH_METHODS = {"create_chat_completion", "create_response"}

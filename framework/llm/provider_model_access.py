@@ -783,7 +783,7 @@ async def resolve_scope_provider_access(
     network reads under the same picker deadline, so they run concurrently and
     a cold request waits for the slower of the two rather than their sum.
     """
-    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+    from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
     from framework.services.tenant_llm_service import BEDROCK_PROVIDER_ID
 
     provider_access = resolve_provider_model_access(

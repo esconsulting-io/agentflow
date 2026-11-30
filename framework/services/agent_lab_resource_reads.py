@@ -80,17 +80,12 @@ async def get_agent_lab_resource_options(
 async def get_agent_lab_available_resource_ids(
     db: Any,
     agent_id: str,
-    *,
-    include_skills: bool,
-    include_artifacts: bool,
 ) -> tuple[set[str], set[str]]:
     """Skill and artifact IDs the source agent is entitled to, including graph-derived ones."""
-    if not include_skills and not include_artifacts:
-        return set(), set()
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
 
     resources = await runtime_resource_catalog(db=db, agent_id=agent_id, omit_unavailable_producers=True)
     return (
-        {skill.id for skill in resources.skills} if include_skills else set(),
-        {artifact.id for artifact in resources.artifacts} if include_artifacts else set(),
+        {skill.id for skill in resources.skills},
+        {artifact.id for artifact in resources.artifacts},
     )

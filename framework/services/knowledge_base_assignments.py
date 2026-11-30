@@ -9,6 +9,7 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
 
 
@@ -60,7 +61,7 @@ async def validate_knowledge_base_ids(
     if knowledge_bases is None:
         return []
     if not isinstance(knowledge_bases, list):
-        raise ValueError("Knowledge base ids must be a list")
+        raise AgentConfigurationConflict("Knowledge base ids must be a list")
     if not knowledge_bases and agent_id is None:
         return []
 
@@ -70,17 +71,17 @@ async def validate_knowledge_base_ids(
     uuid_ids: list[uuid.UUID] = []
     for raw_id in knowledge_bases:
         if not isinstance(raw_id, str):
-            raise ValueError("Knowledge base ids must be strings")
+            raise AgentConfigurationConflict("Knowledge base ids must be strings")
         try:
             parsed = uuid.UUID(raw_id)
         except ValueError as exc:
-            raise ValueError(f"Invalid knowledge base id: {raw_id}") from exc
+            raise AgentConfigurationConflict(f"Invalid knowledge base id: {raw_id}") from exc
 
         kb_id = str(parsed)
         if raw_id != kb_id:
-            raise ValueError(f"Knowledge base id must use canonical UUID form: {raw_id}")
+            raise AgentConfigurationConflict(f"Knowledge base id must use canonical UUID form: {raw_id}")
         if kb_id in seen:
-            raise ValueError(f"Duplicate knowledge base id: {kb_id}")
+            raise AgentConfigurationConflict(f"Duplicate knowledge base id: {kb_id}")
         seen.add(kb_id)
         validated.append(kb_id)
         uuid_ids.append(parsed)
@@ -159,7 +160,7 @@ async def validate_knowledge_base_ids(
                 and (kb_id not in retained or kb_id not in authorization.readable_ids)
             ]
             if denied_by_owner_scope:
-                raise ValueError(
+                raise AgentConfigurationConflict(
                     "Knowledge base ids are unavailable in this selected scope: " + ", ".join(denied_by_owner_scope)
                 )
             denied_visible_removals = [
@@ -171,7 +172,7 @@ async def validate_knowledge_base_ids(
                 and kb_id not in authorization.manageable_ids
             ]
             if denied_visible_removals:
-                raise ValueError(
+                raise AgentConfigurationConflict(
                     "Knowledge base assignments cannot be removed from an inherited scope: "
                     + ", ".join(denied_visible_removals)
                 )
@@ -194,7 +195,7 @@ async def validate_knowledge_base_ids(
         ]
         denied_by_execution_scope = list(dict.fromkeys([*denied_by_selected_scope, *denied_by_runtime_scope]))
         if denied_by_execution_scope:
-            raise ValueError(
+            raise AgentConfigurationConflict(
                 "Knowledge base ids are unavailable in this execution scope: " + ", ".join(denied_by_execution_scope)
             )
         for kb_id in sorted(retained_denied):
@@ -221,6 +222,8 @@ async def validate_knowledge_base_ids(
         validated = [kb_id for kb_id in validated if kb_id not in stale_hidden]
         missing = [kb_id for kb_id in missing if kb_id not in stale_hidden]
     if missing:
-        raise ValueError(f"Knowledge base ids not found, inactive, or unavailable: {', '.join(missing)}")
+        raise AgentConfigurationConflict(
+            f"Knowledge base ids not found, inactive, or unavailable: {', '.join(missing)}"
+        )
 
     return validated

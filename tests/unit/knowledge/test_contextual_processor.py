@@ -30,7 +30,6 @@ def _chunks(n: int) -> list[Document]:
         (SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=""))]), "empty content"),
     ],
 )
-@pytest.mark.asyncio
 async def test_empty_context_response_fails_with_contract_error(response: object, message: str) -> None:
     class MalformedLLM:
         async def create_chat_completion(self, messages, **_kwargs):  # noqa: ARG002
@@ -52,7 +51,6 @@ def test_contextual_config_rejects_non_positive_limits(field: str, value: int) -
         ContextualConfig(model="m", **{field: value})
 
 
-@pytest.mark.asyncio
 async def test_batch_size_bounds_context_call_concurrency() -> None:
     """``batch_size`` (the persisted ``contextual_batch_size`` knob) caps concurrency.
 

@@ -15,13 +15,13 @@ import uuid
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app import asgi
 from app.api_errors import ApiError
 from app.asgi import app
 from app.endpoints import chat_preparation as chat_preparation_endpoints, prompts as prompts_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
+import framework.agents.configuration_service as agent_configuration_service
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import Artifact
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
@@ -29,8 +29,8 @@ from framework.database.base import PromptBlockData
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure
-from framework.knowledge_bases import KnowledgeBase
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.agent_models import AgentConfig
@@ -41,22 +41,21 @@ from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalo
 import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.configuration import (
     validate_prompt_block_ids,
-    validate_prompt_custom_instructions,
 )
 from framework.prompts.context_aggregation import AttachedDocument
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.services.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
-import framework.services.subagent_service as subagent_service
+from framework.services.settings_service import DEFAULT_SETTINGS
 from framework.services.tool_service import ToolData
+from framework.utils.settings_merge import merge_settings_objects
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tests.fixtures.skills import build_skill
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
 TEST_IMAGE_ATTACHMENT_ID = "22222222-2222-4222-8222-222222222222"
@@ -73,6 +72,7 @@ class FakeAgent:
         self.name = name
         self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
         self.config = SimpleNamespace(
+            llm_config={"model": "openai/gpt-5.4"},
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
@@ -89,6 +89,9 @@ class FakeAgent:
 
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set()
+
+    def _resolve_selected_tool_definitions(self, _selected_tools, *, request_context):
+        return []
 
     def _build_system_messages(self, request_context: RuntimeContext) -> list[dict[str, str]]:
         self.system_message_requests.append(request_context.copy())
@@ -135,7 +138,7 @@ class InMemorySettingsService:
         self.update_calls: list[tuple[str, dict[str, Any]]] = []
 
     def _default_settings(self) -> dict[str, Any]:
-        return SettingsService._deep_merge(
+        return merge_settings_objects(
             DEFAULT_SETTINGS,
             {
                 "personalization": {
@@ -199,10 +202,8 @@ class InMemoryPromptConfigService:
         user_id: str,
         static_block_ids: list[str],
         dynamic_block_ids: list[str],
-        custom_instructions: str | None,
     ) -> SimpleNamespace:
         user_configs = self._configs.setdefault(user_id, {})
-        validate_prompt_custom_instructions(custom_instructions)
         ordered_block_ids = validate_prompt_block_ids([*static_block_ids, *dynamic_block_ids], field_name="block_ids")
         config = {
             "block_ids": ordered_block_ids,
@@ -225,7 +226,7 @@ class InMemoryPromptConfigService:
 
     async def get_tenant_prompt_config(self, *, agent_id: str) -> SimpleNamespace | None:
         config = self._default_configs.get(agent_id)
-        return SimpleNamespace(**deepcopy(config)) if config is not None else None
+        return SimpleNamespace(**{"custom_instructions": None, **deepcopy(config)}) if config is not None else None
 
     def to_runtime_config(self, row: SimpleNamespace | None) -> dict[str, Any] | None:
         if row is None:
@@ -240,12 +241,9 @@ class InMemoryPromptConfigService:
         agent_name: str,
         role: Any,
         block_ids: list[str],
-        custom_instructions: str | None,
         block_mutations: list[dict[str, Any]],
     ) -> tuple[dict[str, Any], list[PromptBlockData]]:
         del role
-        if custom_instructions is not None:
-            raise ValueError("custom_instructions is not supported by Prompt Builder")
         selected = list(validate_prompt_block_ids(block_ids, field_name="block_ids"))
         projected: list[PromptBlockData] = []
         for mutation in block_mutations:
@@ -286,10 +284,10 @@ class InMemoryPromptConfigService:
         agent_name: str,
         role: Any,
         block_ids: list[str],
-        custom_instructions: str | None,
         actor_user_id: str,
         expected_revision: int,
         block_mutations: list[dict[str, Any]],
+        audit_principal: AuthenticatedPrincipal | None = None,
     ) -> SimpleNamespace:
         del actor_user_id, agent_name, role
         self.publish_calls.append(
@@ -299,8 +297,6 @@ class InMemoryPromptConfigService:
                 "block_mutations": deepcopy(block_mutations),
             }
         )
-        if custom_instructions is not None:
-            raise ValueError("custom_instructions is not supported by Prompt Builder")
         selected = validate_prompt_block_ids(block_ids, field_name="block_ids")
         revision = (self._default_configs.get(agent_id) or {}).get("revision", 0) + 1
         config = {
@@ -687,7 +683,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_read_prompt_state", _read_prompt_state)
     monkeypatch.setattr(prompts_endpoints, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
-        subagent_service,
+        agent_configuration_service,
         "get_database",
         AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(return_value=None))),
     )
@@ -722,7 +718,6 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "set_resolved_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
-    monkeypatch.setattr(prompts_endpoints, "record_audit_event", AsyncMock())
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoints, "list_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoints, "list_artifacts", AsyncMock(return_value=[]))
@@ -736,7 +731,13 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "auto_recall_archival_memory", recall_archival_mock)
     recall_conversations_mock = AsyncMock(return_value=AutoRecallOutcome(()))
     monkeypatch.setattr(prompts_endpoints, "auto_recall_conversations", recall_conversations_mock)
-    monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
+
+    async def resolved_preview_model(_tenant_id, model, **_kwargs):
+        return SimpleNamespace(model=model if model is not None else "openai/gpt-5.4")
+
+    monkeypatch.setattr(Agent, "bind_runtime_artifact_types", FakeAgent.bind_runtime_artifact_types)
+    monkeypatch.setattr(prompts_endpoints, "resolve_tenant_model", resolved_preview_model)
+    monkeypatch.setattr(prompts_endpoints, "count_local_tokens", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user
 
     try:
@@ -784,6 +785,16 @@ async def test_agent_prompt_blocks_returns_catalog_and_composition(prompt_api_ha
     assert [block["id"] for block in data["blocks"]] == DEFAULT_COMPOSITION
     assert data["blocks"][0]["label"] == "PromptAgent Role"
     assert "block_ids" not in data
+    for block in data["blocks"]:
+        assert {key: block[key] for key in ("owner_scope", "can_manage", "revision")} == {
+            "owner_scope": None,
+            "can_manage": False,
+            "revision": None,
+        }
+        assert "target_agents" not in block
+    catalog_schema = app.openapi()["components"]["schemas"]["PromptBlockCatalogItem"]
+    assert {"owner_scope", "can_manage", "revision"} <= set(catalog_schema["required"])
+    assert "target_agents" not in catalog_schema["properties"]
 
     missing = await _request("GET", f"/api/v1/agents/{prompt_api_harness['missing_agent_id']}/prompt-blocks")
     assert missing.status_code == 404
@@ -928,7 +939,7 @@ def parentless_prompt_agent(prompt_api_harness, monkeypatch):
         harness["subagent_id"]: SimpleNamespace(name="PromptSubAgent"),
     }
     monkeypatch.setattr(
-        subagent_service,
+        agent_configuration_service,
         "get_database",
         AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(side_effect=agents.get))),
     )
@@ -1060,7 +1071,6 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness, mode, se
         user_id=canonical_test_user_id("auth0|prompt-test-user"),
         static_block_ids=["role"],
         dynamic_block_ids=[],
-        custom_instructions="Saved instructions",
     )
 
     resp = await _request(
@@ -1402,7 +1412,7 @@ async def test_full_preview_renders_staged_resource_assignments(
             in_progress_status="Generating",
         )
     ]
-    knowledge_bases = [KnowledgeBase(id=kb_id, name="Product Docs", description="Product documentation.")]
+    knowledge_bases = [KnowledgeBaseCatalogEntry(id=kb_id, name="Product Docs", description="Product documentation.")]
     tool_loader = AsyncMock(return_value=tools)
     skill_loader = AsyncMock(return_value=skills)
     artifact_loader = AsyncMock(return_value=artifacts)
@@ -1490,6 +1500,16 @@ async def test_full_preview_renders_staged_resource_assignments(
     artifact_loader.assert_awaited_once()
     kb_loader.assert_awaited_once()
     assert prompt_api_harness["prompt_config_service"].publish_calls == []
+    if invocation_mode == "direct" and not automatic and preview_kind in {"prospective", "agent"}:
+        # New draft omission uses the new default; editing omission preserves the saved policy.
+        omitted_payload = deepcopy(payload)
+        definition = omitted_payload if preview_kind == "prospective" else omitted_payload["agent_draft"]
+        del definition["retrieval_mode"]
+        searches_before = len(kb_calls)
+        omitted_response = await _request("POST", path, json=omitted_payload)
+        assert omitted_response.status_code == 200, omitted_response.text
+        assert len(kb_calls) - searches_before == (0 if preview_kind == "prospective" else 1)
+    searches_before_clearing = len(kb_calls)
     if saved is not None:
         assert saved.config.model_dump() == saved_config
         assert saved.resolve_selected_tool_names(None) == set()
@@ -1533,7 +1553,7 @@ async def test_full_preview_renders_staged_resource_assignments(
         assert saved_resource_reads == []
         assert saved.config.model_dump() == saved_config
         assert saved.resolve_selected_tool_names(None) == set()
-        assert len(prompt_api_harness["captures"]["kb_calls"]) == int(automatic)
+        assert len(prompt_api_harness["captures"]["kb_calls"]) == searches_before_clearing
         assert prompt_api_harness["prompt_config_service"].publish_calls == []
 
 
@@ -1656,26 +1676,22 @@ async def test_full_prompt_preview_loads_configs_before_pre_gather_tasks(prompt_
 
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _failing_load_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "gather_authorized_attachment_contents", attachment_mock)
-    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
-    asgi._structured_errors_enabled.cache_clear()
 
-    try:
-        resp = await _request(
-            "POST",
-            f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
-            json={
-                "message": "Hello there",
-                "attachment_ids": [TEST_ATTACHMENT_ID],
-                "knowledge_bases": ["kb-1"],
-            },
-            headers={"X-Request-ID": request_id},
-        )
-    finally:
-        asgi._structured_errors_enabled.cache_clear()
+    resp = await _request(
+        "POST",
+        f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
+        json={
+            "message": "Hello there",
+            "attachment_ids": [TEST_ATTACHMENT_ID],
+            "knowledge_bases": ["kb-1"],
+        },
+        headers={"X-Request-ID": request_id},
+    )
 
     assert resp.status_code == 503
     assert resp.headers["retry-after"] == "1"
     assert resp.json() == {
+        "details": None,
         "error": "prompt_config_unavailable",
         "error_source": "agentflow",
         "error_category": "required_context",
@@ -1717,7 +1733,7 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
 
     async def _resolve_vision_model(tenant_id: str, model: str | None) -> str:
         vision_requests.append((tenant_id, model))
-        return "vision-model"
+        return "anthropic/claude-sonnet-4-6"
 
     monkeypatch.setattr(prompts_endpoints, "resolve_vision_model", _resolve_vision_model)
     resolved_models: list[str] = []
@@ -1740,7 +1756,7 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
 
     assert resp.status_code == 200
     assert [model for _tenant, model in vision_requests] == ["xai/grok-4.20"]
-    assert resolved_models == ["vision-model"]
+    assert resolved_models == ["anthropic/claude-sonnet-4-6"]
 
 
 @pytest.mark.parametrize("message", ["", "Hello there"])
@@ -1889,7 +1905,7 @@ async def test_full_prompt_preview_token_count_runs_off_event_loop(prompt_api_ha
         counter_thread = threading.get_ident()
         return 654
 
-    monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", token_counter)
+    monkeypatch.setattr(prompts_endpoints, "count_local_tokens", token_counter)
 
     resp = await _request(
         "POST",

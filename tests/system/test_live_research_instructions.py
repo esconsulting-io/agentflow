@@ -28,7 +28,7 @@ from tools.internal.ask_question import ask_question
 from tools.memory.memory_tools import save_memory
 from tools.wiki.wiki_tools import load_wiki
 
-pytestmark = [pytest.mark.system, pytest.mark.real_api, pytest.mark.llm_integration]
+pytestmark = [pytest.mark.real_api]
 
 
 async def _messages(agent, mode: AgentInvocationMode, *, memory: bool = False) -> list[dict]:
@@ -83,7 +83,6 @@ async def _complete(messages: list[dict], *, tools: list[dict] | None = None) ->
     return reply
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [AgentInvocationMode.DIRECT, AgentInvocationMode.DELEGATED])
 async def test_research_returns_the_requested_data_instead_of_forcing_worker_notes(mode) -> None:
     """Fails when research-role formatting overrides a direct user's or parent's exact output request."""
@@ -111,7 +110,6 @@ async def test_research_returns_the_requested_data_instead_of_forcing_worker_not
     }, result
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("matches", ["exact", "ambiguous", "absent"])
 async def test_shorthand_lookup_uses_authorized_evidence_and_clarifies_only_when_unresolved(matches: str) -> None:
     """Fails when an exact source is ignored, ambiguous/missing evidence is guessed, or a lookup becomes memory."""

@@ -1,15 +1,11 @@
 """Unit tests for ``framework.prompts.utils`` pure formatting helpers."""
 
-import pytest
-
 from framework.prompts import utils as prompt_utils
 from framework.prompts.utils import (
     ARTIFACT_PLACEHOLDER,
     format_conversation_history,
     sanitize_assistant_artifacts,
 )
-
-pytestmark = pytest.mark.unit
 
 # Public-text tool-call protocol leak shape: target plus JSON payload marker.
 PROTOCOL_LEAK = 'to=get_email leaked-protocol-fragment json {"email_id":"bf93c464-9241-4f0e-4ba'

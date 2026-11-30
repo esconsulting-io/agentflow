@@ -18,7 +18,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.endpoints import agent_lab, agents, execution as execution_endpoint, shared as shared_endpoint
+from app.endpoints import agent_lab, agents, execution as execution_routes, shared as shared_endpoint
 from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -36,10 +36,10 @@ def _app(principal: Any) -> FastAPI:
     app = FastAPI()
     app.include_router(agents.router, prefix="/api/v1")
     app.include_router(agent_lab.router, prefix="/api/v1")
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
+    app.include_router(execution_routes.router, prefix="/api/v1")
     app.dependency_overrides[agents.get_current_user] = lambda: principal
     app.dependency_overrides[agent_lab.get_current_principal] = lambda: principal
-    app.dependency_overrides[execution_endpoint.get_current_principal] = lambda: principal
+    app.dependency_overrides[execution_routes.get_current_principal] = lambda: principal
     return app
 
 

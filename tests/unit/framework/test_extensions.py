@@ -40,6 +40,7 @@ from framework.extensions import (
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.extensions.contributions import (
     ExtensionContributionError,
+    ExtensionContributionRegistry,
     ExtensionModelPricingSource,
     ExtensionReadinessError,
     extension_contribution_registry,
@@ -58,10 +59,6 @@ from framework.extensions.registry import ExtensionRegistry
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.extensions.workflow_events import workflow_event_provider_registry
 from framework.integrations.shared_provider import shared_integration_provider_registry
-from framework.knowledge.sources.public_fetch_policy import (
-    restore_public_fetch_policies,
-    snapshot_public_fetch_policies,
-)
 from framework.llm.model_registry import (
     ModelSpec,
     SupportedModelId,
@@ -76,6 +73,10 @@ from framework.llm.model_registry import (
 from framework.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.registry import tool_registry
+from framework.security.public_fetch_policy import (
+    restore_public_fetch_policies,
+    snapshot_public_fetch_policies,
+)
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     TenantLLMService,
@@ -83,8 +84,6 @@ from framework.services.tenant_llm_service import (
     get_supported_byo_model_ids,
     get_supported_embedding_model_ids,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def test_auth_principal_accepts_provider_neutral_asserted_scope_without_metadata_conventions() -> None:
@@ -129,6 +128,7 @@ def restore_extension_contributions():
     workflow_event_provider_snapshot = workflow_event_provider_registry.snapshot()
     provider_snapshot = plugin_registry.snapshot()
     client_snapshot = dict(base_client_module._client_registry)
+    extension_contribution_registry.restore(ExtensionContributionRegistry().snapshot())
     try:
         yield
     finally:
@@ -784,11 +784,15 @@ def test_extension_registration_failure_is_fatal_and_redacted(tmp_path: Path, mo
     )
     monkeypatch.syspath_prepend(str(tmp_path))
 
+    registry = ExtensionRegistry()
     try:
-        with pytest.raises(ExtensionLoadError) as exc_info:
-            load_extensions(["broken_registration"], registry=ExtensionRegistry())
-        assert "broken" in str(exc_info.value)
-        assert "customer-secret-token" not in str(exc_info.value)
+        for _ in range(2):
+            with pytest.raises(ExtensionLoadError) as exc_info:
+                load_extensions(["broken_registration"], registry=registry)
+            assert "broken" in str(exc_info.value)
+            assert "customer-secret-token" not in str(exc_info.value)
+        with pytest.raises(ExtensionLoadError, match="broken"):
+            registry.content_roots()
     finally:
         _remove_modules("broken_registration")
 

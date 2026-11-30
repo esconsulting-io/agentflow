@@ -1,5 +1,6 @@
 """Wire validation and authorization of retries from retained source generations."""
 
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,7 +10,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import budget as budget_endpoints
+from app.endpoints import scope_selection
 from app.endpoints.knowledge_bases import authorization, documents, refresh as refresh_endpoints, source_actions
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
 from framework.batch.job_store import BatchJobAlreadyExists
@@ -36,7 +37,9 @@ async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects
 ):
     from framework.knowledge import upload_staging
 
-    kb = SimpleNamespace(id=str(uuid4()), source_type=source_type, vector_db_type="pgvector")
+    kb = SimpleNamespace(
+        id=str(uuid4()), source_type=source_type, vector_db_type="pgvector", created_at=datetime.now(timezone.utc)
+    )
     original = tmp_path / "source.txt"
     original.write_bytes(b"New upload")
     monkeypatch.setattr(documents, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
@@ -58,7 +61,12 @@ async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects
         app.dependency_overrides.pop(get_current_user, None)
 
     assert response.status_code == 409, response.text
-    assert response.json() == {"code": "source_upload_conflict", "message": message, "details": None}
+    assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
+        "code": "source_upload_conflict",
+        "message": message,
+        "details": None,
+    }
     source = submit.await_args.kwargs["sources"][0]
     storage.delete_kb_files.assert_awaited_once_with(kb_id=kb.id, s3_keys=[source.object_key])
     uploaded_path = storage.upload_kb_file.await_args.args[1]
@@ -126,7 +134,7 @@ async def test_retry_resolves_verified_selected_account_funding_before_queueing(
     admin = owner.model_copy(update={"token_scopes": ("agentflow:admin",)})
     resolve_scope = AsyncMock(return_value=("fake", path))
     monkeypatch.setattr(authorization, "resolve_admin_scope_selection", resolve_scope)
-    monkeypatch.setattr(budget_endpoints, "resolve_admin_scope_selection", resolve_scope)
+    monkeypatch.setattr(scope_selection, "resolve_admin_scope_selection", resolve_scope)
     funded = BudgetContext(
         provider="fake", funder_subject=BudgetSubject(provider="fake", subject_type="account", subject_id="athens")
     )
@@ -134,7 +142,7 @@ async def test_retry_resolves_verified_selected_account_funding_before_queueing(
         return_value=funded,
         side_effect=None if funding_available else PluginProviderUnavailableError("Funding provider unavailable"),
     )
-    monkeypatch.setattr(budget_endpoints, "resolve_budget_context", resolve_funding)
+    monkeypatch.setattr(scope_selection, "resolve_budget_context", resolve_funding)
     policy = AsyncMock(
         return_value=EffectiveScopedConfig(
             provider="fake",
@@ -239,6 +247,7 @@ async def test_index_jobs_resolve_selected_funding_before_queueing(
     else:
         assert response.status_code == 503, response.text
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "knowledge_base_scope_unavailable",
             "message": "Knowledge-base scope resolution is temporarily unavailable.",
             "details": None,
@@ -265,6 +274,7 @@ async def test_retry_rejects_before_queue_admission(kb_catalog, auth_user, owner
     if rejection == "public_non_owner":
         assert response.status_code == 404
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "knowledge_base_not_found",
             "message": f"Knowledge base '{kb.id}' not found.",
             "details": {"knowledge_base_id": kb.id},
@@ -272,6 +282,7 @@ async def test_retry_rejects_before_queue_admission(kb_catalog, auth_user, owner
     else:
         assert response.status_code == 503
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "source_retry_budget_unavailable",
             "message": "Budget context is unavailable for retry.",
             "details": None,
@@ -341,6 +352,11 @@ async def test_retry_carries_signed_file_denials_to_atomic_admission(kb_catalog,
     monkeypatch.setattr(source_actions, "submit_failed_source_retry_job", submit)
     response = await _post_retry(kb, principal, {"sources": [_target()]})
     assert response.status_code == 409, response.text
-    assert response.json() == {"code": "source_retry_conflict", "message": message, "details": None}
+    assert response.json() == {
+        "request_id": response.headers["X-Request-ID"],
+        "code": "source_retry_conflict",
+        "message": message,
+        "details": None,
+    }
     assert submit.await_args.kwargs["denied_document_ids"] == ("denied-doc", "denied.md")
     assert submit.await_args.kwargs["denied_file_names"] == ("denied.md",)

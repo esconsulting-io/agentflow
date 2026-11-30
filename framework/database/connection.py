@@ -10,12 +10,9 @@ from collections.abc import AsyncIterator
 import contextlib
 from contextvars import ContextVar, Token
 import os
-import re
 from typing import cast
 
 import asyncpg
-import sqlalchemy as sa
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +27,7 @@ from framework.database.base import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
 
@@ -44,7 +42,8 @@ logger = get_logger()
 _current_tenant: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
 _healthcheck_database_instance: PostgreSQLDatabase | None = None
 _healthcheck_database_lock = asyncio.Lock()
-MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "200"))
+_registry_settings = TenantDatabaseRegistrySettings.from_env()
+MAX_TENANT_DATABASE_INSTANCES = _registry_settings.max_instances
 # Errors that mean "the database is unreachable right now" — safe to report as
 # unhealthy/not-ready and retry. ``RuntimeError`` is deliberately excluded: it is
 # also how ``get_database()`` signals misconfiguration/capacity faults (missing
@@ -54,21 +53,6 @@ MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "
 # to the unscoped fallback via ``_is_missing_tenant_error``.
 DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, OSError, SQLAlchemyError)
 _MISSING_TENANT_MESSAGE = "Tenant is required"
-_VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
-_POSTGRESQL_IDENTIFIER_PREPARER = postgresql.dialect().identifier_preparer
-
-
-def validate_tenant_name(name: str) -> str:
-    """Validate and normalize a tenant name for use as a database name.
-
-    Raises ValueError if the name contains unsafe characters.
-    """
-    name = name.strip().lower()
-    if not _VALID_TENANT_RE.match(name):
-        raise ValueError(
-            f"Invalid tenant name '{name}': must be 1-63 lowercase alphanumeric, hyphen, or underscore characters"
-        )
-    return name
 
 
 def set_current_tenant(tenant_name: str | None) -> Token[str | None]:
@@ -116,31 +100,7 @@ def _build_tenant_database_url(tenant_name: str) -> str:
     - Else fall back to rewriting DATABASE_URL
     """
     tenant_name = validate_tenant_name(tenant_name)
-    host = os.getenv("AURORA_ENDPOINT")
-    username = os.getenv("AURORA_USERNAME")
-    password = os.getenv("AURORA_PASSWORD")
-    port = os.getenv("AURORA_PORT", "5432")
-
-    if host and username and password is not None:
-        url = URL.create(
-            drivername="postgresql+asyncpg",
-            username=username,
-            password=password,
-            host=host,
-            port=int(port),
-            database=tenant_name,
-        )
-        return url.render_as_string(hide_password=False)
-
-    database_url = os.getenv("DATABASE_URL")
-    if not database_url:
-        raise RuntimeError("DATABASE_URL environment variable is required but not set.")
-
-    parsed = make_url(database_url)
-    if parsed.drivername in ("postgresql", "postgres"):
-        parsed = parsed.set(drivername="postgresql+asyncpg")
-    parsed = parsed.set(database=tenant_name)
-    return parsed.render_as_string(hide_password=False)
+    return DatabaseEndpoint.from_env().url_for(tenant_name).render_as_string(hide_password=False)
 
 
 def _build_healthcheck_database_url() -> str:
@@ -188,16 +148,17 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     # plus one readiness slot per process. Base pool slots are HELD while idle;
     # overflow slots open for bursts and close on return, so burst capacity is
     # deliberately carried in DB_MAX_OVERFLOW (default 10) over a small held
-    # floor (DB_POOL_SIZE default 5). The managed registry's
-    # DB_TENANT_ADMISSION_LIMIT (default 12) gates concurrent leases per tenant
-    # and MUST stay <= pool_size + max_overflow — validated when the managed
+    # floor (DB_POOL_SIZE default 1). The managed registry's
+    # DB_TENANT_ADMISSION_LIMIT gates concurrent leases per tenant. Its implicit
+    # default is min(pool capacity, process limit), normally 11, and it MUST stay
+    # <= pool_size + max_overflow — validated when the managed
     # registry is constructed with DB_TENANT_REGISTRY_ENABLED on — so
     # saturation beyond the limit still fails fast with a retryable 503
     # instead of queueing up to DB_POOL_TIMEOUT.
     #
     # Sizing recipe when tuning per environment: set the admission limit from
-    # demand (p95 concurrent in-flight turns for the busiest tenant x ~1.5
-    # connections per turn, plus ~30% headroom), set pool + overflow >= that
+    # measured foreground/child, trace, and worker demand; no fixed connection
+    # count per turn covers tool fan-out. Set pool + overflow >= the admission
     # limit with the growth in overflow, then check supply:
     # replicas * warm tenants * pool_size (held) plus
     # replicas * concurrently-bursting tenants * max_overflow (borrowed)
@@ -232,7 +193,7 @@ def _create_tenant_database(tenant_name: str) -> PostgreSQLDatabase:
 _tenant_database_registry = TenantDatabaseRegistry(
     create_database=_create_tenant_database,
     max_instances=MAX_TENANT_DATABASE_INSTANCES,
-    settings=TenantDatabaseRegistrySettings.from_env(),
+    settings=_registry_settings,
 )
 
 
@@ -261,6 +222,29 @@ async def _healthcheck_database() -> PostgreSQLDatabase:
         return _healthcheck_database_instance
 
 
+def require_matching_tenant_identity(tenant_name: str) -> str:
+    """Validate an explicit business tenant before DB or warm-cache access.
+
+    Configured standalone calls may select an explicit tenant. Context-only
+    mode requires a task binding; all bound execution identities must agree.
+    """
+    tenant_name = validate_tenant_name(tenant_name)
+    task_tenant = get_current_tenant()
+    if task_tenant is None:
+        from config.settings import settings
+
+        if settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
+            raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Bind tenant_context before business cache access.")
+    from framework.context.tool_context import get_auth_principal, get_tenant_id
+
+    principal = get_auth_principal()
+    principal_tenant = principal.tenant_name if principal is not None else None
+    for bound_tenant in (task_tenant, get_tenant_id(), principal_tenant):
+        if bound_tenant is not None and validate_tenant_name(bound_tenant) != tenant_name:
+            raise RuntimeError("Tenant routing context does not match the bound execution identity")
+    return tenant_name
+
+
 def resolved_tenant_name() -> str | None:
     """Resolve the tenant identity exactly as ``get_database`` does.
 
@@ -269,9 +253,16 @@ def resolved_tenant_name() -> str | None:
     in the database name of ``DATABASE_URL``. Anything that must agree with
     the storage layer about which tenant it is acting on (for example
     tenant-namespaced cache invalidation) resolves through this one chain
-    rather than reading the ContextVar directly.
+    rather than reading the ContextVar directly. In declared context-only mode,
+    an unbound task resolves no tenant even when standalone configuration exists.
     """
-    tenant_name = get_current_tenant() or os.getenv("TENANT")
+    tenant_name = get_current_tenant()
+    if tenant_name is None:
+        from config.settings import settings
+
+        if settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
+            return None
+        tenant_name = os.getenv("TENANT")
     if not tenant_name:
         # Use the configured database when neither request context nor TENANT is set.
         database_url = os.getenv("DATABASE_URL", "")
@@ -280,7 +271,17 @@ def resolved_tenant_name() -> str | None:
                 tenant_name = make_url(database_url).database or None
             except (ArgumentError, ValueError):
                 tenant_name = None
-    return tenant_name
+    if not tenant_name:
+        return None
+    return require_matching_tenant_identity(tenant_name)
+
+
+def require_resolved_tenant_name() -> str:
+    """Require the canonical database/cache identity, including configured standalone use."""
+    tenant_name = resolved_tenant_name()
+    if not tenant_name:
+        raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Set tenant via Auth0 request context or set TENANT env var.")
+    return validate_tenant_name(tenant_name)
 
 
 async def get_database() -> PostgreSQLDatabase:
@@ -297,10 +298,7 @@ async def get_database() -> PostgreSQLDatabase:
     Returns:
         Initialized database instance.
     """
-    tenant_name = resolved_tenant_name()
-    if not tenant_name:
-        raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Set tenant via Auth0 request context or set TENANT env var.")
-    tenant_name = validate_tenant_name(tenant_name)
+    tenant_name = require_resolved_tenant_name()
 
     try:
         return cast(PostgreSQLDatabase, await _tenant_database_registry.get_or_create(tenant_name))
@@ -433,59 +431,17 @@ async def check_migrations_current() -> bool:
     """
     try:
         plan = build_migration_plan()
-        selects: list[str] = []
-        for index, target in enumerate(plan.targets):
-            if target.version_table_schema is None:
-                version_table = "alembic_version"
-            else:
-                schema_identifier = _POSTGRESQL_IDENTIFIER_PREPARER.quote_identifier(target.version_table_schema)
-                table_identifier = _POSTGRESQL_IDENTIFIER_PREPARER.quote_identifier("alembic_version")
-                version_table = f"{schema_identifier}.{table_identifier}"
-            selects.append(f"SELECT {index} AS target_index, version_num FROM {version_table}")
+        from framework.database.schema_readiness import (
+            database_migrations_current,
+            fleet_migrations_current,
+            uses_fleet_readiness,
+        )
 
         db = await _readiness_database()
         async with db.async_session_factory() as session:
-            result = await session.execute(sa.text(" UNION ALL ".join(selects)))
-            applied_by_target: dict[int, set[str]] = {}
-            for row in result.fetchall():
-                applied_by_target.setdefault(int(row.target_index), set()).add(str(row.version_num))
-        target_status: dict[str, str] = {}
-        current = True
-        for index, target in enumerate(plan.targets):
-            applied = applied_by_target.get(index, set())
-            if applied == {target.head}:
-                target_status[target.target_id] = "current"
-                continue
-            if len(applied) == 1 and applied.isdisjoint(target.known_revisions):
-                target_status[target.target_id] = "database_ahead"
-                continue
-            target_status[target.target_id] = "mismatch"
-            current = False
-        if not current:
-            logger.warning(
-                "Applied migration heads do not match the running code",
-                event="readiness.migrations_mismatch",
-                data={
-                    "expected": {target.target_id: target.head for target in plan.targets},
-                    "applied": {
-                        plan.targets[index].target_id: sorted(versions) for index, versions in applied_by_target.items()
-                    },
-                    "status": target_status,
-                },
-            )
-        elif any(status == "database_ahead" for status in target_status.values()):
-            logger.warning(
-                "Database migration heads are newer than the running code; readiness is preserved for rollback",
-                event="readiness.migrations_database_ahead",
-                data={
-                    "expected": {target.target_id: target.head for target in plan.targets},
-                    "applied": {
-                        plan.targets[index].target_id: sorted(versions) for index, versions in applied_by_target.items()
-                    },
-                    "status": target_status,
-                },
-            )
-        return current
+            if uses_fleet_readiness():
+                return await fleet_migrations_current(session, plan, dict(os.environ))
+            return await database_migrations_current(session, plan)
     except ExtensionMigrationError as exc:
         logger.error(f"Migration readiness configuration is invalid: {exc}")
         return False

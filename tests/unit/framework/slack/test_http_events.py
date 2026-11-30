@@ -16,8 +16,6 @@ from framework.slack.http_events import (
     verify_slack_http_signature,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _signature(secret: str, timestamp: str, body: bytes) -> str:
     base = b"v0:" + timestamp.encode("utf-8") + b":" + body

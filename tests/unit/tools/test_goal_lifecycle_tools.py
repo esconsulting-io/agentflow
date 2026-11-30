@@ -22,8 +22,6 @@ from tools.goals.lifecycle import (
     update_goal_criteria,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _now() -> datetime:
     return datetime(2026, 7, 3, 12, 0, 0)

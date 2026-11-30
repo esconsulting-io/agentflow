@@ -3,9 +3,12 @@
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 import pytest
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, select, update
 
+from app import agent_lab_sessions
 from app.endpoints import agent_lab
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -13,11 +16,14 @@ from framework.database.migration_models import (
     AgentSubagents,
     AgentTools,
     Conversation,
+    ConversationPart,
     ConversationRun,
     ToolModel,
 )
 from framework.services.agent_lab_reads import get_agent_lab_run_states, list_available_agent_lab_agent_ids
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
+from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
+from tests.fixtures.query_budget import measure_queries
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -35,7 +41,9 @@ async def lab_rows(processing_tenant):
 
 
 @pytest.mark.parametrize("count", [1, 25])
-async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fanout(lab_rows, monkeypatch, count):
+async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fanout(
+    lab_rows, monkeypatch, count, processing_tenant
+):
     db = await get_database()
     ids = [uuid4().hex for _ in range(count)]
     parent, orphan, inactive, internal, text_flag = [uuid4().hex for _ in range(5)]
@@ -98,31 +106,21 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
             ]
         )
         await session.commit()
-    monkeypatch.setattr(agent_lab, "_internal_system_sub_agent_names", lambda: {internal})
-    statements, leases = [], []
-
-    def query(_conn, _cursor, statement, *_args):
-        statements.append(statement)
-
-    def checkout(*_args):
-        leases.append(1)
-
-    engine = db.engine.sync_engine
-    event.listen(engine, "before_cursor_execute", query)
-    event.listen(engine, "checkout", checkout)
-    try:
-        response = await agent_lab._agent_lab_candidates()
-        catalog_io = len(statements), len(leases)
-        statements.clear()
-        leases.clear()
+    monkeypatch.setattr(agent_lab_sessions, "internal_system_sub_agent_names", lambda: {internal})
+    app = FastAPI()
+    app.include_router(agent_lab.router)
+    owner = authenticated_principal_fixture(user_id="catalog-owner", tenant_name=processing_tenant)
+    app.dependency_overrides[agent_lab.get_current_principal] = lambda: owner
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        with measure_queries(db.engine.sync_engine) as catalog:
+            response = await client.get("/agent-lab/candidates")
+    assert response.status_code == 200, response.text
+    candidates = agent_lab.AgentLabCandidateListResponse.model_validate(response.json()).candidates
+    with measure_queries(db.engine.sync_engine) as availability:
         available = await list_available_agent_lab_agent_ids({internal})
-        availability_io = len(statements), len(leases)
-    finally:
-        event.remove(engine, "before_cursor_execute", query)
-        event.remove(engine, "checkout", checkout)
-    assert catalog_io == (3, 1)
-    assert availability_io == (1, 1)
-    by_id = {candidate.id: candidate for candidate in response}
+    assert (len(catalog.statements), catalog.checkouts) == (3, 1)
+    assert (len(availability.statements), availability.checkouts) == (1, 1)
+    by_id = {candidate.id: candidate for candidate in candidates}
     assert set(by_id) == {*ids, parent, text_flag, *adopted}
     assert [(by_id[ident].kind, by_id[ident].parent_agent_id) for ident in adopted] == [("agent", None)] * 2
     assert [
@@ -148,6 +146,9 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
 
 @pytest.mark.parametrize("lane_count", [1, 4])
 async def test_lab_history_reads_latest_exact_message_state_in_one_lease(lab_rows, lane_count):
+    from framework.database.migration_models import BatchJob
+    from framework.services.agent_lab_conversations import agent_lab_lane_job_id
+
     db = await get_database()
     lanes = [uuid4().hex for _ in range(lane_count)]
     lab_rows["conversations"] = lanes
@@ -178,26 +179,23 @@ async def test_lab_history_reads_latest_exact_message_state_in_one_lease(lab_row
                 ]
             ]
         )
+        session.add_all(
+            [
+                BatchJob(id=agent_lab_lane_job_id(ident, message), status="queued")
+                for ident in lanes
+                for message in ("queued_only", "retry")
+            ]
+        )
         await session.commit()
-    statements, leases = [], []
-
-    def query(*_args):
-        statements.append(1)
-
-    def checkout(*_args):
-        leases.append(1)
-
-    engine = db.engine.sync_engine
-    event.listen(engine, "before_cursor_execute", query)
-    event.listen(engine, "checkout", checkout)
-    try:
-        states = await get_agent_lab_run_states(dict.fromkeys(lanes, ("earlier", "retry", "missing", "retry")))
-    finally:
-        event.remove(engine, "before_cursor_execute", query)
-        event.remove(engine, "checkout", checkout)
-    assert len(statements) == len(leases) == 1
+    with measure_queries(db.engine.sync_engine) as observed:
+        states = await get_agent_lab_run_states(
+            dict.fromkeys(lanes, ("earlier", "retry", "missing", "queued_only", "retry"))
+        )
+    assert len(observed.statements) == observed.checkouts == 1
     assert {(ident, message_id): (state.status, state.error_info) for (ident, message_id), state in states.items()} == {
-        (ident, message_id): ("completed", None) for ident in lanes for message_id in ("earlier", "retry")
+        (ident, message_id): (status, None)
+        for ident in lanes
+        for message_id, status in (("earlier", "completed"), ("retry", "completed"), ("queued_only", "queued"))
     }
     assert await get_agent_lab_run_states({}) == {}
     async with db.async_session_factory() as session:
@@ -234,9 +232,205 @@ async def test_lab_powerpoint_prompt_snapshots_survive_database_reload(lab_rows)
         stored_responses=[],
         attachments=[attachment],
     )
-    reloaded, has_more = await agent_lab._session_messages(session_id, [])
-    assert has_more is False
+    reloaded, cursor = await agent_lab._session_messages(session_id, [])
+    assert cursor is None
     assert len(reloaded) == 1
     assert reloaded[0].id == created.id
+    assert reloaded[0].created_at == created.created_at
     assert reloaded[0].attachments == [attachment]
     assert reloaded[0].prompt == "Inspect both slides"
+
+
+async def test_lab_message_cursor_survives_new_turn_on_sparse_history(lab_rows, processing_tenant):
+    owner = authenticated_principal_fixture(user_id="history-owner", tenant_name=processing_tenant)
+    set_full_context_fixture(None, processing_tenant, owner.user_id, auth_principal=owner)
+    parent = await agent_lab.ConversationService.create_conversation(
+        owner_user_id=owner.user_id, origin_type="agent_lab", metadata={"agent_lab": {"candidates": []}}
+    )
+    lab_rows["conversations"].append(parent.id)
+    db = await get_database()
+
+    def part(seq):
+        return ConversationPart(
+            id=f"{parent.id}_{seq}",
+            conversation_id=parent.id,
+            part_type="system_event",
+            seq=seq,
+            content=f"Prompt {seq}",
+            extra_metadata={"agent_lab_event": "message", "responses": []},
+        )
+
+    async with db.async_session_factory() as session:
+        session.add_all(part(seq) for seq in range(2, 211, 2))
+        await session.commit()
+    app = FastAPI()
+    app.include_router(agent_lab.router)
+    app.dependency_overrides[agent_lab.get_current_principal] = lambda: owner
+    url = f"/agent-lab/sessions/{parent.id}"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(url)
+        assert response.status_code == 200, response.text
+        latest = response.json()
+        assert latest["messages_has_more"] and latest["messages_before_seq"] == 12
+        assert [m["prompt"] for m in latest["messages"]] == [f"Prompt {n}" for n in range(12, 211, 2)]
+        async with db.async_session_factory() as session:
+            session.add(part(212))
+            await session.commit()
+        page_url = f"{url}/messages?before_seq={latest['messages_before_seq']}"
+        response = await client.get(page_url)
+        assert response.status_code == 200, response.text
+        older = response.json()
+        assert older["next_before_seq"] is None
+        assert [m["prompt"] for m in older["messages"]] == [f"Prompt {n}" for n in range(2, 12, 2)]
+        outsider = authenticated_principal_fixture(user_id="history-outsider", tenant_name=processing_tenant)
+        app.dependency_overrides[agent_lab.get_current_principal] = lambda: outsider
+        assert (await client.get(page_url)).status_code == 404
+
+
+async def test_lab_session_list_pages_owned_parents_and_preserves_titles_and_deleted_candidates(
+    lab_rows, processing_tenant
+):
+    owner = authenticated_principal_fixture(user_id="lab-list-owner", tenant_name=processing_tenant)
+    outsider = authenticated_principal_fixture(user_id="lab-list-outsider", tenant_name=processing_tenant)
+    service = agent_lab.ConversationService
+    deleted_id = uuid4().hex
+    deleted = agent_lab.AgentLabExperimentCandidate(
+        id=deleted_id,
+        kind="agent",
+        agent_id=deleted_id,
+        conversation_id=f"historical_lane_{uuid4().hex}",
+        name="DeletedAgent",
+        display_name="Deleted Agent",
+    ).model_dump(mode="json")
+    records = []
+    for user, origin, payload, title in [
+        (owner, "agent_lab", {"candidates": [deleted]}, "Historical comparison"),
+        (owner, "agent_lab", {"candidates": [], "title_mode": "manual"}, "Compare agents"),
+        (owner, "agent_lab", {"candidates": [], "title_mode": "auto"}, "New Conversation"),
+        (owner, "agent_lab", {"experiment_id": "unrelated-parent", "candidate_id": "child"}, "Child lane"),
+        (owner, "user_chat", {}, "Regular chat"),
+        (outsider, "agent_lab", {"candidates": []}, "Private outsider comparison"),
+    ]:
+        record = await service.create_conversation(
+            owner_user_id=user.user_id, origin_type=origin, title=title, metadata={"agent_lab": payload}
+        )
+        lab_rows["conversations"].append(record.id)
+        records.append(record)
+    for record, prompt in [
+        (records[1], "Do not replace manual title"),
+        (records[2], "  Compare renewal risk\nfor accounts. "),
+    ]:
+        await service.add_system_event_part(
+            record.id,
+            prompt,
+            part_id=f"lab_prompt_{uuid4().hex}",
+            extra_metadata={"agent_lab_event": "message", "responses": []},
+        )
+    # Part writes update conversation recency; restore the fixture's explicit page order.
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        for index, record in enumerate(records):
+            await session.execute(
+                update(Conversation)
+                .where(Conversation.id == record.id)
+                .values(updated_at=datetime(2026, 1, 1) + timedelta(minutes=index))
+            )
+        await session.commit()
+    app = FastAPI()
+    app.include_router(agent_lab.router)
+    app.dependency_overrides[agent_lab.get_current_principal] = lambda: owner
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/agent-lab/sessions/page?limit=2")
+        assert response.status_code == 200, response.text
+        first = response.json()
+        assert first["total"] == 3
+        assert [(row["id"], row["title"]) for row in first["items"]] == [
+            (records[2].id, "Compare renewal risk for accounts."),
+            (records[1].id, "Compare agents"),
+        ]
+        newer = await service.create_conversation(
+            owner_user_id=owner.user_id,
+            origin_type="agent_lab",
+            title="Newest experiment",
+            metadata={"agent_lab": {"candidates": []}},
+        )
+        lab_rows["conversations"].append(newer.id)
+        await service.delete_conversation(records[1].id)
+        response = await client.get("/agent-lab/sessions/page", params={"limit": 2, "cursor": first["next_cursor"]})
+        assert response.status_code == 200, response.text
+        last = response.json()
+        assert last["total"] == 3
+        assert last["next_cursor"] is None
+        assert [row["id"] for row in last["items"]] == [records[0].id]
+        [historical] = last["items"]
+        assert historical["id"] == records[0].id and historical["read_only"] is True
+        [candidate] = historical["candidates"]
+        assert (candidate["agent_id"], candidate["tool_count"], candidate["is_available"]) == (deleted_id, 0, False)
+        app.dependency_overrides[agent_lab.get_current_principal] = lambda: outsider
+        assert (
+            await client.get("/agent-lab/sessions/page", params={"cursor": first["next_cursor"]})
+        ).status_code == 400
+        response = await client.get("/agent-lab/sessions/page")
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == 1
+        assert [row["id"] for row in response.json()["items"]] == [records[5].id]
+
+
+async def test_mock_catalog_seek_survives_availability_change_without_borrowing_admin_authority(
+    processing_tenant, monkeypatch
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from framework.database.migration_models import ToolModel
+    from framework.registry import tool_registry
+    from framework.tools.discovery import import_tool_modules
+    from framework.tools.tool import Tool
+
+    async def harmless() -> str:
+        raise AssertionError("A catalog read executed a tool")
+
+    import_tool_modules()
+    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
+    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    tools = [
+        Tool(name=name, description="Owned pagination contract", func=harmless, auth=None, supports_async=False)
+        for name in ["cursor_a", "cursor_b", "cursor_c"]
+    ]
+    for tool in tools:
+        tool_registry.register_tool(tool)
+    db = await get_database()
+    await tool_registry.sync_system_tools_to_db(db)
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            update(ToolModel).where(ToolModel.id.not_in([tool.id for tool in tools])).values(available=False)
+        )
+    actor = authenticated_principal_fixture(
+        user_id="mock-page-admin", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
+    app = FastAPI()
+    app.include_router(agent_lab.router)
+    app.dependency_overrides[agent_lab.get_current_principal] = lambda: actor
+    path = "/agent-lab/tool-mock-catalog/page"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        first = await client.get(path, params={"limit": 2})
+        assert first.status_code == 200, first.text
+        assert [item["tool_name"] for item in first.json()["items"]] == ["cursor_a", "cursor_b"]
+        earlier = Tool(name="cursor_0", description="Inserted ahead", func=harmless, auth=None, supports_async=False)
+        tool_registry.register_tool(earlier)
+        await tool_registry.sync_system_tools_to_db(db)
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                update(ToolModel)
+                .where(ToolModel.id.not_in([tools[0].id, tools[2].id, earlier.id]))
+                .values(available=False)
+            )
+        second = await client.get(path, params={"limit": 2, "cursor": first.json()["next_cursor"]})
+        assert second.status_code == 200, second.text
+        assert [item["tool_name"] for item in second.json()["items"]] == ["cursor_c"]
+        assert second.json()["next_cursor"] is None
+        app.dependency_overrides[agent_lab.get_current_principal] = lambda: authenticated_principal_fixture(
+            user_id="mock-page-user", tenant_name=processing_tenant
+        )
+        denied = await client.get(path, params={"cursor": first.json()["next_cursor"]})
+        assert denied.status_code == 403, denied.text

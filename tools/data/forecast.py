@@ -320,18 +320,21 @@ def _forecast(
     for group, group_rows in groups.items():
         ordered = sorted(group_rows, key=lambda row: str(row.get(date_key)))
         axis = _axis([row.get(date_key) for row in ordered], date_key)
-        values = [row.get(value_key) for row in ordered]
-        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values):
-            raise _error(
-                f"{value_key} must be a finite number on every history row (no nulls)", "ForecastInvalidValues"
-            )
+        values: list[float] = []
+        for row in ordered:
+            value = row.get(value_key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise _error(
+                    f"{value_key} must be a finite number on every history row (no nulls)", "ForecastInvalidValues"
+                )
+            values.append(float(value))
         if len(values) < MIN_HISTORY:
             raise _error(
                 f"{len(values)} periods of history{f' for {group}' if group is not None else ''} is too short to "
                 f"forecast; provide at least {MIN_HISTORY}",
                 "ForecastHistoryTooShort",
             )
-        prepared.append((group, axis, [float(v) for v in values]))
+        prepared.append((group, axis, values))
     shortest = min(len(values) for _, _, values in prepared)
     limit = min(MAX_HORIZON, shortest)
     if horizon > limit:

@@ -10,9 +10,6 @@ import pytest
 
 from tests.fixtures.session_database import SESSION_TENANT
 
-# Apply component test markers to all tests in this directory
-pytestmark = [pytest.mark.component, pytest.mark.medium]
-
 
 @pytest.fixture(autouse=True)
 def _set_test_tenant():
@@ -22,13 +19,19 @@ def _set_test_tenant():
     The tenant is the pytest session's own database (``tests/fixtures/session_database.py``),
     which exists only when ``DATABASE_URL`` locates a PostgreSQL server.
     """
-    from framework.database.connection import set_current_tenant
-
-    set_current_tenant(SESSION_TENANT)
-    yield
-    set_current_tenant(None)
-
-    # Clear KB registry to prevent state leaking between tests
+    from framework.context.tool_context import service_principal_context
+    from framework.database.connection import get_current_tenant, set_current_tenant
     from framework.knowledge import kb_registry
 
-    kb_registry.clear()
+    previous = get_current_tenant()
+    set_current_tenant(SESSION_TENANT)
+    try:
+        yield
+    finally:
+        # A test may clear its context; cleanup still belongs to this owned tenant.
+        set_current_tenant(SESSION_TENANT)
+        try:
+            with service_principal_context(SESSION_TENANT):
+                kb_registry.clear()
+        finally:
+            set_current_tenant(previous)

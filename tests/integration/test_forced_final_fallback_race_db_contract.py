@@ -34,10 +34,7 @@ from framework.services.outbox_handlers import (
 from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.sub_agents,
-]
+pytestmark = [pytest.mark.integration]
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +43,6 @@ async def _fresh_db_instance(requires_database):
     yield
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_forced_final_fallback_outbox_not_yet_applied_writes_one_row(owned_agent_runtime, monkeypatch):
     answer = "Pulled the account list; three deals are at risk."
 

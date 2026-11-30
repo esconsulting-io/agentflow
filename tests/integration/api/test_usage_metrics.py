@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import os
 from types import SimpleNamespace
@@ -32,13 +33,14 @@ from framework.database.tenant_registry import (
     TenantDatabaseRegistrySettings,
     sessions_are_admission_leases,
 )
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.extensions.budget_context import BudgetReportingEntitlement
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
+    seed_settled_reporting_attempt,
     truncate_exact_usage_events,
 )
 
@@ -218,7 +220,7 @@ async def _insert_event(
     sql = sa.text(
         """
         INSERT INTO llm_usage_events (
-            created_at, tenant_name, user_id, principal_type,
+            created_at, tenant_name, usage_event_key, user_id, principal_type,
             agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, cached_tokens, cache_write_tokens,
             input_cost_usd, output_cost_usd, total_cost_usd,
@@ -228,7 +230,7 @@ async def _insert_event(
         + CANONICAL_USAGE_COLUMNS_SQL
         + """
         ) VALUES (
-            COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
+            COALESCE(:created_at, NOW()), :tenant_name, :event_key, :user_id, :principal_type,
             :agent_id, :agent_name, :conversation_id, :provider, :model_name,
             :input_tokens, :output_tokens, :cached_tokens, :cache_write_tokens,
             0, 0, :total_cost_usd,
@@ -241,6 +243,23 @@ async def _insert_event(
         """
     )
     async with db.async_session_factory() as session:
+        event_key = f"usage-metrics-{uuid.uuid4().hex}"
+        total = Decimal(str(total_cost_usd))
+        charge = canonical_usage_params(
+            tenant_name=TENANT, created_at=created_at, total_cost_usd=total, charge_source="provider_receipt"
+        )
+        if total:
+            await seed_settled_reporting_attempt(
+                session,
+                key=event_key,
+                digest=charge["usage_event_digest"],
+                tenant=TENANT,
+                subject=charge["budget_subject_key"],
+                period=charge["budget_period_start"],
+                provider=provider,
+                model=model_name,
+                total=total,
+            )
         await session.execute(
             sql,
             {
@@ -261,12 +280,8 @@ async def _insert_event(
                 "duration_ms": duration_ms,
                 "success": success,
                 "metadata": json.dumps(metadata or {}),
-                **canonical_usage_params(
-                    tenant_name=TENANT,
-                    created_at=created_at,
-                    total_cost_usd=total_cost_usd,
-                    charge_source="provider_receipt",
-                ),
+                **charge,
+                "event_key": event_key,
                 "budget_reporting_lineage": json.dumps(
                     [ref.model_dump(by_alias=True) for ref in scope_context.reporting_lineage] if scope_context else []
                 ),
@@ -443,7 +458,7 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
     monkeypatch.setattr(usage_endpoints, "_reporting_entitlement", entitlement)
     monkeypatch.setitem(
         app.dependency_overrides,
-        usage_endpoints._resolve_scoped_budget_principal,
+        usage_endpoints.resolve_scoped_budget_principal,
         lambda: authenticated_principal_fixture(
             user_id=canonical_test_user_id("dev|local-dev-user"),
             tenant_name=TENANT,
@@ -513,7 +528,8 @@ async def test_usage_metrics_rejects_incomplete_selection_instead_of_returning_t
     async with authed_client as client:
         response = await client.get("/api/v1/admin/usage/metrics", headers={"x-agentflow-scope-type": "hq"})
     assert response.status_code == 403
-    assert response.json() == {"detail": "Budget scope headers must identify one complete selected scope."}
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["detail"] == "Budget scope headers must identify one complete selected scope."
 
 
 @pytest.mark.asyncio
@@ -541,7 +557,8 @@ async def test_usage_metrics_reports_complete_unless_a_deadline_is_configured(au
         monkeypatch.setattr(usage_endpoints, "_USAGE_METRICS_DEADLINE_SECONDS", 15)
         timed_out = await client.get(url)
         assert timed_out.status_code == 504
-        assert timed_out.json() == {"detail": "Usage reporting is taking too long. Please retry."}
+        assert timed_out.json()["code"] == "server_error"
+        assert timed_out.json()["detail"] == "Usage reporting is taking too long. Please retry."
         assert timed_out.headers["Retry-After"] == "30"
 
         monkeypatch.setattr(usage_endpoints, "_USAGE_METRICS_DEADLINE_SECONDS", None)
@@ -607,7 +624,8 @@ async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lea
     assert [resp.status_code for resp in responses] == [200] * 5, [resp.text[:200] for resp in responses]
     # One query per lease. Empty reports skip profile enrichment; active-user
     # and conversation counts share one statement.
-    assert checkouts == [1] * (28 * 5)
+    assert checkouts and all(count == 1 for count in checkouts)
+    assert len(checkouts) <= 20 * 5
     # Overlapping reports share one gate: usage never holds more than four of
     # the tenant's twelve leases, whatever the runner speed.
     assert leases["peak"] <= usage_endpoints._USAGE_METRICS_QUERY_CONCURRENCY
@@ -639,11 +657,11 @@ async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
     # Reporting retains its aggregates while bounding each lease: two queries
     # on a plain pool session, one on a managed-registry lease (which other
     # sessions can only wait for until the admission timeout).
-    assert len(statements) == 28
+    assert 0 < len(statements) <= 20
     if sessions_are_admission_leases(db):
-        assert checkouts == [1] * 28
+        assert checkouts == [1] * len(statements)
     else:
-        assert checkouts == [2] * 14
+        assert sorted(checkouts) == [1] * (len(statements) % 2) + [2] * (len(statements) // 2)
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -1289,8 +1307,8 @@ async def test_usage_metrics_by_agent_preserves_explicit_request_agent_and_conve
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_by_agent_merges_name_rows_and_excludes_embeddings(authed_client):
-    """Name-only rows join the same-named agent's row; embedding calls drop out of by-agent only."""
+async def test_usage_metrics_by_agent_keeps_name_only_history_separate_and_excludes_embeddings(authed_client):
+    """Only recorded IDs own agent spend; embeddings stay in provider totals."""
     main_agent_id = "usage_metrics_agent_main"
     await _insert_agent(agent_id=main_agent_id, agent_name="Usage Metrics MainAgent")
 
@@ -1315,26 +1333,19 @@ async def test_usage_metrics_by_agent_merges_name_rows_and_excludes_embeddings(a
     assert body["totals"]["embedding_requests"] == 1
     assert body["totals"]["embedding_cost_usd"] == 0.25
     assert body["totals"]["embedding_cost_usd_exact"] == "0.25"
-    assert len(body["by_agent"]) == 1
-    agent = body["by_agent"][0]
-    assert agent["agent_id"] == main_agent_id
-    assert agent["agent_name"] == "Usage Metrics MainAgent"
-    assert agent["requests"] == 2
-    assert agent["input_tokens"] == 110
-    assert agent["output_tokens"] == 220
+    assert len(body["by_agent"]) == 2
+    agents = {row["agent_id"]: row for row in body["by_agent"]}
+    assert agents[main_agent_id]["requests"] == agents[None]["requests"] == 1
+    assert agents[main_agent_id]["agent_name"] == agents[None]["agent_name"] == "Usage Metrics MainAgent"
+    assert agents[main_agent_id]["input_tokens"] == 100
+    assert agents[main_agent_id]["output_tokens"] == 200
+    assert agents[None]["input_tokens"] == 10
+    assert agents[None]["output_tokens"] == 20
 
 
 @pytest.mark.asyncio
 async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(authed_client):
-    """End-to-end pin for the off-turn/platform attribution contract.
-
-    The serving-agent helper stamps ``MAIN_AGENT_NAME`` on its rows (no
-    agent_id), so they must merge into the real MainAgent bar via the rollup's
-    case-insensitive name join. The platform helper stamps the reserved
-    ``SYSTEM_USAGE_AGENT_NAME``; no ``agents`` row carries that name, so those
-    rows form their own distinct "System" bar — never "Unattributed" and never
-    folded into MainAgent.
-    """
+    """Named off-turn work stays separate from an identified turn and platform work."""
     from config.settings import MAIN_AGENT_NAME
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 
@@ -1358,15 +1369,16 @@ async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
+    by_identity = {(row["agent_id"], row["agent_name"]): row for row in body["by_agent"]}
+    main_row = by_identity[(main_agent_id, MAIN_AGENT_NAME)]
+    named_row = by_identity[(None, MAIN_AGENT_NAME)]
+    assert main_row["requests"] == named_row["requests"] == 1
+    assert main_row["input_tokens"] == 100
+    assert main_row["output_tokens"] == 200
+    assert named_row["input_tokens"] == 10
+    assert named_row["output_tokens"] == 20
+
     by_name = {row["agent_name"]: row for row in body["by_agent"]}
-
-    assert MAIN_AGENT_NAME in by_name
-    main_row = by_name[MAIN_AGENT_NAME]
-    assert main_row["agent_id"] == main_agent_id
-    assert main_row["requests"] == 2
-    assert main_row["input_tokens"] == 110
-    assert main_row["output_tokens"] == 220
-
     assert SYSTEM_USAGE_AGENT_NAME in by_name
     system_row = by_name[SYSTEM_USAGE_AGENT_NAME]
     assert system_row["agent_id"] is None
@@ -1377,7 +1389,7 @@ async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(
     # System never merges into MainAgent and is never "Unattributed".
     assert "Unattributed" not in by_name
     assert "unattributed" not in by_name
-    assert len(body["by_agent"]) == 2
+    assert len(body["by_agent"]) == 3
 
 
 @pytest.mark.asyncio
@@ -1404,7 +1416,7 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
     )
     await _insert_event(user_id=canonical_test_user_id("auth0|alice"), agent_id=agent_id, created_at=recent)
     await _insert_event(
-        user_id=canonical_test_user_id("auth0|old"), agent_id=agent_id, provider="bedrock", created_at=old
+        user_id=canonical_test_user_id("auth0|old"), agent_id=agent_id, created_at=old, provider="bedrock"
     )
     await _insert_part(
         conversation_id=recent_conv_id,
@@ -1542,6 +1554,39 @@ async def test_usage_metrics_sub_agent_nested_rollups_are_conversation_scoped(au
 
 
 @pytest.mark.asyncio
+async def test_usage_metrics_by_sub_agent_respects_top_limit(authed_client):
+    now = datetime.now(timezone.utc)
+    agent_id = "usage_metrics_agent_sub_agent_limit"
+    conversation_id = "usage_metrics_conv_sub_agent_limit"
+    await _insert_agent(agent_id=agent_id, agent_name="Sub-agent Limit Agent")
+    await _insert_conversation(
+        conversation_id=conversation_id,
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id=agent_id,
+        created_at=now,
+    )
+    for idx in range(11):
+        await _insert_part(
+            conversation_id=conversation_id,
+            part_type="sub_agent_request",
+            seq=idx,
+            call_id=f"usage_metrics_sub_agent_limit_{idx}",
+            tool_name=f"SubAgent{idx:02d}",
+            duration_ms=100 + idx,
+            started_at=now,
+        )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d&top_limit=10")
+
+    assert resp.status_code == 200, resp.text
+    names = [row["sub_agent_name"] for row in resp.json()["by_sub_agent"]]
+    assert len(names) == 10
+    assert "SubAgent00" in names
+    assert "SubAgent10" not in names
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("entity_count", [1, 11])
 @pytest.mark.parametrize(
     ("breakdown", "identity", "part_type"),
@@ -1596,7 +1641,7 @@ async def test_usage_metrics_entity_history_respects_ranking_utc_days_and_query_
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
 
     assert resp.status_code == 200, resp.text
-    assert statements == 29  # Same 28 metrics queries plus the batched principal display read.
+    assert statements == 21  # Same 20 bulk metrics reads plus one batched principal display read.
     day = now.astimezone(timezone.utc).date().isoformat()
     later_day = later.astimezone(timezone.utc).date().isoformat()
     rows = resp.json()[breakdown]

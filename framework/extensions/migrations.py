@@ -242,8 +242,8 @@ def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]
     """
     script = _target_script_directory(target)
     try:
-        # Alembic's private upgrade planner, as ``command.upgrade`` runs it; pyproject.toml bounds alembic for it.
-        steps = script._upgrade_revs(target.head, tuple(recorded_revisions))
+        # Alembic passes a tuple of current heads to this planner in command.upgrade, despite its str annotation.
+        steps = script._upgrade_revs(target.head, tuple(recorded_revisions))  # pyright: ignore[reportArgumentType]
     except CommandError as exc:
         raise ExtensionMigrationError(
             f"Migration target {target.target_id!r} cannot plan an upgrade from {list(recorded_revisions)}: {exc}"

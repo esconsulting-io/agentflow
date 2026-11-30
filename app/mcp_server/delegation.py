@@ -1,10 +1,11 @@
 """Current upstream user authority for MCP token issuance and ``ask_agent`` runs.
 
-An ``ask_agent`` turn runs the agent's tools, and Syncly tools call the Syncly API. In SPA chat they carry the user's
-Auth0 access token, so Syncly applies that user's record permissions and records them as the actor. MCP clients only
-hold an AgentFlow token bound to one MCP URL, which must never be forwarded. So each grant keeps the user's Auth0
-refresh token (encrypted, captured at consent for every connection). Token issuance and every agent run mint a
-fresh Auth0 access token and build the principal exactly as a REST request would. Revoking the grant clears it.
+An ``ask_agent`` turn runs the agent's tools, including tools that call the configured upstream API. In SPA chat
+they carry the user's Auth0 access token, so the upstream service applies that user's record permissions and records
+them as the actor. MCP clients only hold an AgentFlow token bound to one MCP URL, which must never be forwarded. So
+each grant keeps the user's Auth0 refresh token (encrypted, captured at consent for every connection). Token
+issuance and every agent run mint a fresh Auth0 access token and build the principal exactly as a REST request
+would. Revoking the grant clears it.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from framework.utils.encryption import get_encryption_service
 logger = get_logger()
 
 RECONNECT_MESSAGE = (
-    "This connection needs a fresh Syncly sign-in. Reconnect the agent in your MCP client "
+    "This connection needs a fresh sign-in. Reconnect the agent in your MCP client "
     "(remove and add it again, or use its re-authenticate option), then retry."
 )
 
@@ -60,7 +61,7 @@ class DelegatedUser:
 
 
 async def delegated_user(*, grant_id: str, user_id: str, tenant: str) -> DelegatedUser:
-    """Mint the grant owner's own Syncly token and principal. Raises ``UpstreamDelegationError``.
+    """Mint the grant owner's own upstream token and principal. Raises ``UpstreamDelegationError``.
 
     The resulting identity must be the grant's user in the grant's tenant; anything else (an account moved tenants,
     a token for someone else) is refused rather than run under a different identity.
@@ -71,7 +72,7 @@ async def delegated_user(*, grant_id: str, user_id: str, tenant: str) -> Delegat
 
     user = await _verified_grant_user(config, tokens, grant_id=grant_id, user_id=user_id, tenant=tenant)
     logger.info(
-        "Minted delegated Syncly token for agent MCP run",
+        "Minted delegated user token for agent MCP run",
         event="agent_mcp.delegation.minted",
         data={"grant_id": grant_id, "duration_ms": round((time.perf_counter() - started) * 1000, 1)},
     )
@@ -91,7 +92,7 @@ async def _verified_grant_user(
         set_current_tenant(tenant)
     if user.subject != user_id or user.tenant != tenant:
         logger.warning(
-            "Delegated Syncly identity does not match the agent MCP grant",
+            "Delegated upstream identity does not match the agent MCP grant",
             event="agent_mcp.delegation.identity_mismatch",
             data={"grant_id": grant_id, "tenant_matches": user.tenant == tenant},
         )

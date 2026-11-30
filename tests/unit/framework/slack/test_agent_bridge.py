@@ -16,8 +16,6 @@ from framework.slack.agent_bridge import (
 )
 from framework.slack.events import normalize_slack_event
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def test_build_runtime_request_uses_slack_turn_metadata_without_app_imports() -> None:
     turn = normalize_slack_event(

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
-
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.mentions.defaults import (
     get_builtin_mention_by_id,
@@ -11,6 +9,9 @@ from framework.mentions.defaults import (
     get_builtin_mention_definitions,
 )
 from framework.mentions.models import MentionDefinition, MentionTrigger
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def _custom_ref_config(definition_id: str, key: str) -> dict[str, str]:

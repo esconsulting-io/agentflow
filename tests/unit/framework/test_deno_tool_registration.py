@@ -17,8 +17,6 @@ from framework.tools.sandbox.registration import (
     resolve_deno_tool_registration,
 )
 
-pytestmark = pytest.mark.unit
-
 requires_deno = pytest.mark.skipif(
     not deno_executable_ready(),
     reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",

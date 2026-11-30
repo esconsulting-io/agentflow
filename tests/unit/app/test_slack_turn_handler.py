@@ -29,7 +29,7 @@ from framework.slack.interactive import (
 )
 from framework.slack.stream_sink import SlackStreamError
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _CANONICAL_ALICE_ID = PrincipalRef(
     provider="auth0",
@@ -337,7 +337,7 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
         "app.slack_turn_handler.build_slack_follow_up_messages",
         AsyncMock(side_effect=AssertionError("Unsupported Slack surfaces must not generate invisible follow-ups")),
     )
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
     monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
 
@@ -437,7 +437,7 @@ async def test_slack_turn_handler_sets_follow_up_prompts_after_response(monkeypa
             }
         ]
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
     monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
     monkeypatch.setattr("app.slack_turn_handler.build_slack_follow_up_messages", build_follow_up_messages)
@@ -759,7 +759,7 @@ async def test_slack_turn_handler_rehydrates_stored_assistant_context_for_messag
     async def upsert_grant(**kwargs):
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
     monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
@@ -827,7 +827,7 @@ async def test_slack_turn_handler_clears_inaccessible_stored_assistant_context(m
     def log_info(message, *, event=None, data=None):
         logs.append({"message": message, "event": event, "data": data})
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
     monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
@@ -994,7 +994,7 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(
         captured["grant"] = kwargs
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
     monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
     monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
     monkeypatch.setattr(
@@ -1495,7 +1495,7 @@ async def test_command_creates_a_thread_anchor_without_republishing_private_comm
     ],
 )
 async def test_workspace_access_refuses_unverified_or_ineligible_members(monkeypatch, mutation):
-    from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
+    from framework.slack.workspace_access import SlackWorkspaceAccessService
 
     class MemberSlack(FakeSlackClient):
         async def users_info(self, **kwargs):

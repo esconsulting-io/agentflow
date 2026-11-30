@@ -9,7 +9,7 @@ assigned and then edited per agent. Agents receive guardrails only by explicit a
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,7 +55,7 @@ class GuardrailNotFoundError(LookupError):
 
 
 class GuardrailUnavailableError(Exception):
-    """The guardrail is unavailable and the agent does not hold it."""
+    """The guardrail cannot be used for the requested catalog mutation or new assignment."""
 
 
 class GuardrailBuiltInError(Exception):
@@ -96,6 +96,7 @@ class GuardrailSetting(TypedDict):
     created_by_user_id: str | None
     created_at: object
     updated_at: object
+    catalog_unavailable_reason: NotRequired[Literal["not_initialized", "no_evaluator_model"] | None]
 
 
 class GuardrailEditorSetting(GuardrailSetting):
@@ -243,6 +244,41 @@ def _setting_payload(row: dict[str, object]) -> GuardrailSetting:
         created_by_user_id=cast(str | None, row["created_by_user_id"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        catalog_unavailable_reason=None,
+    )
+
+
+def _uninitialized_setting(definition: GuardrailDefinition) -> GuardrailSetting:
+    """Project a known built-in without inventing a persisted evaluator or changing assignments."""
+    return GuardrailSetting(
+        id=definition.slug,
+        source="system",
+        label=definition.label,
+        description=definition.description,
+        stage=definition.stage,
+        execution_mode=definition.execution_mode,
+        evaluator_type=definition.evaluator_type,
+        policy=definition.default_policy,
+        default_policy=definition.default_policy,
+        replacement_message=definition.default_replacement_message,
+        default_replacement_message=definition.default_replacement_message,
+        model=None,
+        default_model=None,
+        config=dict(definition.default_config),
+        default_config=dict(definition.default_config),
+        config_schema=definition.config_schema,
+        cadence=definition.cadence,
+        default_cadence=definition.cadence,
+        check_every_n_messages=definition.default_check_every_n_messages,
+        default_check_every_n_messages=definition.default_check_every_n_messages,
+        on_violation=definition.default_on_violation,
+        default_on_violation=definition.default_on_violation,
+        available=False,
+        customized=False,
+        created_by_user_id=None,
+        created_at=None,
+        updated_at=None,
+        catalog_unavailable_reason="not_initialized",
     )
 
 
@@ -283,10 +319,12 @@ def agent_guardrail_instance_payload(row: dict[str, object], setting: GuardrailS
 
 
 async def require_guardrail_catalog_row(guardrail_id: str, *, session: AsyncSession | None = None) -> dict[str, object]:
-    """The active catalog row for ``guardrail_id``; :class:`GuardrailNotFoundError` when there is none."""
-    guardrail_definition(guardrail_id)
+    """Require a persisted row; known built-ins awaiting initialization are unavailable."""
+    definition = guardrail_definition(guardrail_id)
     row = await (await get_database()).get_db_guardrail(guardrail_id, session=session)
     if row is None:
+        if definition is not None:
+            raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' requires catalog initialization")
         raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
     return row
 
@@ -300,21 +338,31 @@ async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list
         if slug in rows_by_slug:
             raise ValueError(f"Duplicate guardrail catalog row: {slug!r}")
         rows_by_slug[slug] = row
-    built_in = [definition.slug for definition in load_guardrail_definitions()]
+    built_in = {definition.slug: definition for definition in load_guardrail_definitions()}
     workspace = [slug for slug in rows_by_slug if is_custom_guardrail_slug(slug)]
-    missing = set(built_in) - rows_by_slug.keys()
     unknown = rows_by_slug.keys() - set(built_in) - set(workspace)
-    if missing:
-        raise RuntimeError(f"Missing guardrail catalog rows: {sorted(missing)}")
     if unknown:
         raise RuntimeError(f"Unknown guardrail catalog rows: {sorted(unknown)}")
-    return [_setting_payload(rows_by_slug[slug]) for slug in (*built_in, *workspace)]
+    return [
+        _setting_payload(rows_by_slug[slug]) if slug in rows_by_slug else _uninitialized_setting(built_in[slug])
+        for slug in (*built_in, *workspace)
+    ]
 
 
 async def get_guardrail_setting(guardrail_id: str) -> GuardrailEditorSetting:
     """One guardrail's settings with the tenant's model choices."""
-    row = await require_guardrail_catalog_row(guardrail_id)
-    return _editor_setting(row, await _available_guardrail_models(_require_tenant()))
+    definition = guardrail_definition(guardrail_id)
+    row = await (await get_database()).get_db_guardrail(guardrail_id)
+    if row is None and definition is None:
+        raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
+    models = await _available_guardrail_models(_require_tenant())
+    if row is not None:
+        return _editor_setting(row, models)
+    assert definition is not None
+    setting = _uninitialized_setting(definition)
+    if not models:
+        setting["catalog_unavailable_reason"] = "no_evaluator_model"
+    return GuardrailEditorSetting(**setting, available_models=list(models))
 
 
 async def list_guardrail_models() -> tuple[str, ...]:

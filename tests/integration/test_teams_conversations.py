@@ -313,6 +313,7 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
     from app.endpoints.teams import connect_account
     from framework.context.tool_context import get_auth_principal, set_auth_principal
     from framework.database.migration_models import TeamsUserLink
+    from framework.domain_errors import DomainOperationError
     from framework.teams.models import TeamsAccountConnection, TeamsBotSettings
     from framework.teams.service import enroll_current_user, save_bot
     from framework.utils.encryption import get_encryption_service
@@ -331,13 +332,26 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
             client_secret="disposable-test-secret",
         )
     )
-    principal = authenticated_principal_fixture(user_id="teams-non-admin", tenant_name=processing_tenant)
+    principal = authenticated_principal_fixture(
+        user_id="teams-non-admin",
+        tenant_name=processing_tenant,
+        email="member@example.test",
+        token_claims={"email_verified": True},
+    )
     previous = get_auth_principal()
     set_auth_principal(principal)
     try:
-        with pytest.raises(HTTPException) as restricted:
+        with pytest.raises(DomainOperationError) as restricted:
             await enroll_current_user(bot_id=bot_id, principal_id=principal.user_id, email="member@example.test")
-        assert restricted.value.status_code == 403
+        assert restricted.value.reason == "access_denied"
+        with pytest.raises(HTTPException) as normal_account:
+            await connect_account(
+                bot_id=bot_id, payload=TeamsAccountConnection(), credentials=None, current_user=principal
+            )
+        assert (normal_account.value.status_code, normal_account.value.detail) == (
+            403,
+            "Tenant admin permission required for this agent.",
+        )
         with pytest.raises(HTTPException) as mapping:
             await connect_account(
                 bot_id=bot_id,
@@ -350,4 +364,62 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
             assert await session.scalar(sa.select(sa.func.count()).select_from(TeamsUserLink)) == 0
     finally:
         set_auth_principal(previous)
+        get_encryption_service.cache_clear()
+
+
+async def test_teams_settings_domain_refusals_keep_http_status_and_saved_identity(processing_tenant, monkeypatch):
+    import secrets
+
+    from fastapi import HTTPException
+    import sqlalchemy as sa
+
+    from app.teams_operations import get_bot, save_bot
+    from framework.database.migration_models import TeamsBot
+    from framework.teams.models import TeamsBotSettings
+    from framework.utils.encryption import get_encryption_service
+
+    monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
+    get_encryption_service.cache_clear()
+    db = await get_database()
+    agent_id = "teams-domain-settings"
+    settings = TeamsBotSettings(agent_id=agent_id, name="Domain QA", microsoft_tenant_id=uuid4(), client_id=uuid4())
+    try:
+        with pytest.raises(HTTPException) as missing:
+            await save_bot(settings)
+        assert (missing.value.status_code, missing.value.detail) == (404, "Agent not found")
+        await db.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+        with pytest.raises(HTTPException) as absent_secret:
+            await save_bot(settings)
+        assert (absent_secret.value.status_code, absent_secret.value.detail) == (
+            422,
+            "A client secret is required for the first connection.",
+        )
+        with pytest.raises(HTTPException) as blank_secret:
+            await save_bot(TeamsBotSettings(**{**settings.model_dump(), "client_secret": " "}))
+        assert (blank_secret.value.status_code, blank_secret.value.detail) == (
+            422,
+            "The client secret cannot be blank.",
+        )
+        bot_id = await save_bot(
+            TeamsBotSettings(**{**settings.model_dump(), "client_secret": "synthetic-test-only-secret"})
+        )
+        original = await get_bot(bot_id)
+        with pytest.raises(HTTPException) as conflict:
+            await save_bot(TeamsBotSettings(**{**settings.model_dump(), "client_id": uuid4()}))
+        assert (conflict.value.status_code, conflict.value.detail) == (
+            409,
+            "Disable and remove the existing Teams connection before changing its identity.",
+        )
+        saved = await get_bot(bot_id)
+        assert (saved.id, saved.client_id, saved.encrypted_client_secret) == (
+            original.id,
+            original.client_id,
+            original.encrypted_client_secret,
+        )
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(sa.update(TeamsBot).where(TeamsBot.id == bot_id).values(enabled=False))
+        with pytest.raises(HTTPException) as disabled:
+            await get_bot(bot_id)
+        assert (disabled.value.status_code, disabled.value.detail) == (404, "Teams bot connection is unavailable")
+    finally:
         get_encryption_service.cache_clear()

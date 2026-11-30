@@ -8,7 +8,7 @@ import pytest
 
 from app.endpoints import batches
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch: pytest.MonkeyPatch) -> None:

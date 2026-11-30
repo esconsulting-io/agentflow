@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-import app.asgi as asgi
 from app.asgi import app
 from app.endpoints import admin_scopes, budget
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -31,8 +30,6 @@ from framework.services.scoped_config_override_service import (
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from framework.services.tenant_mapping_service import TenantMapping
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) -> None:
@@ -213,6 +210,14 @@ class _FakeOverrideService:
             )
         return None
 
+    async def list_overrides_for_path(self, *, provider: str, path: tuple[ScopeRef, ...]):
+        rows = []
+        for scope in path:
+            row = await self.get_override(provider=provider, scope_type=scope.scope_type, scope_id=scope.scope_id)
+            if row is not None:
+                rows.append(row)
+        return rows
+
     async def upsert_override(
         self,
         *,
@@ -220,17 +225,21 @@ class _FakeOverrideService:
         scope_type: str,
         scope_id: str,
         override_document: dict[str, Any],
+        expected_lock_version: int = 0,
         display_name: str | None = None,
         user_id: str | None = None,
         request_id: str | None = None,
         reason: str = "Administrative scoped configuration update",
     ) -> ScopedConfigOverride:
+        if expected_lock_version == 99:
+            raise ScopedConfigConflictError("Scoped configuration changed; reload before saving")
         self.upserts.append(
             {
                 "provider": provider,
                 "scope_type": scope_type,
                 "scope_id": scope_id,
                 "override_document": override_document,
+                "expected_lock_version": expected_lock_version,
                 "display_name": display_name,
                 "user_id": user_id,
             }
@@ -331,6 +340,15 @@ class _FakeBindingService:
                 excluded_external_scope_ids=[],
                 created_at=None,
                 updated_at=None,
+            )
+        ]
+
+    async def list_bindings_for_path(self, *, provider: str, path: tuple[ScopeRef, ...]):
+        return [
+            binding
+            for scope in path
+            for binding in await self.list_bindings(
+                provider=provider, scope_type=scope.scope_type, scope_id=scope.scope_id
             )
         ]
 
@@ -521,7 +539,8 @@ async def test_scope_write_guard_unavailability_is_a_safe_503(
         payload.update({"scope_type": "user", "scope_id": "avery"})
     response = await scope_api_client.client.request(method, f"/api/v1/admin/scopes/{route}", json=payload)
     assert response.status_code == 503
-    assert response.json() == {"detail": "Scope reference validation is temporarily unavailable."}
+    assert response.json()["detail"] == "Scope reference validation is temporarily unavailable."
+    assert response.json()["code"] == "service_unavailable"
 
 
 @pytest.fixture
@@ -651,15 +670,11 @@ async def test_list_providers_and_options_use_configured_registry_provider(scope
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/v1/admin/scopes/options", "/api/v1/scopes/options"])
-@pytest.mark.parametrize("structured_errors", [False, True])
 async def test_cold_directory_is_retryable_and_recovers_without_changing_selection(
     scope_api_client: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     route: str,
-    structured_errors: bool,
 ) -> None:
-    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", str(structured_errors).lower())
-    asgi._structured_errors_enabled.cache_clear()
     parent = ScopeRef(provider="teams", scope_type="team", scope_id="engineering")
     option = ScopeOption(
         ref=ScopeRef(provider="teams", scope_type="user", scope_id="avery"),
@@ -677,36 +692,33 @@ async def test_cold_directory_is_retryable_and_recovers_without_changing_selecti
         "parent_level_id": "team",
         "parent_value": "engineering",
     }
-    try:
-        response = await scope_api_client.client.get(route, params=params, headers={"Origin": "http://localhost:3000"})
-        assert response.status_code == 503
-        assert response.headers["retry-after"] == "2"
-        assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
-        expected = {
-            "error": "scope_directory_loading",
-            "error_source": "agentflow",
-            "error_category": "scope_directory",
-            "retryable": True,
-            "message": "Scope directory options are still loading. Retry shortly.",
-        }
-        if structured_errors:
-            expected.update(
-                code="scope_directory_loading",
-                request_id=response.headers["x-request-id"],
-                retry_after_seconds=2,
-                detail=expected["message"],
-            )
-        assert response.json() == expected
+    response = await scope_api_client.client.get(route, params=params, headers={"Origin": "http://localhost:3000"})
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "2"
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    expected = {
+        "error": "scope_directory_loading",
+        "error_source": "agentflow",
+        "error_category": "scope_directory",
+        "retryable": True,
+        "message": "Scope directory options are still loading. Retry shortly.",
+        "details": None,
+    }
+    expected.update(
+        code="scope_directory_loading",
+        request_id=response.headers["x-request-id"],
+        retry_after_seconds=2,
+        detail=expected["message"],
+    )
+    assert response.json() == expected
 
-        recovered = await scope_api_client.client.get(route, params=params)
-        assert recovered.status_code == 200
-        assert recovered.json()["items"] == recovered.json()["options"]
-        assert len(recovered.json()["items"]) == 1
-        item = recovered.json()["items"][0]
-        assert item["ref"] == {"provider": "teams", "scope_type": "user", "scope_id": "avery"}
-        assert item["parent_ref"] == {"provider": "teams", "scope_type": "team", "scope_id": "engineering"}
-    finally:
-        asgi._structured_errors_enabled.cache_clear()
+    recovered = await scope_api_client.client.get(route, params=params)
+    assert recovered.status_code == 200
+    assert recovered.json()["items"] == recovered.json()["options"]
+    assert len(recovered.json()["items"]) == 1
+    item = recovered.json()["items"][0]
+    assert item["ref"] == {"provider": "teams", "scope_type": "user", "scope_id": "avery"}
+    assert item["parent_ref"] == {"provider": "teams", "scope_type": "team", "scope_id": "engineering"}
 
 
 @pytest.mark.asyncio
@@ -934,7 +946,7 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
             "provider_id": "teams",
             "scope_type": "team",
             "scope_id": "engineering",
-            "display_name": " Engineering ",
+            "display_name": "Engineering",
             "override_document": {"theme": {"density": "compact"}},
         },
     )
@@ -948,9 +960,25 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
             "scope_id": "engineering",
             "display_name": "Engineering",
             "override_document": {"theme": {"density": "compact"}},
+            "expected_lock_version": 0,
             "user_id": canonical_test_user_id("auth0|admin"),
         }
     ]
+
+    stale_response = await scope_api_client.client.put(
+        "/api/v1/admin/scopes/overrides",
+        json={
+            "provider_id": "teams",
+            "scope_type": "team",
+            "scope_id": "engineering",
+            "override_document": {},
+            "expected_lock_version": 99,
+        },
+    )
+    assert stale_response.status_code == 409
+    assert stale_response.json()["detail"] == "Scoped configuration changed; reload before saving"
+    assert stale_response.json()["code"] == "conflict"
+    assert len(scope_api_client.override_service.upserts) == 1
 
     delete_response = await scope_api_client.client.delete(
         "/api/v1/admin/scopes/overrides",
@@ -962,6 +990,16 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
     assert scope_api_client.override_service.clears == [("teams", "team", "engineering")]
     assert scope_api_client.override_service.last_clear_audit[0] == canonical_test_user_id("auth0|admin")
     assert scope_api_client.override_service.last_clear_audit[2] == "Administrative scoped configuration removal"
+
+
+@pytest.mark.parametrize(
+    "change", [{"provider_id": "TEAMS"}, {"scope_id": " account-1"}, {"display_name": ""}, {"override_document": None}]
+)
+async def test_scoped_override_rejects_ambiguous_inputs_before_mutation(scope_api_client, change):
+    payload = {"provider_id": "teams", "scope_type": "account", "scope_id": "account-1", "override_document": {}}
+    response = await scope_api_client.client.put("/api/v1/admin/scopes/overrides", json={**payload, **change})
+    assert response.status_code == 422
+    assert not scope_api_client.override_service.upserts
 
 
 @pytest.mark.asyncio
@@ -1030,7 +1068,8 @@ async def test_budget_patch_rejects_noncanonical_account_ancestry(
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Scope path is invalid."}
+    assert response.json()["detail"] == "Scope path is invalid."
+    assert response.json()["code"] == "bad_request"
     assert scope_api_client.override_service.patches == []
 
 
@@ -1112,7 +1151,8 @@ async def test_scoped_mutations_reject_noncanonical_ancestry(
     response = await scope_api_client.client.request(method, path, **request_kwargs)
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Scope path is invalid."}
+    assert response.json()["detail"] == "Scope path is invalid."
+    assert response.json()["code"] == "bad_request"
     assert scope_api_client.override_service.upserts == []
     assert scope_api_client.override_service.clears == []
     assert scope_api_client.binding_service.upserts == []
@@ -1427,4 +1467,5 @@ async def test_binding_ownership_barrier_returns_exact_error(scope_api_client, m
     else:
         response = await scope_api_client.client.delete("/api/v1/admin/scopes/resource-bindings", params=payload)
     assert response.status_code == (409 if inactive else 503)
-    assert response.json() == {"detail": {"code": error.code, "message": str(error)}}
+    assert response.json()["detail"] == {"code": error.code, "message": str(error)}
+    assert response.json()["code"] == ("conflict" if inactive else "service_unavailable")

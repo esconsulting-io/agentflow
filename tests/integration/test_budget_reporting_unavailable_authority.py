@@ -43,7 +43,7 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
     )
     app = FastAPI()
     app.include_router(budget.router)
-    app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+    app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         enforcement = await client.get("/admin/budget")
         assert enforcement.status_code == 503
@@ -63,7 +63,13 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
     assert "authorized_monthly_cost_usd" not in primary
     assert primary["recorded_monthly_cost_usd_exact"] == "0"  # scoped spend is not tenant-funded spend
     async with db.async_session_factory() as session:
-        assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM funder_authorities WHERE subject_key=:subject"),
+                {"subject": canonical_budget_subject_key(budget.tenant_budget_context(processing_tenant))},
+            )
+            == 0
+        )
 
         # An existing rebuilding authority is NOT an absent enrollment. It must
         # distinguish first-use initialization from later recovery while keeping
@@ -96,7 +102,9 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
 
     async with db.async_session_factory() as session:
         await session.execute(
-            sa.text("UPDATE funder_authorities SET legacy_dirty = true WHERE subject_key = :subject"),
+            sa.text(
+                "UPDATE funder_authorities SET opening_revision = opening_revision + 1 WHERE subject_key = :subject"
+            ),
             {"subject": canonical_budget_subject_key(budget.tenant_budget_context(processing_tenant))},
         )
         await session.commit()
@@ -106,7 +114,7 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
     assert recovering.status_code == 200
     assert recovering.json()["primary_budget"]["authority_status"] == "unavailable"
     assert blocked.status_code == 503
-    assert blocked.json()["detail"] == "Budget authority is awaiting cutover or recovery; retry after it completes"
+    assert blocked.json()["detail"] == "Budget authority is awaiting enrollment or recovery; retry after it completes"
     assert blocked.headers["retry-after"] == "30"
 
     # Accounting availability must not weaken entitlement checks.

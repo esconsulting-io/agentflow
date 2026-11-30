@@ -40,6 +40,7 @@ from framework.integrations.availability import IntegrationAvailability, get_int
 from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.custom_api_service import (
     CustomApiIntegrationRecord,
+    CustomApiRevisionConflict,
     get_custom_api_integration_service,
 )
 from framework.integrations.manifests import (
@@ -49,6 +50,8 @@ from framework.integrations.manifests import (
     integration_providers_for_capability,
 )
 from framework.integrations.native_provisioning import (
+    NativeIntegrationAuditUnavailable,
+    NativeIntegrationInstallUnconfirmed,
     NativeIntegrationState,
     get_native_integration_provisioning_service,
 )
@@ -816,6 +819,7 @@ async def create_custom_api_integration(
             operations=[operation.to_service_dict() for operation in payload.operations],
             agent_ids=payload.agent_ids,
             user_id=current_user.user_id,
+            actor_principal_kind=current_user.principal_kind,
         )
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
@@ -887,6 +891,7 @@ async def save_integration(
                 integration_id=integration_id,
                 api_key=credentials["api_key"],
                 user_id=current_user.user_id,
+                actor_principal_kind=current_user.principal_kind,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
@@ -941,6 +946,7 @@ async def save_integration(
             integration_id=integration_id,
             credentials=credentials,
             user_id=current_user.user_id,
+            audit_principal=current_user,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
@@ -1130,7 +1136,13 @@ async def test_integration(
     return IntegrationTestResponse(ok=ok, error=error)
 
 
-@router.post("/{integration_id}/install", response_model=IntegrationInstallResponse)
+@router.post(
+    "/{integration_id}/install",
+    response_model=IntegrationInstallResponse,
+    responses={
+        503: {"description": "Audit unavailable or install outcome unconfirmed; inspect detail before retrying."}
+    },
+)
 async def install_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
@@ -1151,9 +1163,31 @@ async def install_integration(
     if any(not is_tool_exposed_in_catalog(binding["tool_name"]) for binding in spec.tool_bindings_to_dicts()):
         raise HTTPException(status_code=409, detail="Integration is unavailable for catalog installation.")
     try:
-        result = await get_native_integration_provisioning_service().install(integration_id, current_user.tenant_name)
+        result = await get_native_integration_provisioning_service().install(
+            integration_id, current_user.tenant_name, audit_principal=current_user
+        )
+    except NativeIntegrationAuditUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "native_install_not_started",
+                "message": redact_text(str(exc)),
+            },
+        ) from exc
+    except NativeIntegrationInstallUnconfirmed as exc:
+        await _invalidate_integration_caches_best_effort("unconfirmed native integration install")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "native_install_unconfirmed",
+                "message": (
+                    "Installation may have completed. Refresh integration status before starting another install."
+                ),
+                "operation_id": exc.operation_id,
+            },
+        ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
     except Exception as exc:  # noqa: BLE001 - native install failures must not expose raw backend details
         await _invalidate_integration_caches_best_effort("failed native integration install")
         logger.error(
@@ -1162,7 +1196,10 @@ async def install_integration(
             event="native_integration.install_failed",
             data={"integration_id": integration_id, "error_type": type(exc).__name__},
         )
-        raise HTTPException(status_code=500, detail="Native integration install failed.") from exc
+        raise HTTPException(
+            status_code=500,
+            detail="Installation could not be confirmed. Refresh integration status before starting another install.",
+        ) from exc
     await _invalidate_integration_caches("native integration install")
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     integration = _integration_response(
@@ -1211,10 +1248,11 @@ async def update_custom_api_integration(
             base_url=payload.base_url,
             auth_header_name=payload.auth_header_name,
             user_id=current_user.user_id,
+            actor_principal_kind=current_user.principal_kind,
             **({"test_path": payload.test_path} if "test_path" in payload.model_fields_set else {}),
         )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CustomApiRevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=redact_text(str(exc))) from exc
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
     if record is None:
@@ -1243,9 +1281,10 @@ async def replace_custom_api_operations(
             operations=[operation.to_service_dict() for operation in payload.operations],
             agent_ids=payload.agent_ids,
             user_id=current_user.user_id,
+            actor_principal_kind=current_user.principal_kind,
         )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CustomApiRevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=redact_text(str(exc))) from exc
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
     if record is None:
@@ -1269,9 +1308,10 @@ async def delete_integration(
                 tenant_id=current_user.tenant_name,
                 integration_id=integration_id,
                 user_id=current_user.user_id,
+                actor_principal_kind=current_user.principal_kind,
             )
         except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
         await _invalidate_integration_caches("custom API integration delete")
@@ -1282,6 +1322,7 @@ async def delete_integration(
             tenant_id=current_user.tenant_name,
             integration_id=integration_id,
             user_id=current_user.user_id,
+            audit_principal=current_user,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

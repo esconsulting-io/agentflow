@@ -47,6 +47,7 @@ from framework.services.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.services.question_manager import get_question_manager
+from framework.streaming.run_contract import run_cancelled_event
 
 logger = get_logger()
 
@@ -162,7 +163,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
             state="active",
             limit=100,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - log independent stale-question cleanup failures without rejecting new input
         logger.warning(f"Failed to list pending question markers for conversation_id={conversation_id}: {exc}")
         return
     if not markers:
@@ -186,7 +187,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
                 f"Not auto-skipping question {request_id} for conversation_id={conversation_id}: {exc}",
             )
             continue
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - log independent stale-question cleanup failures without rejecting new input
             logger.warning(f"Failed to auto-skip question {request_id}: {exc}", exc_info=True)
             continue
         if not accepted:
@@ -194,7 +195,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
 
         try:
             await ConversationService.resolve_marker(marker.id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - log independent stale-question cleanup failures without rejecting new input
             logger.warning(f"Failed to resolve question marker {marker.id}: {exc}", exc_info=True)
 
 
@@ -282,7 +283,12 @@ def error_info_from_event(event: Any) -> dict[str, Any]:
         **classification,
     }
 
-    diagnostics = summarize_llm_stream_diagnostics(event_metadata(event).get("llm_stream_diagnostics"))
+    metadata = event_metadata(event)
+    terminal_outcome, _terminal_status = terminal_outcome_from_metadata(metadata)
+    if terminal_outcome is not None:
+        info["terminal_outcome"] = terminal_outcome
+        info.update(terminal_error_response_flags(metadata))
+    diagnostics = summarize_llm_stream_diagnostics(metadata.get("llm_stream_diagnostics"))
     if diagnostics:
         info["llm_stream_diagnostics"] = diagnostics
     return info
@@ -426,23 +432,30 @@ def root_max_turns_truncation_info(event: Any, root_call_id: str | None) -> dict
     }
 
 
+def root_event_run_status(event: Any, root_call_id: str | None) -> tuple[str, dict[str, Any] | None] | None:
+    """Classify a root event for streamed, collected and hidden turns."""
+    if is_root_error_event(event, root_call_id):
+        error = error_info_from_event(event)
+        return ("cancelled", None) if error.get("error_type") == "OperationCancelled" else ("failed", error)
+    if terminal := root_end_terminal_status(event, root_call_id):
+        return terminal
+    if error := root_end_error_info(event, root_call_id) or root_max_turns_truncation_info(event, root_call_id):
+        return "failed", error
+    return None
+
+
 def derive_run_status_from_events(
     events: list[dict[str, Any]],
     *,
     root_call_id: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
+    from framework.services.foreground_approvals import is_foreground_approval_event
+
     for event in reversed(events):
-        if is_root_error_event(event, root_call_id):
-            error_info = error_info_from_event(event)
-            if error_info.get("error_type") == "OperationCancelled":
-                return "cancelled", None
-            return "failed", error_info
-        if terminal_status := root_end_terminal_status(event, root_call_id):
-            return terminal_status
-        if end_error_info := root_end_error_info(event, root_call_id):
-            return "failed", end_error_info
-        if truncation_info := root_max_turns_truncation_info(event, root_call_id):
-            return "failed", truncation_info
+        if terminal := root_event_run_status(event, root_call_id):
+            return terminal
+        if is_foreground_approval_event(event):
+            return "waiting_for_user", None
     return "completed", None
 
 
@@ -532,8 +545,25 @@ async def settle_conversation_run(
     cannot land, orphan recovery (``ConversationService.reap_orphaned_run``)
     settles the run later.
     """
+    from framework.services.conversation_root_turn_service import current_root_turn
+
+    interrupted_owner = current_root_turn()
+    if (
+        status == "cancelled"
+        and interrupted_owner is not None
+        and interrupted_owner.run_id == run_id
+        and interrupted_owner.preserved_for_recovery
+    ):
+        return None
     receipts = turn_input_receipts() if status == "completed" else frozenset()
     try:
+        if status == "waiting_for_user":
+            from framework.services.foreground_approvals import require_parked_foreground_approval
+
+            if run_id is None:
+                raise ValueError("Foreground approval requires its admitted run")
+            await require_parked_foreground_approval(run_id)
+            return None
         if run_id is None:
             if receipts:
                 await consume_turn_receipts()
@@ -576,7 +606,7 @@ async def refresh_conversation_run_activity_best_effort(run_id: str | None) -> N
         return
     try:
         await ConversationService.refresh_run_activity(run_id)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - log heartbeat failure while the execution owner retains its lease
         logger.warning(f"Failed to refresh conversation run {run_id}: {e}")
 
 
@@ -693,7 +723,7 @@ async def record_conversation_run_event_markers(
                 source_id=request_id,
                 value=marker_value,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - log marker projection failure without interrupting canonical execution
             logger.warning(
                 f"Failed to project {kind} marker/run status",
                 event="conversation_marker_projection_failed",
@@ -721,7 +751,7 @@ async def record_conversation_run_event_markers(
             marker_state="resolved",
             run_id=run_id,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - log marker projection failure without interrupting canonical execution
         logger.warning(
             f"Failed to resolve {kind} marker/run status",
             event="conversation_marker_projection_failed",
@@ -874,21 +904,12 @@ async def consume_agent_chat_stream(
                     and event_call_ids(event)[2] == compare_roots[variant_index]
                 )
                 outcome_root = None if variant_event else root_call_id
-                if not variant_event and is_root_error_event(event, outcome_root):
-                    error_info = error_info_from_event(event)
-                    if error_info.get("error_type") == "OperationCancelled":
-                        error_info = None
-                        final_status = "cancelled"
-                    else:
-                        final_status = "failed"
-                elif not variant_event and (terminal_status := root_end_terminal_status(event, outcome_root)):
+                from framework.services.foreground_approvals import is_foreground_approval_event
+
+                if not variant_event and (terminal_status := root_event_run_status(event, outcome_root)):
                     final_status, error_info = terminal_status
-                elif not variant_event and (end_error_info := root_end_error_info(event, outcome_root)):
-                    error_info = end_error_info
-                    final_status = "failed"
-                elif not variant_event and (truncation_info := root_max_turns_truncation_info(event, outcome_root)):
-                    error_info = truncation_info
-                    final_status = "failed"
+                elif not variant_event and is_foreground_approval_event(event):
+                    final_status = "waiting_for_user"
                 if (
                     not variant_event
                     and final_status == "completed"
@@ -919,25 +940,11 @@ async def consume_agent_chat_stream(
                                 or root_end_cancelled_info(event, root_call_id) is not None
                             )
                         ):
-                            await sink.publish(
-                                {
-                                    "type": "run_cancelled",
-                                    "call_id": root_call_id,
-                                    "root_call_id": root_call_id,
-                                    "parent_call_id": None,
-                                    "content": {
-                                        "conversation_id": conversation_id,
-                                        "run_id": conversation_run_id,
-                                        "status": "cancelled",
-                                        "terminal": True,
-                                        "terminal_reason": "cancelled",
-                                    },
-                                }
-                            )
+                            await sink.publish(run_cancelled_event(conversation_id, root_call_id, conversation_run_id))
                         await sink.publish(event)
                         if not variant_event and is_root_error_event(event, root_call_id):
                             root_error_published = True
-                    except Exception as sink_exc:  # noqa: BLE001
+                    except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
                         sink_failed = True
                         logger.warning(
                             f"Agent chat event sink failed for conversation_id={conversation_id} "
@@ -948,7 +955,7 @@ async def consume_agent_chat_stream(
         final_status = "cancelled"
         error_info = None
         raise
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - persist arbitrary detached execution failures as a terminal outcome
         logger.exception("Detached chat execution failed")
         final_status = "failed"
         error_info = enrich_error_info(
@@ -964,7 +971,7 @@ async def consume_agent_chat_stream(
             try:
                 await sink.publish(error_event_factory(root_call_id, error_info))
                 root_error_published = True
-            except Exception as sink_exc:  # noqa: BLE001
+            except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
                 sink_failed = True
                 logger.warning(
                     f"Agent chat event sink failed while publishing terminal error "
@@ -995,7 +1002,7 @@ async def consume_agent_chat_stream(
                         try:
                             await sink.publish(error_event_factory(root_call_id, error_info))
                             root_error_published = True
-                        except Exception as sink_exc:  # noqa: BLE001
+                        except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
                             sink_failed = True
                             logger.warning(
                                 f"Agent chat event sink failed while publishing finalization error "
@@ -1009,21 +1016,7 @@ async def consume_agent_chat_stream(
                     final_status, error_info = settled_run.status, settled_run.error_info
                     try:
                         if not sink_failed and final_status == "cancelled":
-                            await sink.publish(
-                                {
-                                    "type": "run_cancelled",
-                                    "call_id": root_call_id,
-                                    "root_call_id": root_call_id,
-                                    "parent_call_id": None,
-                                    "content": {
-                                        "conversation_id": conversation_id,
-                                        "run_id": conversation_run_id,
-                                        "status": "cancelled",
-                                        "terminal": True,
-                                        "terminal_reason": "cancelled",
-                                    },
-                                }
-                            )
+                            await sink.publish(run_cancelled_event(conversation_id, root_call_id, conversation_run_id))
                         elif (
                             not sink_failed
                             and final_status == "failed"
@@ -1043,7 +1036,7 @@ async def consume_agent_chat_stream(
                 if lock_lease is not None:
                     try:
                         await lock_lease.release()
-                    except Exception as e:  # noqa: BLE001
+                    except Exception as e:  # noqa: BLE001 - log lease cleanup failure without replacing the terminal outcome
                         logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
                 if schedule_memory and final_status == "completed" and user_id:
                     schedule_memory_creation(
@@ -1094,11 +1087,11 @@ async def consume_agent_chat_stream(
                                 "final_status": final_status,
                             },
                         )
-                    except Exception as e:  # noqa: BLE001
+                    except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
                         logger.warning(f"LLMObs workflow annotation failed for conversation {conversation_id}: {e}")
                     try:
                         workflow_llmobs_handle.close()
-                    except Exception as e:  # noqa: BLE001
+                    except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
                         logger.warning(f"LLMObs workflow span close failed for conversation {conversation_id}: {e}")
 
     return AgentChatConsumptionResult(status=final_status, error_info=error_info, sink_failed=sink_failed)

@@ -27,13 +27,21 @@ import pytest_asyncio
 from framework.agents import history_rebuilder
 from framework.agents.message_seq import strip_seq_keys
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import clear_context, get_agent_id, get_tenant_id, get_user_id, set_tenant_context
+from framework.context.tool_context import (
+    clear_context,
+    get_agent_id,
+    get_tenant_id,
+    get_user_id,
+    service_principal_context,
+    set_tenant_context,
+)
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, validate_tenant_name
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
+from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     TRUNCATED_TOOL_RESULT_TYPE,
     count_tool_message_tokens,
@@ -46,7 +54,6 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
-from tools.internal.cached_result import get_cached_result
 
 pytestmark = [
     pytest.mark.integration,
@@ -116,11 +123,11 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     from framework.database.migration_models import ConversationPart
     from framework.models.enums import CACHED_TOOL_RESULT_KEY
     from framework.tools import result_summarizers
+    from framework.tools.builtins import cached_result as cached_result_module
     from framework.tools.result_cache import CACHED_RESULTS_TABLE
     from framework.tools.tool import bounded_tool_result_to_jsonable, is_private_artifact_read_result
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_cache
-    from tools.internal import cached_result as cached_result_module
 
     tenant = _env_tenant()
     owner = get_user_id()
@@ -260,15 +267,12 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
             assert wrong_owner.value.error_type == "CachedResultNotFound"
             with pytest.raises(ToolError):
                 await _build_from_cache(cache_id, conversation_id, "csv", runtime=sibling)
-            try:
-                set_tenant_context(disposable_processing_tenant)
+            with service_principal_context(disposable_processing_tenant):
                 async with tenant_context(disposable_processing_tenant):
                     with pytest.raises(ToolError) as wrong_tenant:
                         await get_cached_result(cache_id, runtime=_runtime(conversation_id))
                     assert wrong_tenant.value.error_type == "CachedResultNotFound"
                     assert (await client.get(url)).status_code == 404
-            finally:
-                set_tenant_context(tenant)
             csv_bytes, _, _ = await _build_from_cache(cache_id, conversation_id, "csv", runtime=runtime)
             csv_rows = list(csv.reader(io.StringIO(csv_bytes.decode("utf-8"))))
             assert csv_rows[0] == payload["fields"] and len(csv_rows) == 4_001
@@ -365,16 +369,12 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
 
 
 @pytest.mark.asyncio
-async def test_cr_cache_id_does_not_resolve_under_other_tenant():
-    """A cache_id stored under tenant A must not resolve under tenant B.
+async def test_cr_cache_id_does_not_resolve_under_other_tenant(disposable_processing_tenant):
+    """An independently bound tenant cannot read or clear another tenant's cached conversation result."""
+    from framework.database.connection import tenant_context
 
-    ``cached_results`` is a single table shared across every tenant. The only
-    pre-H14 isolation was conversation_id + a 48-bit cache_id; this asserts
-    the tenant predicate so a leaked/guessed cache_id can never cross the
-    tenant boundary (audit finding H14).
-    """
     tenant_a = _env_tenant()
-    tenant_b = f"{tenant_a}_other_{uuid.uuid4().hex[:8]}"
+    tenant_b = disposable_processing_tenant
     payload = {"items": [{"id": 1, "secret": "tenant-a-only"}], "total": 1}
 
     set_tenant_context(tenant_a)
@@ -398,15 +398,15 @@ async def test_cr_cache_id_does_not_resolve_under_other_tenant():
 
         # A different tenant, same conversation_id + cache_id: must miss on
         # every read path, and the resolver tool must raise rather than serve.
-        set_tenant_context(tenant_b)
-        assert await cache.get(conversation_id, cache_id) is None
-        assert await cache.get_items(conversation_id, cache_id) is None
-        with pytest.raises(ToolError, match=cache_id):
-            await get_cached_result(cache_id, runtime=_runtime(conversation_id))
+        with service_principal_context(tenant_b):
+            async with tenant_context(tenant_b):
+                assert await cache.get(conversation_id, cache_id) is None
+                assert await cache.get_items(conversation_id, cache_id) is None
+                with pytest.raises(ToolError, match=cache_id):
+                    await get_cached_result(cache_id, runtime=_runtime(conversation_id))
 
-        # Tenant B clearing the conversation must not delete tenant A's row.
-        await cache.clear_conversation(conversation_id)
-        set_tenant_context(tenant_a)
+                # Tenant B clearing the conversation must not delete tenant A's row.
+                await cache.clear_conversation(conversation_id)
         assert await cache.get(conversation_id, cache_id) == payload
     finally:
         set_tenant_context(tenant_a)

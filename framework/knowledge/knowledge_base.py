@@ -54,6 +54,7 @@ from framework.knowledge.kb_config import (
     KnowledgeBaseSettings,
     KnowledgeBaseSourceType,
     RemovedKnowledgeSourceTypeError,
+    TextSearchConfiguration,
     VectorField,
     parse_stored_config,
 )
@@ -179,6 +180,7 @@ class KnowledgeBase:
     multi_vector_fields = _Setting[list[VectorField]]()
     default_title_alpha = _Setting[float]()
     default_field_alphas = _Setting[dict[VectorField, float]]()
+    text_search_config = _Setting[TextSearchConfiguration]()
     reranker_model = _Setting[str | None]()
     reranker_top_n = _Setting[int]()
     source_config = _Setting[dict[str, Any]]()
@@ -276,6 +278,7 @@ class KnowledgeBase:
         s3_key = await get_s3_service(self._tenant).upload_kb_file(
             kb_id=self.id,
             local_file_path=str(file_path),
+            expected_kb_created_at=self.created_at,
         )
         try:
             return validate_kb_source_object_key(s3_key, kb_id=self.id)
@@ -295,6 +298,7 @@ class KnowledgeBase:
             self.id,
             filename,
             metadata={"kb_id": self.id, "original_filename": filename},
+            expected_kb_created_at=self.created_at,
             content_type=content_type,
         )
         try:
@@ -484,6 +488,7 @@ class KnowledgeBase:
             original_sha256=file_hash,
             processing_fingerprint=build_kb_cache_fingerprint(self),
             content=document.content,
+            expected_kb_created_at=self.created_at,
         )
         for chunk in chunks:
             chunk.metadata["kb_source_text"] = reference.model_dump()
@@ -500,6 +505,7 @@ class KnowledgeBase:
             "image_text": config,
             "tenant_id": self._tenant,
             "image_text_kb_id": self.id if config is not None else None,
+            "kb_created_at": self.created_at if self._db_backed else None,
         }
 
     def _create_source(self) -> BaseKnowledgeSource:
@@ -995,13 +1001,13 @@ class KnowledgeBase:
             indexed = await self.build_or_load(force_rebuild=True)
             if self.source_paths and not indexed:
                 raise ValueError("source rebuild produced no searchable documents")
+            await self._cleanup_orphans_against_indexed(pre_existing, indexed)
+            if self._db_backed:
+                await self._write_source_paths()
         except Exception:
             self.source_paths = previous_source_paths
             self._source = previous_source
             raise
-        await self._cleanup_orphans_against_indexed(pre_existing, indexed)
-        if self._db_backed:
-            await self._write_source_paths()
 
     async def _snapshot_existing_documents(self) -> list[dict[str, Any]]:
         """Capture full doc info (incl. document_id + s3_key) before a rebuild.
@@ -1012,11 +1018,7 @@ class KnowledgeBase:
         path→document_id derivation can't — e.g. zip-extracted docs whose
         ``document_id`` is the extracted filename, not the zip basename.
         """
-        try:
-            return list(await self.vector_db.list_documents())
-        except Exception as e:  # noqa: BLE001 — list_documents may hit a fresh KB before bootstrap
-            logger.warning(f"Could not list existing documents for orphan snapshot in KB '{self.id}': {e}")
-            return []
+        return list(await self.vector_db.list_documents())
 
     async def _cleanup_orphans_against_indexed(
         self,
@@ -1030,40 +1032,15 @@ class KnowledgeBase:
         await self._cleanup_orphan_documents(orphans)
 
     async def _cleanup_orphan_documents(self, orphans: list[dict[str, Any]]) -> None:
-        """Delete chunks + S3 objects for documents that are no longer referenced."""
+        """Delete chunks and atomically retain exact object cleanup for orphaned documents."""
         if not orphans:
             return
 
-        for doc in orphans:
-            document_id = doc.get("document_id")
-            if not document_id:
-                continue
-            try:
-                await self.vector_db.delete_document_chunks(document_id)
-            except Exception as e:  # noqa: BLE001 — log + continue so one failure doesn't block S3 cleanup
-                logger.warning(f"Failed to delete orphan chunks for document '{document_id}' in KB '{self.id}': {e}")
+        document_ids = [doc["document_id"] for doc in orphans if doc.get("document_id")]
+        await self.vector_db.delete_document_chunks_many(document_ids)
 
-        candidate_s3_keys = list(dict.fromkeys(doc["s3_key"] for doc in orphans if doc.get("s3_key")))
-        if not candidate_s3_keys:
-            return
-
-        try:
-            remaining_documents = await self.vector_db.list_documents()
-        except Exception as e:  # noqa: BLE001 — preserve source objects when live-reference verification is unavailable
-            logger.warning(
-                f"Could not verify live S3 references while cleaning orphan documents in KB '{self.id}': {e}"
-            )
-            return
-        live_s3_keys = {doc["s3_key"] for doc in remaining_documents if doc.get("s3_key")}
-        orphan_s3_keys = [s3_key for s3_key in candidate_s3_keys if s3_key not in live_s3_keys]
-        if not orphan_s3_keys:
-            return
-
-        try:
-            deleted = await get_s3_service(self._tenant).delete_kb_files(kb_id=self.id, s3_keys=orphan_s3_keys)
-            logger.info(f"Deleted {deleted}/{len(orphan_s3_keys)} orphan S3 objects for KB '{self.id}'")
-        except Exception as e:  # noqa: BLE001 — best-effort cleanup; matches chunk-deletion block above. Catches botocore ClientError/BotoCoreError (access denied, invalid bucket) without crashing replace_files after a successful vector DB rebuild.
-            logger.warning(f"Failed to delete orphan S3 objects for KB '{self.id}': {e}")
+        # Exact object cleanup was queued atomically with the chunk deletion.
+        # The durable receipt survives SDK failures, cancellation and process loss.
 
     async def process_file_incrementally(
         self,
@@ -1388,6 +1365,7 @@ class KnowledgeBase:
                 KnowledgeBaseModel(
                     id=uuid.UUID(self._id),
                     name=self.name,
+                    created_at=self.created_at,
                     is_public=self.is_public,
                     created_by_user_id=self.created_by_user_id,
                     description=self.description,

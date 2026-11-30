@@ -12,6 +12,7 @@ from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalStartRequest
 from framework.budget import tenant_budget_context
+from framework.database import clock as database_clock
 from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
@@ -20,11 +21,10 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, Knowle
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _goals_enabled_for_contoso(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
 
 
@@ -222,7 +222,7 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
     record_failure = AsyncMock(return_value=snapshot)
     overview = AsyncMock()
     monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
-    monkeypatch.setattr(conversations, "require_scoped_machine_principal", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("app.endpoints.internal_evals.require_goal_seed_environment", lambda *_args: None)
     monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,

@@ -10,9 +10,7 @@ from mcp.types import ListToolsResult, PaginatedRequestParams, Tool
 import pytest
 
 from framework.mcp import client as client_module
-from framework.mcp.client import McpClientError, StreamableHttpMcpClient
-
-pytestmark = pytest.mark.unit
+from framework.mcp.client import McpClientError, McpRequestTimeoutError, StreamableHttpMcpClient
 
 
 @pytest.fixture
@@ -28,7 +26,7 @@ def sdk_session(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         yield None, None, None
 
     monkeypatch.setattr(client_module, "streamable_http_client", transport)
-    monkeypatch.setattr(client_module, "ClientSession", lambda *_args: session)
+    monkeypatch.setattr(client_module, "_CatalogSession", lambda *_args, **_kwargs: session)
     monkeypatch.setattr(
         client_module, "assert_url_fetch_allowed", AsyncMock(return_value="https://mcp.example.com/mcp")
     )
@@ -106,11 +104,15 @@ async def test_discovery_deadline_bounds_unique_empty_pages_and_closes_resources
         return page(cursor=f"unique-{page_count}")
 
     sdk_session.list_tools.side_effect = next_unique_page
-    monkeypatch.setattr(client_module, "asyncio", SimpleNamespace(timeout=controlled_deadline))
+    monkeypatch.setattr(
+        client_module,
+        "asyncio",
+        SimpleNamespace(timeout=controlled_deadline, Event=asyncio.Event, TaskGroup=asyncio.TaskGroup),
+    )
     monkeypatch.setattr(client_module, "streamable_http_client", transport)
     monkeypatch.setattr(client_module, "_create_mcp_http_client", lambda **_kwargs: http_client)
 
-    with pytest.raises(McpClientError, match="MCP discovery failed.*TimeoutError"):
+    with pytest.raises(McpRequestTimeoutError, match="^MCP server request timed out$"):
         await StreamableHttpMcpClient(read_timeout_seconds=17.0).discover("https://mcp.example.com/mcp")
 
     assert configured_budgets == [17.0]

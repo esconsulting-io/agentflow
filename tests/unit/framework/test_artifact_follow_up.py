@@ -26,8 +26,6 @@ from framework.plugins.contracts import ScopeRef
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _kb_scope() -> KnowledgeBaseScopeProjection:
     return KnowledgeBaseScopeProjection(
@@ -120,7 +118,6 @@ def test_goal_progress_after_artifact_action_job_id_is_deterministic():
     assert first.startswith("artifact_goal_progress_")
 
 
-@pytest.mark.asyncio
 async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
     with (
         patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
@@ -165,7 +162,6 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
     }
 
 
-@pytest.mark.asyncio
 async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs():
     with (
         patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
@@ -196,7 +192,6 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     }
 
 
-@pytest.mark.asyncio
 async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_failure():
     error = RuntimeError("database unavailable")
     with (
@@ -243,7 +238,6 @@ def test_build_artifact_action_follow_up_prompt_is_self_contained():
     assert "durable goal continuation" in prompt
 
 
-@pytest.mark.asyncio
 async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
     snapshot = _snapshot()
@@ -291,7 +285,8 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         action_name="choice_selected",
         event_id="evt_abc",
     )
-    assert runner_kwargs["run_on_duplicate_seed"] is True
+    assert runner_kwargs["run_on_incomplete_duplicate_seed"] is True
+    assert runner_kwargs["background"] is True
     assert runner_kwargs["extra_metadata"] == {
         "fully_hidden": True,
         "artifact_id": "art_123",
@@ -307,7 +302,6 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     assert result.error is None
 
 
-@pytest.mark.asyncio
 async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
     with (
         patch(
@@ -338,7 +332,6 @@ async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
     assert request_context.memory_enabled is False
 
 
-@pytest.mark.asyncio
 async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
     snapshot = _snapshot()
@@ -380,7 +373,6 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
     checkpoint_mock.assert_awaited_once_with("goal_1", "root_1")
 
 
-@pytest.mark.asyncio
 async def test_trigger_artifact_action_follow_up_propagates_run_failure():
     """A failed follow-up run must propagate its error onto the result so the
     fire-and-forget caller leaves an observable failure trail."""
@@ -414,7 +406,6 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
     assert result.error == error
 
 
-@pytest.mark.asyncio
 async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failure():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
     error = {"error_type": "ChatError", "error_message": "boom"}
@@ -456,7 +447,6 @@ async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failu
     assert checkpoint.actor_id == "artifact_action_follow_up"
 
 
-@pytest.mark.asyncio
 async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_cannot_be_recorded():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
     error = {"error_type": "ChatError", "error_message": "boom"}
@@ -492,7 +482,6 @@ async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_
     record_checkpoint_mock.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_progress_returns_none():
     snapshot = _snapshot(status="waiting")
     blocked_snapshot = _snapshot(status="blocked", version=3)
@@ -519,7 +508,6 @@ async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_prog
     assert checkpoint.metadata["error"]["error_type"] == "MissingGoalProgressSnapshot"
 
 
-@pytest.mark.asyncio
 async def test_trigger_goal_progress_after_artifact_action_raises_when_missing_progress_checkpoint_fails():
     snapshot = _snapshot(status="waiting")
 
@@ -540,7 +528,6 @@ async def test_trigger_goal_progress_after_artifact_action_raises_when_missing_p
     record_checkpoint_mock.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_progress_raises():
     snapshot = _snapshot(status="waiting")
     blocked_snapshot = _snapshot(status="blocked", version=3)

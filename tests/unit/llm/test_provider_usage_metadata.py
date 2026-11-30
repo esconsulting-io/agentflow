@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from framework.llm.litellm_service import _provider_usage_metadata
+from framework.billing.provider_usage_recording import provider_usage_metadata
 
 
 def test_provider_usage_metadata_preserves_simple_namespace_usage_details():
@@ -11,7 +11,7 @@ def test_provider_usage_metadata_preserves_simple_namespace_usage_details():
         input_tokens_details=SimpleNamespace(cached_tokens=7),
     )
 
-    metadata = _provider_usage_metadata(usage)
+    metadata = provider_usage_metadata(usage)
 
     assert metadata == {
         "provider_usage": {

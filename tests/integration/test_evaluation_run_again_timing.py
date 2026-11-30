@@ -242,6 +242,12 @@ async def test_created_agent_handoff_is_read_back_by_origin_without_crossing_exp
                 "name": "Durable handoff",
                 "description": "Preserved result",
                 "candidate_id": "recommendation-1",
+                "source_change": None,
+                "initial_configuration_fingerprint": None,
+                "validation_run_id": None,
+                "validation_candidate_position": None,
+                "validation_question_count": None,
+                "validation_trials_per_question": None,
             }
         ]
         assert await _created_agents_for_session(experiment_id + "-other") == []

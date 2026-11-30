@@ -9,8 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from framework.llm.providers import bedrock_identity as identity
 from framework.logging.enhanced_logger import get_logger
-from framework.services import bedrock_identity as identity
 from framework.services.tenant_llm_service import _platform_bedrock_default_chain_components as resolve
 
 

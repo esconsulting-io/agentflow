@@ -8,8 +8,6 @@ from framework.tools.sandbox.import_policy import (
     validate_sandbox_module_imports,
 )
 
-pytestmark = pytest.mark.unit
-
 
 def test_sandbox_import_restriction_flags() -> None:
     assert sandbox_import_restriction_flags() == ["--deny-import", "--no-remote", "--no-npm"]

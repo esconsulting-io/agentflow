@@ -31,7 +31,7 @@ from framework.agents.registry_errors import (
 )
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 from framework.context.tool_context import ensure_request_cache
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.extensions.catalog_exposure import exposed_tool_name_count
 from framework.models.agent_models import AgentConfig
 from framework.observability.tracing import start_span
@@ -143,7 +143,9 @@ async def _cached_agent_integration_availability_is_current(
         # Reuse those validated definitions and check only mutable integration
         # state. Reconstructing tools here reopens a catalog session per tool
         # and mutates the shared cached agent even when validation fails.
-        available_tools = await filter_required_integration_tools(list(dependent_tools), tenant_id=get_current_tenant())
+        available_tools = await filter_required_integration_tools(
+            list(dependent_tools), tenant_id=require_resolved_tenant_name()
+        )
         current_available = frozenset(tool.name for tool in available_tools)
         if current_available & dependent_tool_names != (cached_available_tool_names & dependent_tool_names):
             return False
@@ -207,7 +209,7 @@ class DatabaseBackedRegistry:
 
     def _tenant_key(self) -> str:
         """Get the current tenant key for cache scoping."""
-        return get_current_tenant() or "_default"
+        return require_resolved_tenant_name()
 
     def cached_performance_stats(self, agent_id: str) -> dict[str, Any] | None:
         """Inspect process-local statistics without loading or validating a runtime."""

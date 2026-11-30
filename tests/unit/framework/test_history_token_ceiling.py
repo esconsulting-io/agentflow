@@ -16,8 +16,6 @@ import framework.agents.conversation_memory as conv_memory
 from framework.agents.conversation_memory import ConversationMemoryManager, _per_message_token_counts
 from framework.agents.message_seq import SEQ_KEY
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.asyncio
 async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(monkeypatch):
@@ -47,7 +45,7 @@ async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(mon
     manager._token_memo_lock = memo_lock
     monkeypatch.setattr(
         conv_memory,
-        "_litellm_token_counter",
+        "count_local_tokens",
         lambda *, model, messages=None, text=None, tools=None: (  # noqa: ARG005
             _count_provider_payload(messages or [], model) + (len(str(tools)) if tools else 0)
         ),

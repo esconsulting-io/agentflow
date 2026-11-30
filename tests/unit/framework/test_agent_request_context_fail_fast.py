@@ -6,7 +6,6 @@ from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptContext
 
 
-@pytest.mark.asyncio
 async def test_prepare_run_binds_tools_before_propagating_request_context_failures(monkeypatch):
     agent = Agent(name="ContextStrictAgent")
     context = ExecutionContext(call_id="root_call", root_call_id="root_call")

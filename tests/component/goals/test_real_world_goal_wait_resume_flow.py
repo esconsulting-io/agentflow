@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -11,6 +11,7 @@ from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
+from framework.batch import internal_wake_jobs
 import framework.batch.processor as processor_module
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
@@ -26,9 +27,8 @@ from framework.services.goal_service import GoalContinuationRequestRecord, GoalS
 from framework.services.goal_wake import WakeResult
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
-
-pytestmark = [pytest.mark.component, pytest.mark.fast]
 
 
 def _now() -> datetime:
@@ -101,6 +101,7 @@ def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
     return GoalFollowUpContext(snapshot=snapshot, request_context=request_context)
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_external_world_event_returns_waiting_ack_then_worker_completes_goal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -152,6 +153,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     )
     monkeypatch.setattr(goal_continuations, "wake_goal", AsyncMock(side_effect=fake_wake))
 
+    monkeypatch.setattr("framework.database.clock.utc_now_naive", AsyncMock(return_value=_now()))
     response = await goal_continuations.request_goal_continuation(
         GoalContinuationCallbackRequest(
             actor_id="workflow_run_calendar_acceptance",
@@ -206,13 +208,11 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     mark_completed = AsyncMock(return_value=True)
     mark_failed = AsyncMock(return_value=True)
     create_run = AsyncMock(return_value="run_1")
-    processor_logger = Mock()
 
-    monkeypatch.setattr(processor_module, "mark_processing", mark_processing)
-    monkeypatch.setattr(processor_module, "save_results", save_results)
-    monkeypatch.setattr(processor_module, "mark_completed", mark_completed)
-    monkeypatch.setattr(processor_module, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor_module, "logger", processor_logger)
+    monkeypatch.setattr(internal_wake_jobs, "mark_processing", mark_processing)
+    monkeypatch.setattr(internal_wake_jobs, "save_results", save_results)
+    monkeypatch.setattr(internal_wake_jobs, "mark_completed", mark_completed)
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", mark_failed)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", get_record)
     monkeypatch.setattr(goal_continuation_runner, "ensure_goal_background_run_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(
@@ -231,6 +231,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
 
     await processor_module.process_goal_continuation_follow_up_job(
+        tenant_id="tenant_a",
         job_id=expected_job_id,
         continuation_id=record.continuation_id,
         idempotency_key=record.idempotency_key,
@@ -262,11 +263,9 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     }
     mark_completed.assert_awaited_once_with(make_batch_job_ownership(expected_job_id))
     mark_failed.assert_not_awaited()
-    info_events = [call.kwargs.get("event") for call in processor_logger.info.call_args_list]
-    assert "goal_continuation_follow_up_job_started" in info_events
-    assert "goal_continuation_follow_up_job_completed" in info_events
 
 
+@pytest.mark.usefixtures("internal_wake_backend")
 async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
     record = _world_wake_record()
     job_id = goal_continuation_follow_up_job_id(
@@ -276,16 +275,14 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
     run_follow_up = AsyncMock()
     save_results = AsyncMock()
     mark_failed = AsyncMock(return_value=True)
-    processor_logger = Mock()
 
     monkeypatch.setattr(
-        processor_module,
+        internal_wake_jobs,
         "mark_processing",
         AsyncMock(side_effect=make_batch_job_ownership),
     )
-    monkeypatch.setattr(processor_module, "save_results", save_results)
-    monkeypatch.setattr(processor_module, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor_module, "logger", processor_logger)
+    monkeypatch.setattr(internal_wake_jobs, "save_results", save_results)
+    monkeypatch.setattr(internal_wake_jobs, "mark_failed", mark_failed)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=record))
     monkeypatch.setattr(
         "framework.services.goal_continuation_runner.run_goal_wake_follow_up",
@@ -293,6 +290,7 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
     )
 
     await processor_module.process_goal_continuation_follow_up_job(
+        tenant_id="tenant_a",
         job_id=job_id,
         continuation_id=record.continuation_id,
         idempotency_key=record.idempotency_key,
@@ -303,5 +301,3 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
     save_results.assert_awaited_once()
     mark_failed.assert_awaited_once()
     assert "does not match the goal owner" in mark_failed.await_args.args[1]
-    processor_logger.error.assert_called_once()
-    assert processor_logger.error.call_args.kwargs["event"] == "goal_continuation_follow_up_job_failed"

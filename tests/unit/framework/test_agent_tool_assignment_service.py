@@ -19,8 +19,6 @@ from framework.services.agent_tool_assignment_service import (
     require_active_agent_tools,
 )
 
-pytestmark = pytest.mark.unit
-
 
 class _Result:
     """Result whose rows are only readable while the owning session is open.
@@ -80,7 +78,6 @@ def _row(agent_id: str, agent_name: str, tool_name: str | None, *, config: dict 
     )
 
 
-@pytest.mark.asyncio
 async def test_reader_batches_active_assignments_and_keeps_zero_tool_agents() -> None:
     db = _Database(
         [
@@ -133,7 +130,6 @@ async def test_reader_batches_active_assignments_and_keeps_zero_tool_agents() ->
     assert params == {"agent_ids": ["agent-a", "agent-b"]}
 
 
-@pytest.mark.asyncio
 async def test_reader_empty_filter_avoids_database_query() -> None:
     db = _Database([])
 
@@ -171,7 +167,6 @@ async def test_mcp_catalog_status_controls_hydration_and_dispatch_authority(stat
             await require_active_agent_tools(db, agent_id, [row.tool_name])
 
 
-@pytest.mark.asyncio
 async def test_child_id_reader_preserves_relationship_only_filter_contract() -> None:
     db = _Database([("child-a",), ("child-b",)])
 
@@ -186,7 +181,6 @@ async def test_child_id_reader_preserves_relationship_only_filter_contract() -> 
     assert params == {}
 
 
-@pytest.mark.asyncio
 async def test_reader_rejects_falsey_non_object_catalog_configuration() -> None:
     db = _Database([_row("agent-a", "AgentA", "alpha", config=[])])
 
@@ -194,7 +188,6 @@ async def test_reader_rejects_falsey_non_object_catalog_configuration() -> None:
         await get_active_agent_tool_assignments(db, ["agent-a"])
 
 
-@pytest.mark.asyncio
 async def test_dispatch_authority_requires_every_requested_tool_to_remain_active() -> None:
     db = _Database([_row("agent-a", "AgentA", "still_active", config={})])
 
@@ -204,7 +197,6 @@ async def test_dispatch_authority_requires_every_requested_tool_to_remain_active
         await require_active_agent_tools(db, "agent-a", ["still_active", "disabled_during_turn"])
 
 
-@pytest.mark.asyncio
 async def test_dispatch_authority_rejects_changed_approval_policy() -> None:
     original_db = _Database([_row("agent-a", "AgentA", "send_email", config={"require_approval": False})])
     original = (await get_active_agent_tool_assignments(original_db, ["agent-a"]))["agent-a"]
@@ -219,7 +211,6 @@ async def test_dispatch_authority_rejects_changed_approval_policy() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_authority_rejects_changed_child_approval_policy() -> None:
     original_db = _Database([("parent", "child", "Child", {"require_approval": False}, "v1", {})])
     original = (await get_active_sub_agent_relationships(original_db, ["parent"]))["parent"]
@@ -234,7 +225,6 @@ async def test_sub_agent_authority_rejects_changed_child_approval_policy() -> No
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "value"),
     [

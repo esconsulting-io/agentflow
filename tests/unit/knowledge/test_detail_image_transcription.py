@@ -17,7 +17,7 @@ from framework.knowledge.sources.image_text import (
 )
 from framework.services import ServiceRegistry
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize("dimensions", [(1378, 137), (2190, 219), (654, 397)])

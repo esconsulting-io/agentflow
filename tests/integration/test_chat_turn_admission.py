@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 import uuid
 
 from fastapi import FastAPI
@@ -17,7 +18,8 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import execution as execution_endpoint, shared as shared_endpoint
+from app import agent_start_service as execution_endpoint
+from app.endpoints import execution as execution_routes, shared as shared_endpoint
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -35,12 +37,12 @@ OWNER = canonical_test_user_id("chat-admission-owner")
 
 
 @pytest.fixture
-async def chat(bootstrapped_tenant):
-    """The chat registry bootstraps system agents, so the turn runs on the bootstrapped tenant."""
-    principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=bootstrapped_tenant)
+async def chat(processing_tenant):
+    """Own the funded chat's catalog and accounting; the registry performs normal bootstrap."""
+    principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=processing_tenant)
     app = FastAPI()
-    app.include_router(execution_endpoint.router, prefix="/api/v1")
-    app.dependency_overrides[execution_endpoint.get_current_principal] = lambda: principal
+    app.include_router(execution_routes.router, prefix="/api/v1")
+    app.dependency_overrides[execution_routes.get_current_principal] = lambda: principal
     try:
         previous_registry = shared_endpoint.get_agent_registry()
     except RuntimeError:
@@ -52,6 +54,7 @@ async def chat(bootstrapped_tenant):
             id=f"admission_agent_{uuid.uuid4().hex}",
             name=f"Admission{uuid.uuid4().hex}",
             is_system_agent=False,
+            retrieval_mode="both",  # This fixture verifies the configured policy persisted during admission.
             llm_config={"model": "openai/gpt-5.4"},
         )
     )
@@ -203,6 +206,33 @@ async def test_busy_turn_keeps_admitted_input_and_returns_retryable_503(chat, mo
     assert await _error_types(conversation_id) == []
 
 
+@pytest.mark.parametrize("origin_type", [None, "goal_progress"])
+async def test_conversation_stop_reaches_older_wait_beyond_first_page(chat, monkeypatch, origin_type):
+    from app.endpoints import cancellation
+
+    _, _, conversation_id = chat
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversation_runs (id, conversation_id, root_call_id, status, extra_metadata, updated_at)
+            SELECT 'run_stop_' || n, :conversation, 'root_stop_' || n,
+                   CASE WHEN n = 0 THEN 'waiting_for_user' WHEN n = 52 THEN 'completed' ELSE 'running' END,
+                   jsonb_build_object('origin_type', CASE WHEN n IN (0, 52) THEN 'goal_progress' ELSE 'user_chat' END),
+                   now() + interval '1 second' * n
+            FROM generate_series(0, 52) AS n
+        """),
+            {"conversation": conversation_id},
+        )
+    cancel = AsyncMock(return_value=True)
+    monkeypatch.setattr(cancellation, "cancel_call", cancel)
+    monkeypatch.setattr(cancellation, "_safe_mark_children_cancelled", AsyncMock(return_value=True))
+    monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=True))
+    expected = {"root_stop_0"} if origin_type else {f"root_stop_{n}" for n in range(52)}
+    result = await cancel_active_runs_for_conversation(conversation_id, origin_type=origin_type, require_settled=True)
+    assert set(result) == expected
+    assert {call.args[0] for call in cancel.await_args_list} == expected
+
+
 async def test_cancel_while_waiting_settles_run_and_keeps_input(chat):
     client, agent_id, conversation_id = chat
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
@@ -223,6 +253,51 @@ async def test_cancel_while_waiting_settles_run_and_keeps_input(chat):
     run = await _run_row(conversation_id, message_id)
     assert run.status == "cancelled" and run.root_turn_generation is None
     assert await ConversationService.get_conversation_part(message_id, conversation_id=conversation_id) is not None
+
+
+async def test_postgres_admission_rejects_concurrent_input_without_the_redis_preflight(chat, monkeypatch):
+    client, agent_id, conversation_id = chat
+    barrier = asyncio.Barrier(2)
+    real_accept = execution_endpoint.accept_chat_turn
+
+    async def accept_together(**kwargs):
+        async with asyncio.timeout(5):
+            await barrier.wait()
+        return await real_accept(**kwargs)
+
+    async def skip_preflight(**_kwargs):
+        pass
+
+    monkeypatch.setattr(execution_endpoint, "accept_chat_turn", accept_together)
+    monkeypatch.setattr(execution_endpoint, "_guard_conversation_turn_serialization", skip_preflight)
+    holder = await acquire_root_turn(conversation_id, "background-follow-up")
+    assert holder is not None
+    message_ids = [f"up_{uuid.uuid4().hex[:12]}" for _ in range(2)]
+    requests = [
+        asyncio.create_task(_post(client, agent_id, conversation_id, message_id, stream=False))
+        for message_id in message_ids
+    ]
+    try:
+        completed, pending = await asyncio.wait(requests, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        assert len(completed) == len(pending) == 1
+        rejected = next(iter(completed)).result()
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.headers["X-AgentFlow-Error-Code"] == "turn_in_flight"
+        runs = await ConversationService.list_runs(conversation_id)
+        assert len(runs) == 1 and runs[0].message_id in message_ids
+        assert runs[0].status == "running"
+        assert await cancel_active_runs_for_conversation(conversation_id, require_settled=True)
+        accepted = await asyncio.wait_for(next(iter(pending)), timeout=5)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["run_status"] == "cancelled"
+        parts = await ConversationService.get_conversation_parts(conversation_id)
+        assert [part.id for part in parts if part.part_type == "user"] == [runs[0].message_id]
+        assert (await _run_row(conversation_id, runs[0].message_id)).status == "cancelled"
+    finally:
+        for request in requests:
+            request.cancel()
+        await asyncio.gather(*requests, return_exceptions=True)
+        await release_root_turn(holder.authority)
 
 
 async def test_stream_announces_a_wait_only_when_acquisition_waits(chat, lease_released, monkeypatch):

@@ -18,8 +18,8 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
+from app.agent_start_service import _compare_variant_root_call_id
 from app.endpoints import conversations
-from app.endpoints.execution import _compare_variant_root_call_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -120,7 +120,6 @@ def _install_compare_variant_world(
     monkeypatch.setattr(conversations, "wait_for_call_inactive", runs.wait_for_call_inactive)
 
 
-@pytest.mark.asyncio
 async def test_selection_stops_if_authorized_conversation_disappears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

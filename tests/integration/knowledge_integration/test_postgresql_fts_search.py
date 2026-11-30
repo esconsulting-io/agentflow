@@ -17,7 +17,6 @@ from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.knowledge,
     pytest.mark.database,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]

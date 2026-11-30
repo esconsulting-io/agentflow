@@ -12,8 +12,23 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
-pytestmark = pytest.mark.unit
+
+@pytest.fixture(autouse=True)
+def resolved_credential_identity(monkeypatch):
+    target = "framework.knowledge.embedders.litellm_embedder"
+    monkeypatch.setattr(f"{target}.get_tenant_id", lambda: "cache-metric-tenant")
+    monkeypatch.setattr(
+        f"{target}.resolve_tenant_litellm_credentials",
+        AsyncMock(
+            return_value=ResolvedLiteLLMCredentials(
+                billing_scope_id="fixture-scope", credential_version_id="fixture-key-version"
+            )
+        ),
+    )
+    monkeypatch.setattr(f"{target}.capture_provider_charge_plan", AsyncMock(return_value=None))
+    monkeypatch.setattr(f"{target}.validate_tenant_embedding_model", AsyncMock(return_value=None))
 
 
 @pytest.fixture()
@@ -44,7 +59,6 @@ def _build_embedder() -> LiteLLMEmbedder:
     return LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
 
-@pytest.mark.asyncio
 async def test_embed_query_cache_miss_emits_miss_metric(admitted_budget_context, _mock_metrics_client, _mock_budget):
     embedder = _build_embedder()
 
@@ -53,7 +67,7 @@ async def test_embed_query_cache_miss_emits_miss_metric(admitted_budget_context,
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
+            "litellm.aembedding",
             side_effect=_fake_aembedding,
         ),
         patch(
@@ -77,20 +91,20 @@ async def test_embed_query_cache_miss_emits_miss_metric(admitted_budget_context,
     assert "model:openai/text-embedding-3-small" in tags
 
 
-@pytest.mark.asyncio
-async def test_embed_query_cache_hit_emits_hit_metric(_mock_metrics_client, _mock_budget):
+async def test_embed_query_cache_hit_emits_hit_metric(admitted_budget_context, _mock_metrics_client, _mock_budget):
     embedder = _build_embedder()
-    embedder._query_cache[(embedder.model, "warm query")] = [0.5, 0.6, 0.7]
 
-    # Guard: aembedding should NOT be called on a cache hit.
-    async def _should_not_be_called(**_kwargs):
-        raise AssertionError("aembedding should not be invoked on cache hit")
-
-    with patch(
-        "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
-        side_effect=_should_not_be_called,
+    with (
+        patch(
+            "litellm.aembedding",
+            new=AsyncMock(return_value=MagicMock(data=[{"embedding": [0.5, 0.6, 0.7]}])),
+        ) as provider,
+        patch.object(LiteLLMEmbedder, "_safe_record_embedding_usage", new=AsyncMock()),
     ):
+        await embedder.embed_query("warm query")
+        _mock_metrics_client.reset_mock()
         result = await embedder.embed_query("warm query")
+        provider.assert_awaited_once()
 
     assert result == [0.5, 0.6, 0.7]
 
@@ -105,7 +119,6 @@ async def test_embed_query_cache_hit_emits_hit_metric(_mock_metrics_client, _moc
     assert "model:openai/text-embedding-3-small" in tags
 
 
-@pytest.mark.asyncio
 async def test_embed_query_empty_input_skips_cache_metric(_mock_metrics_client, _mock_budget):
     """Empty/whitespace-only queries short-circuit before the cache path —
     no metric should fire on pure no-op calls.
@@ -122,7 +135,6 @@ async def test_embed_query_empty_input_skips_cache_metric(_mock_metrics_client, 
     assert cache_calls == []
 
 
-@pytest.mark.asyncio
 async def test_emit_cache_metric_swallows_metrics_client_errors(_mock_budget):
     """A broken MetricsClient must not break embedding calls — the emit
     helper swallows every narrow exception path.

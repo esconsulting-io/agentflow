@@ -46,7 +46,9 @@ async def enqueue_goal_start_follow_up(
         model_policy_overlay=model_policy_overlay,
         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
-    await create_job(job_id, user_id, [], metadata)
+    existing = await create_job(job_id, user_id, [], metadata, retry_failed=True)
+    if existing is not None:
+        return job_id
     logger.info(
         "Goal start follow-up job enqueued",
         event="goal_start_follow_up_job_enqueued",

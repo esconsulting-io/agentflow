@@ -1,3 +1,7 @@
+import asyncio
+from threading import Barrier
+from types import SimpleNamespace
+
 import pytest
 
 from framework.exceptions import MalformedSchemaError, ToolValidationError
@@ -8,10 +12,7 @@ from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, bounded_tool_result_to_jsonable
 
-pytestmark = pytest.mark.unit
 
-
-@pytest.mark.asyncio
 async def test_failed_runtime_tool_reports_public_inputs_without_serializing_private_runtime():
     async def reject_source(source: str, *, runtime: ToolRuntimeContext) -> None:
         assert runtime.conversation.history
@@ -21,7 +22,6 @@ async def test_failed_runtime_tool_reports_public_inputs_without_serializing_pri
         name="runtime_failure_probe",
         description="Reject invalid source",
         func=reject_source,
-        strict_runtime_contract=True,
     )
     runtime = build_tool_runtime_context(
         call_id="runtime_failure", conversation_history=[{"role": "user", "content": "private history"}]
@@ -130,6 +130,44 @@ def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
     assert tool.source == "toolkit"
     assert tool.persistent_metadata == {"module_name": "acme-tools", "version": 3}
     assert captured == {"timeout": 7.0}
+
+
+async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(monkeypatch):
+    from framework.tools.sandbox import deno_executor
+
+    tool = tool_runtime_from_data(
+        ToolData(
+            id="deadline-check",
+            name="deadline_check",
+            description="Return the deadline received by the worker.",
+            function_code="export function deadline_check() { return true; }",
+            configuration={
+                "secure_execution": True,
+                "sandbox_mode": "deno",
+                "execution_timeout": 10,
+                "export_name": "deadline_check",
+                "param_names": [],
+            },
+            source="toolkit",
+        )
+    )
+    both_started = Barrier(2)
+    execute = deno_executor.DenoSandboxExecutor.execute_export
+
+    def concurrent_execute(self, **kwargs):
+        both_started.wait(timeout=5)
+        return execute(self, **kwargs)
+
+    monkeypatch.setattr(tool_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(deno_executor.DenoSandboxExecutor, "execute_export", concurrent_execute)
+    monkeypatch.setattr(
+        deno_executor, "get_sandbox_worker_pool", lambda: SimpleNamespace(invoke=lambda **request: request["timeout"])
+    )
+
+    results = await asyncio.gather(
+        tool._execute_securely({}, execution_timeout=7.0), tool._execute_securely({}, execution_timeout=21.0)
+    )
+    assert results == [7.0, 21.0]
 
 
 def test_persisted_function_code_tool_validates_provided_args_schema():
@@ -316,7 +354,6 @@ def test_bounded_jsonable_small_container_still_serialized():
     assert bounded_tool_result_to_jsonable(payload) == payload
 
 
-@pytest.mark.asyncio
 async def test_hidden_runtime_does_not_mask_tool_failure_or_make_it_retryable():
     async def failing_tool(query: str, *, runtime: ToolRuntimeContext):
         assert runtime.conversation.history[0]["content"] == "prior request"
@@ -326,7 +363,6 @@ async def test_hidden_runtime_does_not_mask_tool_failure_or_make_it_retryable():
         name="failing_runtime_tool",
         description="Failure boundary probe",
         func=failing_tool,
-        strict_runtime_contract=True,
     )
     events = [
         event

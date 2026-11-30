@@ -32,5 +32,4 @@ from framework.spreadsheets.models import SpreadsheetContent
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
-    """**Spreadsheet:** Create by emitting its `<spreadsheet>` tag."""
     return {"title": content.get("title", "Spreadsheet"), "subtitle": None}

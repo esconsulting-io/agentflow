@@ -6,15 +6,14 @@ import asyncio
 from dataclasses import dataclass
 import hashlib
 
-from framework.context.tool_context import get_auth_principal, get_tenant_id
-from framework.database.connection import get_current_tenant
+from framework.context.tool_context import get_auth_principal
+from framework.database.connection import require_resolved_tenant_name, tenant_context
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.litellm_service import LiteLLMService
+from framework.llm.litellm_service import LiteLLMService, get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import conversation_title_store
-from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
 
@@ -49,7 +48,7 @@ class ConversationTitleService:
 
     @staticmethod
     def _current_tenant() -> str:
-        return get_tenant_id() or get_current_tenant() or ""
+        return require_resolved_tenant_name()
 
     async def generate_title(
         self,
@@ -80,9 +79,9 @@ class ConversationTitleService:
 
         # Reserve before any await; callers share the database lookup and model
         # request without serializing unrelated conversations behind a lock.
-        generation = _InflightGeneration(
-            task=asyncio.create_task(
-                self._do_generate_title(
+        async def generate_in_tenant() -> str | None:
+            async with tenant_context(tenant):
+                return await self._do_generate_title(
                     message,
                     conversation_id,
                     max_length,
@@ -91,7 +90,9 @@ class ConversationTitleService:
                     user_seq=user_seq,
                     claim_token=claim_token,
                 )
-            ),
+
+        generation = _InflightGeneration(
+            task=asyncio.create_task(generate_in_tenant()),
             force=force,
             message=message,
         )
@@ -139,11 +140,7 @@ class ConversationTitleService:
             return fallback_title if changed else None
 
         try:
-            if not self.llm_service:
-                try:
-                    self.llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-                except ValueError:
-                    self.llm_service = self._auto_initialize_llm_service(resolved_model.model)
+            llm_service = self.llm_service if self.llm_service is not None else get_llm_service()
 
             # Create a simple prompt for the LLM to generate a title
             messages = [
@@ -176,7 +173,7 @@ class ConversationTitleService:
             from framework.llm.service_tier import get_background_service_tier
 
             title_event_seed = message if user_seq is None else f"{user_seq}:{message}"
-            response = await self.llm_service.create_chat_completion(
+            response = await llm_service.create_chat_completion(
                 messages=messages,
                 model=resolved_model.model,
                 max_tokens=TITLE_MAX_TOKENS,
@@ -240,17 +237,6 @@ class ConversationTitleService:
                 conversation_id, fallback_title, user_seq=user_seq, claim_token=claim_token
             )
             return fallback_title if changed else None
-
-    def _auto_initialize_llm_service(self, model: str) -> LiteLLMService:
-        """Auto-initialize LLM service using title-specific configuration (supports 100+ providers via LiteLLM)."""
-        # Create LiteLLM service with title-specific defaults
-        llm_service = LiteLLMService()
-
-        # Register it in ServiceRegistry for future use
-        ServiceRegistry.register("llm_service", llm_service)
-        logger.info(f"Auto-initialized LiteLLM service for title generation with model: {model}")
-
-        return llm_service
 
     def get_fallback_title(self, message: str, max_length: int = 50) -> str:
         """Generate a fallback title when LLM generation fails."""

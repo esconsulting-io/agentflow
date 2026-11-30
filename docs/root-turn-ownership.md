@@ -228,7 +228,10 @@ available, keep work paused and repair forward under explicit rollout authority.
 Pods built before this contract serialize root turns only through the Redis key
 `agentflow_conversation_follow_up_lock:{tenant}:{conversation}` (960 s TTL).
 Pods on this contract claim that same key before acquiring the PostgreSQL lease
-and hold it until release. A shared healthy Redis bridge coordinates root
+with a TTL equal to their 60-second database lease. A live owner renews its
+Redis token before renewing the database lease. Losing the token revokes the
+turn. A crashed current writer leaves at most one lease period on its key. An
+older writer retains the TTL it set. A shared healthy Redis bridge coordinates root
 acquisition between those versions. When Redis is unavailable a pod continues
 under PostgreSQL alone; that fallback does not provide cross-protocol mutual
 exclusion with old Redis-only writers. The bridge never replaces the coordinated
@@ -237,3 +240,22 @@ all-writer drain required above.
 The Redis key claim is removed in the release after every API and worker
 replica runs this contract. Before that release ships, confirm no replica runs
 an image older than this contract.
+
+## Admission and request coordination
+
+Chat acceptance is serialized in PostgreSQL: `accept_chat_turn` locks the
+conversation, refuses another in-flight run, and inserts its accepted run in
+that transaction. Failed-turn retry admission uses the same conversation lock.
+The Redis conversation preflight provides early conflict responses and also
+coordinates with DELETE's cancel/truncate span; it is not the only fence against
+concurrent chat acceptance. Do not remove it without replacing that truncation
+coordination. Its explicit release follows acceptance, before root-lease waiting.
+
+The message-scoped request lock separately suppresses duplicate requests for
+one call identity. The legacy Redis bridge above coordinates old root writers;
+the PostgreSQL lease owns generated writes. Goal slot checks defer hidden work
+behind an admitted root run. These contracts have different lifetimes and must
+not be replaced by a single foreground-run uniqueness rule: direct tool and
+sub-agent calls admit distinct run identities before waiting for the root lease,
+so multiple queued direct invocations are valid. Existing queued work must keep
+its identity, cancellation and lease acquisition behavior.

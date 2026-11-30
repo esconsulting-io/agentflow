@@ -19,7 +19,7 @@ from framework.database.connection import get_async_session, set_current_tenant,
 from framework.database.migration_models import Agent, AgentMcpExposure, AgentMcpGrant
 from framework.utils.encryption import get_encryption_service
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @dataclass(frozen=True)

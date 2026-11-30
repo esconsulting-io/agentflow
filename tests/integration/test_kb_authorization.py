@@ -66,6 +66,7 @@ async def _authorize(agent_id: str, kb_ids: list[str], principal):
     )
 
 
+@pytest.mark.protected_behavior("security-0043")
 @pytest.mark.parametrize("kb_count", [1, 50])
 async def test_chat_turn_kb_authorization_reads_two_statements_at_any_kb_count(
     processing_tenant, forbid_kb_loads, kb_count
@@ -94,6 +95,7 @@ async def test_chat_turn_kb_authorization_reads_two_statements_at_any_kb_count(
     assert "FROM knowledge_bases" in statements[1]
 
 
+@pytest.mark.protected_behavior("security-0044")
 async def test_chat_turn_kb_authorization_refuses_unassigned_out_of_scope_and_unreadable_kbs(
     processing_tenant, forbid_kb_loads
 ):
@@ -133,6 +135,7 @@ async def test_chat_turn_kb_authorization_refuses_unassigned_out_of_scope_and_un
         assert (refused.value.status_code, refused.value.body.message) == (status_code, detail)
 
 
+@pytest.mark.protected_behavior("security-0039")
 async def test_chat_turn_kb_authorization_applies_signed_runtime_decisions(processing_tenant, forbid_kb_loads):
     """Fails when a KB disabled by the caller's signed runtime decisions is still searchable in chat."""
     kb = _kb("Scoped off", owner_provider="fake", owner_scope_type="account", owner_scope_id="athens")
@@ -160,6 +163,7 @@ async def _request(principal, method: str, path: str):
         app.dependency_overrides.pop(get_current_user, None)
 
 
+@pytest.mark.protected_behavior("security-0046")
 async def test_delete_refuses_a_kb_the_signed_runtime_scope_disables(source_kb, processing_tenant, monkeypatch):
     """Fails when a runtime decision that disables a KB still lets its owner delete it."""
     kb, _database = source_kb
@@ -181,6 +185,7 @@ async def test_delete_refuses_a_kb_the_signed_runtime_scope_disables(source_kb, 
         assert await session.scalar(sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == UUID(kb.id)))
 
 
+@pytest.mark.protected_behavior("security-0038")
 @pytest.mark.parametrize(("public", "status_code"), [(False, 404), (True, 200)])
 async def test_admin_scoped_machine_token_reads_only_public_or_delegated_kbs(
     source_kb, processing_tenant, public, status_code
@@ -203,6 +208,7 @@ async def test_admin_scoped_machine_token_reads_only_public_or_delegated_kbs(
     assert response.status_code == status_code, response.text
 
 
+@pytest.mark.protected_behavior("security-0048")
 async def test_kb_name_check_is_scoped_to_the_owner_and_counts_unavailable_kbs(processing_tenant):  # noqa: ARG001
     """Fails when a create reuses an active name in its owner scope, or is blocked by another scope's KB."""
     async with get_async_session() as session:
@@ -240,6 +246,7 @@ async def test_kb_name_check_is_scoped_to_the_owner_and_counts_unavailable_kbs(p
     await validate("Archived", None)
 
 
+@pytest.mark.protected_behavior("security-0053")
 async def test_query_rewrite_against_an_unreadable_conversation_is_not_found(processing_tenant):
     """Fails when query rewrite against a conversation the caller cannot read silently drops the history."""
     conversation_id = str(uuid4())
@@ -308,6 +315,7 @@ async def _bind_to_athens(kb_ids: list[str]) -> None:
         await session.commit()
 
 
+@pytest.mark.protected_behavior("security-0047")
 async def test_delete_removes_the_kb_without_initializing_it_and_invalidates_caches(
     source_kb, processing_tenant, monkeypatch
 ):
@@ -353,6 +361,7 @@ async def test_delete_removes_the_kb_without_initializing_it_and_invalidates_cac
         )
 
 
+@pytest.mark.protected_behavior("security-0045")
 async def test_delete_refuses_a_kb_outside_an_empty_governed_runtime_catalog(source_kb, processing_tenant, monkeypatch):
     """Fails when a runtime token whose signed KB catalog is empty can delete a KB its scope owns."""
     from app.endpoints.knowledge_bases import delete as delete_endpoint
@@ -372,6 +381,7 @@ async def test_delete_refuses_a_kb_outside_an_empty_governed_runtime_catalog(sou
         assert await session.scalar(sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == UUID(kb.id)))
 
 
+@pytest.mark.protected_behavior("security-0054")
 @pytest.mark.parametrize("bound", [True, False])
 async def test_sources_route_follows_the_selected_scope_bindings(source_kb, processing_tenant, monkeypatch, bound):
     """Fails when a single-KB route serves a KB the selected scope's bindings switch off, or opens its index."""
@@ -397,6 +407,7 @@ async def test_sources_route_follows_the_selected_scope_bindings(source_kb, proc
         assert response.json()["code"] == "knowledge_base_not_found"
 
 
+@pytest.mark.protected_behavior("security-0041")
 async def test_chat_turn_kb_authorization_follows_selected_scope_bindings(processing_tenant, forbid_kb_loads):
     """Fails when a chat turn can search an in-scope KB that the selected scope's bindings do not enable."""
     bound, unbound = _scoped_kb("Bound"), _scoped_kb("Unbound")
@@ -414,6 +425,26 @@ async def test_chat_turn_kb_authorization_follows_selected_scope_bindings(proces
     )
 
 
+async def test_requestless_turn_preserves_selected_kb_bindings_for_delegated_reads(processing_tenant):
+    from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+    from framework.context.tool_context import current_auth_principal, current_request_cache
+    from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+
+    bound, unbound = _scoped_kb("Bound"), _scoped_kb("Unbound")
+    await _agent_with_kbs([bound, unbound], assigned=[bound, unbound])
+    await _bind_to_athens([str(bound.id)])
+    principal = _verified_scope_principal(processing_tenant)
+    actor = current_auth_principal.set(principal)
+    cache = current_request_cache.set({})
+    try:
+        await bind_knowledge_base_scope_authority(None, principal)
+        assert await runtime_visible_knowledge_base_scope([str(bound.id), str(unbound.id)]) == [str(bound.id)]
+    finally:
+        current_auth_principal.reset(actor)
+        current_request_cache.reset(cache)
+
+
+@pytest.mark.protected_behavior("security-0042")
 async def test_chat_turn_kb_authorization_lets_admins_read_private_but_not_unavailable_kbs(
     processing_tenant, forbid_kb_loads
 ):
@@ -437,6 +468,7 @@ async def test_chat_turn_kb_authorization_lets_admins_read_private_but_not_unava
     )
 
 
+@pytest.mark.protected_behavior("security-0040")
 async def test_chat_turn_kb_authorization_follows_a_governed_runtime_catalog(processing_tenant, forbid_kb_loads):
     """Fails when a runtime token can search an assigned, in-scope KB missing from its signed KB catalog."""
     signed, unsigned = _scoped_kb("Signed"), _scoped_kb("Unsigned")
@@ -477,6 +509,7 @@ def _assert_refused(response) -> None:
     assert (response.status_code, response.json()["code"]) == (404, "knowledge_bases_unavailable"), response.text
 
 
+@pytest.mark.protected_behavior("security-0051")
 @pytest.mark.parametrize("bound", [True, False])
 async def test_multi_kb_search_follows_the_selected_scope_bindings(
     source_kb, processing_tenant, searchable_kb_policy, bound
@@ -497,6 +530,7 @@ async def test_multi_kb_search_follows_the_selected_scope_bindings(
         _assert_refused(response)
 
 
+@pytest.mark.protected_behavior("security-0050")
 async def test_multi_kb_search_follows_a_governed_runtime_catalog(source_kb, processing_tenant, searchable_kb_policy):
     """Fails when a runtime token can search an in-scope KB missing from its signed KB catalog."""
     kb, _database = source_kb
@@ -541,6 +575,7 @@ def _with_decisions(principal, decisions: list[tuple[str, bool]]):
     )
 
 
+@pytest.mark.protected_behavior("security-0049")
 async def test_multi_kb_search_applies_runtime_decisions_by_name_and_by_id(
     source_kb, processing_tenant, searchable_kb_policy
 ):
@@ -556,6 +591,7 @@ async def test_multi_kb_search_applies_runtime_decisions_by_name_and_by_id(
     assert enabled_by_id.status_code == 200, enabled_by_id.text
 
 
+@pytest.mark.protected_behavior("security-0052")
 async def test_multi_kb_search_lets_tenant_admins_search_unavailable_kbs(
     source_kb, processing_tenant, searchable_kb_policy
 ):

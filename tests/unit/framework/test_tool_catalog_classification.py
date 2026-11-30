@@ -1,5 +1,6 @@
 import pytest
 
+from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.tools.catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
@@ -10,9 +11,6 @@ from framework.tools.catalog import (
     is_default_for_new_agent,
     validate_tool_source,
 )
-from tools.goals import GOAL_STATE_TOOL_NAMES
-
-pytestmark = pytest.mark.unit
 
 
 def test_resource_required_labels_name_every_capability_requirement() -> None:

@@ -33,9 +33,6 @@ from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY, Tra
 from framework.logging.enhanced_logger import request_id_var
 from framework.observability import tracing
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-
 _SSE_CHUNKS = [
     b"event: token\ndata: first\n\n",
     b"event: token\ndata: second\n\n",
@@ -164,7 +161,6 @@ def test_413_without_client_header_still_correlates_with_trace():
     assert captured["route"] == small.headers["X-Request-ID"]
 
 
-@pytest.mark.asyncio
 async def test_request_received_timestamp_is_stamped_before_endpoint_body_read(monkeypatch):
     captured: dict[str, float] = {}
     monkeypatch.setattr(tracing_middleware.time, "perf_counter", lambda: 1234.5)
@@ -194,7 +190,6 @@ async def test_request_received_timestamp_is_stamped_before_endpoint_body_read(m
     assert captured["received_at"] == 1234.5
 
 
-@pytest.mark.asyncio
 async def test_sse_streams_incrementally_through_middleware():
     """Each upstream body chunk must be forwarded as its own ``send`` with
     ``more_body`` preserved. A buffering/relay middleware would coalesce
@@ -254,7 +249,6 @@ async def test_sse_streams_incrementally_through_middleware():
     assert request_id_var.get(None) is None
 
 
-@pytest.mark.asyncio
 async def test_span_is_tagged_with_request_id(recording_tracer: _RecordingTracer):
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         response = JSONResponse({"ok": True})
@@ -277,7 +271,6 @@ async def test_span_is_tagged_with_request_id(recording_tracer: _RecordingTracer
     assert recording_tracer.span.tags["request_id"] == "span-rid"
 
 
-@pytest.mark.asyncio
 async def test_non_http_scope_passes_through_untouched():
     seen: list[str] = []
 

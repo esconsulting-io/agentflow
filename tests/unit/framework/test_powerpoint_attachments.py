@@ -10,8 +10,6 @@ from framework.knowledge.sources import slide_package
 from framework.knowledge.sources.file import extract_file_document
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture
 def deck_path(tmp_path):
@@ -47,7 +45,6 @@ def deck_path(tmp_path):
     return path
 
 
-@pytest.mark.asyncio
 async def test_powerpoint_upload_and_kb_extract_the_same_slide_evidence(deck_path):
     kb_text, kb_metadata, source_type = await extract_file_document(str(deck_path), full_source=True)
     parser = get_parser(str(deck_path))
@@ -78,7 +75,6 @@ async def test_powerpoint_upload_and_kb_extract_the_same_slide_evidence(deck_pat
     assert kb_text.index("Quarterly spend") < kb_text.index("Capacity validation") < kb_text.index("Atlas | 62%")
 
 
-@pytest.mark.asyncio
 async def test_large_powerpoint_preview_retains_full_text_for_later_read_file(tmp_path):
     from pptx import Presentation
     from pptx.util import Inches
@@ -101,7 +97,6 @@ async def test_large_powerpoint_preview_retains_full_text_for_later_read_file(tm
     assert "content_preview_truncated" not in full
 
 
-@pytest.mark.asyncio
 async def test_corrupt_powerpoint_is_not_reported_as_readable_text(tmp_path):
     path = tmp_path / "broken.pptx"
     path.write_bytes(b"Not a PowerPoint package")
@@ -109,7 +104,6 @@ async def test_corrupt_powerpoint_is_not_reported_as_readable_text(tmp_path):
         await get_parser(str(path)).parse(str(path))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("defect", ["expanded_size", "duplicate_member"])
 async def test_native_powerpoint_rejects_unsafe_archive_before_decompression(deck_path, monkeypatch, defect):
     import pptx

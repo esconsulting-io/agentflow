@@ -10,8 +10,8 @@ from typing import Any, Literal, cast
 from urllib.parse import urlparse
 import uuid
 
-from framework.knowledge.sources.url_safety import UnsafeUrlError, parse_http_url
 from framework.mcp.models import validate_header_name, validate_json_schema, validate_uuid_string
+from framework.security.url_safety import UnsafeUrlError, parse_http_url
 
 CUSTOM_API_CONFIG_KEY = "custom_api"
 CUSTOM_API_CREATED_VIA = "custom_api_integration"

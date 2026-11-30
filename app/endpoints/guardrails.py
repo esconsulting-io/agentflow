@@ -86,6 +86,9 @@ class GuardrailSummary(CatalogResourceBase):
     execution_mode: GuardrailExecutionMode
     evaluator_type: GuardrailEvaluatorType
     model: str | None = Field(description="The tenant's evaluator model.")
+    catalog_unavailable_reason: Literal["not_initialized", "no_evaluator_model"] | None = Field(
+        default=None, description="Why a known built-in has no initialized catalog row; null for persisted entries."
+    )
     cadence: GuardrailCadence
     check_every_n_messages: int
     on_violation: GuardrailViolationAction
@@ -239,7 +242,7 @@ def _summary_values(setting: GuardrailSetting, *, agents: list[AgentRef], caller
         "description": setting["description"],
         "source": setting["source"],
         "available": setting["available"],
-        "editable": caller.is_admin,
+        "editable": caller.is_admin and setting.get("catalog_unavailable_reason") is None,
         "default_for_new_agent": False,
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
         "created_at": setting["created_at"],
@@ -252,6 +255,7 @@ def _summary_values(setting: GuardrailSetting, *, agents: list[AgentRef], caller
         "check_every_n_messages": setting["check_every_n_messages"],
         "on_violation": setting["on_violation"],
         "customized": setting["customized"],
+        "catalog_unavailable_reason": setting.get("catalog_unavailable_reason"),
         "can_delete": caller.can_delete(setting),
     }
 
@@ -361,7 +365,7 @@ async def get_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentUser
     "/guardrails/{guardrail_id}",
     summary="Update a guardrail's tenant settings",
     response_model=GuardrailDetail,
-    responses=api_error_responses(403, 404, 422),
+    responses=api_error_responses(403, 404, 409, 422),
 )
 async def update_guardrail(
     request: GuardrailUpdateRequest, guardrail_id: GuardrailIdPath, current_user: CurrentUser
@@ -392,6 +396,8 @@ async def update_guardrail(
         )
     except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
+    except GuardrailUnavailableError as exc:
+        raise ApiError(status.HTTP_409_CONFLICT, "guardrail_unavailable", str(exc)) from None
     except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
     return await _guardrail_detail(guardrail_id, current_user)
@@ -496,6 +502,8 @@ async def _unassign_guardrail(agent: AgentRef, guardrail_id: str, _current_user:
         await require_guardrail_catalog_row(guardrail_id)
     except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
+    except GuardrailUnavailableError as exc:
+        raise ApiError(status.HTTP_409_CONFLICT, "guardrail_unavailable", str(exc)) from None
     await (await get_database()).unassign_guardrail(agent.id, guardrail_id)
 
 

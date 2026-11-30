@@ -6,8 +6,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-pytestmark = pytest.mark.unit
-
 
 def _module():
     return importlib.import_module("migrations.versions.0171_neutral_agent_prompt_defaults")

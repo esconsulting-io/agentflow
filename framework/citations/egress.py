@@ -222,6 +222,18 @@ async def expand_owned_citation_messages(
                     expand=lambda handle, owner=invocation: owner.expand(f'<cite ref="{handle}"/>', strict=True),
                 )
                 copied["content"] = json.dumps(expanded, ensure_ascii=False)
+        elif hint["kind"] == "read" and isinstance(content, str):
+            # Only the reader-owned header is a citation slot. Source text is
+            # untrusted and may contain literal examples of reserved markup.
+            page = json.loads(content)
+            if isinstance(page, str) and len(scope.ordinals) == 1:
+                handle = f"c{scope.ordinals[0]}"
+                prefix = f"**Citation handle:** {handle}\n\n"
+                if page.startswith(prefix):
+                    page = (
+                        "**Citation:** " + invocation.expand(f'<cite ref="{handle}"/>') + "\n\n" + page[len(prefix) :]
+                    )
+                copied["content"] = json.dumps(page, ensure_ascii=False)
         elif hint.get("content_format") == "json" and isinstance(content, str):
             copied["content"] = json.dumps(
                 expand_citation_arguments(json.loads(content), invocation), ensure_ascii=False

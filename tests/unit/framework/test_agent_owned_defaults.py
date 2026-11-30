@@ -13,8 +13,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
 from framework.plugins.contracts import ScopeRef
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_agent_config_owns_generation_and_memory_defaults() -> None:
     default_config = AgentConfig(name="DefaultAgent")
@@ -65,7 +63,6 @@ def test_delegated_agent_inherits_kb_authority_without_root_assignment_selection
     assert child_context.knowledge_base_scope == projection
 
 
-@pytest.mark.asyncio
 async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

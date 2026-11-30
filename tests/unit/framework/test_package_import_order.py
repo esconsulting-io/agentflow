@@ -13,10 +13,6 @@ from pathlib import Path
 import subprocess
 import sys
 
-import pytest
-
-pytestmark = pytest.mark.unit
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
 REPO_TOP_LEVEL_NAMES = (
     "agents",
@@ -68,3 +64,26 @@ def test_each_framework_package_imports_in_a_fresh_interpreter() -> None:
     with ThreadPoolExecutor(max_workers=4) as executor:
         failures = [failure for failure in executor.map(_import_package, FRAMEWORK_PACKAGES) if failure]
     assert failures == [], "\n".join(failures)
+
+
+def test_transcript_readers_import_without_loading_provider_runtime():
+    """Transcript readers and extension tool registration work before provider setup."""
+    script = (
+        "import sys\n"
+        "from framework.agents import history_rebuilder\n"
+        "from framework.tools import result_serialization\n"
+        "from framework.extensions.api import llm, tools\n"
+        "assert not {'litellm', 'framework.llm.litellm_service'}.intersection(sys.modules)\n"
+    )
+    subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)
+
+
+def test_attachment_admission_imports_without_storage_or_parser_backends():
+    """Attachment policy is used before a tenant or an extraction backend is selected."""
+    script = (
+        "import sys\n"
+        "from framework.attachments import policy\n"
+        "loaded = {'boto3', 'sqlalchemy', 'pypdfium2'}.intersection(sys.modules)\n"
+        "assert not loaded, sorted(loaded)\n"
+    )
+    subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)

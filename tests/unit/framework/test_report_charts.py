@@ -12,7 +12,6 @@ from framework.services.markdown_render import chart_fences
 from framework.tools.datasets import Dataset, DatasetColumn
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("chart_count", [1, 12])
 async def test_shared_report_sources_are_resolved_once_per_save(monkeypatch, chart_count: int) -> None:
     cache_id = "cr_0123456789ab"
@@ -123,7 +122,6 @@ def test_shared_line_contract_rejects_malformed_dash_lengths(dash_length: object
         report_charts.validate_report_chart(spec)
 
 
-@pytest.mark.asyncio
 async def test_saved_legacy_chart_is_preserved_only_for_matching_saved_occurrences() -> None:
     saved = {**_legacy_comparison([0, 5]), "_rendered_png_file_id": "saved-png"}
     current = [

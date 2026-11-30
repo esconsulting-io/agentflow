@@ -3,10 +3,10 @@
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import HTTPException
 import httpx
 
 from framework.budget.principals import TEAMS_BOT_PROVIDER
+from framework.domain_errors import DomainOperationError
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 
 
@@ -26,7 +26,7 @@ async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | No
         or issuer.query
         or issuer.fragment
     ):
-        raise HTTPException(409, "Your identity provider must supply a verified email to connect Teams.")
+        raise DomainOperationError("conflict", "Your identity provider must supply a verified email to connect Teams.")
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
             response = await client.get(
@@ -36,7 +36,9 @@ async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | No
             response.raise_for_status()
             profile = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(503, "Your account email could not be verified. Please try connecting again.") from exc
+        raise DomainOperationError(
+            "unavailable", "Your account email could not be verified. Please try connecting again."
+        ) from exc
     if (
         not isinstance(profile, dict)
         or profile.get("sub") != identity.subject
@@ -44,7 +46,7 @@ async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | No
         or not isinstance(profile.get("email"), str)
         or not profile["email"].strip()
     ):
-        raise HTTPException(409, "Your identity provider did not return a matching verified email.")
+        raise DomainOperationError("conflict", "Your identity provider did not return a matching verified email.")
     return profile["email"]
 
 

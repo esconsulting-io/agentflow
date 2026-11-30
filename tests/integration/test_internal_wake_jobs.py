@@ -13,7 +13,6 @@ import sqlalchemy as sa
 from framework.batch import job_store
 from framework.batch.internal_wake_jobs import INTERNAL_WAKE_JOB_MAX_ATTEMPTS
 from framework.batch.wake_throttle import (
-    _conversation_wake_key,
     conversation_wake_budget,
     interim_wake_concurrency,
     interim_wake_slot,
@@ -38,7 +37,7 @@ from tests.integration.test_background_completion_coalescing import make_runnabl
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 from tests.integration.test_root_child_question_continuation import ask_parent, running_child, wake_job
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def job_row(job_id: str) -> sa.Row:
@@ -55,6 +54,9 @@ async def test_unverifiable_cancellation_at_registration_defers_without_spending
     """Fix 1: an INCOMPLETE token at registration must defer, never burn retries or skip the parent."""
     state = completion_intent
     job_id = await queue_follow_up(state, state.payload)
+    # The queue fixture may already have recovered the first dispatch's dead claim.
+    # Each subsequent cancellation deferral must preserve that existing retry count.
+    previous_failures = (await job_row(job_id)).failed_attempts
     # Cancellation state cannot be established while this marker stands.
     call_id = f"batch_{job_id}"
     assert await queue_call_cancellation(
@@ -63,7 +65,7 @@ async def test_unverifiable_cancellation_at_registration_defers_without_spending
     for _attempt in range(INTERNAL_WAKE_JOB_MAX_ATTEMPTS + 1):
         await run_queued_jobs(state)
         row = await job_row(job_id)
-        assert (row.status, row.failed_attempts) == ("queued", 0)
+        assert (row.status, row.failed_attempts) == ("queued", previous_failures)
         assert state.provider_calls == []
         await make_runnable(job_id)
 
@@ -172,8 +174,10 @@ async def test_validation_takes_job_claim_before_root_authority(completion_inten
 
 
 async def wake_budget_counts(state: CompletionIntent, job_id: str) -> tuple[int, int]:
-    redis = await get_shared_redis()
-    aggregate = await redis.get(_conversation_wake_key(state.tenant, state.cid))
+    async with get_async_session() as session:
+        aggregate = await session.scalar(
+            sa.text("SELECT wake_count FROM conversation_wake_budgets WHERE conversation_id=:cid"), {"cid": state.cid}
+        )
     child = (await job_store.get_status(job_id))["metadata"].get("child_message_wakes", 0)
     return int(aggregate or 0), child
 
@@ -195,11 +199,17 @@ async def test_rejected_wake_consumes_neither_budget(completion_intent, exhauste
     state = completion_intent
     child_call_id, ownership, root = await running_child(state)
     job_id = ownership.job_id
-    redis = await get_shared_redis()
     if exhausted == "child":
         await set_child_wakes(job_id, 12)
     else:
-        await redis.set(_conversation_wake_key(state.tenant, state.cid), conversation_wake_budget())
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversation_wake_budgets(conversation_id,wake_count,expires_at)
+                VALUES(:cid,:count,clock_timestamp()+interval '960 seconds')
+            """),
+                {"cid": state.cid, "count": conversation_wake_budget()},
+            )
     before = await wake_budget_counts(state, job_id)
 
     result = await ask_parent(state, child_call_id, ownership, root)

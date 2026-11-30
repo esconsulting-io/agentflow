@@ -29,12 +29,9 @@ from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.message_seq import SEQ_KEY
 import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
-from framework.cancellation import OperationCancelled
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
@@ -51,12 +48,15 @@ DISPATCH_PARENT_CALL_ID = "agent_trace:phase:7:dispatch_tool_calls"
 
 
 class _ScriptedTool:
-    """A plain tool whose event stream is supplied per test."""
+    """A read-only tool whose event stream is supplied per test."""
 
     role = ExecutionType.TOOL
     auth = None
     supports_async = False
     cache = "never"
+    args_schema = None
+    side_effects = "none"
+    parallel_safe = True
     approval_config = None
     timeout = None
 
@@ -196,7 +196,6 @@ def _phase_ends(events: list[Event], name: str) -> list[Event]:
 # --- Tests ------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_dispatch_does_not_add_a_redundant_wrapper_around_each_tool():
     """The execution row itself must cover the tool's runtime.
 
@@ -216,7 +215,6 @@ async def test_dispatch_does_not_add_a_redundant_wrapper_around_each_tool():
     assert _phase_ends(events, "dispatch_tool") == []
 
 
-@pytest.mark.asyncio
 async def test_failing_tool_still_emits_its_terminal_error_without_a_wrapper():
     """Failures remain visible on the real tool call after wrapper removal."""
     memory = _PassthroughMemoryManager()
@@ -236,7 +234,6 @@ async def test_failing_tool_still_emits_its_terminal_error_without_a_wrapper():
     assert _phase_ends(events, "dispatch_tool") == []
 
 
-@pytest.mark.asyncio
 async def test_concurrent_tools_still_run_concurrently_without_wrapper_phases():
     """Two gated tools must both enter before either is released."""
     alpha_entered = asyncio.Event()
@@ -267,11 +264,10 @@ async def test_concurrent_tools_still_run_concurrently_without_wrapper_phases():
         with contextlib.suppress(asyncio.CancelledError):
             await watcher
 
-    assert both_entered.is_set()
+    assert both_entered.is_set(), [event.content for event in events if event.type == EventType.ERROR]
     assert _phase_ends(events, "dispatch_tool") == []
 
 
-@pytest.mark.asyncio
 async def test_cancelled_dispatch_still_emits_the_tool_terminal_event():
     """A cancel mid-batch must not leave the real tool call open forever."""
     entered = asyncio.Event()
@@ -302,7 +298,6 @@ async def test_cancelled_dispatch_still_emits_the_tool_terminal_event():
     assert _phase_ends(events, "dispatch_tool") == []
 
 
-@pytest.mark.asyncio
 async def test_dispatch_finalize_phase_closes_when_the_stream_is_closed(monkeypatch):
     """Generator shutdown must not strand the phase opened by the last tool."""
     persisted: list[Event] = []
@@ -336,7 +331,6 @@ async def test_dispatch_finalize_phase_closes_when_the_stream_is_closed(monkeypa
     assert finalize_ends[0].content["error_type"] == "GeneratorExit"
 
 
-@pytest.mark.asyncio
 async def test_tool_task_phase_marks_finalize_failure(monkeypatch):
     """A failed completion bookkeeping step must not report a green task span."""
     original_start = tool_executor_module.TracePhase.start
@@ -373,7 +367,6 @@ async def test_tool_task_phase_marks_finalize_failure(monkeypatch):
     assert task_ends[0].content["error_type"] == "RuntimeError"
 
 
-@pytest.mark.asyncio
 async def test_tool_result_finalize_phase_closes_on_cancellation(monkeypatch):
     """Cancellation during awaited result cleanup must still close its phase."""
     entered_cache = asyncio.Event()
@@ -422,7 +415,6 @@ async def test_tool_result_finalize_phase_closes_on_cancellation(monkeypatch):
     assert finalize_ends[0].content["error_type"] == "CancelledError"
 
 
-@pytest.mark.asyncio
 async def test_result_cache_phase_closes_on_cancellation(monkeypatch):
     entered_cache = asyncio.Event()
     persisted: list[Event] = []
@@ -461,7 +453,6 @@ async def test_result_cache_phase_closes_on_cancellation(monkeypatch):
     assert cache_ends[0].content["error_type"] == "CancelledError"
 
 
-@pytest.mark.asyncio
 async def test_result_cache_phase_closes_on_generator_exit(monkeypatch):
     persisted: list[Event] = []
 
@@ -493,169 +484,6 @@ async def test_result_cache_phase_closes_on_generator_exit(monkeypatch):
     assert cache_ends[0].content["error_type"] == "GeneratorExit"
 
 
-@pytest.mark.asyncio
-async def test_slot_wait_is_recorded_only_when_the_batch_is_actually_throttled(monkeypatch):
-    """A span that would measure nothing is not recorded.
-
-    With the concurrency cap above the batch size no tool waits, so no
-    ``wait_for_tool_slot`` row is written. With the cap at one, the second tool
-    provably queues and the wait is attributed instead of being folded into the
-    tool's own runtime.
-    """
-    memory = _PassthroughMemoryManager()
-    executor = _make_executor([_ok_tool("alpha"), _ok_tool("beta")], memory)
-    calls = [_tool_call("alpha", "call_a"), _tool_call("beta", "call_b")]
-
-    unthrottled = await _drain(executor, calls, _make_context())
-    assert _phase_ends(unthrottled, "wait_for_tool_slot") == []
-
-    monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
-    memory = _PassthroughMemoryManager()
-    executor = _make_executor([_ok_tool("alpha"), _ok_tool("beta")], memory)
-    throttled = await _drain(executor, calls, _make_context())
-
-    waits = _phase_ends(throttled, "wait_for_tool_slot")
-    assert len(waits) == 1, "exactly the tool that queued behind a sibling gets a wait span"
-    assert waits[0].parent_call_id == DISPATCH_PARENT_CALL_ID
-    assert waits[0].content["input"]["max_concurrent_tools"] == 1
-    assert waits[0].content["input"]["batch_size"] == 2
-
-
-async def _reserve_tool_seq_block(_conversation_id: str) -> tuple[int, int]:
-    return 1_000_000, 1_000_000 + 65536
-
-
-@pytest.mark.asyncio
-async def test_cancelled_tool_wait_closes_its_slot_phase(monkeypatch):
-    """Cancellation while queued must not erase the time spent waiting."""
-    # A persisting tool context reserves its own seq block before it runs.
-    monkeypatch.setattr(tool_executor_module, "reserve_owned_seq_block", _reserve_tool_seq_block)
-    monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
-    monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", lambda *_args: None)
-
-    real_await_with_cancellation = tool_executor_module.await_with_cancellation
-
-    async def _force_cancel_slot_wait(awaitable, *, cancellation_token, call_id, timeout=None):
-        # The assertion below is specifically for the hard task-cancel path.
-        # Make the queued acquire deterministic; the following test owns the
-        # separate cooperative OperationCancelled path.
-        if getattr(awaitable, "__qualname__", "") == "Semaphore.acquire":
-            awaitable.close()
-            raise asyncio.CancelledError
-        return await real_await_with_cancellation(
-            awaitable,
-            cancellation_token=cancellation_token,
-            call_id=call_id,
-            timeout=timeout,
-        )
-
-    monkeypatch.setattr(tool_executor_module, "await_with_cancellation", _force_cancel_slot_wait)
-    first_entered = asyncio.Event()
-    never_release = asyncio.Event()
-    memory = _PassthroughMemoryManager()
-    executor = _make_executor(
-        [
-            _gated_tool("alpha", entered=first_entered, release=never_release),
-            _ok_tool("beta"),
-        ],
-        memory,
-    )
-    context = _make_context()
-    context.persist_trace_phases = True
-    context.cancellation_token = asyncio.Event()
-    calls = [_tool_call("alpha", "call_a"), _tool_call("beta", "call_b")]
-
-    async def _collect() -> list[Event]:
-        return [
-            event
-            async for event in executor.execute(
-                tool_calls=calls,
-                context=context,
-                params=LLMCallOverrides(),
-                trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
-            )
-        ]
-
-    collect_task = asyncio.create_task(_collect())
-    await asyncio.wait_for(first_entered.wait(), timeout=5)
-    await asyncio.sleep(0)
-    context.cancellation_token.set()
-    events = await asyncio.wait_for(collect_task, timeout=5)
-
-    waits = _phase_ends(events, "wait_for_tool_slot")
-    assert len(waits) == 1
-    assert waits[0].content["success"] is False
-    # A hard task cancel from the queued acquire is reported as itself.
-    assert waits[0].content["error_type"] == "CancelledError"
-
-
-@pytest.mark.asyncio
-async def test_cooperatively_cancelled_slot_wait_reports_its_own_error_type(monkeypatch):
-    """The span names the exception that ended the wait, with no rename.
-
-    Two different things can end a queued tool's wait: a hard
-    ``asyncio.CancelledError`` from the abort drain, and a cooperative
-    ``OperationCancelled`` raised by ``await_with_cancellation`` when the
-    request's cancellation token is set. Which one wins is a race, and they
-    mean different things to whoever reads the trace, so the span must not
-    report one as the other.
-    """
-    # A persisting tool context reserves its own seq block before it runs.
-    monkeypatch.setattr(tool_executor_module, "reserve_owned_seq_block", _reserve_tool_seq_block)
-    monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
-    monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", lambda *_args: None)
-
-    real_await_with_cancellation = tool_executor_module.await_with_cancellation
-
-    async def _cancel_only_the_slot_wait(awaitable, *, cancellation_token, call_id, timeout=None):
-        # Only the queued-slot acquire takes the cooperative path here; the
-        # runner start uses the same helper and must keep working.
-        if getattr(awaitable, "__qualname__", "") != "Semaphore.acquire":
-            return await real_await_with_cancellation(
-                awaitable, cancellation_token=cancellation_token, call_id=call_id, timeout=timeout
-            )
-        awaitable.close()
-        raise OperationCancelled(call_id)
-
-    monkeypatch.setattr(tool_executor_module, "await_with_cancellation", _cancel_only_the_slot_wait)
-
-    first_entered = asyncio.Event()
-    never_release = asyncio.Event()
-    memory = _PassthroughMemoryManager()
-    executor = _make_executor(
-        [
-            _gated_tool("alpha", entered=first_entered, release=never_release),
-            _ok_tool("beta"),
-        ],
-        memory,
-    )
-    context = _make_context()
-    context.persist_trace_phases = True
-    calls = [_tool_call("alpha", "call_a"), _tool_call("beta", "call_b")]
-
-    async def _collect() -> list[Event]:
-        return [
-            event
-            async for event in executor.execute(
-                tool_calls=calls,
-                context=context,
-                params=LLMCallOverrides(),
-                trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
-            )
-        ]
-
-    collect_task = asyncio.create_task(_collect())
-    await asyncio.wait_for(first_entered.wait(), timeout=5)
-    never_release.set()
-    events = await asyncio.wait_for(collect_task, timeout=10)
-
-    waits = _phase_ends(events, "wait_for_tool_slot")
-    assert len(waits) == 1
-    assert waits[0].content["success"] is False
-    assert waits[0].content["error_type"] == "OperationCancelled"
-
-
-@pytest.mark.asyncio
 async def test_serial_head_and_tail_of_the_dispatch_are_attributed(monkeypatch):
     """The assignment recheck and the history pass are not tool time.
 
@@ -708,7 +536,6 @@ async def test_serial_head_and_tail_of_the_dispatch_are_attributed(monkeypatch):
     assert tool_task[0].parent_call_id == DISPATCH_PARENT_CALL_ID
 
 
-@pytest.mark.asyncio
 async def test_no_dispatch_parent_means_no_diagnostic_rows():
     """Direct callers that opened no dispatch phase pay no row cost."""
     memory = _PassthroughMemoryManager()
@@ -720,7 +547,6 @@ async def test_no_dispatch_parent_means_no_diagnostic_rows():
     assert [e for e in events if _is_phase(e)] == []
 
 
-@pytest.mark.asyncio
 async def test_instrumentation_does_not_change_what_the_dispatch_does():
     """Same tool calls, with and without tracing: same results and same stream.
 
@@ -753,7 +579,6 @@ async def test_instrumentation_does_not_change_what_the_dispatch_does():
     ]
 
 
-@pytest.mark.asyncio
 async def test_dispatch_child_phases_are_emitted_for_the_owning_run():
     """The owning executable receives only phases with concrete owners."""
     memory = _PassthroughMemoryManager()
@@ -767,7 +592,6 @@ async def test_dispatch_child_phases_are_emitted_for_the_owning_run():
     assert {"finalize_tool_dispatch"} <= {_phase_name(e) for e in events if e.type == EventType.END and _is_phase(e)}
 
 
-@pytest.mark.asyncio
 async def test_dispatch_child_phase_marks_generator_close_failed():
     context = _make_context()
     phase_events: list[Event] = []

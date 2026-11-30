@@ -226,6 +226,7 @@ async def test_original_download_distinguishes_integrity_from_storage_outage(sou
     if failure == "oversize":
         assert response.status_code == 413, response.text
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "kb_source_object_too_large",
             "message": "Original file exceeds the 100MB read limit.",
             "details": None,
@@ -255,6 +256,7 @@ async def test_text_original_preserves_empty_and_unicode_source_bytes(source_kb,
     if content == b"\xff":
         assert response.status_code == 422, response.text
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "document_not_utf8",
             "message": "Original file is not valid UTF-8 text. Download the original to view it.",
             "details": None,
@@ -370,6 +372,7 @@ async def test_original_locator_rejects_missing_padded_or_named_values_before_st
         assert [error["loc"] for error in response.json()["details"]["errors"]] == [["query", "kb_id"]]
     else:
         assert response.json() == {
+            "request_id": response.headers["X-Request-ID"],
             "code": "document_query_invalid",
             "message": f"{field} is required"
             if value == ""

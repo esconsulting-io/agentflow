@@ -11,6 +11,7 @@ from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
+from framework.database import clock as database_clock
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
 from framework.services.goal_service import (
     GoalContinuationFollowUpEnqueueError,
@@ -20,11 +21,10 @@ from framework.services.goal_service import (
 from framework.services.goal_wake import WakeReason, WakeResult
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def _continuation_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(
         goal_continuations.GoalService,
         "get_continuation",
@@ -216,7 +216,7 @@ async def test_request_goal_continuation_requires_machine_scope(monkeypatch: pyt
 
 
 async def test_request_goal_continuation_allows_local_dev_bypass_principal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr("config.settings.settings.DEV_AUTH_BYPASS", True)
     callback_record = _callback_record()
     wake = AsyncMock(return_value=WakeResult(snapshot=callback_record.snapshot, record=callback_record))
     monkeypatch.setattr(goal_continuations, "wake_goal", wake)

@@ -22,7 +22,12 @@ async def test_oauth_refresh_ownership_model(processing_tenant, monkeypatch, tmp
     if historical:
         namespace = dict(vars(token_refresh))
         exec(
-            compile((_MODEL / "historical_refresh.py.txt").read_text(), "historical_refresh.py.txt", "exec"), namespace
+            compile(
+                (_MODEL / "refresh_under_process_lock.fixture").read_text(),
+                "refresh_under_process_lock.fixture",
+                "exec",
+            ),
+            namespace,
         )
         monkeypatch.setattr(token_refresh, "_perform_refresh", namespace["_perform_refresh"])
     observed = await observe_expired_refresh_lease(monkeypatch, token_refresh.refresh_oauth_credential, tmp_path)

@@ -44,6 +44,7 @@ class AgentFactory:
 
     # Mapping of agent name to implementation class
     _implementations: dict[str, type[Agent]] = {}
+    _implementation_packages_loaded = False
 
     @staticmethod
     async def _resolve_assignment_tools(
@@ -59,6 +60,7 @@ class AgentFactory:
             tools, available_tools = await resolve_assigned_tools(
                 agent.name, tool_names, persisted_tools=snapshot.tools if snapshot is not None else None
             )
+        agent._unloadable_tool_count = len(set(tool_names) - {tool.name for tool in tools})
         agent._integration_dependent_tools = tuple(
             tool for tool in tools if _required_integration_dependencies_for_tool(tool)
         )
@@ -73,19 +75,20 @@ class AgentFactory:
         Worker processes do not run API lifespan startup, so they must bootstrap
         agent implementations explicitly before create_from_db().
         """
-        if cls._implementations:
-            return
-        try:
-            from agents import register_agent_implementations
-        except Exception as exc:
-            raise RuntimeError("Failed to import agent implementations bootstrap module 'agents'.") from exc
-
-        register_agent_implementations()
+        from config.settings import AGENTFLOW_AGENT_PACKAGES
+        from framework.agents.discovery import register_agent_package
         from framework.extensions.loader import load_configured_extensions
 
+        # The loader caches completed compositions and preserves failures. Extension
+        # callbacks may register individual agents before package discovery runs.
         load_configured_extensions()
+        if cls._implementation_packages_loaded:
+            return
+        for package_name in AGENTFLOW_AGENT_PACKAGES:
+            register_agent_package(package_name)
         if not cls._implementations:
             raise RuntimeError("Agent implementation bootstrap completed but no implementations were registered.")
+        cls._implementation_packages_loaded = True
 
     @classmethod
     def register_implementation(cls, agent_name: str, implementation_class: type[Agent]) -> None:
@@ -728,4 +731,5 @@ class AgentFactory:
         Useful for testing.
         """
         cls._implementations.clear()
+        cls._implementation_packages_loaded = False
         logger.debug("Cleared all agent implementations")

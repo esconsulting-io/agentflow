@@ -4,13 +4,11 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
-import pytest
 
 from framework.database.migration_models import TeamsBot
 from framework.teams.client import TeamsConnector
 
 
-@pytest.mark.asyncio
 async def test_member_lookup_uses_token_from_registered_tenant(monkeypatch):
     tenant_id = uuid4()
     bot = TeamsBot(microsoft_tenant_id=tenant_id, client_id=uuid4(), encrypted_client_secret="encrypted")

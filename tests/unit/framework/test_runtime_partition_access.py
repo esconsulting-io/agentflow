@@ -11,8 +11,6 @@ from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.services import access_control_service, artifact_service, conversation_service
 from tests.utils.postgresql_helpers import make_postgresql_db
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_runtime_partitioning_is_inert_for_sessions_minted_before_activation(monkeypatch: pytest.MonkeyPatch):
     principal = SimpleNamespace(
@@ -39,7 +37,6 @@ def test_runtime_partitioning_follows_signed_session_activation_across_replicas(
     assert runtime_partition.current_runtime_scope_partition() == partition
 
 
-@pytest.mark.asyncio
 async def test_conversation_access_passes_runtime_partition_into_owning_query(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -60,7 +57,6 @@ async def test_conversation_access_passes_runtime_partition_into_owning_query(
     )
 
 
-@pytest.mark.asyncio
 async def test_conversation_catalog_reads_pass_runtime_partition(monkeypatch: pytest.MonkeyPatch):
     database = SimpleNamespace(
         list_conversations=AsyncMock(return_value=[]),
@@ -92,7 +88,6 @@ async def test_conversation_catalog_reads_pass_runtime_partition(monkeypatch: py
     assert database.search_conversations_for_recall.await_args.kwargs["scope_partition_key"] == partition
 
 
-@pytest.mark.asyncio
 async def test_mark_conversation_read_passes_runtime_partition(monkeypatch: pytest.MonkeyPatch):
     database = SimpleNamespace(mark_conversation_read=AsyncMock(return_value=None))
     partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:athens"
@@ -107,7 +102,6 @@ async def test_mark_conversation_read_passes_runtime_partition(monkeypatch: pyte
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("artifact_count", [1, 64])
 async def test_artifact_catalog_reads_pass_runtime_partition_with_constant_io(
     monkeypatch: pytest.MonkeyPatch,
@@ -164,7 +158,6 @@ class _ConversationSession:
         return SimpleNamespace(scope_partition_key="fake:account:sibling")
 
 
-@pytest.mark.asyncio
 async def test_conversation_lookup_rejects_partition_mismatch_before_related_reads():
     database = make_postgresql_db()
     database._async_session_factory = lambda: _ConversationSession()

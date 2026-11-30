@@ -43,7 +43,7 @@ from tests.integration.test_background_completion_coalescing import (
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 from tools.internal.message_parent import message_parent
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 QUESTION = "Which fiscal year should the comparison use?"
 

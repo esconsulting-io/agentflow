@@ -14,8 +14,6 @@ from framework.knowledge.scope_policy import (
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_scope_policy import scope_refs_from_runtime_path
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
 NATIONAL_HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="national-hq")
 DOWNTOWN = ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown")

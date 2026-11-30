@@ -41,13 +41,12 @@ from framework.batch.job_store import (
 from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
-    decrement_conversation_wake_count,
-    increment_conversation_wake_count,
+    increment_conversation_wake_count_in_session,
 )
 from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
@@ -559,7 +558,7 @@ async def _persist_child_message_in_scope(
 
 
 async def _reserve_parent_message_wake(
-    session: Any, *, tenant_id: str, conversation_id: str, child_call_id: str, job_id: str
+    session: Any, *, conversation_id: str, child_call_id: str, job_id: str
 ) -> str | None:
     """Reserve one parent wake inside the publication transaction, or return the rejection note."""
     wake_count = await increment_child_message_wake_count_in_session(session, job_id)
@@ -579,12 +578,11 @@ async def _reserve_parent_message_wake(
             "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
             "finish your work, and let it complete."
         )
-    conversation_wake_count = await increment_conversation_wake_count(
-        tenant_id=tenant_id, conversation_id=conversation_id
+    conversation_wake_count = await increment_conversation_wake_count_in_session(
+        session, conversation_id=conversation_id
     )
     aggregate_budget = conversation_wake_budget()
     if conversation_wake_count > aggregate_budget:
-        await decrement_conversation_wake_count(tenant_id=tenant_id, conversation_id=conversation_id)
         logger.warning(
             "Conversation parent-message wake budget exhausted; message dropped and parent not woken",
             event="message_parent.budget_exhausted",
@@ -614,6 +612,8 @@ async def deliver_to_parent(
     knowledge_base_scope: KnowledgeBaseScopeProjection | None,
 ) -> dict[str, Any]:
     """Publish ordinary input and its recoverable wake atomically, without waiting for a reply."""
+    if tenant_id != get_current_tenant():
+        raise ValueError("Parent-message publication must target the active tenant database")
     job_id = job.task_id
     child_call_id = job.tool_call_id
     conversation_id = job.conversation_id
@@ -629,57 +629,51 @@ async def deliver_to_parent(
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        # Both budgets are reserved in this publication: the per-task count is a
-        # write in ``session``, so a rejection or a failed commit returns it; the
-        # shared conversation count is released when the publication does not
-        # commit. Over either budget nothing is written and the parent is not woken.
+        # Both counters, the message and the wake intent commit together.
+        # A refusal or failed publication returns both reservations.
         rejection = await _reserve_parent_message_wake(
-            session, tenant_id=tenant_id, conversation_id=conversation_id, child_call_id=child_call_id, job_id=job_id
+            session, conversation_id=conversation_id, child_call_id=child_call_id, job_id=job_id
         )
         if rejection is not None:
             await session.rollback()
             return {"sent": False, "task_id": job_id, "note": rejection}
-        try:
-            message_seq = await ConversationService.reserve_conversation_part_seq_block(
-                conversation_id, block_size=1, session=session
-            )
-            persisted = await _persist_child_message_in_scope(
-                recipient_task_id=job.conversation_task_id,
-                conversation_id=conversation_id,
-                child_call_id=child_call_id,
-                root_call_id=root_call_id,
-                sub_agent_name=sub_agent_name,
-                message=message,
-                seq=message_seq,
-                session=session,
-            )
-            # The saved message is the wake's only content source; the intent carries its id.
-            wake_payload: dict[str, Any] = {
-                "user_id": user_id,
-                "job_id": job_id,
-                "conversation_id": conversation_id,
-                "message_part_id": persisted.id,
-            }
-            from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+        message_seq = await ConversationService.reserve_conversation_part_seq_block(
+            conversation_id, block_size=1, session=session
+        )
+        persisted = await _persist_child_message_in_scope(
+            recipient_task_id=job.conversation_task_id,
+            conversation_id=conversation_id,
+            child_call_id=child_call_id,
+            root_call_id=root_call_id,
+            sub_agent_name=sub_agent_name,
+            message=message,
+            seq=message_seq,
+            session=session,
+        )
+        # The saved message is the wake's only content source; the intent carries its id.
+        wake_payload: dict[str, Any] = {
+            "user_id": user_id,
+            "job_id": job_id,
+            "conversation_id": conversation_id,
+            "message_part_id": persisted.id,
+        }
+        from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 
-            wake_payload["budget_context"] = capture_current_runtime_budget_context_payload()
-            if knowledge_base_scope is not None:
-                wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
-            wake_payload["model_policy_overlay"] = (
-                job.model_policy_overlay.to_payload() if job.model_policy_overlay is not None else None
-            )
-            wake_payload["runtime_scope_snapshot"] = (
-                job.runtime_scope_snapshot.to_payload() if job.runtime_scope_snapshot is not None else None
-            )
-            wake_outbox_id = await enqueue_outbox_in_session(
-                session,
-                HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
-                wake_payload,
-            )
-            await session.commit()
-        except BaseException:
-            await decrement_conversation_wake_count(tenant_id=tenant_id, conversation_id=conversation_id)
-            raise
+        wake_payload["budget_context"] = capture_current_runtime_budget_context_payload()
+        if knowledge_base_scope is not None:
+            wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+        wake_payload["model_policy_overlay"] = (
+            job.model_policy_overlay.to_payload() if job.model_policy_overlay is not None else None
+        )
+        wake_payload["runtime_scope_snapshot"] = (
+            job.runtime_scope_snapshot.to_payload() if job.runtime_scope_snapshot is not None else None
+        )
+        wake_outbox_id = await enqueue_outbox_in_session(
+            session,
+            HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+            wake_payload,
+        )
+        await session.commit()
 
     observed_seqs.append(persisted.seq)
 

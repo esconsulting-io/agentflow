@@ -14,6 +14,10 @@ def test_build_openapi_schema_includes_only_selected_prefix() -> None:
     def list_widgets() -> list[str]:
         return []
 
+    @app.get("/api/v10/widgets")
+    def list_future_widgets() -> list[str]:
+        return []
+
     @app.get("/internal/widgets")
     def list_internal_widgets() -> list[str]:
         return []
@@ -21,6 +25,8 @@ def test_build_openapi_schema_includes_only_selected_prefix() -> None:
     schema = build_openapi_schema(app, "/api/v1")
 
     assert set(schema["paths"]) == {"/api/v1/widgets"}
+    combined = build_openapi_schema(app, ["/api/v1", "/internal"])
+    assert set(combined["paths"]) == {"/api/v1/widgets", "/internal/widgets"}
 
 
 def test_build_openapi_schema_rejects_unknown_prefix() -> None:
@@ -48,6 +54,20 @@ def test_build_openapi_schema_exports_the_served_schema() -> None:
     assert set(schema["components"]["schemas"]) <= set(served["components"]["schemas"])
     assert "ApiErrorBody" in schema["components"]["schemas"]
 
+    # Generated consumers must retain nested JSON values, rather than an opaque
+    # unknown that cannot satisfy their existing frontmatter contracts.
+    from jsonschema import Draft202012Validator
+    from pydantic import JsonValue, TypeAdapter
+
+    value = {"nested": [None, True, 3.14, "text", {"enabled": False}]}
+    validator = Draft202012Validator({"$ref": "#/components/schemas/JsonValue", "components": schema["components"]})
+    validator.validate(value)
+    assert TypeAdapter(JsonValue).validate_python(value) == value
+    assert schema["components"]["schemas"]["JsonValue"]["anyOf"][-1] == {
+        "type": "object",
+        "additionalProperties": {"$ref": "#/components/schemas/JsonValue"},
+    }
+
 
 def test_build_openapi_schema_keeps_only_component_schemas_the_selected_paths_reach() -> None:
     app = FastAPI(title="Contract test", version="1.0.0")
@@ -72,3 +92,31 @@ def test_build_openapi_schema_keeps_only_component_schemas_the_selected_paths_re
     schema = build_openapi_schema(app, "/api/v1")
 
     assert set(schema["components"]["schemas"]) == {"Part", "Widget", "HTTPValidationError", "ValidationError"}
+
+
+def test_chat_and_run_replay_publish_the_same_decoded_sse_schema() -> None:
+    from app.asgi import app
+    from framework.models.executable import EventType
+
+    schema = build_openapi_schema(app, "/api/v1")
+    chat = schema["paths"]["/api/v1/agents/{agent_id}/chat"]["post"]["responses"]
+    replay = schema["paths"]["/api/v1/conversations/{conversation_id}/runs/{run_id}/events"]["get"]["responses"]
+    canonical = schema["paths"]["/api/v1/runs/{run_id}/events"]["get"]["responses"]
+    for responses in (chat, replay, canonical):
+        assert responses["200"]["content"]["text/event-stream"]["x-sse-data-schema"] == {
+            "$ref": "#/components/schemas/RunStreamEvent"
+        }
+    assert chat["200"]["content"]["application/json"]["schema"]["$ref"].endswith("/AgentChatReceipt")
+    assert chat["202"]["content"]["application/json"]["schema"]["$ref"].endswith("/CallbackChatAccepted")
+    for method, path in [
+        ("get", "/api/v1/conversations/{conversation_id}/changes/stream"),
+        ("get", "/api/v1/conversations/{conversation_id}/stream"),
+        ("get", "/api/v1/batches/{batch_id}/stream"),
+        ("post", "/api/v1/agents/{agent_id}/conversations/{conversation_id}/compress"),
+    ]:
+        media = schema["paths"][path][method]["responses"]["200"]["content"]
+        assert set(media) == {"text/event-stream"}, path
+    mapping = schema["components"]["schemas"]["RunStreamEvent"]["discriminator"]["mapping"]
+    assert {event.value for event in EventType} == {
+        name for name, ref in mapping.items() if ref.endswith("/ExecutionFrame")
+    }

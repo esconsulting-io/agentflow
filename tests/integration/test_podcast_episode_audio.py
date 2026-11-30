@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from artifacts.podcast_episode import audio as podcast_audio
+from framework.artifacts import podcast_audio
 from framework.artifacts.authored_content import AuthoredArtifactContent
 from framework.artifacts.generation_errors import AuthoredArtifactValidationError
 from framework.database.connection import tenant_context
@@ -105,6 +105,29 @@ async def test_failed_recording_is_stored_on_the_episode_for_the_card(
     [episode] = await _artifacts(tenant, conversation[0])
     assert episode.state["stream_status"] == "error"
     assert episode.state["status_label"] == "xAI TTS request failed with status 503."
+    assert episode.content["audio_file_id"] is None
+
+
+async def test_recording_without_a_creating_part_fails_before_paid_audio(
+    tenant: str, conversation: tuple[str, str], tts: SimpleNamespace
+) -> None:
+    async with _canvas_writer(tenant, conversation):
+        content = await AuthoredArtifactContent(conversation[0]).prepare(
+            "podcast_episode", parse_artifact_xml("podcast_episode", _TAG)
+        )
+        created = await ArtifactService.create_artifact(
+            conversation_id=conversation[0],
+            artifact_type="podcast_episode",
+            content=content,
+            created_by_part_id=conversation[1],
+            state={"stream_status": "executing"},
+        )
+        await podcast_audio.record_authored_episode_audio(created.model_copy(update={"created_by_part_id": None}))
+
+    assert tts.segments == []
+    [episode] = await _artifacts(tenant, conversation[0])
+    assert episode.state["stream_status"] == "error"
+    assert episode.state["status_label"] == "Podcast audio could not be generated."
     assert episode.content["audio_file_id"] is None
 
 

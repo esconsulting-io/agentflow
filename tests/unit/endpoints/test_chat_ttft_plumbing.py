@@ -14,14 +14,13 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from app.endpoints.execution import BaseAgentRequest, _build_chat_variant_run, chat_with_agent
+from app.agent_start_service import BaseAgentRequest, _build_chat_variant_run
+from app.endpoints.execution import chat_with_agent
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from framework.models.executable import ExecutionContext
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from framework.models.executable import ExecutionContext, SeqBlockExhausted
 
 
-def test_chat_variant_run_forwards_the_request_receipt_stamp():
+def test_chat_variant_run_preserves_owned_sequence_end_and_request_receipt_stamp():
     captured: dict = {}
 
     class _FakeAgent:
@@ -47,11 +46,20 @@ def test_chat_variant_run_forwards_the_request_receipt_stamp():
         conversation_run_id=None,
         variant_root_call_id="call_1",
         variant_initial_seq=1,
+        variant_seq_block_end=4,
         variant_request_context=SimpleNamespace(),
         variant_kwargs={},
     )
 
     assert captured["request_started_at"] == 1234.5
+    context = ExecutionContext(
+        call_id=captured["call_id"],
+        initial_seq=captured["initial_seq"],
+        seq_block_end=captured.get("seq_block_end"),
+    )
+    assert [context.next_seq() for _ in range(3)] == [1, 2, 3]
+    with pytest.raises(SeqBlockExhausted):
+        context.next_seq()
 
 
 @pytest.mark.asyncio
@@ -62,7 +70,7 @@ async def test_http_chat_route_forwards_the_middleware_receipt_stamp(monkeypatch
         captured.update(kwargs)
         return {"ok": True}
 
-    monkeypatch.setattr("app.endpoints.execution._chat_with_agent_impl", capture_impl)
+    monkeypatch.setattr("app.agent_start_service.execute_agent_chat", capture_impl)
     request = BaseAgentRequest(message="hello", message_id="message_1")
     principal = SimpleNamespace(tenant_name="tenant", user_id="user")
     scope = {

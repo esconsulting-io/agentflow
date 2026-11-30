@@ -33,7 +33,7 @@ from framework.mcp.service import (
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 TENANT = os.getenv("TENANT", "syncly")
 ISSUER = "https://auth.client-setup.example.com"
@@ -175,6 +175,7 @@ PENDING_FLOW_FAILED = {
 FLOWS_UNCHANGED = {"pending": ("pending", None, False), "consumed": ("pending", None, True)}
 
 
+@pytest.mark.protected_behavior("security-0056")
 @pytest.mark.parametrize(
     ("pre_registered", "with_secret", "update", "expect_reconnect"),
     [
@@ -238,6 +239,7 @@ async def test_client_setup_change_forces_reconnect_only_when_the_client_changes
         await McpService.delete_server(server.id)
 
 
+@pytest.mark.protected_behavior("security-0060")
 async def test_projection_for_a_grant_issued_before_the_client_change_cannot_activate() -> None:
     server = await _create_oauth_server(pre_registered=True)
     try:
@@ -266,6 +268,7 @@ async def test_projection_for_a_grant_issued_before_the_client_change_cannot_act
         await McpService.delete_server(server.id)
 
 
+@pytest.mark.protected_behavior("security-0055")
 @pytest.mark.parametrize("field", ["oauth_issuer", "oauth_client_id"])
 async def test_changing_issuer_or_client_id_rejects_a_kept_secret(field: str) -> None:
     """A stored secret must not travel to a different issuer or client."""
@@ -288,6 +291,7 @@ async def test_changing_issuer_or_client_id_rejects_a_kept_secret(field: str) ->
         await McpService.delete_server(server.id)
 
 
+@pytest.mark.protected_behavior("security-0057")
 async def test_connect_started_before_a_client_change_cannot_store_the_old_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -352,6 +356,7 @@ async def test_connect_started_before_a_client_change_cannot_store_the_old_grant
         await McpService.delete_server(server.id)
 
 
+@pytest.mark.protected_behavior("security-0059")
 async def test_failed_client_change_leaves_server_credentials_and_flows_untouched() -> None:
     server = await _create_oauth_server(pre_registered=True)
     try:
@@ -371,6 +376,7 @@ async def test_failed_client_change_leaves_server_credentials_and_flows_untouche
         await McpService.delete_server(server.id)
 
 
+@pytest.mark.protected_behavior("security-0058")
 @pytest.mark.parametrize("explicit_resource", [None, "https://resource.example.com/shared"])
 async def test_endpoint_change_requires_reconnect_when_the_oauth_resource_changes(explicit_resource):
     server = await _create_oauth_server(pre_registered=True)

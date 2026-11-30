@@ -13,7 +13,6 @@ from framework.services.catalog_scope_policy import can_manage_catalog_owner, ca
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
-@pytest.mark.asyncio
 async def test_unrelated_value_error_is_not_reported_as_an_invalid_scope():
     with pytest.raises(ValueError, match="body contract failed"):
         async with asynccontextmanager(catalog_scope.catalog_write_error_boundary)():
@@ -31,7 +30,6 @@ def test_legacy_catalog_management_uses_verified_ancestry_without_provider_speci
         assert can_manage_catalog_owner(None, principal) is can_manage
 
 
-@pytest.mark.asyncio
 async def test_browser_selection_binds_only_the_provider_verified_path(monkeypatch):
     owner = ScopeRef(provider="external", scope_type="hq", scope_id="verified-owner")
     selection = AsyncMock(return_value=("external", ScopePath(segments=(ScopeOption(ref=owner, display_name="HQ"),))))
@@ -46,7 +44,6 @@ async def test_browser_selection_binds_only_the_provider_verified_path(monkeypat
     assert not can_read_catalog_owner(ScopeRef(provider="external", scope_type="hq", scope_id="untrusted-input"))
 
 
-@pytest.mark.asyncio
 async def test_runtime_session_cannot_replace_frozen_owner_path_with_browser_headers(monkeypatch):
     owner = ScopeRef(provider="external", scope_type="hq", scope_id="signed-owner")
     principal = authenticated_principal_fixture(

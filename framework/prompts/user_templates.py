@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from html import escape
 from typing import TYPE_CHECKING, Any, Literal
 
 from jinja2 import StrictUndefined, meta, nodes
@@ -110,11 +111,6 @@ def validate_user_prompt_template(source: str) -> set[str]:
     return variables
 
 
-def _escape_template_value(value: str) -> str:
-    """Neutralize prompt-tag injection only: prose like ``O'Brien`` or ``AT&T`` stays verbatim."""
-    return value.replace("<", "&lt;").replace(">", "&gt;")
-
-
 def render_user_prompt_template(source: str, values: Mapping[str, Any]) -> str:
     variables = validate_user_prompt_template(source)
     missing = sorted(name for name in variables if name not in values or values[name] is None)
@@ -138,7 +134,8 @@ def render_user_prompt_template(source: str, values: Mapping[str, Any]) -> str:
                 raise PromptBlockContractError(
                     f"Prompt template variable {name!r} exceeds {_MAX_TEMPLATE_VALUE_CHARS} characters"
                 )
-            safe_values[name] = _escape_template_value(value)
+            # Authors can place the same scalar inside a quoted attribute or a text node.
+            safe_values[name] = escape(value)
         rendered = _ENVIRONMENT.from_string(source).render(safe_values)
     except TemplateError as exc:
         raise PromptBlockContractError(f"Prompt template rendering failed: {exc}") from exc

@@ -10,11 +10,20 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.billing import dispatch_admission
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import deliver_funder_events, enroll_funder_attempt_in_session
-from framework.budget.funder_rebuild import initialize_funder, rebuild_funder
+from framework.budget.funder_enrollment import enroll_funder
+from framework.budget.funder_rebuild import rebuild_funder
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key_for
-from tests.integration.test_durable_attempt_evidence import arm, isolated_attempts, record, scope
+from tests.integration.test_durable_attempt_evidence import (
+    arm,
+    isolated_attempts,
+    mark_historical_dispatch,
+    record,
+    scope,
+    upgrade_opening_ledger,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -143,57 +152,38 @@ async def test_delivery_database_work_does_not_grow_per_attempt(monkeypatch, bat
 
 
 async def test_committed_outcome_reaches_redis_once_and_rebuild_preserves_unknown(monkeypatch):
-    async with isolated_attempts(monkeypatch) as (sessions, database):
-        context = scope(uuid.uuid4().hex, independent=True)
-        fence = FunderFence(
-            shard=TenantShardIdentity.from_tenant_database(environment="test", tenant_database="budget-disposable"),
-            subject_key=canonical_budget_subject_key_for(context.funder_subject, context_provider=context.provider),
-            period_start=datetime.now(timezone.utc).date().replace(day=1),
-            generation=uuid.uuid4(),
-            policy_digest="a" * 64,
-            cap_usd=Decimal("10"),
-        )
-        async with FunderRedisAuthority.connect(os.environ["BUDGET_TEST_REDIS_URL"], max_connections=2) as authority:
-            try:
-                await initialize_funder(sessions, authority, fence, actor="qa", reason="isolated test")
-                attempts = [await arm(context, ceiling=Decimal("1")), await arm(context, ceiling=Decimal("1"))]
-                for attempt in attempts:
-                    async with sessions() as session:
-                        evidence = await enroll_funder_attempt_in_session(
-                            session, tenant_id=attempt.tenant_id, attempt_id=uuid.UUID(attempt.attempt_id), fence=fence
-                        )
-                        await session.commit()
-                    await authority.reserve(fence, uuid.UUID(attempt.attempt_id), evidence, Decimal("1"))
-                await record(attempts[0])
-                assert database.pool.checkedout() == 0
-                assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
-                assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
-                state = await authority.read(fence)
-                assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
-                await authority.redis.delete(fence.state_key)
-                with pytest.raises(AuthorityUnavailable):
-                    await authority.read(fence)
-                async with sessions() as session:
-                    await session.execute(
-                        sa.text("UPDATE funder_authorities SET lease_until=now()-interval '1 second'")
-                    )
-                    await session.commit()
-                rebuilt = await rebuild_funder(sessions, authority, fence, actor="qa", reason="lost state")
-                with pytest.raises(AuthorityUnavailable):
-                    await authority.read(fence)
-                state = await authority.read(rebuilt)
-                assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
-                async with sessions() as session:
-                    assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 2
-            finally:
-                keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
-                if keys:
-                    await authority.redis.delete(*keys)
+    async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
+        attempts = [await enroll(sessions, authority, fence, context) for _ in range(2)]
+        await record(attempts[0])
+        assert database.pool.checkedout() == 0
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
+        state = await authority.read(fence)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
+        await authority.redis.delete(fence.state_key)
+        with pytest.raises(AuthorityUnavailable):
+            await authority.read(fence)
+        async with sessions() as session:
+            await session.execute(sa.text("UPDATE funder_authorities SET lease_until=now()-interval '1 second'"))
+            await session.commit()
+        rebuilt = await rebuild_funder(sessions, authority, fence, actor="qa", reason="lost state")
+        with pytest.raises(AuthorityUnavailable):
+            await authority.read(fence)
+        state = await authority.read(rebuilt)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 2
 
 
 @asynccontextmanager
-async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
-    async with isolated_attempts(monkeypatch, pool_size=2, legacy_cutoff=legacy_cutoff) as (sessions, database):
+async def recovery_stack(
+    monkeypatch, *, user_cap=None, opening_amounts=(), period_start=None, retirement_certificates=True
+):
+    monkeypatch.setattr("config.settings.settings.ENVIRONMENT", "test")
+    async with isolated_attempts(monkeypatch, pool_size=2, retirement_certificates=retirement_certificates) as (
+        sessions,
+        database,
+    ):
         from framework.budget.policy import BudgetPolicyDocument
         from framework.budget.policy_store import ensure_budget_policy_in_session
         from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, UserBudgetConfig
@@ -202,7 +192,7 @@ async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
             for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__, UserBudgetConfig.__table__):
                 await connection.run_sync(lambda sync, table=table: table.create(sync))
         async with sessions() as session:
-            await ensure_budget_policy_in_session(
+            active_policy = await ensure_budget_policy_in_session(
                 session,
                 policy_id="default",
                 default_document=BudgetPolicyDocument(
@@ -218,14 +208,22 @@ async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
         fence = FunderFence(
             TenantShardIdentity.from_tenant_database(environment="test", tenant_database="budget-disposable"),
             canonical_budget_subject_key_for(context.funder_subject, context_provider=context.provider),
-            datetime.now(timezone.utc).date().replace(day=1),
+            period_start if period_start is not None else datetime.now(timezone.utc).date().replace(day=1),
             uuid.uuid4(),
-            "a" * 64,
-            Decimal("1000"),
+            active_policy.digest,
+            active_policy.document.monthly_cap_usd,
         )
+        from tests.integration.test_funder_enrollment import historical_event
+
+        for amount, user_id in opening_amounts:
+            await historical_event(sessions, fence, amount, user_id=user_id)
+        async with database.begin() as connection:
+            await connection.run_sync(upgrade_opening_ledger)
         async with FunderRedisAuthority.connect(os.environ["BUDGET_TEST_REDIS_URL"], max_connections=2) as authority:
             try:
-                await initialize_funder(sessions, authority, fence, actor="qa", reason="disposable fixture")
+                fence = await enroll_funder(
+                    sessions, authority, fence, context=context, actor="qa", reason="disposable fixture"
+                )
                 from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 
                 await reconcile_users(
@@ -251,7 +249,7 @@ async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
 
 
 async def enroll(sessions, authority, fence, context):
-    attempt = await arm(context, ceiling=Decimal("1"))
+    attempt = await arm(context, ceiling=Decimal("1"), dispatchable=False)
     async with sessions() as session:
         digest = await enroll_funder_attempt_in_session(
             session, tenant_id=attempt.tenant_id, attempt_id=uuid.UUID(attempt.attempt_id), fence=fence
@@ -268,6 +266,7 @@ async def enroll(sessions, authority, fence, context):
         Decimal("1000"),
         enforce=False,
     )
+    await mark_historical_dispatch(attempt)
     return attempt
 
 
@@ -357,18 +356,17 @@ async def test_signed_corrections_remain_ordered_absolute_and_survive_rebuild(mo
 
 async def test_99_stale_dispatches_retain_exposure_without_99_fake_charges(monkeypatch):
     from framework.budget import funder_delivery as delivery
-    from framework.llm import litellm_service as llm
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         # Use the eligibility clock, not a zero-grace race between host and DB.
         async with sessions() as session:
             stale_at = await session.scalar(sa.text("SELECT now()-interval '10 minutes'"))
-        arm_attempt = llm.arm_provider_dispatch_attempt
+        arm_attempt = dispatch_admission.arm_provider_dispatch_attempt
 
         async def arm_stale_attempt(**kwargs):
             return await arm_attempt(**{**kwargs, "now": stale_at})
 
-        monkeypatch.setattr(llm, "arm_provider_dispatch_attempt", arm_stale_attempt)
+        monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_attempt", arm_stale_attempt)
         for _ in range(99):
             await enroll(sessions, authority, fence, context)
         assert await delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable", limit=50) == 50

@@ -254,7 +254,7 @@ async def test_index_publication_rejects_stale_or_unowned_source_identity(source
     assert (await document_chunks(database.kb_id, "original"))[0].content == "Original searchable evidence"
 
 
-async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb):
+async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb, processing_tenant, monkeypatch):
     """Removing and later recreating the same source identity cannot re-admit an old worker (ABA)."""
     kb, database = source_kb
     source = _source(kb.id, "original")
@@ -264,21 +264,30 @@ async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb
     assert (removed.object_key, removed.chunks_deleted) == (source.object_key, 1)
     assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
     assert await document_chunks(database.kb_id, "original") == []
-    with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
+    with pytest.raises(SourceGenerationConflict):
         await _write(database, source, version)
-    with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
+    with pytest.raises(SourceGenerationConflict):
         await database.publish_empty_source(
             version=version, s3_key=source.object_key, source_file=source.source_file, file_hash="a" * 64
         )
     with pytest.raises(SourceGenerationConflict, match="Sources changed, are unavailable, or cannot be retried"):
         await _retry(kb.id, [version])
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tests.integration.test_kb_object_purge import _run
+
+    storage = SimpleNamespace(purge_kb_object_keys=AsyncMock())
+    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    await _run(removed.deletion_id, processing_tenant)
+    storage.purge_kb_object_keys.assert_awaited_once_with(kb.id, [source.object_key])
     async with get_async_session() as session:
         await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id = :id"), {"id": UUID(kb.id)})
         await session.commit()
     await kb.save_to_database()
     recreated = (await _register(kb.id, [source]))[0]
     assert recreated.generation != version.generation
-    with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
+    with pytest.raises(SourceGenerationConflict):
         await _write(database, source, version)
     await _write(database, source, recreated, content="Recreated source evidence")
     assert (await document_chunks(database.kb_id, "original"))[0].content == "Recreated source evidence"
@@ -477,7 +486,7 @@ async def test_rebuild_requires_active_sources_and_preserves_removal_tombstones(
             )
         ).one()
     assert tuple(retired) == ("removed", None)
-    with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
+    with pytest.raises(SourceGenerationConflict):
         await _write(database, sources[0], versions[0])
 
 

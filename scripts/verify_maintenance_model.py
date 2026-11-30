@@ -75,7 +75,9 @@ def write_policy(directory: Path, *, replay_pr_1458: bool) -> None:
 
     classifier = classify_parked_claim
     if replay_pr_1458:
-        from verification.maintenance.pr_1458_classifier import classify_parked_claim as historical_classifier
+        from verification.maintenance.settlement_without_application import (
+            classify_parked_claim as historical_classifier,
+        )
 
         classifier = historical_classifier
     complete = []

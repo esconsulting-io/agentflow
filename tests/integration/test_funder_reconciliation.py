@@ -68,8 +68,10 @@ async def test_reconciliation_repairs_drift_without_repricing_or_changing_histor
 
 @pytest.mark.parametrize("healthy_backlog", [0, 12])
 async def test_hourly_recovery_restarts_its_expired_checkpoint_without_losing_exposure(monkeypatch, healthy_backlog):
-    from framework.budget.funder_rebuild import initialize_funder
+    from framework.budget.funder_enrollment import enroll_funder
     from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
+    from framework.budget.identity import canonical_budget_subject_key
+    from tests.integration.test_durable_attempt_evidence import scope
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await enroll(sessions, authority, fence, context)
@@ -85,9 +87,12 @@ async def test_hourly_recovery_restarts_its_expired_checkpoint_without_losing_ex
         healthy = []
         try:
             for _ in range(healthy_backlog):
-                other = replace(fence, subject_key=uuid.uuid4().hex * 2, generation=uuid.uuid4())
+                other_context = scope(uuid.uuid4().hex, independent=True)
+                other = replace(fence, subject_key=canonical_budget_subject_key(other_context), generation=uuid.uuid4())
                 healthy.append(other)
-                await initialize_funder(sessions, authority, other, actor="qa", reason="healthy audit backlog")
+                await enroll_funder(
+                    sessions, authority, other, context=other_context, actor="qa", reason="healthy audit backlog"
+                )
             first = {"checkpointed": 1}
             second = {"recovered": 1}
             if healthy_backlog:
@@ -138,3 +143,50 @@ async def test_failed_funder_gets_retry_timestamp_without_aborting_the_batch(mon
                 )
                 is True
             )
+
+
+async def test_unacknowledged_member_outcomes_block_rebuild_until_both_baselines_publish(monkeypatch):
+    from unittest.mock import AsyncMock
+    import uuid
+
+    from framework.budget import user_reconciliation
+    from framework.budget.funder_admission import admit_prepared_attempt
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.funder_rebuild import rebuild_funder
+    from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter
+    from framework.budget.user_redis import UserCounter, UserRedisCounter
+    from tests.integration.test_funder_admission import prepared
+    from tests.integration.test_funder_recovery import expire_operator_lease
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        budget = RunBudget(run_id=uuid.uuid4().hex, cap_usd=Decimal("5"))
+        attempt = await prepared(context, run_budget=budget)
+        await admit_prepared_attempt(sessions, authority, attempt, fence)
+        await record(attempt)
+        users = UserRedisCounter(authority.redis)
+        runs = RunRedisCounter(authority.redis)
+        user = UserCounter(fence.shard, fence.period_start, "qa")
+        run = RunCounter(fence.shard, budget.run_id)
+        assert (await users.read(user))[1:] == (0, 1)
+        assert (await runs.read(run))[1:] == (0, 1)
+        await expire_operator_lease(sessions)
+        with monkeypatch.context() as raced:
+            raced.setattr(user_reconciliation, "reconcile_runs", AsyncMock(return_value=False))
+            with pytest.raises(AuthorityUnavailable, match="Run baseline changed"):
+                await rebuild_funder(sessions, authority, fence, actor="qa", reason="member receipt race")
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT status FROM funder_authorities")) == "rebuilding"
+            assert await session.scalar(sa.text("SELECT replay_cutoff FROM funder_authorities")) == 0
+            run_id = await session.scalar(sa.text("SELECT run_id FROM funder_rebuild_runs WHERE completed_at IS NULL"))
+        with pytest.raises(AuthorityUnavailable):
+            await authority.read(fence)
+        target = await rebuild_funder(
+            sessions, authority, fence, actor="qa", reason="member receipt retry", resume_run_id=run_id
+        )
+        assert (await authority.read(target)).settled_usd == Decimal("0.25")
+        assert (await users.read(user))[1:] == (Decimal("0.25"), 0)
+        assert (await runs.read(run))[1:] == (Decimal("0.25"), 0)
+        assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 0
+        assert (await users.read(user))[1:] == (Decimal("0.25"), 0)
+        assert (await runs.read(run))[1:] == (Decimal("0.25"), 0)

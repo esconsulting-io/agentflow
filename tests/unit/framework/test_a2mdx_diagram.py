@@ -10,7 +10,6 @@ from framework.artifacts.custom_renderer import CustomArtifactDefinition
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.services.artifact_service import _validate_custom_content
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 SOURCE = '@surface process catalog=basic\n@root\n<Diagram id="flow" label="Release flow" graph="{{/flow}}" />'
 GRAPH = {
     "nodes": [{"id": "review", "label": "Café, Québec"}, {"id": "release", "label": "東京", "description": "Publish."}],

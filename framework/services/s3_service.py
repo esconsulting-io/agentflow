@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 import boto3
 from botocore.exceptions import ClientError
 
+from config.settings import settings
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
@@ -41,6 +42,10 @@ _DEFAULT_BUCKET_PREFIX = "agentflow"
 _LOCAL_S3_COMPATIBILITY_ENVIRONMENTS = {"dev", "development", "local", "test", "testing"}
 _LOOPBACK_S3_COMPATIBILITY_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _UNSUPPORTED_S3_HARDENING_ERROR_CODES = {"MalformedXML", "NotImplemented", "XNotImplemented"}
+
+
+class S3PurgeIncomplete(RuntimeError):
+    """The SDK call finished but retained object revisions or multipart data remain."""
 
 
 class TenantStorageNotProvisioned(RuntimeError):
@@ -118,8 +123,8 @@ def get_tenant_s3_bucket_name(
 ) -> str:
     """Return the tenant-scoped S3 bucket name used by AgentFlow storage paths."""
     tenant = validate_tenant_name(tenant)
-    effective_environment = environment if environment is not None else os.getenv("ENVIRONMENT", "dev")
-    effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else os.getenv("BUCKET_PREFIX")
+    effective_environment = environment if environment is not None else settings.ENVIRONMENT
+    effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else settings.BUCKET_PREFIX
     effective_bucket_prefix = effective_bucket_prefix or _DEFAULT_BUCKET_PREFIX
     reserved_length = len(effective_bucket_prefix) + len(effective_environment) + len("pipeline") + 3
     bucket_tenant = _s3_bucket_tenant_segment(tenant, reserved_length=reserved_length)
@@ -233,17 +238,12 @@ class S3Service:
 
             def is_local_unsupported(error: ClientError) -> bool:
                 error_code = str(error.response.get("Error", {}).get("Code", ""))
-                environment = os.getenv("ENVIRONMENT", "").strip().lower()
-                allow_unhardened = os.getenv("S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT", "").strip().lower() in {
-                    "1",
-                    "true",
-                    "yes",
-                    "on",
-                }
+                environment = settings.ENVIRONMENT.strip().lower()
+                allow_unhardened = settings.S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT
                 endpoint_host = urlparse(self.endpoint_url or "").hostname
                 configured_hosts = {
                     host.strip().lower()
-                    for host in os.getenv("S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS", "").split(",")
+                    for host in settings.S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS.split(",")
                     if host.strip()
                 }
                 allowed_hosts = _LOOPBACK_S3_COMPATIBILITY_HOSTS | configured_hosts
@@ -442,6 +442,7 @@ class S3Service:
         *path_parts: str,
         metadata: dict[str, str] | None = None,
         content_type: str = "application/octet-stream",
+        expected_kb_created_at: datetime | None = None,
     ) -> str:
         """Upload bytes to S3. Returns S3 key."""
         s3_key = self._get_s3_key(file_type, *path_parts)
@@ -464,12 +465,17 @@ class S3Service:
                 ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
             )
 
-        await self._run_upload(upload_sync)
+        await self._run_upload(upload_sync, s3_key=s3_key, expected_created_at=expected_kb_created_at)
         logger.info(f"Uploaded bytes to S3: {s3_key} ({len(content):,} bytes)")
         return s3_key
 
-    async def _run_upload(self, upload_sync: Callable[[], None]) -> None:
-        """Run one blocking upload, naming a missing tenant bucket for what it is."""
+    async def _run_upload(
+        self, upload_sync: Callable[[], None], *, s3_key: str, expected_created_at: datetime | None = None
+    ) -> None:
+        """Track KB writes durably without holding a database lease during SDK I/O."""
+        from framework.knowledge.kb_storage_writes import begin_kb_storage_write
+
+        ticket = await begin_kb_storage_write(self.tenant, s3_key, expected_created_at=expected_created_at)
         completion = asyncio.create_task(asyncio.to_thread(upload_sync))
         try:
             await asyncio.wait_for(asyncio.shield(completion), timeout=DEFAULT_TIMEOUTS["general"])
@@ -481,8 +487,23 @@ class S3Service:
             if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
                 raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
             raise
+        finally:
+            await await_cancellation_safe(self._finish_kb_write(ticket, completion))
 
-    async def upload_bytes_if_absent(self, content: bytes, s3_key: str, *, content_type: str) -> bool:
+    async def _finish_kb_write(self, ticket, completion: asyncio.Task[None]) -> None:
+        if ticket is None:
+            return
+        from botocore.exceptions import NoCredentialsError, PartialCredentialsError
+
+        from framework.knowledge.kb_storage_writes import settle_kb_storage_write
+
+        error = asyncio.CancelledError() if completion.cancelled() else completion.exception()
+        known = error is None or isinstance(error, (ClientError, NoCredentialsError, PartialCredentialsError))
+        await settle_kb_storage_write(ticket, error_type=None if known else type(error).__name__)
+
+    async def upload_bytes_if_absent(
+        self, content: bytes, s3_key: str, *, content_type: str, expected_kb_created_at: datetime | None = None
+    ) -> bool:
         """Create an immutable object; a concurrent winner is never overwritten."""
         created = True
 
@@ -497,7 +518,7 @@ class S3Service:
                     raise
                 created = False
 
-        await self._run_upload(upload_sync)
+        await self._run_upload(upload_sync, s3_key=s3_key, expected_created_at=expected_kb_created_at)
         return created
 
     async def download_bytes(self, s3_key: str, *, max_bytes: int) -> bytes:
@@ -564,6 +585,7 @@ class S3Service:
         *path_parts: str,
         metadata: dict[str, str] | None = None,
         content_type: str | None = None,
+        expected_kb_created_at: datetime | None = None,
     ) -> PendingS3FileUpload:
         """Start an upload while retaining its real executor completion task."""
         s3_key = self._get_s3_key(file_type, *path_parts)
@@ -597,7 +619,21 @@ class S3Service:
                     ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
                 )
 
-        completion = asyncio.create_task(asyncio.to_thread(upload_sync))
+        async def owned_upload() -> None:
+            from framework.knowledge.kb_storage_writes import begin_kb_storage_write
+
+            ticket = await begin_kb_storage_write(self.tenant, s3_key, expected_created_at=expected_kb_created_at)
+            transfer = asyncio.create_task(asyncio.to_thread(upload_sync))
+            try:
+
+                async def wait_transfer() -> None:
+                    await transfer
+
+                await await_cancellation_safe(wait_transfer())
+            finally:
+                await await_cancellation_safe(self._finish_kb_write(ticket, transfer))
+
+        completion = asyncio.create_task(owned_upload())
         return PendingS3FileUpload(
             s3_key=s3_key,
             local_file_path=local_file_path,
@@ -766,7 +802,14 @@ class S3Service:
             "metadata": response.get("Metadata", {}),
         }
 
-    async def upload_kb_file(self, kb_id: str, local_file_path: str, *, original_filename: str | None = None) -> str:
+    async def upload_kb_file(
+        self,
+        kb_id: str,
+        local_file_path: str,
+        *,
+        original_filename: str | None = None,
+        expected_kb_created_at: datetime | None = None,
+    ) -> str:
         """Upload a KB source file under knowledge_bases/{kb_id}/ and return its s3_key."""
         from pathlib import Path
 
@@ -780,6 +823,7 @@ class S3Service:
                 "kb_id": kb_id,
                 **({"original_filename": original_filename} if original_filename is not None else {}),
             },
+            expected_kb_created_at=expected_kb_created_at,
         )
         try:
             return await self.await_file_upload(pending)
@@ -807,6 +851,83 @@ class S3Service:
     async def download_kb_file(self, s3_key: str, local_file_path: str | None = None) -> str:
         """Download a KB file by its full S3 key. Returns local file path."""
         return await self.download_file(s3_key, local_file_path=local_file_path)
+
+    async def purge_kb_files(self, kb_id: str) -> None:
+        """Purge and verify a retired KB prefix, including revisions, markers and unfinished multipart uploads."""
+        await self._purge_kb_storage(kb_id, None)
+
+    async def purge_kb_object_keys(self, kb_id: str, object_keys: list[str]) -> None:
+        """Purge exact originals and their checksum-bound slide archives; preserve every other key."""
+        from framework.knowledge.kb_source_objects import validate_kb_source_object_key
+
+        if not object_keys:
+            raise ValueError("Object purge requires at least one exact key")
+        for key in object_keys:
+            validate_kb_source_object_key(key, kb_id=kb_id)
+        await self._purge_kb_storage(kb_id, set(object_keys))
+
+    async def _purge_kb_storage(self, kb_id: str, selected_keys: set[str] | None) -> None:
+        from uuid import UUID
+
+        from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+
+        prefix = f"knowledge_bases/{UUID(kb_id)}/"
+
+        def matches(key: str) -> bool:
+            if selected_keys is None or key in selected_keys:
+                return True
+            return slide_asset_original_key(key) in selected_keys
+
+        def purge_sync() -> None:
+            client = self._get_s3_client()
+            try:
+                for page in client.get_paginator("list_multipart_uploads").paginate(
+                    Bucket=self.bucket_name, Prefix=prefix
+                ):
+                    for upload in page.get("Uploads", []):
+                        if not matches(upload["Key"]):
+                            continue
+                        args = {"Bucket": self.bucket_name, "Key": upload["Key"], "UploadId": upload["UploadId"]}
+                        try:
+                            client.abort_multipart_upload(**args)
+                            if client.list_parts(**args).get("Parts"):
+                                raise S3PurgeIncomplete("multipart_parts_retained")
+                        except ClientError as error:
+                            if error.response["Error"]["Code"] != "NoSuchUpload":
+                                raise
+                for operation, fields in (
+                    ("list_object_versions", ("Versions", "DeleteMarkers")),
+                    ("list_objects_v2", ("Contents",)),
+                ):
+                    for page in client.get_paginator(operation).paginate(Bucket=self.bucket_name, Prefix=prefix):
+                        objects = [
+                            {"Key": item["Key"], **({"VersionId": item["VersionId"]} if "VersionId" in item else {})}
+                            for field in fields
+                            for item in page.get(field, [])
+                            if matches(item["Key"])
+                        ]
+                        for start in range(0, len(objects), _S3_DELETE_BATCH_SIZE):
+                            response = client.delete_objects(
+                                Bucket=self.bucket_name,
+                                Delete={"Objects": objects[start : start + _S3_DELETE_BATCH_SIZE], "Quiet": True},
+                            )
+                            if response.get("Errors"):
+                                raise S3PurgeIncomplete("object_revisions_retained")
+                for operation, fields in (
+                    ("list_object_versions", ("Versions", "DeleteMarkers")),
+                    ("list_objects_v2", ("Contents",)),
+                    ("list_multipart_uploads", ("Uploads",)),
+                ):
+                    for page in client.get_paginator(operation).paginate(Bucket=self.bucket_name, Prefix=prefix):
+                        if any(matches(item["Key"]) for field in fields for item in page.get(field, [])):
+                            raise S3PurgeIncomplete("kb_prefix_not_empty")
+            except ClientError as error:
+                if str(error.response.get("Error", {}).get("Code")) in _S3_BUCKET_MISSING_ERROR_CODES:
+                    return
+                raise
+
+        # Do not leave a retired-prefix delete running after its job releases the activity intent.
+        await await_cancellation_safe(asyncio.to_thread(purge_sync))
 
     async def delete_kb_files(self, kb_id: str, s3_keys: list[str] | None = None) -> int:
         """Delete S3 files for a knowledge base. Returns count deleted.
@@ -858,7 +979,7 @@ class S3Service:
         deleted = await delete_keys(keys)
         total = len(keys)
         if slide_originals:
-            from framework.knowledge.sources.slide_deck import ASSET_SUFFIX
+            from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
 
             # Remove originals before enumerating their archives: an in-flight
             # renderer either appears in this LIST or its post-publish original
@@ -868,15 +989,7 @@ class S3Service:
             requested_keys = set(keys)
             for item in await self.list_kb_files(kb_id):
                 asset = item["key"]
-                if not asset.endswith(ASSET_SUFFIX):
-                    continue
-                original, _, checksum = asset[: -len(ASSET_SUFFIX)].rpartition(".")
-                if (
-                    original in slide_originals
-                    and asset not in requested_keys
-                    and len(checksum) == 64
-                    and all(character in "0123456789abcdef" for character in checksum)
-                ):
+                if slide_asset_original_key(asset) in slide_originals and asset not in requested_keys:
                     assets.append(asset)
             deleted += await delete_keys(assets)
             total += len(assets)

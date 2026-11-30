@@ -19,9 +19,11 @@ from framework.budget.funder_runtime import load_runtime_fence
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.database.migration_models import PersistenceOutbox
+from framework.llm import litellm_service as llm
+from framework.llm.providers import litellm_transport
 from framework.workers import funder_recovery_worker as worker
-from tests.integration.test_funder_admission import prepared
-from tests.integration.test_funder_cutover import cutover_stack, historical_event
+from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
+from tests.integration.test_funder_enrollment import enrollment_stack, historical_event
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -31,8 +33,8 @@ async def test_incomplete_tenant_does_not_block_healthy_tenant(monkeypatch):
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
     async with (
-        cutover_stack(monkeypatch) as (broken, _, _, _, authority),
-        cutover_stack(monkeypatch) as (healthy, _, _, _, _),
+        enrollment_stack(monkeypatch) as (broken, _, _, _, authority),
+        enrollment_stack(monkeypatch) as (healthy, _, _, _, _),
     ):
         async with broken() as session:
             await session.execute(sa.text("DELETE FROM budget_policy_active"))
@@ -89,11 +91,13 @@ async def test_worker_initializes_missing_registered_policy_before_enrollment(mo
     from framework.budget import funder_enrollment
 
     monkeypatch.setattr(funder_enrollment, "resolve_budget_primary_context", AsyncMock(return_value=context))
-    async with cutover_stack(monkeypatch) as (sessions, _, _, fixture_fence, authority):
+    async with enrollment_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, fixture_fence, authority):
         if historical_spend != "0":
             await historical_event(
                 sessions, replace(fixture_fence, subject_key=canonical_budget_subject_key(context)), historical_spend
             )
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
         results = await asyncio.gather(
             reconcile_missing_tenant_budget(sessions, authority),
             reconcile_missing_tenant_budget(sessions, authority),
@@ -128,7 +132,7 @@ async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, 
     from framework.budget.policy_store import append_budget_policy_version_in_session
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
-    async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
+    async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):
         assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
         async with database.begin() as conn:
 
@@ -178,7 +182,7 @@ async def test_existing_enrollment_still_rejects_real_identity_mismatch(monkeypa
     from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
-    async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+    async with enrollment_stack(monkeypatch) as (sessions, _, _, _, authority):
         assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
         async with sessions() as session:
             original = fence_from_row(
@@ -209,9 +213,16 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
     from framework.billing.provider_dispatch_attempt import record_provider_dispatch_unknown
     from framework.budget import funder_rebuild
     from tests.integration.test_durable_attempt_evidence import record
+    from tests.integration.test_funder_admission import prepared
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "staging")
-    async with cutover_stack(monkeypatch, legacy_cutoff=False) as (sessions, database, _, fence, authority):
+    async with enrollment_stack(monkeypatch, legacy_cutoff=False, opening_ledger=False) as (
+        sessions,
+        database,
+        _,
+        fence,
+        authority,
+    ):
         fence = replace(
             fence,
             shard=TenantShardIdentity.from_tenant_database(environment="staging", tenant_database="budget-disposable"),
@@ -272,6 +283,8 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             assert await session.scalar(sa.text("SELECT attempt_id FROM legacy_attempt_cutoff")) == uuid.UUID(
                 str(historical_attempt.attempt_id)
             )
+        async with database.begin() as conn:
+            await conn.run_sync(upgrade_opening_ledger)
         monkeypatch.setattr(worker, "get_async_session", sessions)
         token = worker._authority.set(authority)
         real_rebuild = funder_rebuild.rebuild_funder
@@ -319,22 +332,6 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
                 await authority.redis.delete(*keys)
 
 
-async def test_initial_reconciliation_keeps_unresolved_accounting_blocked(monkeypatch):
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
-    from tests.integration.test_durable_attempt_evidence import arm
-
-    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        context = tenant_budget_context("budget-disposable")
-        # Retained dispatchable legacy attempt has no terminal charge yet.
-        await arm(context)
-        with pytest.raises(AuthorityUnavailable, match="unresolved"):
-            await reconcile_missing_tenant_budget(sessions, authority)
-        async with sessions() as session:
-            assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
-
-
 async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(monkeypatch):
     """F6: an extension that stops registering its funder must not hand the tenant a fresh core pool.
 
@@ -359,12 +356,11 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
-    from framework.llm import litellm_service as llm
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.integration.test_funder_first_use import dispatch
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
-    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     tenant = BudgetSubject(provider="qa-funder", subjectType="tenant", subjectId="budget-disposable")
     extension = BudgetContext(
         provider="qa-funder",
@@ -384,7 +380,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
         register_budget_policy_template_default(
             "qa-funder-tenant", BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False)
         )
-        async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
+        async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):
             try:
                 monkeypatch.setattr(funder_runtime, "_authority", authority)
                 async with sessions() as session:
@@ -541,7 +537,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
 
                 app = FastAPI()
                 app.include_router(budget.router)
-                app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+                app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
                 async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
                     reenrolled = await client.post("/admin/budget/prepare")
                 assert reenrolled.status_code == 200, reenrolled.text

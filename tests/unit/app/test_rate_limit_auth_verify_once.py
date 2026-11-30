@@ -19,9 +19,6 @@ from starlette.requests import Request
 from app.middleware import auth0_middleware, rate_limit
 from framework.identity.principal import PrincipalRef
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-
 _HEAVY_SCOPE_PATH = "/api/v1/batches"
 
 
@@ -59,7 +56,9 @@ async def _drive_middleware(scope: dict[str, object]) -> int:
         if message["type"] == "http.response.start":
             statuses.append(int(message["status"]))
 
-    middleware = rate_limit.HeavyRouteRateLimitMiddleware(_app, limit_per_minute=10)
+    from app.asgi import app
+
+    middleware = rate_limit.HeavyRouteRateLimitMiddleware(_app, routes=app.routes, limit_per_minute=10)
     await middleware(scope, _receive, _send)
     return statuses[0]
 
@@ -125,7 +124,7 @@ def _credentials(token: str) -> HTTPAuthorizationCredentials:
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0232")
 async def test_user_token_verified_exactly_once_across_middleware_and_principal(monkeypatch):
     from framework.context.tool_context import clear_context
 
@@ -177,7 +176,7 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0230")
 async def test_machine_token_verified_exactly_once_across_middleware_and_principal(monkeypatch):
     from framework.context.tool_context import clear_context
 
@@ -225,7 +224,7 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
     assert spies.calls == {"user": 0, "machine": 1, "auth_service": 0}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0226")
 async def test_auth_service_token_verified_exactly_once_across_middleware_and_principal(monkeypatch):
     from framework.context.tool_context import clear_context
 
@@ -274,7 +273,7 @@ async def test_auth_service_token_verified_exactly_once_across_middleware_and_pr
     assert spies.calls == {"user": 0, "machine": 0, "auth_service": 1}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0233")
 async def test_user_token_verified_exactly_once_with_get_current_user(monkeypatch):
     """Heavy routes use ``get_current_user``; it must reuse the cached verify."""
     from framework.context.tool_context import clear_context
@@ -321,7 +320,7 @@ async def test_user_token_verified_exactly_once_with_get_current_user(monkeypatc
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0228")
 async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
     """A cache entry is reused ONLY for the byte-for-byte identical token."""
     from framework.context.tool_context import clear_context
@@ -377,7 +376,7 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
     assert scope["state"][auth0_middleware._VERIFIED_TOKEN_KIND_STATE] == "user"
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0231")
 async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(monkeypatch):
     """No middleware ran (no cache) → the dependency verifies exactly once."""
     from framework.context.tool_context import clear_context
@@ -410,7 +409,7 @@ async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(monkeypatc
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0229")
 async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(monkeypatch):
     """A token whose signature cannot be verified buckets on the peer IP (no
     spoofed tenant) AND is rejected by the dependency. The #386 guarantee holds:
@@ -445,6 +444,7 @@ async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(monkeyp
     assert exc_info.value.status_code == 401
 
 
+@pytest.mark.protected_behavior("security-0234")
 @pytest.mark.parametrize(
     "token",
     [
@@ -457,7 +457,6 @@ async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(monkeyp
         "   ",
     ],
 )
-@pytest.mark.asyncio
 async def test_verified_tenant_from_token_never_raises_on_malformed_token(monkeypatch, token):
     """``verified_tenant_from_token`` is contracted best-effort and ``raises
     nothing``: it runs in the pre-auth heavy-route limiter, so any escaping
@@ -479,7 +478,7 @@ async def test_verified_tenant_from_token_never_raises_on_malformed_token(monkey
     assert getattr(request.state, auth0_middleware._VERIFIED_TOKEN_STATE, None) is None
 
 
-@pytest.mark.asyncio
+@pytest.mark.protected_behavior("security-0227")
 async def test_bucket_identity_uses_cached_verified_tenant(monkeypatch):
     """Bucket identity is unchanged: a verified token still buckets on tenant."""
     monkeypatch.setattr(

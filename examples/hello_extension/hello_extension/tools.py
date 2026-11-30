@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from framework.decorators import tool
+from framework.extensions.api.tools import tool
 
 _GREETINGS = {"english": "Hello", "french": "Bonjour", "spanish": "Hola", "japanese": "Konnichiwa"}
 

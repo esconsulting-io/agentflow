@@ -3,6 +3,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import litellm
 from litellm.types.rerank import RerankResponse
 import pytest
 
@@ -12,8 +13,6 @@ from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.llm.operation_catalog import OperationPrice
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +58,6 @@ def no_budget(monkeypatch):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("usage", [None, {}, {"search_units": 0}])
 async def test_query_priced_success_cannot_assume_one_search_when_receipt_omits_usage(monkeypatch, usage):
     monkeypatch.setitem(
@@ -81,7 +79,6 @@ async def test_query_priced_success_cannot_assume_one_search_when_receipt_omits_
     record_usage.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_native_cohere_receipt_prices_actual_search_units_and_returns_provider_order(monkeypatch, no_budget):
     model = "cohere/rerank-v4.0-fast"
     monkeypatch.setitem(
@@ -98,7 +95,7 @@ async def test_native_cohere_receipt_prices_actual_search_units_and_returns_prov
             meta={"billed_units": {"search_units": 2}},
         )
     )
-    monkeypatch.setattr(reranker_module.litellm, "arerank", provider)
+    monkeypatch.setattr(litellm, "arerank", provider)
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
     output = await LiteLLMReranker().rerank(
@@ -113,13 +110,13 @@ async def test_native_cohere_receipt_prices_actual_search_units_and_returns_prov
         "The Core is not a checklist of actions to perform.",
         "General framework overview",
     ]
+    assert [(doc.metadata["rerank_index"], doc.metadata["rerank_score"]) for doc in output] == [(1, 0.9), (0, 0.1)]
     assert record_usage.await_args.kwargs["total_cost_usd"] == Decimal("0.004")
     assert record_usage.await_args.kwargs["pricing_basis"]["search_units"] == 2
     resolve.assert_awaited_once_with("tenant-a", model, allow_fallback=False)
     assert provider.await_args.kwargs["num_retries"] == 0
 
 
-@pytest.mark.asyncio
 async def test_rerank_usage_charges_query_priced_models_per_search_unit(monkeypatch):
     monkeypatch.setitem(
         operation_prices,
@@ -142,7 +139,6 @@ async def test_rerank_usage_charges_query_priced_models_per_search_unit(monkeypa
     assert record_usage.await_args.kwargs["pricing_basis"]["billable_units"] == 2
 
 
-@pytest.mark.asyncio
 async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypatch):
     monkeypatch.setitem(
         operation_prices,
@@ -165,12 +161,11 @@ async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypa
     assert record_usage.await_args.kwargs["pricing_basis"]["billable_units"] == 500
 
 
-@pytest.mark.asyncio
 async def test_rerank_usage_prices_served_model_and_preserves_remap_identity(monkeypatch):
     from datetime import datetime, timezone
 
+    from framework.billing.provider_charge_plan import ProviderChargePlan
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-    from framework.llm.litellm_service import ProviderChargePlan
 
     requested_model = "cohere/rerank-latest"
     resolved_model = "cohere/rerank-v3.5"
@@ -233,7 +228,6 @@ async def test_rerank_usage_prices_served_model_and_preserves_remap_identity(mon
     assert payload["execution_charge"].lines[0].dimensions == {}
 
 
-@pytest.mark.asyncio
 async def test_rerank_failure_preserves_requested_and_resolved_model_identity(monkeypatch):
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
@@ -259,7 +253,6 @@ async def test_rerank_failure_preserves_requested_and_resolved_model_identity(mo
     assert payload["billing_provider"] == "cohere"
 
 
-@pytest.mark.asyncio
 async def test_token_priced_rerank_rejects_success_without_billable_usage(monkeypatch):
     from framework.llm.litellm_service import LLMUsageAccountingError
 
@@ -284,7 +277,6 @@ async def test_token_priced_rerank_rejects_success_without_billable_usage(monkey
     record_usage.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_successful_rerank_requires_durable_enqueue(monkeypatch):
     from framework.llm.litellm_service import LLMUsageAccountingError
 
@@ -306,7 +298,6 @@ async def test_successful_rerank_requires_durable_enqueue(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
 async def test_uncertain_rerank_failure_does_not_manufacture_spend(monkeypatch):
     monkeypatch.setitem(
         operation_prices,
@@ -338,7 +329,6 @@ async def test_uncertain_rerank_failure_does_not_manufacture_spend(monkeypatch):
     assert "total_cost_usd" not in payload
 
 
-@pytest.mark.asyncio
 async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
     from framework.knowledge.base.document import Document
 
@@ -367,7 +357,7 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
         provider_started.set()
         await never_complete.wait()
 
-    monkeypatch.setattr(reranker_module.litellm, "arerank", AsyncMock(side_effect=_provider))
+    monkeypatch.setattr(litellm, "arerank", AsyncMock(side_effect=_provider))
     settlement = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_provider_attempt_failure", settlement)
 
@@ -385,7 +375,6 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
     assert payload["billing_provider"] == "cohere"
 
 
-@pytest.mark.asyncio
 async def test_rerank_cancellation_after_provider_success_waits_for_accounting(monkeypatch):
     from framework.knowledge.base.document import Document
 
@@ -409,7 +398,7 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
         results=[{"index": 0, "relevance_score": 0.9}],
         usage=SimpleNamespace(prompt_tokens=3),
     )
-    monkeypatch.setattr(reranker_module.litellm, "arerank", AsyncMock(return_value=response))
+    monkeypatch.setattr(litellm, "arerank", AsyncMock(return_value=response))
     accounting_started = asyncio.Event()
     finish_accounting = asyncio.Event()
     accounting_finished = False
@@ -436,7 +425,6 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
     assert accounting_finished is True
 
 
-@pytest.mark.asyncio
 async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_budget):
     from framework.knowledge.base.document import Document
 
@@ -460,7 +448,6 @@ async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_b
         await LiteLLMReranker(model="rerank-token-priced").rerank("query", [Document(content="doc")])
 
 
-@pytest.mark.asyncio
 async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no_budget):
     from framework.knowledge.base.document import Document
 
@@ -488,7 +475,7 @@ async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no
             results=[SimpleNamespace(index=0, relevance_score=0.9)],
         )
 
-    monkeypatch.setattr(reranker_module.litellm, "arerank", AsyncMock(side_effect=provider_call))
+    monkeypatch.setattr(litellm, "arerank", AsyncMock(side_effect=provider_call))
 
     await LiteLLMReranker(model="rerank-token-priced").rerank(
         "query",
@@ -500,7 +487,6 @@ async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no
     assert record_usage.await_args.kwargs["credential_version_id"] == "credential-version-test"
 
 
-@pytest.mark.asyncio
 async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accounting(monkeypatch, no_budget):
     from framework.knowledge.base.document import Document
 
@@ -518,7 +504,7 @@ async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accountin
         AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
     )
     monkeypatch.setattr(
-        reranker_module.litellm,
+        litellm,
         "arerank",
         AsyncMock(
             return_value=SimpleNamespace(
@@ -548,9 +534,22 @@ async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accountin
     assert dispatch_evidence["resolved_model_name"] == resolved_model
 
 
-@pytest.mark.parametrize("bad_index", [5, -1, None, "0"])
-@pytest.mark.asyncio
-async def test_rerank_rejects_invalid_result_index(monkeypatch, no_budget, bad_index):
+@pytest.mark.parametrize(
+    ("index", "score", "reason"),
+    [
+        (5, 0.9, "invalid document index"),
+        (-1, 0.9, "invalid document index"),
+        (None, 0.9, "invalid document index"),
+        ("0", 0.9, "invalid document index"),
+        (False, 0.9, "invalid document index"),
+        (0, 0.9, "duplicate document index"),
+        (1, float("nan"), "invalid relevance score"),
+        (1, float("inf"), "invalid relevance score"),
+        (1, None, "invalid relevance score"),
+        (1, True, "invalid relevance score"),
+    ],
+)
+async def test_rerank_rejects_invalid_results_without_mutating_candidates(monkeypatch, no_budget, index, score, reason):
     from framework.knowledge.base.document import Document
     from framework.knowledge.exceptions import VectorDBError
 
@@ -567,28 +566,32 @@ async def test_rerank_rejects_invalid_result_index(monkeypatch, no_budget, bad_i
     )
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", AsyncMock(return_value=True))
     monkeypatch.setattr(
-        reranker_module.litellm,
+        litellm,
         "arerank",
         AsyncMock(
             return_value=SimpleNamespace(
                 usage={"prompt_tokens": 500},
-                results=[SimpleNamespace(index=bad_index, relevance_score=0.9)],
+                results=[SimpleNamespace(index=0, relevance_score=0.9), {"index": index, "relevance_score": score}],
             )
         ),
     )
 
-    with pytest.raises(VectorDBError, match="rerank-token-priced"):
-        await LiteLLMReranker(model="rerank-token-priced").rerank("query", [Document(content="doc")])
+    documents = [
+        Document(content="first", metadata={"source": "a"}),
+        Document(content="second", metadata={"source": "b"}),
+    ]
+    with pytest.raises(VectorDBError, match=reason):
+        await LiteLLMReranker(model="rerank-token-priced").rerank("query", documents)
+    assert [document.metadata for document in documents] == [{"source": "a"}, {"source": "b"}]
 
 
-@pytest.mark.asyncio
 async def test_production_rerank_rejects_tenantless_dispatch_before_provider(monkeypatch):
     from framework.knowledge.base.document import Document
     from framework.llm import litellm_service
 
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: None)
     provider_call = AsyncMock()
-    monkeypatch.setattr(reranker_module.litellm, "arerank", provider_call)
+    monkeypatch.setattr(litellm, "arerank", provider_call)
 
     with pytest.raises(litellm_service.LLMUsageAccountingError, match="requires a tenant_id"):
         await LiteLLMReranker(model="cohere/rerank-v3.5").rerank("query", [Document(content="document")])

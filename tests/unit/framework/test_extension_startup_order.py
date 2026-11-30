@@ -6,7 +6,6 @@ import subprocess
 import sys
 import textwrap
 
-import litellm
 import pytest
 
 from config import settings as config_settings
@@ -14,18 +13,14 @@ from framework.bootstrap.startup import Application
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.registry import extension_registry
 from framework.llm import http_client
-from framework.llm.litellm_service import close_litellm_request_cache
 from framework.plugins.registry import plugin_registry
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _MODULE_NAME = "startup_prompt_refresh_extension"
 _PROMPT_NAME = "extension_startup_prompt_refresh"
 
 
-@pytest.mark.asyncio
 async def test_startup_registers_extension_prompts_after_prompt_discovery_already_ran(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -83,7 +78,6 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
     # Restoring drops any composition an earlier test remembered for another configuration.
     extension_registry.restore(extensions_snapshot)
     shared_http_client_before = http_client._shared_client
-    request_cache_before = litellm.cache
     application = Application()
     try:
         await application.startup()
@@ -98,8 +92,6 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
         await application.shutdown()
         if shared_http_client_before is None:
             await http_client.close_shared_http_client()
-        if request_cache_before is None:
-            await close_litellm_request_cache()
         # Built-in content the real startup imported stays registered, matching its
         # cached modules; only the extension's own block is withdrawn.
         prompt_block_registry._blocks.pop(_PROMPT_NAME, None)

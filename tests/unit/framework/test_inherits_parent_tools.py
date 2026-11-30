@@ -7,11 +7,7 @@ list surfaces the flag for the frontend to exclude them from the picker.
 
 from __future__ import annotations
 
-import pytest
-
 from framework.agents.agent_factory import AgentFactory
-
-pytestmark = pytest.mark.unit
 
 
 def test_default_sub_agent_inherits_parent_tools() -> None:

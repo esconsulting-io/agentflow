@@ -1,4 +1,4 @@
-"""Portable Datadog monitor definitions for AgentFlow background maintenance."""
+"""Portable Datadog monitor definitions for AgentFlow."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import re
 from typing import Literal
 
 ALERT_ROUTE_ENV_VAR = "DATADOG_AGENTFLOW_BACKGROUND_ALERT_ROUTE"
+GUARDRAIL_ROUTE_ENV_VAR = "DATADOG_AGENTFLOW_GUARDRAIL_ALERT_ROUTE"
 ALERT_ROUTE_TOKEN = "@@DATADOG_AGENTFLOW_BACKGROUND_ALERT_ROUTE@@"
 MANAGED_TAG = "managed_by:agentflow-core"
 RUNBOOK_URL = "https://github.com/esconsulting-io/agentflow/blob/main/docs/runbooks/background-maintenance.md"
@@ -93,13 +94,13 @@ def _scope(target: MonitorTarget) -> str:
     return f"deployment:{target.deployment},env:{target.environment},service:{target.service}"
 
 
-def _tags(target: MonitorTarget, priority: Literal[1, 2, 3]) -> tuple[str, ...]:
+def _tags(target: MonitorTarget, priority: Literal[1, 2, 3], *, family: str, source: str) -> tuple[str, ...]:
     return (
         "team:platform",
         "owner:platform",
-        "service:agentflow-background",
+        f"service:agentflow-{family}",
         MANAGED_TAG,
-        "source:background-maintenance",
+        f"source:{source}",
         f"deployment:{target.deployment}",
         f"env:{target.environment}",
         f"target_service:{target.service}",
@@ -133,6 +134,8 @@ def _definition(
     message: str,
     priority: Literal[1, 2, 3],
     options: MonitorOptions,
+    family: str = "background",
+    source: str = "background-maintenance",
 ) -> MonitorDefinition:
     return MonitorDefinition(
         managed_id=f"{identifier}-{_target_key(target)}",
@@ -140,7 +143,7 @@ def _definition(
         type=monitor_type,
         query=query,
         message=message,
-        tags=_tags(target, priority),
+        tags=_tags(target, priority, family=family, source=source),
         priority=priority,
         options=options,
     )
@@ -257,4 +260,34 @@ def background_maintenance_monitors(target: MonitorTarget, *, alert_route: str) 
             options=item.options,
         )
         for item in definitions
+    )
+
+
+def guardrail_monitors(target: MonitorTarget, *, alert_route: str) -> tuple[MonitorDefinition, ...]:
+    """Count unevaluated prompt and response checks independently for each tenant and outcome."""
+    target = validate_target(target)
+    route = _require_nonempty(GUARDRAIL_ROUTE_ENV_VAR, alert_route)
+    return (
+        _definition(
+            target,
+            family="guardrails",
+            source="guardrail-evaluation",
+            identifier="agentflow-guardrail-evaluation-failures",
+            name=f"[P2] [{target.deployment}/{target.environment}/{target.service}] Guardrail evaluations failed",
+            monitor_type="metric alert",
+            query=(
+                f"sum(last_10m):sum:agentflow.guardrails.evaluation_failed{{{_scope(target)}}} "
+                "by {tenant,stage,outcome}.as_count() >= 5"
+            ),
+            message=(
+                "AgentFlow could not evaluate the {{stage.name}} guardrail for {{tenant.name}}. "
+                "The outcome {{outcome.name}} identifies whether the affected turn continued or was blocked. "
+                "Inspect the conversation review, provider availability and budget admission. "
+                "https://github.com/esconsulting-io/agentflow/blob/main/docs/operations/"
+                "guardrail-provider-deadlines.md "
+                f"{route}"
+            ),
+            priority=2,
+            options=MonitorOptions(thresholds={"critical": 5, "warning": 1}, new_group_delay=0),
+        ),
     )

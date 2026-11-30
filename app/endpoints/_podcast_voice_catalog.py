@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from app.endpoints._artifact_podcast_episode import _tool_error_message, _tool_error_status
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from artifacts.podcast_episode import audio as podcast_audio
+from framework.artifacts import podcast_audio
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text

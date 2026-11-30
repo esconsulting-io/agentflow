@@ -7,7 +7,7 @@ agent that cannot start a goal.
 
 from __future__ import annotations
 
-from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 
 _GOAL_TOOL = "start_goal"
@@ -35,13 +35,7 @@ _GUIDANCE = (
     description="Goal proposal and goal-mode sequencing guidance, shown only when start_goal is available.",
     scope_key=make_tool_scope_key(_GOAL_TOOL),
 )
-async def render(ctx: PromptContext | None = None) -> str:
-    from framework.registry import tool_registry
-
-    ctx = ctx or PromptContext.current(agent_name="MainAgent")
-    effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
-    if _GOAL_TOOL not in effective_tool_names:
-        raise PromptBlockEmpty()
+async def render() -> str:
     if not tools_available(_GOAL_TOOL):
-        raise SkipPromptBlockCache("", reason=f"{_GOAL_TOOL} unavailable")
+        raise PromptBlockEmpty()
     return _GUIDANCE

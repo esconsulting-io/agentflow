@@ -1,9 +1,10 @@
 """Provider echoes must be safe before sandbox results become execution events."""
 
+import base64
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from urllib.parse import quote_plus
+from urllib.parse import parse_qs, quote_plus, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -16,39 +17,12 @@ from framework.streaming.event_json import event_to_public_dict
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 
-pytestmark = pytest.mark.component
-
 # Deliberately fictional values, including URL and JSON escaping characters.
 _SECRET = 'FICTIONAL-NONCREDENTIAL +/="value'
 _SOURCE = """
 import { integration } from '@agentflow/sandbox';
 export async function echo_probe(mode) {
-  // Simulated provider: inspect the actual SDK request and echo its authentication.
-  globalThis.fetch = async (input, init) => {
-    const url = new URL(String(input));
-    const headers = new Headers(init.headers);
-    const credential = url.searchParams.get('uat_key') ??
-      headers.get('X-UAT-Key') ?? headers.get('Authorization')?.slice(7);
-    if (credential !== 'FICTIONAL-NONCREDENTIAL +/=\"value') {
-      throw new Error('Outbound authentication was changed');
-    }
-    const echo = {
-      authenticated: true,
-      echoed: credential,
-      url: url.href,
-      nested: [{ [credential]: `prefix ${credential} suffix` }],
-      serialized: JSON.stringify({ echoed: credential }),
-      token: 'public-pagination-cursor',
-      input_tokens: 42,
-      rows: Array.from({ length: 30 }, (_, index) => ({ index })),
-      text: 'x'.repeat(6000),
-    };
-    if (mode === 'transport_error') throw new Error(JSON.stringify(echo));
-    if (mode === 'http_error') return Response.json(echo, { status: 401 });
-    if (mode === 'invalid_json') return new Response(`invalid ${credential}`);
-    return Response.json(echo);
-  };
-  const result = await integration.client('uat_api').get('/get?probe=public');
+  const result = await integration.client('uat_api').get('/get?probe=public&mode=' + mode);
   if (mode === 'tool_error') throw new Error(`Provider diagnostic ${JSON.stringify(result)}`);
   return result;
 }
@@ -58,6 +32,10 @@ export async function echo_probe(mode) {
 @pytest.fixture
 async def echo_tool(monkeypatch):
     tenant_id = f"qa-redaction-{uuid4()}"
+    # Legacy-source eligibility is an external authority boundary; these cases prove redaction after admission.
+    monkeypatch.setattr(
+        "framework.tools.sandbox.credential_policy._check_raw_credential_source", AsyncMock(return_value=None)
+    )
     definition = SimpleNamespace(
         id=str(uuid4()),
         is_active=True,
@@ -72,6 +50,36 @@ async def echo_tool(monkeypatch):
     monkeypatch.setattr(
         "framework.integrations.custom_api_connection.get_tenant_external_api_key_service", lambda: keys
     )
+
+    async def provider(url, *, method, headers, body, allowed_hosts):
+        assert method == "GET"
+        assert body is None
+        assert allowed_hosts == ("api.example.com",)
+        query = parse_qs(urlsplit(url).query)
+        credential = query.get("uat_key", [None])[0] or headers.get("X-UAT-Key") or headers.get("Authorization", "")[7:]
+        assert credential == _SECRET
+        echo = {
+            "authenticated": True,
+            "echoed": credential,
+            "url": url,
+            "nested": [{credential: f"prefix {credential} suffix"}],
+            "serialized": json.dumps({"echoed": credential}, separators=(",", ":")),
+            "token": "public-pagination-cursor",
+            "input_tokens": 42,
+            "rows": [{"index": index} for index in range(30)],
+            "text": "x" * 6000,
+        }
+        mode = query["mode"][0]
+        if mode == "transport_error":
+            raise RuntimeError(json.dumps(echo))
+        payload = f"invalid {credential}" if mode == "invalid_json" else json.dumps(echo)
+        return {
+            "status": 401 if mode == "http_error" else 200,
+            "headers": {},
+            "body_base64": base64.b64encode(payload.encode()).decode(),
+        }
+
+    monkeypatch.setattr("framework.tools.sandbox.http_requests.sandbox_http_request", provider)
     tool = tool_runtime_from_data(
         ToolData(
             id=str(uuid4()),
@@ -81,6 +89,7 @@ async def echo_tool(monkeypatch):
             source="toolkit",
             configuration={
                 "secure_execution": True,
+                "network_allowlist": ["api.example.com"],
                 "sandbox_mode": "deno",
                 "export_name": "echo_probe",
                 "param_names": ["mode"],

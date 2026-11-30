@@ -6,11 +6,7 @@ a content-part list. They back the planning text view, so their behaviour on
 malformed / mixed input is load-bearing.
 """
 
-import pytest
-
 from framework.vision.content_parts import content_has_media, extract_text_from_content
-
-pytestmark = pytest.mark.unit
 
 _IMAGE_PART = {
     "type": "image_url",

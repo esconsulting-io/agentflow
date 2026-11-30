@@ -89,7 +89,9 @@ def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any, *, direct_mod: An
             resolved[result.conversation.id] = result.conversation
             return result
 
-        monkeypatch.setattr(direct_mod, "hold_root_turn", owned_root_turn)
-        monkeypatch.setattr(direct_mod, "bind_root_turn", unbound_root_turn)
+        from app import sub_agent_start_service
+
+        monkeypatch.setattr(sub_agent_start_service, "hold_root_turn", owned_root_turn)
+        monkeypatch.setattr(sub_agent_start_service, "bind_root_turn", unbound_root_turn)
         monkeypatch.setattr(direct_mod, "_resolve_or_create_conversation", remember_direct_conversation)
-        monkeypatch.setattr(direct_mod, "_reload_chat_conversation_for_turn", reload_resolved_conversation)
+        monkeypatch.setattr(sub_agent_start_service, "_reload_chat_conversation_for_turn", reload_resolved_conversation)

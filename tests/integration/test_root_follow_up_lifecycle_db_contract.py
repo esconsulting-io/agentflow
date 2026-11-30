@@ -24,7 +24,7 @@ from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_follow_up_recovery import cold_poll
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def stream_state(state: CompletionIntent) -> tuple[bool, bool, dict]:

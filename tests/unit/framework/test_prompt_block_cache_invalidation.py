@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context.tool_context import clear_context
+from framework.database.connection import get_current_tenant, set_current_tenant, tenant_context
 from framework.prompts.block_registry import (
     PromptBlockCacheKey,
     PromptBlockRegistration,
@@ -30,17 +31,19 @@ from framework.prompts.block_registry import (
     invalidate_user_prompt_block_cache,
     prompt_block_registry,
 )
+from framework.prompts.errors import PromptBlockContractError
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
 def _clean_tool_context():
     clear_context()
+    previous_tenant = get_current_tenant()
+    set_current_tenant("tenant-a")
     yield
     clear_context()
+    set_current_tenant(previous_tenant)
 
 
 def _seed(registry: PromptBlockRegistry, key: str, content: str = "x") -> None:
@@ -74,6 +77,62 @@ def _disable_distributed_cache(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", _get_shared_redis)
+
+
+async def test_prompt_cache_uses_database_tenant_without_tool_context_and_checks_warm_identity(monkeypatch):
+    from config.settings import settings
+    from framework.database.connection import require_resolved_tenant_name
+
+    _disable_distributed_cache(monkeypatch)
+    monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "configured")
+    reg = _fresh_registry()
+    calls = []
+
+    async def builder() -> str:
+        tenant = require_resolved_tenant_name()
+        calls.append(tenant)
+        return f"private-{tenant}"
+
+    reg._register(PromptBlockRegistration(name="identity", builder=builder, cache_scope="tenant"))
+
+    # Standalone workers bind the database task without a request/tool context.
+    for tenant in ("tenant-a", "tenant-b", "tenant-a"):
+        async with tenant_context(tenant):
+            assert await reg.build_blocks("Agent") == {"identity": f"<identity>\nprivate-{tenant}\n</identity>"}
+    assert calls == ["tenant-a", "tenant-b"]
+
+    # Explicit single-tenant configuration selects the same namespace as database access.
+    set_current_tenant(None)
+    monkeypatch.setenv("TENANT", "tenant-b")
+    assert await reg.build_blocks("Agent") == {"identity": "<identity>\nprivate-tenant-b\n</identity>"}
+    assert calls == ["tenant-a", "tenant-b"]
+
+    # A signed identity cannot consume a warm entry belonging to the configured partition.
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("same-user"))
+    with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
+        await reg.build_blocks("Agent")
+    assert calls == ["tenant-a", "tenant-b"]
+
+
+async def test_unbound_prompt_builds_never_share_an_implicit_cache_namespace(monkeypatch):
+    from config.settings import settings
+
+    _disable_distributed_cache(monkeypatch)
+    set_current_tenant(None)
+    monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
+    monkeypatch.setenv("TENANT", "configured-but-unbound")
+    reg = _fresh_registry()
+    calls = 0
+
+    async def builder() -> str:
+        nonlocal calls
+        calls += 1
+        return f"transient-{calls}"
+
+    reg._register(PromptBlockRegistration(name="unbound", builder=builder, cache_scope="tenant"))
+    assert await reg.build_blocks("Agent") == {"unbound": "<unbound>\ntransient-1\n</unbound>"}
+    assert await reg.build_blocks("Agent") == {"unbound": "<unbound>\ntransient-2\n</unbound>"}
+    assert reg._cache == {}
 
 
 def test_invalidate_tenant_cache_drops_all_users_in_that_tenant():
@@ -163,9 +222,8 @@ def test_invalidate_user_cache_prefix_is_exact():
     assert _cache_key("tenant-a:user-extra:MainAgent:user_memory") in reg._cache
 
 
-@pytest.mark.asyncio
 async def test_committed_resource_edit_waits_for_cross_worker_prompt_invalidation(monkeypatch: pytest.MonkeyPatch):
-    from app.endpoints.shared import invalidate_runtime_caches_after_commit
+    from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
     from framework.database.connection import tenant_context
 
     started = asyncio.Event()
@@ -223,7 +281,6 @@ def test_module_level_user_wrapper_threads_explicit_ids_through():
         prompt_block_registry._cache.pop(key, None)
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_without_redis_serves_local_cache_and_warns(monkeypatch: pytest.MonkeyPatch):
     import framework.prompts.block_registry as block_registry_module
 
@@ -250,7 +307,6 @@ async def test_build_blocks_without_redis_serves_local_cache_and_warns(monkeypat
     ]
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_preserves_registration_order_across_cached_and_built_results(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -283,7 +339,6 @@ async def test_build_blocks_preserves_registration_order_across_cached_and_built
     }
 
 
-@pytest.mark.asyncio
 async def test_expired_prompt_block_serves_stale_and_refreshes_in_background(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
@@ -319,7 +374,6 @@ async def test_expired_prompt_block_serves_stale_and_refreshes_in_background(mon
     await asyncio.wait_for(_wait_for_refreshed_cache(), timeout=1)
 
 
-@pytest.mark.asyncio
 async def test_explicit_prompt_block_invalidation_cancels_inflight_stale_refresh(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
@@ -362,7 +416,6 @@ async def test_explicit_prompt_block_invalidation_cancels_inflight_stale_refresh
     assert calls == 2
 
 
-@pytest.mark.asyncio
 async def test_explicit_prompt_block_invalidation_does_not_serve_stale(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
@@ -387,7 +440,6 @@ async def test_explicit_prompt_block_invalidation_does_not_serve_stale(monkeypat
     assert reg._cache[key][0] == "<slow>\nfresh\n</slow>"
 
 
-@pytest.mark.asyncio
 async def test_skip_prompt_block_cache_signal_returns_content_without_writing_cache():
     reg = _fresh_registry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -408,8 +460,11 @@ async def test_skip_prompt_block_cache_signal_returns_content_without_writing_ca
     assert calls == 2
     assert _cache_key("tenant-a:user-1:Agent:transient") not in reg._cache
 
+    with pytest.raises(PromptBlockContractError, match="transient.*temporarily unavailable"):
+        await reg.build_blocks("Agent", raise_on_error=True)
+    assert _cache_key("tenant-a:user-1:Agent:transient") not in reg._cache
 
-@pytest.mark.asyncio
+
 async def test_real_time_blocks_are_not_cached():
     reg = _fresh_registry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -483,7 +538,6 @@ def test_invalidate_block_cache_without_tenant_bumps_global_block_generation(mon
     assert calls == ["agentflow:prompt_block_cache:block_global:crm_context"]
 
 
-@pytest.mark.asyncio
 async def test_distributed_cache_keys_preserve_structured_fields(monkeypatch):
     class _Redis:
         async def mget(self, keys: list[str]) -> list[object]:
@@ -517,7 +571,6 @@ async def test_distributed_cache_keys_preserve_structured_fields(monkeypatch):
     assert distributed.scope_key == "kb:scope|distributed=v1.2.0.4"
 
 
-@pytest.mark.asyncio
 async def test_multi_section_block_is_wrapped_with_canonical_block_tag():
     reg = _fresh_registry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -543,7 +596,6 @@ async def test_multi_section_block_is_wrapped_with_canonical_block_tag():
     }
 
 
-@pytest.mark.asyncio
 async def test_shared_agent_cache_scope_reuses_cached_build_across_agents(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
@@ -576,7 +628,6 @@ async def test_shared_agent_cache_scope_reuses_cached_build_across_agents(monkey
     assert _cache_key("tenant-a:user-1:OtherAgent:shared_context") not in reg._cache
 
 
-@pytest.mark.asyncio
 async def test_default_agent_cache_scope_stays_agent_specific(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
@@ -607,7 +658,6 @@ async def test_default_agent_cache_scope_stays_agent_specific(monkeypatch: pytes
     assert _cache_key("tenant-a:user-1:OtherAgent:agent_context") in reg._cache
 
 
-@pytest.mark.asyncio
 async def test_metadata_overrides_control_dynamic_cache_and_targeting():
     reg = _fresh_registry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -631,7 +681,6 @@ async def test_metadata_overrides_control_dynamic_cache_and_targeting():
     assert _cache_key("tenant-a:user-1:Agent:shared_context") not in reg._cache
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -669,7 +718,6 @@ async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides
     }
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_can_raise_builder_errors_for_status_callers():
     reg = _fresh_registry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -747,3 +795,37 @@ def test_oversized_eviction_bounds_cache_when_tenants_outnumber_cap():
         assert _cache_key(f"tenant_{i}:u:A:block") not in reg._cache, f"tenant_{i} should have been evicted"
     for i in range(5, 10):
         assert _cache_key(f"tenant_{i}:u:A:block") in reg._cache, f"tenant_{i} should have survived"
+
+
+async def test_prompt_block_cannot_serve_stale_beyond_one_additional_ttl(monkeypatch):
+    _disable_distributed_cache(monkeypatch)
+    reg = _fresh_registry()
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
+
+    async def builder():
+        return "fresh"
+
+    reg._register(PromptBlockRegistration(name="bounded", agents=["Agent"], builder=builder, ttl=1))
+    key = _cache_key("tenant-a:user-1:Agent:bounded")
+    old = time.monotonic() - 3
+    reg._cache[key] = ("<bounded>\nstale\n</bounded>", old, old)
+    assert await reg.build_blocks("Agent") == {"bounded": "<bounded>\nfresh\n</bounded>"}
+    assert reg._refresh_tasks == {}
+
+
+async def test_background_prompt_refresh_has_deadline_and_releases_its_task(monkeypatch):
+    import framework.prompts.block_registry as module
+
+    reg = _fresh_registry()
+    monkeypatch.setattr(module, "_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS", 0)
+
+    async def blocked_builder():
+        await asyncio.Event().wait()
+
+    registration = PromptBlockRegistration(name="blocked", agents=["Agent"], builder=blocked_builder, ttl=1)
+    key = _cache_key("tenant-a:user-1:Agent:blocked")
+    reg._schedule_cache_refresh(cache_key=key, reg=registration, agent_name="Agent", user_timezone=None)
+    task = reg._refresh_tasks[key]
+    await asyncio.wait_for(task, timeout=1)
+    assert reg._refresh_tasks == {}
+    assert key not in reg._cache

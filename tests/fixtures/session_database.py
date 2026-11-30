@@ -180,16 +180,25 @@ def provision_session_database(config: pytest.Config) -> None:
 
     session_url = make_url(server_url).set(database=SESSION_TENANT)
     plain_session_url = session_url.set(drivername="postgresql").render_as_string(hide_password=False)
+    # Collection must expose the same fixture URLs and parametrization as an
+    # executing worker. No test will run, so there is no database to create.
     try:
-        asyncio.run(clone_migrated_tenant(SESSION_TENANT))
+        if not config.option.collectonly:
+            asyncio.run(clone_migrated_tenant(SESSION_TENANT))
         os.environ["DATABASE_URL"] = session_url.render_as_string(hide_password=False)
         os.environ["TENANT"] = SESSION_TENANT
         os.environ["BUDGET_TEST_DATABASE_URL"] = plain_session_url
         os.environ["RUNTIME_SESSION_TEST_DATABASE_URL"] = plain_session_url
+        if config.option.collectonly:
+            return
         subprocess.run(
             [sys.executable, "scripts/sync_system_catalog.py"],
             cwd=_REPO_ROOT,
-            env=os.environ.copy(),
+            env={
+                **os.environ,
+                "PLATFORM_LLM_API_KEY_SOURCE": "environment",
+                "OPENAI_API_KEY": "dummy-openai-key-for-testing",
+            },
             check=True,
         )
     except BaseException:

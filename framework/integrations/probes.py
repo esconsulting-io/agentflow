@@ -31,10 +31,10 @@ import httpx
 
 from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
 from framework.integrations.manifests import IntegrationProbeBinding, get_integration_manifest
+from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
+from framework.integrations.web_search_providers.contract import WebSearchProvider
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from tools.research.web_search_providers import WEB_SEARCH_PROVIDERS
-from tools.research.web_search_providers.contract import WebSearchProvider
 
 logger = get_logger()
 
@@ -416,6 +416,12 @@ INTEGRATION_PROBES: dict[str, ProbeFn] = {
     "opencorporates": _probe_opencorporates,
     "youtube": _probe_youtube,
 }
+
+
+def get_registered_integration_probe(probe_id: str) -> ProbeFn | None:
+    """Read one exact probe registration without exposing the mutable registry."""
+    IntegrationProbeBinding(probe_id=probe_id)
+    return INTEGRATION_PROBES.get(probe_id)
 
 
 def register_integration_probe(probe_id: str, probe: ProbeFn) -> None:

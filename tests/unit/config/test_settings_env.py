@@ -350,3 +350,326 @@ def test_malformed_legacy_auth0_claim_settings_fail_startup(name, value):
 
     assert result.returncode != 0
     assert name in result.stderr
+
+
+@pytest.mark.parametrize("environment", ["development", "dev-next", "test"])
+def test_invalid_settings_fail_startup_in_nonproduction(environment):
+    result = _import_with_env("import config.settings", ENVIRONMENT=environment, LOCAL_DEVELOPMENT="invalid-bool")
+    assert result.returncode != 0
+    assert "LOCAL_DEVELOPMENT" in result.stderr
+
+
+@pytest.mark.parametrize("environment", ["development", "dev", "test", "dev-next"])
+def test_environment_name_alone_does_not_enable_local_security_fallbacks(environment):
+    result = _import_with_env(
+        "from config.settings import local_development_features_enabled; print(local_development_features_enabled())",
+        ENVIRONMENT=environment,
+        LOCAL_DEVELOPMENT="false",
+        DEV_AUTH_BYPASS="false",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "False"
+
+
+def test_zero_worker_concurrency_refuses_startup_instead_of_stranding_all_tenant_polls():
+    """Every worker semaphore would otherwise have zero permits and polling would never start."""
+    result = _import_with_env("import app.lifespan", WORKER_CONCURRENCY="0")
+    assert result.returncode == 1
+    assert "WORKER_CONCURRENCY" in result.stderr
+    assert "greater_than" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name,value,expected",
+    [
+        ("SUB_AGENT_MAX_DEPTH", "0", None),
+        ("SUB_AGENT_MAX_DEPTH", "bad", None),
+        ("SUB_AGENT_MAX_DEPTH", "7", "7"),
+        ("AGENTFLOW_MAX_CONCURRENT_TOOLS", "3", None),
+    ],
+)
+def test_tool_admission_configuration_is_explicit_at_startup(name, value, expected):
+    result = subprocess.run(
+        [sys.executable, "-c", "from config.settings import SUB_AGENT_MAX_DEPTH; print(SUB_AGENT_MAX_DEPTH)"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, name: value},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert "ValueError" in result.stderr
+        if name == "AGENTFLOW_MAX_CONCURRENT_TOOLS":
+            assert "configure TOOL_ROOT_CONCURRENCY_LIMIT" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
+@pytest.mark.parametrize("value,error", [("0", "greater_than"), ("nan", "finite_number")])
+@pytest.mark.parametrize("name", ["APPROVAL_REDIS_POLL_INTERVAL_SECONDS", "QUESTION_REDIS_POLL_INTERVAL_SECONDS"])
+def test_poll_interval_refuses_startup_before_unbounded_or_invalid_polling(value, error, name):
+    result = _import_with_env("import config.settings", **{name: value})
+    assert result.returncode == 1
+    assert name in result.stderr
+    assert error in result.stderr
+
+
+def test_approval_poller_uses_validated_installation_interval_override():
+    result = _import_with_env(
+        "from framework.services.approval_redis_coordination import _REDIS_POLL_INTERVAL_SECONDS; "
+        "print(_REDIS_POLL_INTERVAL_SECONDS)",
+        APPROVAL_REDIS_POLL_INTERVAL_SECONDS="0.125",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "0.125"
+
+
+@pytest.mark.parametrize(
+    "settings, error",
+    [
+        ({"LLM_STREAM_IDLE_TIMEOUT": "inf"}, "LLM_STREAM_IDLE_TIMEOUT"),
+        ({"LLM_STREAM_RETRY_MAX_TOTAL": "nan"}, "LLM_STREAM_RETRY_MAX_TOTAL"),
+        ({"LLM_STREAM_RETRY_BASE_DELAY": "8", "LLM_STREAM_RETRY_MAX_DELAY": "1"}, "LLM_STREAM_RETRY_BASE_DELAY"),
+    ],
+)
+def test_invalid_provider_deadlines_and_backoff_refuse_startup(settings, error):
+    result = _import_with_env("import config.settings", **settings)
+    assert result.returncode != 0
+    assert error in result.stderr
+
+
+def test_fractional_first_chunk_timeout_preserves_positive_transport_timeout():
+    result = _import_with_env(
+        "from config.settings import LITELLM_TIMEOUT; print(LITELLM_TIMEOUT)",
+        LLM_STREAM_FIRST_CHUNK_TIMEOUT="0.2",
+        LITELLM_TIMEOUT=None,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "1"
+
+
+@pytest.mark.parametrize("name", ["MCP_TOKEN_REFRESH_WORKER_ENABLED", "MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED"])
+@pytest.mark.parametrize("value,expected", [(None, True), (" OFF ", False), (" On ", True), ("treu", None)])
+def test_mcp_maintenance_worker_flags_reject_typos_at_startup(name, value, expected):
+    environment = os.environ.copy()
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode == 1
+        assert f"{name} must be a boolean value" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == str(expected)
+
+
+@pytest.mark.parametrize("value,expected", [(None, False), (" On ", True), (" OFF ", False), ("treu", None)])
+def test_litellm_debug_is_a_validated_startup_setting(value, expected):
+    result = _import_with_env("from config.settings import LITELLM_DEBUG; print(LITELLM_DEBUG)", LITELLM_DEBUG=value)
+    if expected is None:
+        assert result.returncode == 1
+        assert "LITELLM_DEBUG must be a boolean value" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == str(expected)
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("DB_TENANT_SWEEP_INTERVAL_SECONDS", "nan"),
+        ("DB_ADMISSION_TIMEOUT_SECONDS", "inf"),
+        ("MAX_TENANT_DATABASE_INSTANCES", "0"),
+    ],
+)
+def test_invalid_tenant_registry_bounds_refuse_production_connection_startup(name, value):
+    """Reject a spin-prone sweep clock, unlimited admission wait, or unusable tenant cache before serving."""
+    result = _import_with_env("import framework.database.connection", **{name: value})
+    assert result.returncode == 1
+    assert name in result.stderr
+
+
+def test_tenant_registry_config_preserves_explicit_values_and_zero_shutdown():
+    result = _import_with_env(
+        "from framework.database.connection import MAX_TENANT_DATABASE_INSTANCES, _tenant_database_registry; "
+        "s=_tenant_database_registry.settings; "
+        "print(MAX_TENANT_DATABASE_INSTANCES,s.admission_timeout_seconds,s.shutdown_timeout_seconds,"
+        "s.tenant_admission_limit)",
+        MAX_TENANT_DATABASE_INSTANCES="7",
+        DB_ADMISSION_TIMEOUT_SECONDS="0.125",
+        DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS="0",
+        DB_POOL_SIZE="1",
+        DB_MAX_OVERFLOW="10",
+        DB_PROCESS_ADMISSION_LIMIT="4",
+        DB_TENANT_ADMISSION_LIMIT=None,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "7 0.125 0.0 4"
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [("SSE_HEARTBEAT_INTERVAL_SECONDS", "nan"), ("SSE_CONNECTION_SLOT_TTL_SECONDS", "0")],
+)
+def test_invalid_sse_timers_refuse_stream_startup(name, value):
+    result = _import_with_env("import framework.streaming.response", **{name: value})
+    assert result.returncode == 1
+    assert name in result.stderr
+
+
+def test_sse_timer_overrides_and_zero_capacity_keep_their_existing_contract():
+    result = _import_with_env(
+        "from framework.streaming.response import DEFAULT_SSE_HEARTBEAT_INTERVAL; "
+        "from framework.streaming.capacity import _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS; "
+        "print(DEFAULT_SSE_HEARTBEAT_INTERVAL,_DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS)",
+        SSE_HEARTBEAT_INTERVAL_SECONDS="0.125",
+        SSE_CONNECTION_SLOT_TTL_SECONDS="2100",
+        MAX_SSE_CONNECTIONS="0",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "0.125 2100 0"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "LLM_REQUEST_SNAPSHOT_ENABLED", "USAGE_METRICS_SHARED_GATE"],
+)
+def test_budget_capture_and_reporting_switches_reject_ambiguous_startup_values(name):
+    result = subprocess.run(
+        [sys.executable, "-c", "import config.settings"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, name: "treu", "PYTHON_DOTENV_DISABLED": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"{name} must be a boolean value" in result.stderr
+
+
+@pytest.mark.parametrize("value,enabled", [(None, True), ("", True), ("false", False)])
+def test_user_budget_default_preserves_policy_cap_and_explicit_disable(value, enabled):
+    from decimal import Decimal
+    import json
+
+    environment = {**os.environ, "PYTHON_DOTENV_DISABLED": "1", "LLM_BUDGET_PER_USER": "17.5"}
+    environment.pop("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", None)
+    if value is not None:
+        environment["LLM_BUDGET_PER_USER_ENABLED_DEFAULT"] = value
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json; from framework.budget.policy_store import registered_budget_policy_default; "
+                "p=registered_budget_policy_default('default'); "
+                "print(json.dumps([p.user_budget_enabled,p.model_dump(mode='json')['user_monthly_cap_usd']]))"
+            ),
+        ],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    actual_enabled, cap = json.loads(result.stdout.strip().splitlines()[-1])
+    assert actual_enabled is enabled
+    assert (Decimal(cap) if cap is not None else None) == (Decimal("17.5") if enabled else None)
+
+
+def test_zero_goal_job_retry_budget_refuses_startup_before_a_failed_wake_is_stranded():
+    result = _import_with_env("import config.settings", GOAL_BACKGROUND_JOB_MAX_ATTEMPTS="0")
+    assert result.returncode != 0
+    assert "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS must be a positive integer" in result.stderr
+
+
+@pytest.mark.parametrize("setting", ["TOOL_THREADPOOL_MAX_WORKERS", "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS"])
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_invalid_tool_pool_size_refuses_startup_before_first_tool_dispatch(setting, value):
+    result = _import_with_env("import config.settings", **{setting: value})
+    assert result.returncode != 0
+    assert f"{setting} must be a positive integer" in result.stderr
+
+
+def test_explicit_tool_pool_sizes_allow_native_and_sandbox_dispatch():
+    result = _import_with_env(
+        "from config.settings import TOOL_THREADPOOL_MAX_WORKERS, SANDBOX_TOOL_THREADPOOL_MAX_WORKERS; "
+        "from framework.tools.tool_pool import get_tool_executor, get_sandbox_tool_executor; "
+        "assert (TOOL_THREADPOOL_MAX_WORKERS, SANDBOX_TOOL_THREADPOOL_MAX_WORKERS) == (7, 3); "
+        "assert get_tool_executor().submit(lambda: 'native').result(timeout=2) == 'native'; "
+        "assert get_sandbox_tool_executor().submit(lambda: 'sandbox').result(timeout=2) == 'sandbox'",
+        TOOL_THREADPOOL_MAX_WORKERS="7",
+        SANDBOX_TOOL_THREADPOOL_MAX_WORKERS="3",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("name", ["CUSTOMER_TOOLKITS_ENABLED", "CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER"])
+def test_malformed_toolkit_policy_refuses_startup_instead_of_weakening_sandbox(name):
+    result = _import_with_env("import config.settings", **{name: "ture"})
+    assert result.returncode == 1
+    assert name in result.stderr
+    assert "bool_parsing" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["SEMAPHORE_LIMIT", "AGENTFLOW_TOOL_EVENT_MAX_CHARS", "QUESTION_TIMEOUT_SECONDS"])
+def test_invalid_tool_capacity_or_question_timeout_refuses_startup(name):
+    result = _import_with_env("import config.settings", **{name: "0"})
+    assert result.returncode == 1
+    assert name in result.stderr
+    assert "greater_than" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name,value,error",
+    [
+        ("CORS_ALLOWED_ORIGIN_REGEX", "[", "valid regular expression"),
+        ("LOG_LEVEL", "debugg", "literal_error"),
+    ],
+)
+def test_invalid_http_process_configuration_refuses_startup(name, value, error):
+    result = _import_with_env("import config.settings", **{name: value})
+    assert result.returncode == 1
+    assert name in result.stderr
+    assert error in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("AGENTFLOW_ENABLE_PUBLIC_DOCS", "perhaps"),
+        ("BATCH_WORKER_POLL_INTERVAL_SECONDS", "nan"),
+        ("WEB_CONCURRENCY", "several"),
+        ("ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL", "24h"),
+        ("WORKER_MODE", "unattended"),
+        ("INTERIM_WAKE_CONCURRENCY", "0"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", "unknown.pack"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,framework.first_party.brand"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", " framework.first_party.brand"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,"),
+    ],
+)
+def test_invalid_operational_settings_prevent_cold_start(name: str, value: str):
+    """Bad deployment knobs must fail before consumers can choose private fallbacks."""
+    result = subprocess.run(
+        [sys.executable, "-c", "from config.settings import settings; print('ready')"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, name: value},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert name in result.stderr
+    assert "ready" not in result.stdout

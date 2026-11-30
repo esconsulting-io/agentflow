@@ -22,7 +22,7 @@ from framework.services.question_manager import QuestionManager
 from framework.tools.runtime_context import RuntimeContext, build_tool_runtime_context
 from tools.internal import ask_question as ask_question_module
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _choice_questions() -> list[dict]:

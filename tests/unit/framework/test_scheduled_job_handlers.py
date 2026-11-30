@@ -14,8 +14,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from framework.workers import scheduled_job_handlers as handlers
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
+from tests.fixtures.process_settings import configure_process_settings
 
 _TENANT_ID = "tenant-7"
 
@@ -189,11 +188,10 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.register_all_handlers()
 
-        tool_defaults = import_module("agents.tool_defaults")
         integration_manifests = import_module("framework.integrations.manifests")
         integration_probes = import_module("framework.integrations.probes")
         artifact_defaults = import_module("framework.artifacts.defaults")
-        monkeypatch.setattr(tool_defaults, "validate_system_agent_tool_defaults", lambda _tools: None)
+        monkeypatch.setattr(extension_contribution_registry, "validate_agent_tool_defaults", lambda **_kwargs: None)
         monkeypatch.setattr(integration_manifests, "validate_integration_manifest_agent_bindings", lambda _agents: None)
         monkeypatch.setattr(integration_probes, "validate_integration_probe_bindings", lambda: None)
         monkeypatch.setattr(artifact_defaults, "load_artifact_defaults", lambda **_kwargs: [])
@@ -237,6 +235,21 @@ async def test_agent_lab_trace_phase_reaper_deletes_old_phase_rows_and_orphan_bl
     assert "DELETE FROM agent_lab_trace_phase_blobs" in fake_session.statements[2][0]
 
 
+async def test_provider_reconciliation_refuses_shared_accounts_and_tenant_supplied_scope(tmp_path, monkeypatch):
+    from framework.workers.provider_cost_reconciliation import reconcile_daily_provider_costs
+
+    mapping = tmp_path / "scopes.json"
+    mapping.write_text(
+        '[{"tenant":"one","provider":"openai","billing_scope_id":"a","provider_scope":"project"},'
+        '{"tenant":"two","provider":"openai","billing_scope_id":"b","provider_scope":"project"}]'
+    )
+    configure_process_settings(monkeypatch, AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE=str(mapping))
+    with pytest.raises(ValueError, match="exactly one"):
+        await reconcile_daily_provider_costs("one", {})
+    with pytest.raises(ValueError, match="installation-owned"):
+        await reconcile_daily_provider_costs("one", {"provider_scope": "project"})
+
+
 def test_default_scheduled_jobs_cover_all_registered_handlers():
     from framework.workers import scheduled_job_worker
 
@@ -247,7 +260,7 @@ def test_default_scheduled_jobs_cover_all_registered_handlers():
     # Optional topics dispatch is registered, but only its settings may create
     # or enable its job. Generic catalog seeding/repair must leave it alone.
     assert "conversation_topics" not in seeded_types
-    assert seeded_types | {"conversation_topics"} == set(scheduled_job_worker._HANDLERS.keys())
+    assert seeded_types | handlers.FEATURE_SCHEDULED_JOB_TYPES == set(scheduled_job_worker._HANDLERS.keys())
 
 
 @pytest.mark.asyncio

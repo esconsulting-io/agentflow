@@ -189,7 +189,19 @@ class DatadogHandler(logging.Handler):
     Mirrors the approach used by the TypeScript API's Winston HTTP transport.
     """
 
-    INTAKE_URL = "https://http-intake.logs.datadoghq.com/api/v2/logs"
+    _SITES = frozenset(
+        {
+            "datadoghq.com",
+            "datadoghq.eu",
+            "us3.datadoghq.com",
+            "us5.datadoghq.com",
+            "ap1.datadoghq.com",
+            "ap2.datadoghq.com",
+            "uk1.datadoghq.com",
+            "ddog-gov.com",
+            "us2.ddog-gov.com",
+        }
+    )
 
     def __init__(
         self,
@@ -198,7 +210,11 @@ class DatadogHandler(logging.Handler):
         batch_size: int = 10,
         flush_interval: float = 5.0,
     ):
+        site = os.environ.get("DD_SITE", "datadoghq.com")
+        if site not in self._SITES:
+            raise ValueError("DD_SITE must identify a supported Datadog intake site")
         super().__init__()
+        self._intake_url = f"https://http-intake.logs.{site}/api/v2/logs"
         self._api_key = api_key
         self._env = env
         self._batch_size = batch_size
@@ -216,7 +232,7 @@ class DatadogHandler(logging.Handler):
             log_entry = self._format_record(record)
             self._queue.put_nowait(log_entry)
         except Full:
-            pass  # Drop log rather than block or OOM
+            self._count_dropped(1, reason="queue_full")
         except (ValueError, TypeError, RuntimeError):
             self.handleError(record)
 
@@ -278,6 +294,14 @@ class DatadogHandler(logging.Handler):
             self._shutdown.wait(timeout=self._flush_interval)
             self._flush()
 
+    @staticmethod
+    def _count_dropped(count: int, *, reason: str) -> None:
+        # A logging handler cannot report its own delivery failures through the logger.
+        with contextlib.suppress(Exception):
+            from framework.observability.metrics import MetricsClient
+
+            MetricsClient.get().increment("logs.dropped", value=count, tags=[f"reason:{reason}"], include_tenant=False)
+
     def _flush(self) -> None:
         batch: list[dict] = []
         while len(batch) < self._batch_size * 10:
@@ -292,14 +316,18 @@ class DatadogHandler(logging.Handler):
             "Content-Type": "application/json",
             "DD-API-KEY": self._api_key,
         }
-        with contextlib.suppress(Exception):
-            # Silently drop — we don't want logging failures to crash the app
-            requests.post(
-                self.INTAKE_URL,
+        try:
+            response = requests.post(
+                self._intake_url,
                 headers=headers,
                 data=json.dumps(batch, default=json_serialize_default, ensure_ascii=False).encode("utf-8"),
                 timeout=10,
+                allow_redirects=False,
             )
+            if not 200 <= response.status_code < 300:
+                self._count_dropped(len(batch), reason="intake_rejected")
+        except (requests.RequestException, ValueError, TypeError):
+            self._count_dropped(len(batch), reason="delivery_failed")
 
     def close(self) -> None:
         self._shutdown.set()

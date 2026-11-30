@@ -100,15 +100,6 @@ async def ensure_budget_policy_in_session(
 ) -> ActiveBudgetPolicy:
     """Provision a registered template once during bootstrap or admin access."""
 
-    saved_cap = None
-    if policy_id == "default":
-        saved_cap = await session.scalar(
-            sa.text("SELECT monthly_budget_usd FROM tenant_config WHERE id='00000000-0000-0000-0000-000000000001'")
-        )
-        if saved_cap is not None:
-            default_document = BudgetPolicyDocument.model_validate(
-                {**default_document.model_dump(), "monthly_cap_usd": saved_cap}
-            )
     # New templates start without an override; ON CONFLICT leaves historical
     # intent metadata untouched, including versions whose intent is unknown.
     serialized = _serialize_budget_policy(default_document)
@@ -119,7 +110,7 @@ async def ensure_budget_policy_in_session(
             INSERT INTO budget_policy_versions (
                 policy_id, version, policy_document, policy_digest, created_by_user_id,
                 cap_override_known, cap_override_usd
-            ) VALUES (:policy_id, 1, CAST(:document AS jsonb), :digest, :updated_by, true, :cap_override)
+            ) VALUES (:policy_id, 1, CAST(:document AS jsonb), :digest, :updated_by, true, NULL)
             ON CONFLICT (policy_id, version) DO NOTHING
             """
         ),
@@ -128,7 +119,6 @@ async def ensure_budget_policy_in_session(
             "document": serialized,
             "digest": digest,
             "updated_by": created_by_user_id,
-            "cap_override": saved_cap,
         },
     )
     await session.execute(

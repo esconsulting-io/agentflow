@@ -2,12 +2,12 @@
 
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, TeamsBot, TeamsUserLink
+from framework.domain_errors import DomainOperationError
 from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.teams.models import TeamsBotSettings, TeamsBotView
 from framework.utils.encryption import get_encryption_service
@@ -47,19 +47,21 @@ async def save_bot(settings: TeamsBotSettings) -> UUID:
     db = await get_database()
     async with db.async_session_factory() as session:
         if await session.scalar(sa.select(Agent.id).where(Agent.id == settings.agent_id)) is None:
-            raise HTTPException(404, "Agent not found")
+            raise DomainOperationError("not_found", "Agent not found")
         existing = await session.scalar(
             sa.select(TeamsBot).where(TeamsBot.agent_id == settings.agent_id).with_for_update()
         )
         if existing and (
             existing.client_id != settings.client_id or existing.microsoft_tenant_id != settings.microsoft_tenant_id
         ):
-            raise HTTPException(409, "Disable and remove the existing Teams connection before changing its identity.")
+            raise DomainOperationError(
+                "conflict", "Disable and remove the existing Teams connection before changing its identity."
+            )
         secret = settings.client_secret
         if secret is not None and not secret.get_secret_value().strip():
-            raise HTTPException(422, "The client secret cannot be blank.")
+            raise DomainOperationError("validation", "The client secret cannot be blank.")
         if not existing and (secret is None or not secret.get_secret_value().strip()):
-            raise HTTPException(422, "A client secret is required for the first connection.")
+            raise DomainOperationError("validation", "A client secret is required for the first connection.")
         values = settings.model_dump(exclude={"client_secret"})
         values["id"] = existing.id if existing else uuid4()
         if secret is not None:
@@ -85,7 +87,7 @@ async def get_bot(bot_id: UUID) -> TeamsBot:
     async with db.async_session_factory() as session:
         bot = await session.get(TeamsBot, bot_id)
         if bot is None or not bot.enabled:
-            raise HTTPException(404, "Teams bot connection is unavailable")
+            raise DomainOperationError("not_found", "Teams bot connection is unavailable")
         return bot
 
 
@@ -93,7 +95,7 @@ async def enroll_current_user(*, bot_id: UUID, principal_id: str, email: str) ->
     bot = await get_bot(bot_id)
     agent = await get_active_agent_catalog_entry(bot.agent_id)
     if not agent.config.available:
-        raise HTTPException(409, "This agent is unavailable.")
+        raise DomainOperationError("conflict", "This agent is unavailable.")
     db = await get_database()
     async with db.async_session_factory() as session:
         statement = insert(TeamsUserLink).values(bot_id=bot_id, principal_id=principal_id, email=email.casefold())

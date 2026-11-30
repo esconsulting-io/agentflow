@@ -19,8 +19,6 @@ from framework.agents.trace_phases import TracePhase
 from framework.llm import litellm_service as llm
 from framework.models.executable import ExecutionContext
 
-pytestmark = pytest.mark.unit
-
 SECTION = llm._OPEN_PROVIDER_STREAM_DIAGNOSTIC
 
 

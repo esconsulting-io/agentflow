@@ -15,8 +15,6 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, Knowle
 from framework.plugins.contracts import ScopeRef
 from framework.services.tool_service import ToolData
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
 
 def _artifact(*, content: dict | None = None, state: dict | None = None) -> ArtifactData:
     now = datetime.now(timezone.utc)
@@ -67,7 +65,6 @@ async def _validation_error_tool(value: int) -> dict[str, int]:
     )
 
 
-@pytest.mark.asyncio
 async def test_artifact_review_executes_approval_gated_tool_without_second_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -125,7 +122,6 @@ async def test_artifact_review_executes_approval_gated_tool_without_second_promp
     assert captured_request_context.knowledge_base_scope is projection
 
 
-@pytest.mark.asyncio
 async def test_artifact_review_closes_tool_stream_before_return(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -194,7 +190,6 @@ async def test_artifact_review_closes_tool_stream_before_return(
     assert stream_closed is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("content", "message"),
     [
@@ -270,7 +265,6 @@ async def test_artifact_review_rejects_malformed_error_events(
     assert exc_info.value.error_type == "INVALID_RESULT"
 
 
-@pytest.mark.asyncio
 async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         action_execution,
@@ -310,7 +304,6 @@ async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.Mon
     assert exc_info.value.error_type == "VALIDATION_ERROR"
 
 
-@pytest.mark.asyncio
 async def test_artifact_review_requires_declared_tool_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: None)
 
@@ -325,7 +318,6 @@ async def test_artifact_review_requires_declared_tool_attachment(monkeypatch: py
         )
 
 
-@pytest.mark.asyncio
 async def test_artifact_review_respects_tenant_global_tool_deactivation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
     monkeypatch.setattr(
@@ -345,7 +337,6 @@ async def test_artifact_review_respects_tenant_global_tool_deactivation(monkeypa
         )
 
 
-@pytest.mark.asyncio
 async def test_artifact_review_rejects_lease_shorter_than_tool_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -379,7 +370,6 @@ async def test_artifact_review_rejects_lease_shorter_than_tool_budget(
         )
 
 
-@pytest.mark.asyncio
 async def test_claim_binds_action_to_exact_reviewed_content(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact = _artifact(content={"value": 4})
     monkeypatch.setattr(
@@ -396,7 +386,6 @@ async def test_claim_binds_action_to_exact_reviewed_content(monkeypatch: pytest.
         )
 
 
-@pytest.mark.asyncio
 async def test_claim_rejects_python_equal_but_json_distinct_content() -> None:
     artifact = _artifact(content={"value": True})
 
@@ -408,7 +397,6 @@ async def test_claim_rejects_python_equal_but_json_distinct_content() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_completed_replay_still_requires_the_reviewed_snapshot() -> None:
     artifact = _artifact(content={"value": 3}, state={"completed": True})
 
@@ -420,7 +408,6 @@ async def test_completed_replay_still_requires_the_reviewed_snapshot() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_claim_canonicalizes_nonterminal_lifecycle_state(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact = _artifact(
         state={
@@ -456,7 +443,6 @@ async def test_claim_canonicalizes_nonterminal_lifecycle_state(monkeypatch: pyte
     assert claim_state["discarded"] is None
 
 
-@pytest.mark.asyncio
 async def test_completion_rejects_domain_overwrite_of_managed_state() -> None:
     with pytest.raises(action_execution.ArtifactToolActionConfigurationError, match="framework-managed"):
         await action_execution.complete_artifact_tool_action(
@@ -468,7 +454,6 @@ async def test_completion_rejects_domain_overwrite_of_managed_state() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_completion_returns_exact_recorded_action_events(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact = _artifact(state={"completed": True, "executing": False})
     event = {"part_id": "ctx_action_art_review_1_completed"}
@@ -493,7 +478,6 @@ async def test_completion_returns_exact_recorded_action_events(monkeypatch: pyte
     assert completion.resolved_review_marker_id == "cm_review_1"
 
 
-@pytest.mark.asyncio
 async def test_unknown_outcome_does_not_overwrite_completed_state(monkeypatch: pytest.MonkeyPatch) -> None:
     completed = _artifact(state={"completed": True, "executing": False})
     update = AsyncMock(return_value=(completed, completed.state, False))
@@ -516,7 +500,6 @@ async def test_unknown_outcome_does_not_overwrite_completed_state(monkeypatch: p
     }
 
 
-@pytest.mark.asyncio
 async def test_unknown_outcome_persists_exact_domain_result_without_managed_overwrite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -545,7 +528,6 @@ async def test_unknown_outcome_persists_exact_domain_result_without_managed_over
         )
 
 
-@pytest.mark.asyncio
 async def test_prewrite_failure_release_is_snapshot_and_claim_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     released = _artifact(state={"completed": None, "executing": False})
     update = AsyncMock(return_value=(released, {"executing": True}, True))
@@ -565,7 +547,6 @@ async def test_prewrite_failure_release_is_snapshot_and_claim_bound(monkeypatch:
     assert update.await_args.kwargs["expected_content"] == released.content
 
 
-@pytest.mark.asyncio
 async def test_stale_claim_becomes_unknown_instead_of_retrying(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact = _artifact(
         state={
@@ -586,7 +567,6 @@ async def test_stale_claim_becomes_unknown_instead_of_retrying(monkeypatch: pyte
     assert update.await_args.args[1]["execute_outcome_unknown"] is True
 
 
-@pytest.mark.asyncio
 async def test_stale_claim_race_returns_concurrent_completion(monkeypatch: pytest.MonkeyPatch) -> None:
     stale = _artifact(
         state={

@@ -59,14 +59,12 @@ async def _record(
     )
 
 
-@pytest.mark.asyncio
 async def test_snapshot_captured_without_debug_flag(_recording_enqueue):
     assert await _record() is True
     assert len(_recording_enqueue) == 1
     assert _recording_enqueue[0][1]["history_scope"] == "conversation"
 
 
-@pytest.mark.asyncio
 async def test_snapshot_captures_params_whose_json_schema_types_are_lists(_recording_enqueue):
     schema = {"type": "object", "properties": {"note": {"type": ["string", "null"]}}}
     params = {"model": "m", "response_format": {"type": "json_schema", "json_schema": {"schema": schema}}}
@@ -77,7 +75,6 @@ async def test_snapshot_captures_params_whose_json_schema_types_are_lists(_recor
     assert recorded["properties"]["note"]["type"] == ["string", "null"]
 
 
-@pytest.mark.asyncio
 async def test_snapshot_enqueue_defers_the_apply_off_the_request_path(monkeypatch):
     """The snapshot write must not block the provider dispatch.
 
@@ -111,7 +108,6 @@ async def test_snapshot_enqueue_defers_the_apply_off_the_request_path(monkeypatc
     assert applied == []
 
 
-@pytest.mark.asyncio
 async def test_scoped_sub_agent_capture_records_explicit_history_scope(_recording_enqueue):
     context = SimpleNamespace(call_id="call_child", parent_call_id="call_parent", conversation_id="conv_1")
     assert await _record(context=context) is True
@@ -123,7 +119,6 @@ async def test_scoped_sub_agent_capture_records_explicit_history_scope(_recordin
     assert payload["capture_reason"] == "delegated"
 
 
-@pytest.mark.asyncio
 async def test_turn_local_system_message_does_not_claim_root_history_fidelity(_recording_enqueue, monkeypatch):
     async def _unexpected_rebuild(**_kwargs):
         raise AssertionError("turn-local system messages are not present in rebuilt history")
@@ -142,7 +137,6 @@ async def test_turn_local_system_message_does_not_claim_root_history_fidelity(_r
     assert _recording_enqueue[0][1]["capture_reason"] == "mid_turn"
 
 
-@pytest.mark.asyncio
 async def test_checkpointed_conversation_does_not_record_a_false_mismatch(_recording_enqueue, monkeypatch):
     """A checkpointed turn sends a windowed history, so no verdict is possible.
 
@@ -178,7 +172,6 @@ async def test_checkpointed_conversation_does_not_record_a_false_mismatch(_recor
     assert snapshot_service._snapshot_fidelity(capture_reason=reason, matches_now=False) == "unknown"
 
 
-@pytest.mark.asyncio
 async def test_absent_history_windowed_flag_still_compares_a_full_turn_boundary(_recording_enqueue, monkeypatch):
     """No flag means not windowed — the boundary must still earn a verdict.
 
@@ -203,7 +196,6 @@ async def test_absent_history_windowed_flag_still_compares_a_full_turn_boundary(
     assert _recording_enqueue[0][1]["capture_reason"] == "verified"
 
 
-@pytest.mark.asyncio
 async def test_tool_loop_capture_reads_no_conversation_parts(_recording_enqueue, monkeypatch):
     """A mid-turn dispatch must not pay for a rebuild it cannot use.
 
@@ -239,7 +231,6 @@ async def test_tool_loop_capture_reads_no_conversation_parts(_recording_enqueue,
     assert _recording_enqueue[0][1]["capture_reason"] == "mid_turn"
 
 
-@pytest.mark.asyncio
 async def test_root_turn_boundary_still_records_the_capture_verdict(_recording_enqueue, monkeypatch):
     """The regression signal the check exists for must survive the new guard."""
 
@@ -255,7 +246,6 @@ async def test_root_turn_boundary_still_records_the_capture_verdict(_recording_e
     assert _recording_enqueue[0][1]["capture_reason"] == "verified"
 
 
-@pytest.mark.asyncio
 async def test_capture_rebuild_timeout_returns_unknown(monkeypatch):
     async def _slow_rebuild(_conversation_id):
         await asyncio.sleep(0.01)
@@ -300,7 +290,6 @@ def test_snapshot_fidelity_does_not_turn_unknown_into_conversation_advanced(capt
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["system", "developer"])
 async def test_prefix_only_request_still_verifies_against_empty_history(_recording_enqueue, role):
     """A prompt-prefix-only request carries no conversation content to window.

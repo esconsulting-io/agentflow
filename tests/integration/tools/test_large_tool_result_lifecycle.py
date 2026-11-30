@@ -25,6 +25,7 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
     dumps_tool_message,
@@ -37,9 +38,8 @@ from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.internal.cached_result import get_cached_result
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+pytestmark = [pytest.mark.integration, pytest.mark.database]
 MODEL = "anthropic/claude-sonnet-4-5"
 
 

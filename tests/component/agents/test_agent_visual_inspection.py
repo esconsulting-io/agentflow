@@ -13,11 +13,13 @@ from framework.agents.agent import Agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import ExecutionContext
+from framework.models.memory_policy import MemoryPolicy
 from framework.vision import file_views
+from tests.fixtures.agent_chat import model_turn_inputs
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 
-pytestmark = [pytest.mark.component, pytest.mark.regression]
 
-
+@pytest.mark.usefixtures("no_prompt_block_sources")
 async def test_agent_chat_projects_inspection_image_into_provider_messages(monkeypatch, tmp_path):
     async def stream():
         yield SimpleNamespace(
@@ -27,7 +29,7 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
             model="openai/gpt-5.4",
         )
 
-    service = LiteLLMService(enable_cost_tracking=False)
+    service = LiteLLMService()
     request = AsyncMock(return_value=stream())
     monkeypatch.setattr(service, "create_response", request)
     metadata = {
@@ -70,6 +72,7 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
     prepared = await agent._prepare_request_context(
         RuntimeContext(
             memory_enabled=True,
+            memory_policy=MemoryPolicy(),
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             interactive_client=True,
             artifact_viewer_id=viewer_id,
@@ -100,11 +103,9 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
         },
     ]
     async for _event, _payload in agent.chat(
-        messages=messages,
-        context=context,
-        request_context=prepared,
-        tools=[],
-        system_messages=[],
+        **model_turn_inputs(
+            agent, messages=messages, context=context, request_context=prepared, tools=[], system_messages=[]
+        )
     ):
         pass
     sent = request.await_args.kwargs["messages"]

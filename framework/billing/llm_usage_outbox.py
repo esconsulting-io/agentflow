@@ -17,9 +17,7 @@ from framework.billing.execution_charges import BillableLineItem, ExecutionCharg
 
 UsagePrincipalType = Literal["human", "service", "system"]
 
-LEGACY_ACCOUNTING_CONTRACT_VERSION = 0
 CURRENT_ACCOUNTING_CONTRACT_VERSION = 1
-_ACCOUNTING_CONTRACT_VERSIONS = frozenset({LEGACY_ACCOUNTING_CONTRACT_VERSION, CURRENT_ACCOUNTING_CONTRACT_VERSION})
 _USAGE_PRINCIPAL_TYPES = frozenset({"human", "service", "system"})
 _CHARGE_PAYLOAD_FIELDS = (
     "billable_line_items",
@@ -281,6 +279,10 @@ def _decode_execution_charge(payload: Mapping[str, Any], *, total: Decimal) -> E
     return charge
 
 
+class UnsupportedUsageContract(ValueError):
+    """A retained outbox receipt uses a contract the current writer cannot process."""
+
+
 @dataclass(frozen=True, slots=True)
 class LlmUsageOutboxPayload:
     """One authoritative representation of the durable ``record_llm_usage`` event.
@@ -384,9 +386,9 @@ class LlmUsageOutboxPayload:
             raise ValueError("record_llm_usage payload 'success' must be a bool")
         if (
             type(self.accounting_contract_version) is not int
-            or self.accounting_contract_version not in _ACCOUNTING_CONTRACT_VERSIONS
+            or self.accounting_contract_version != CURRENT_ACCOUNTING_CONTRACT_VERSION
         ):
-            raise ValueError("record_llm_usage payload 'accounting_contract_version' must be 0 or 1")
+            raise UnsupportedUsageContract("record_llm_usage requires accounting_contract_version=1")
         if self.execution_charge is not None:
             if not isinstance(self.execution_charge, ExecutionCharge):
                 raise TypeError("record_llm_usage payload 'execution_charge' must be an ExecutionCharge")
@@ -460,10 +462,7 @@ class LlmUsageOutboxPayload:
                     raise ValueError("record_llm_usage execution charge source does not match its price snapshot")
             elif self.rate_card_id is not None:
                 raise ValueError("record_llm_usage payload rate_card_id must be absent for a request-total charge")
-        if self.accounting_contract_version == LEGACY_ACCOUNTING_CONTRACT_VERSION:
-            if self.execution_charge is not None:
-                raise ValueError("record_llm_usage legacy accounting contract cannot contain an execution charge")
-        elif self.execution_charge is None:
+        if self.execution_charge is None:
             if self.success:
                 raise ValueError("record_llm_usage current successful payload requires an execution charge")
             if any(
@@ -532,20 +531,7 @@ class LlmUsageOutboxPayload:
                 "budget_context_snapshot",
                 _json_object(self.budget_context_snapshot, "budget_context_snapshot"),
             )
-        digest_event = self._payload_without_event_digest()
-        if self.accounting_contract_version == LEGACY_ACCOUNTING_CONTRACT_VERSION:
-            # Preserve the digest of already-queued payloads produced before
-            # the rollout fence existed. The migration adds version 0 only as
-            # a drain marker; it must not rewrite their immutable event facts.
-            digest_event.pop("accounting_contract_version")
-        canonical_event = {
-            "schema": (
-                "agentflow.llm_usage_event.v1"
-                if self.accounting_contract_version == LEGACY_ACCOUNTING_CONTRACT_VERSION
-                else "agentflow.llm_usage_event.v2"
-            ),
-            "event": digest_event,
-        }
+        canonical_event = {"schema": "agentflow.llm_usage_event.v2", "event": self._payload_without_event_digest()}
         object.__setattr__(self, "usage_event_digest", canonical_json_digest(canonical_event))
 
     @property
@@ -567,6 +553,11 @@ class LlmUsageOutboxPayload:
         """Strictly decode a durable JSON payload, retaining documented queued-row defaults."""
         if not isinstance(payload, Mapping):
             raise TypeError(f"record_llm_usage payload must be a mapping, got {type(payload).__name__}")
+        if (
+            type(payload.get("accounting_contract_version")) is not int
+            or payload["accounting_contract_version"] != CURRENT_ACCOUNTING_CONTRACT_VERSION
+        ):
+            raise UnsupportedUsageContract("record_llm_usage requires accounting_contract_version=1")
         unknown_fields = sorted(set(payload) - _PAYLOAD_KEYS)
         if unknown_fields:
             raise ValueError(f"record_llm_usage payload has unknown fields: {unknown_fields}")
@@ -607,7 +598,7 @@ class LlmUsageOutboxPayload:
             error_type=payload.get("error_type"),
             metadata=cast(dict[str, Any], payload.get("metadata")),
             execution_charge=_decode_execution_charge(payload, total=total_cost),
-            accounting_contract_version=payload.get("accounting_contract_version", LEGACY_ACCOUNTING_CONTRACT_VERSION),
+            accounting_contract_version=payload["accounting_contract_version"],
             **{field_name: payload.get(field_name) for field_name in _CHARGE_IDENTITY_FIELDS},
             **{field_name: payload.get(field_name) for field_name in _BUDGET_PAYLOAD_FIELDS},
             price_snapshot=_decode_price_snapshot(payload),
@@ -792,7 +783,7 @@ class LlmUsageOutboxPayload:
 
 __all__ = [
     "CURRENT_ACCOUNTING_CONTRACT_VERSION",
-    "LEGACY_ACCOUNTING_CONTRACT_VERSION",
+    "UnsupportedUsageContract",
     "LlmUsageOutboxPayload",
     "UsagePrincipalType",
 ]

@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import pytest
-
 from framework.attachments import collect_file_ids_from_artifact_content
-
-pytestmark = [pytest.mark.unit]
 
 
 def test_collects_top_level_audio_file_id() -> None:

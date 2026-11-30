@@ -6,12 +6,10 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.display import ProfileObservation, authenticated_profile_observation
 from framework.identity.principal import DelegatedActor, PrincipalRef
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from tests.fixtures.principals import authenticated_principal_fixture
-
-pytestmark = pytest.mark.unit
 
 
 def test_runtime_requests_cannot_reassert_an_old_snapshot_as_a_new_name():

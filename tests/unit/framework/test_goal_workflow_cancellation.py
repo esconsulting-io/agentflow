@@ -12,8 +12,6 @@ from framework.extensions.workflow_events import (
 )
 from framework.services import goal_workflow_cancellation
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 class _WorkflowEventProvider:
     def __init__(self) -> None:

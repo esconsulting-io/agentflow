@@ -24,10 +24,10 @@ from typing import Any
 from config import settings
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
 PERSONAL_SCOPE_TYPES = frozenset({"account", "hq"})
 PERSONAL_SCOPE_REQUIRED_DETAIL = "A verified selected scope is required for personal Wiki and Memory."

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.billing.provider_charge_plan import capture_provider_charge_plan
 from framework.database.connection import get_current_tenant
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.llm.embedding_dimensions import (
@@ -18,7 +19,6 @@ from framework.llm.embedding_dimensions import (
     pad_to_storage_dimension,
     require_storable_dimension,
 )
-from framework.llm.litellm_service import capture_provider_charge_plan
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
 
 # Storage width of ``memories.content_embedding``; the embedding model itself is resolved per tenant.

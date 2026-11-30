@@ -5,7 +5,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 import time
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -24,11 +24,8 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.agents.conversation_memory import (
-    MemoryCheckpoint,
-    conversation_summary_message,
-)
-from framework.agents.message_seq import message_seq
+from framework.agents.message_seq import without_input_seq
+from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.entity_resolvers import (
     ResolvedMention,
     UnavailableContextRef,
@@ -45,6 +42,7 @@ from framework.context.tool_context import (
     set_agent_name,
     set_conversation_id,
     set_conversation_metadata,
+    set_tools,
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
@@ -55,6 +53,7 @@ from framework.database.base import (
     AttachmentLinkingError,
     ConversationData,
     ConversationPartData,
+    ConversationTruncationBlocked,
     PromptBlockDefinition,
 )
 from framework.database.connection import get_database
@@ -82,6 +81,7 @@ from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
+from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import build_archival_recall_items
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.models.inline_prompt_block import InlinePromptBlock
@@ -109,16 +109,17 @@ from framework.prompts.runtime_blocks import (
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
-from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
+from framework.prompts.settings_authoring import settings_authoring_block
 from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
 from framework.services import agent_chat_runtime
-from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
+    core_memory_withdrawal_revision,
     load_conversation_system_prompt,
+    prompt_configuration_digest,
     request_scope_digest,
     system_prompt_scope,
 )
@@ -131,7 +132,9 @@ from framework.utils.datetime_utils import as_utc_naive
 from framework.vision.attachment_images import count_attachment_images
 from framework.vision.content_parts import extract_text_from_content
 from framework.vision.message_formatter import is_ready_vision_file
-from tools.conversations._render import format_conversation_recall_best_effort
+
+if TYPE_CHECKING:
+    from framework.models.skill_preview import SkillPreviewDefinition
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
 # (conversation history, attachments) have no timeout; enrichment tasks
@@ -150,11 +153,6 @@ _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
 
 
 _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
-
-
-_CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS: dict[str, str] = {
-    TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "tasks_overview",
-}
 
 
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
@@ -450,18 +448,18 @@ def _conversation_start_prompt_snapshot_metadata(
     if not isinstance(context_blocks_snapshot, dict):
         return {}
 
-    metadata: dict[str, str] = {}
-    tasks_snapshot = context_blocks_snapshot.get(
-        _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY]
-    )
-    if (
-        TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY not in conversation_metadata
-        and isinstance(tasks_snapshot, str)
-        and tasks_snapshot
-        and tasks_snapshot == tasks_snapshot.strip()
-    ):
-        metadata[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY] = tasks_snapshot
-
+    metadata = {}
+    for name, value in context_blocks_snapshot.items():
+        block = prompt_block_registry.get_block(name)
+        key = block.snapshot_metadata_key if block is not None else None
+        if (
+            key is not None
+            and key not in conversation_metadata
+            and isinstance(value, str)
+            and value
+            and value == value.strip()
+        ):
+            metadata[key] = value
     return metadata
 
 
@@ -474,11 +472,8 @@ async def _persist_conversation_start_prompt_snapshots(
         return
 
     try:
-        await ConversationService.update_conversation(
-            conversation_id,
-            metadata=metadata,
-            return_updated=False,
-        )
+        db = await get_database()
+        await db.merge_conversation_metadata(conversation_id, metadata, preserve_existing=True)
     except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
         safe_increment("conversation_start_prompt_snapshot_persist_failed")
         logger.warning(f"Failed to persist conversation-start prompt snapshots: {exc}")
@@ -965,6 +960,7 @@ def _prepare_enriched_llm_input(
         )
         packed = build_llm_input_with_context_tags(
             message=llm_input,
+            model=request.model,
             **kb_context,
             attachments=[attached_document(content) for content in file_contents],
             entities=all_entities,
@@ -1131,6 +1127,7 @@ class ChatRunPreparation(NamedTuple):
     should_auto_title: bool
     schedule_memory: bool
     initial_seq: int
+    seq_block_end: int
     # The persisted user message this run answers. A fresh turn's message sits
     # just before ``initial_seq``; a failed-turn retry reuses an earlier one.
     user_seq: int
@@ -1146,6 +1143,7 @@ class AdmittedChatInput(NamedTuple):
     root_call_id: str
     content: str
     initial_seq: int
+    seq_block_end: int
     user_seq: int
     started_at: datetime | None
     file_contents: list[dict[str, Any]]
@@ -1212,6 +1210,7 @@ async def admit_agent_chat_input(
         root_call_id=root_call_id,
         content=request.message,
         initial_seq=initial_seq,
+        seq_block_end=initial_seq - 1 + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
         user_seq=initial_seq - 1,
         started_at=started_at,
         file_contents=file_contents,
@@ -1278,6 +1277,7 @@ async def admit_failed_chat_turn_retry(
             root_call_id=root_call_id,
             content=request.message,
             initial_seq=admission.initial_seq,
+            seq_block_end=admission.initial_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
             user_seq=admission.user_seq,
             started_at=admission.user_started_at,
             file_contents=file_contents,
@@ -1316,36 +1316,6 @@ async def validate_regenerate_target(
     return target_part
 
 
-def _resolve_checkpoint_window(
-    conversation: Any,
-) -> tuple[int | None, MemoryCheckpoint | None]:
-    """Check if a memory checkpoint can window the parts query.
-
-    Extracts the checkpoint from the conversation metadata directly
-    (no additional DB call). Returns (min_seq, checkpoint). If no
-    usable checkpoint exists, both are None. A checkpoint windows history
-    whichever model, prompt or policy wrote it: its summary covers every part
-    up to ``covered_until_seq`` and is sent as written.
-    """
-    try:
-        conv_metadata = getattr(conversation, "metadata", None) or {}
-        raw = conv_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
-        if not isinstance(raw, dict):
-            return None, None
-
-        # Read the validated model, not the raw dict it was parsed from: going
-        # back to `raw` re-derives fields whose types the model already
-        # guarantees, and lets the two disagree.
-        checkpoint = MemoryCheckpoint.model_validate(raw)
-        if not checkpoint.summary_text or checkpoint.covered_until_seq <= 0:
-            return None, None
-
-        return checkpoint.covered_until_seq, checkpoint
-    except Exception as e:  # noqa: BLE001
-        logger.debug(f"Checkpoint window check failed: {e}")
-        return None, None
-
-
 async def _rebuild_chat_history_for_request(
     *,
     request: BaseAgentRequest,
@@ -1362,7 +1332,7 @@ async def _rebuild_chat_history_for_request(
 
     The history-window flag reports whether a memory checkpoint made this a *window*
     of the conversation rather than its full history. Only this function knows
-    it — ``_resolve_checkpoint_window`` hands it the window right here — so it
+    it — ``root_history_checkpoint`` hands it the window right here — so it
     is returned rather than inferred later from the shape of the messages. The
     final value carries a selector notice removed by the regeneration cascade.
     """
@@ -1401,11 +1371,14 @@ async def _rebuild_chat_history_for_request(
         regenerated_root_agent_event = await load_regenerated_root_agent_event_best_effort(
             source_user=target_part, target_agent_id=agent._db_agent_id
         )
-        replaced_count = await ConversationService.mark_parts_replaced_from_seq(
-            conversation_id=conversation_id,
-            from_seq=target_part.seq,
-            preserve_part_id=admitted_input.message_id if admitted_input is not None else None,
-        )
+        try:
+            replaced_count, checkpoint_invalidated = await ConversationService.truncate_from_user_part(
+                conversation_id=conversation_id,
+                part_id=target_part.id,
+                preserve_part_id=admitted_input.message_id if admitted_input is not None else None,
+            )
+        except ConversationTruncationBlocked as exc:
+            raise HTTPException(409, str(exc)) from exc
         logger.info(
             "Regenerate marked conversation parts replaced",
             data={
@@ -1429,50 +1402,21 @@ async def _rebuild_chat_history_for_request(
                 ),
             )
 
-        checkpoint_raw = conversation_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
-        covered_until = checkpoint_raw.get("covered_until_seq") if isinstance(checkpoint_raw, dict) else None
-        if isinstance(covered_until, int) and target_part.seq <= covered_until:
-            await ConversationService.invalidate_memory_checkpoint(conversation_id)
-            checkpoint_invalidated = True
-
     conversation_origin_type = conversation.origin_type
 
     if not is_new_conversation:
-        from framework.agents.agent import Agent
-
-        if checkpoint_invalidated:
-            checkpoint_min_seq, window_checkpoint = None, None
-        else:
-            checkpoint_min_seq, window_checkpoint = _resolve_checkpoint_window(conversation)
-            # A window would hide receipts the model must still see verbatim.
-            if checkpoint_min_seq is not None and any(
-                seq <= checkpoint_min_seq for seq in unconsumed_receipt_seqs(conversation_metadata)
-            ):
-                checkpoint_min_seq, window_checkpoint = None, None
-
-        try:
-            history = await Agent._rebuild_llm_history_from_parts(
-                conversation_id,
-                parent_call_id=None,
-                min_seq=checkpoint_min_seq,
-                conversation=conversation if checkpoint_min_seq is None and not checkpoint_invalidated else None,
-            )
-            if window_checkpoint is not None and history is not None:
-                # Synthesized summary carries no DB part seq.
-                history.insert(
-                    0,
-                    conversation_summary_message(window_checkpoint),
-                )
-            return (
-                history,
-                conversation_origin_type,
-                checkpoint_min_seq is not None,
-                regenerated_root_agent_event,
-            )
-        except ValueError as e:
-            logger.warning(
-                f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
-            )
+        checkpoint = None if checkpoint_invalidated else root_history_checkpoint(conversation)
+        history = await rebuild_root_history(
+            conversation_id,
+            conversation=None if checkpoint_invalidated else conversation,
+            checkpoint=checkpoint,
+        )
+        return (
+            history,
+            conversation_origin_type,
+            checkpoint is not None,
+            regenerated_root_agent_event,
+        )
 
     return [], conversation_origin_type, False, regenerated_root_agent_event
 
@@ -1531,6 +1475,9 @@ async def _prepare_agent_chat_run(
     preflight_timings_ms: Mapping[str, float] | None = None,
     eval_environment: str | None = None,
     eval_tool_mocks: list[dict[str, Any]] | None = None,
+    eval_tool_effects_mode: Literal["live", "isolated"] | None = None,
+    skill_preview: "SkillPreviewDefinition | None" = None,
+    isolated_evaluation: bool = False,
     admitted_input: AdmittedChatInput | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message.
@@ -1560,6 +1507,8 @@ async def _prepare_agent_chat_run(
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
     is_evaluation = eval_environment is not None or origin_type == EXPERIMENT_ORIGIN_TYPE
+    if skill_preview is not None and (not is_evaluation or skill_preview.agent_id != agent_db_id):
+        raise ValueError("Skill preview source requires its accepted evaluation agent")
     timezone_resolution_started_at = time.perf_counter()
     settings_service = await get_settings_service()
     user_timezone = (
@@ -1727,7 +1676,7 @@ async def _prepare_agent_chat_run(
         )
         if admitted_input is not None and not request.retry_failed_turn:
             # The run supplies the admitted message as its input; history must not repeat it.
-            history = [message for message in history if message_seq(message) != admitted_input.user_seq]
+            history = without_input_seq(history, admitted_input.user_seq)
         return (history, *rest)
 
     history_task = asyncio.create_task(_rebuild_history_after_auto_skip(), name=f"{gather_label}_history")
@@ -1890,7 +1839,16 @@ async def _prepare_agent_chat_run(
         _load_prompt_configs(None if is_evaluation else current_user.user_id),
     )
 
-    async def _load_stored_system_prompt() -> tuple[str, StoredSystemPrompt | None]:
+    authoring_block = settings_authoring_block(conversation)
+    # Older Settings clients supply the same named block with client-version-specific instructions.
+    request_blocks = [
+        block for block in request.prompt_blocks or [] if authoring_block is None or block.name != authoring_block.name
+    ]
+    system_blocks = [block for block in request_blocks if block.message == "system"]
+    if authoring_block is not None:
+        system_blocks.append(authoring_block)
+
+    async def _load_stored_system_prompt() -> tuple[str, StoredSystemPrompt | None, str, str]:
         """The root scope's request digest and stored prompt; the digest needs this turn's goal state."""
         goal_mode_active = (await active_goal_task).snapshot is not None
         request_scope = request_scope_digest(
@@ -1900,15 +1858,29 @@ async def _prepare_agent_chat_run(
             bound_tools=get_tools(),
             retrieval_mode=request.retrieval_mode,
             goal_mode_active=goal_mode_active,
-            system_prompt_blocks=[
-                block.model_dump(mode="json") for block in request.prompt_blocks or [] if block.message == "system"
-            ],
+            system_prompt_blocks=[block.model_dump(mode="json") for block in system_blocks],
+            skill_preview_sha256=skill_preview.content_sha256 if skill_preview is not None else None,
+        )
+        withdrawal_revision = await core_memory_withdrawal_revision(
+            user_id=current_user.user_id, agent_id=agent._db_agent_id, policy=memory_policy
+        )
+        loaded_configs, loaded_rows = await asyncio.gather(prompt_configs_task, all_db_prompt_blocks_task)
+        configuration_digest = prompt_configuration_digest(
+            agent, prompt_config=_prompt_config_for_agent(loaded_configs, agent), db_prompt_blocks=loaded_rows
         )
         stored = await load_conversation_system_prompt(
             conversation_id,
-            system_prompt_scope(agent, delegated=False, user_id=current_user.user_id, request_scope=request_scope),
+            system_prompt_scope(
+                agent,
+                delegated=False,
+                user_id=current_user.user_id,
+                request_scope=request_scope,
+                memory_policy=memory_policy,
+                withdrawal_revision=withdrawal_revision,
+                configuration_digest=configuration_digest,
+            ),
         )
-        return request_scope, stored
+        return request_scope, stored, withdrawal_revision, configuration_digest
 
     stored_system_prompt_task = create_preparation_task("stored_system_prompt", _load_stored_system_prompt())
 
@@ -1921,13 +1893,25 @@ async def _prepare_agent_chat_run(
         # task that builds the blocks, from the same goal read the system-prompt scope uses.
         goal_mode_active = (await active_goal_task).snapshot is not None
         bind_goal_mode_active(goal_mode_active)
-        await agent.bind_runtime_artifact_types(
-            RuntimeContext(
-                artifacts=request.artifacts,
-                goal_mode_active=goal_mode_active,
-                memory_enabled=user_settings["capabilities"]["memoryEnabled"],
-            )
+        catalog_context = RuntimeContext(
+            skills=request.skills,
+            artifacts=request.artifacts,
+            goal_mode_active=goal_mode_active,
+            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+            retrieval_mode=retrieval_mode,
+            eval_environment=eval_environment,
         )
+        from framework.services.agent_lab_tool_behavior import apply_lab_tool_behavior
+
+        apply_lab_tool_behavior(catalog_context)
+        if skill_preview is not None:
+            catalog_context.skill_preview = skill_preview
+            catalog_context.tool_effects_mode = "isolated"
+        await agent.bind_runtime_artifact_types(catalog_context)
+        # Default-tool turns skip explicit-selection preflight. Bind their callable set
+        # in the task that renders the snapshot, before the first system prompt is frozen.
+        if get_tools() is None:
+            set_tools(agent.resolve_selected_tool_names(request.selected_tools, request_context=catalog_context))
         return await _build_prompt_block_sources_for_agent(
             agent,
             prompt_configs=loaded_prompt_configs,
@@ -1991,12 +1975,9 @@ async def _prepare_agent_chat_run(
         context_blocks_snapshot=context_blocks_snapshot,
     )
     if snapshot_metadata:
-        fire_and_forget(
-            _persist_conversation_start_prompt_snapshots(
-                conversation_id=conversation_id,
-                metadata=snapshot_metadata,
-            ),
-            description="conversation-start prompt snapshot persistence",
+        await _persist_conversation_start_prompt_snapshots(
+            conversation_id=conversation_id,
+            metadata=snapshot_metadata,
         )
     all_entities = context_resolution.entities
     kb_results = kb_search.results
@@ -2101,9 +2082,22 @@ async def _prepare_agent_chat_run(
         requested_interactive=False if request._non_interactive_client else None,
     )
     request_context.origin_type = conversation_origin_type
+    surface = (conversation.origin_metadata or {}).get("surface")
+    request_context.origin_surface = surface if isinstance(surface, str) else None
     request_context.history_windowed = history_windowed
     request_context.eval_environment = eval_environment
     request_context.eval_tool_mocks = [] if eval_tool_mocks is None else eval_tool_mocks
+    if eval_tool_effects_mode is not None:
+        request_context.tool_effects_mode = eval_tool_effects_mode
+    from framework.services.agent_lab_tool_behavior import apply_lab_tool_behavior
+
+    apply_lab_tool_behavior(request_context)
+    if skill_preview is not None:
+        request_context.skill_preview = skill_preview
+    if skill_preview is not None or isolated_evaluation:
+        request_context.tool_effects_mode = "isolated"
+        request_context.automated = True
+        request_context.interactive_client = False
     if user_timezone and (local_date := render_local_date_context(user_timezone, eval_environment=eval_environment)):
         request_context.add_runtime_prompt_block("local_date", local_date)
     if eval_environment is not None:
@@ -2167,8 +2161,10 @@ async def _prepare_agent_chat_run(
             agent_name=agent.name,
             request_context=request_context,
         ),
-        *await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user),
+        *await prompt_block_payloads_for_principal(request_blocks, current_principal=current_user),
     ]
+    if authoring_block is not None:
+        prompt_block_payloads.append(authoring_block)
     runtime_prompt_groups = route_prompt_blocks(
         prompt_block_payloads,
         ordered_block_ids=(
@@ -2208,9 +2204,12 @@ async def _prepare_agent_chat_run(
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
     request_context.set_db_prompt_block_rows(all_db_prompt_blocks)
     request_context.set_context_snapshots(build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot))
-    request_context.system_prompt_request_scope, request_context.stored_system_prompt = (
-        stored_system_prompt_task.result()
-    )
+    (
+        request_context.system_prompt_request_scope,
+        request_context.stored_system_prompt,
+        request_context.core_memory_withdrawal_revision,
+        request_context.system_prompt_configuration_sha256,
+    ) = stored_system_prompt_task.result()
     request_context.stores_system_prompt = True
 
     step_start = time.perf_counter()
@@ -2253,6 +2252,11 @@ async def _prepare_agent_chat_run(
         should_auto_title=should_auto_title,
         schedule_memory=schedule_memory,
         initial_seq=initial_seq,
+        seq_block_end=(
+            initial_seq - 1 + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            if admitted_input is None
+            else admitted_input.seq_block_end
+        ),
         user_seq=user_seq,
         user_turn_started_at=user_turn_started_at,
         regenerated_root_agent_event=regenerated_root_agent_event,

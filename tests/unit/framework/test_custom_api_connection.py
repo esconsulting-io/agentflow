@@ -7,7 +7,7 @@ import pytest
 from framework.integrations import custom_api_connection as connection
 from framework.integrations.custom_api_models import validate_custom_api_test_config
 from framework.integrations.custom_api_service import CustomApiRuntimeDefinition, get_custom_api_integration_service
-from framework.knowledge.sources.url_safety import UnsafeUrlError
+from framework.security.url_safety import UnsafeUrlError
 
 ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
 

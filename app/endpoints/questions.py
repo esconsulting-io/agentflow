@@ -4,7 +4,7 @@ Question API endpoints for structured ask_question responses.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
@@ -31,7 +31,14 @@ class QuestionResponseRequest(BaseModel):
     )
 
 
-@router.post("/{question_id}/respond")
+class QuestionAnswerReceipt(BaseModel):
+    success: Literal[True]
+    question_id: str
+    responder: str
+    status: Literal["answered", "skipped"]
+
+
+@router.post("/{question_id}/respond", response_model=QuestionAnswerReceipt)
 async def respond_to_question(
     response_data: QuestionResponseRequest,
     question_id: str = Path(..., description="Question request ID"),

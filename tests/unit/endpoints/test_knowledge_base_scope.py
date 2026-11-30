@@ -8,8 +8,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _owner_projection(monkeypatch):
@@ -31,7 +29,6 @@ class _FakeDb:
         return ["private-kb"]
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_scope_empty_list_is_authoritative():
     assert (
         await knowledge_base_scope.resolve_agent_knowledge_base_scope(
@@ -45,7 +42,6 @@ async def test_agent_kb_scope_empty_list_is_authoritative():
     )
 
 
-@pytest.mark.asyncio
 async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch):
     monkeypatch.setattr(
         knowledge_base_scope,
@@ -64,7 +60,6 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
     )
 
 
-@pytest.mark.asyncio
 async def test_implicit_scope_does_not_copy_root_assignments_to_delegated_agents(monkeypatch) -> None:
     from framework.context.tool_context import clear_context, get_knowledge_base_scope
     from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
@@ -88,7 +83,6 @@ async def test_implicit_scope_does_not_copy_root_assignments_to_delegated_agents
         clear_context()
 
 
-@pytest.mark.asyncio
 async def test_agent_kb_scope_rejects_duplicate_ids_before_database_access():
     class MultiKbDb:
         async def get_knowledge_bases(self, agent_id: str) -> list[str]:
@@ -107,7 +101,6 @@ async def test_agent_kb_scope_rejects_duplicate_ids_before_database_access():
     assert exc_info.value.detail == "knowledge_bases cannot contain duplicate values"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kb_count", [1, 10])
 async def test_opt_in_resolves_assigned_readable_catalog_without_a_kb_mention(monkeypatch, kb_count):
     """Turning automatic search on must work for ordinary chats, while off adds no catalog read."""

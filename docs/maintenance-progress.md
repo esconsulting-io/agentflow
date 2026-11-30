@@ -4,6 +4,14 @@ Memory and Wiki have separate tenant-local completion cursors in
 `conversation_maintenance_progress`. Redis remains a debounce/suppression aid;
 its eviction, expiry, or absence cannot erase completion evidence.
 
+The debounce generation and the one-shot forget marker both use the exact tenant
+and conversation IDs in Redis and in the local fallback. A save leaves the review
+eligible. A forget suppresses one memory review for that conversation and leaves
+wiki processing eligible. During an upgrade from the conversation-only keys, let
+old workers finish pending forget reviews before switching workers. Old keys
+carry no tenant identity. Their maximum lifetimes are five minutes for debounce
+and one hour for forget markers.
+
 ## Enrollment and rollout
 
 Migration `0220_maintenance_progress` creates empty progress state and a tenant
@@ -63,6 +71,10 @@ unlike boundary enrollment, it commits to reviewing the entire back-transcript.
 Each run still applies the bounded source window, but an enrolled long
 conversation can continue through multiple windows. This SQL is an operator
 procedure, not permission to execute against any live environment.
+
+New conversation parts and the enrollment epoch both use UTC timestamps without timezone.
+Migration 0396 sets the part default explicitly so database sessions in another timezone cannot
+move new turns behind the enrollment cursor. Earlier timestamps retain their recorded values.
 
 ## Claims and completion
 

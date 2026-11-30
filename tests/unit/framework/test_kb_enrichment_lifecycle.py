@@ -57,7 +57,6 @@ def _kb() -> KnowledgeBase:
     return make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("configured_source", "indexed_source", "valid"),
     [
@@ -81,7 +80,6 @@ async def test_cache_completeness_only_treats_zip_paths_as_archive_prefixes(
     assert await kb._is_cache_valid() is valid
 
 
-@pytest.mark.asyncio
 async def test_is_cache_valid_returns_false_with_no_documents() -> None:
     kb = _kb()
     fake_db = MagicMock()
@@ -113,7 +111,6 @@ class _FakeSource:
         return await BaseKnowledgeSource._apply_batch_enrichment(self, *args, **kwargs)
 
 
-@pytest.mark.asyncio
 async def test_apply_batch_enrichment_merges_results_into_files(monkeypatch: pytest.MonkeyPatch) -> None:
     """Successful per-item results merge into each item's metadata."""
     items = [
@@ -144,7 +141,6 @@ async def test_apply_batch_enrichment_merges_results_into_files(monkeypatch: pyt
     assert items[0]["metadata"]["source_type"] == "pdf"
 
 
-@pytest.mark.asyncio
 async def test_apply_batch_enrichment_skips_when_no_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     """No schema → no LLM call, items left untouched."""
     called = {"n": 0}
@@ -165,7 +161,6 @@ async def test_apply_batch_enrichment_skips_when_no_schema(monkeypatch: pytest.M
     assert items == [{"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1}}]
 
 
-@pytest.mark.asyncio
 async def test_apply_batch_enrichment_propagates_wholesale_failure(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -230,7 +225,6 @@ def test_build_operation_config_truncates_content_to_max_content_length() -> Non
     assert config.items[1].payload["content"] == "short"
 
 
-@pytest.mark.asyncio
 async def test_apply_batch_enrichment_rejects_misaligned_results(monkeypatch: pytest.MonkeyPatch) -> None:
     """A processor returning fewer results than items raises instead of silently dropping items.
 
@@ -274,7 +268,6 @@ def _make_schema():
     )
 
 
-@pytest.mark.asyncio
 async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two transient errors then success → 3 underlying invocations, success at the end."""
     from framework.knowledge.enrichment.processor import EnrichmentProcessor
@@ -315,7 +308,6 @@ async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.Mon
     assert results[0]["metadata"] == {"topic": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_enrich_batch_does_not_retry_on_permanent_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Non-transient error → single invocation, no retries."""
     from framework.knowledge.enrichment.processor import EnrichmentProcessor
@@ -348,7 +340,6 @@ async def test_enrich_batch_does_not_retry_on_permanent_failure(monkeypatch: pyt
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_resets_state_on_source_load_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """If ``_create_source`` raises mid-build, ``_vector_db`` must be reset so the
     next caller does a clean rebuild instead of querying a half-populated index.
@@ -375,7 +366,6 @@ async def test_build_or_load_resets_state_on_source_load_failure(monkeypatch: py
     assert kb._force_rebuild_after_failure is True
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_retry_skips_cache_after_partial_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed build may leave partial rows in PGVector; the next retry must
     bypass the normal cache check and rebuild from source.
@@ -399,7 +389,6 @@ async def test_build_or_load_retry_skips_cache_after_partial_failure(monkeypatch
     assert kb._force_rebuild_after_failure is False
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_rejects_transient_kb_before_indexing_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -422,7 +411,6 @@ async def test_build_or_load_rejects_transient_kb_before_indexing_documents(
     fake_vector_db.add_document_chunks.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypatch: pytest.MonkeyPatch) -> None:
     # This test owns its persistence boundary, including the cleanup tracker.
     monkeypatch.delenv("DATABASE_URL", raising=False)
@@ -496,7 +484,6 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     assert failed_kb._db_backed is False
 
 
-@pytest.mark.asyncio
 async def test_website_force_rebuild_aborts_before_vector_write_on_crawl_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -525,7 +512,6 @@ async def test_website_force_rebuild_aborts_before_vector_write_on_crawl_error(
     fake_vector_db.replace_all_document_chunks.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_website_force_rebuild_preserves_published_index_when_crawl_is_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -555,7 +541,6 @@ async def test_website_force_rebuild_preserves_published_index_when_crawl_is_emp
     fake_vector_db.replace_all_document_chunks.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_does_not_mark_enrichment_complete_without_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -580,7 +565,6 @@ async def test_build_or_load_does_not_mark_enrichment_complete_without_documents
     mark_completed.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_marks_enrichment_complete_after_documents(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -615,7 +599,6 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
     fake_vector_db.add_document_chunks.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_uploads_the_exact_source_when_basenames_collide(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -661,7 +644,6 @@ async def test_build_or_load_uploads_the_exact_source_when_basenames_collide(
     )
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_uploads_loader_owned_archive_member(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -716,7 +698,6 @@ async def test_build_or_load_uploads_loader_owned_archive_member(
     )
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -753,7 +734,6 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     fake_vector_db.add_document_chunks.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_build_or_load_persists_website_extraction_before_vector_write(monkeypatch: pytest.MonkeyPatch) -> None:
     """Website chunks must point to the exact uploaded extraction object."""
     kb = make_knowledge_base(
@@ -814,7 +794,6 @@ async def test_build_or_load_persists_website_extraction_before_vector_write(mon
     assert persisted_key == upload_source.return_value
 
 
-@pytest.mark.asyncio
 async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """The source row must receive the key returned by S3, never a local guess."""
     kb = make_knowledge_base(name="kb", description="test", tenant="tenant-a")
@@ -833,6 +812,7 @@ async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pyt
         kb.id,
         "source.txt",
         metadata={"kb_id": kb.id, "original_filename": "source.txt"},
+        expected_kb_created_at=kb.created_at,
         content_type="text/plain",
     )
 
@@ -894,7 +874,6 @@ def _completeness_kb(
     return kb
 
 
-@pytest.mark.asyncio
 async def test_is_cache_valid_detects_missing_document_and_rebuild_repairs_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -923,7 +902,6 @@ async def test_is_cache_valid_detects_missing_document_and_rebuild_repairs_it(
     assert await kb._is_cache_valid() is True
 
 
-@pytest.mark.asyncio
 async def test_empty_source_file_does_not_cause_rebuild_loop(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """A configured file whose extraction yields no chunks is recorded as
     chunkless by the completed build and excluded from the completeness
@@ -944,7 +922,6 @@ async def test_empty_source_file_does_not_cause_rebuild_loop(monkeypatch: pytest
     assert kb.embedder.embed_documents.await_count == embed_calls_after_build
 
 
-@pytest.mark.asyncio
 async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -965,7 +942,6 @@ async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
     assert await fresh._is_cache_valid() is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("source_type", ["file", "pdf", "docx", "powerpoint", "excel"])
 async def test_completed_empty_extraction_survives_persisted_runtime_reload(monkeypatch, tmp_path, source_type) -> None:
     """Adding an empty file must preserve old chunks and fresh search availability."""
@@ -1064,7 +1040,6 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
     assert await fresh._is_cache_valid() is False
 
 
-@pytest.mark.asyncio
 async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     """The detached description task must update both DB and the registry-cached KB."""
     from framework.knowledge import creation_runtime

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import json
 from typing import Any
@@ -38,6 +38,33 @@ class ArtifactPrivacyContext:
     delegated_call_ids: frozenset[str]
     producer_types: dict[str, str | None]
     private_result_call_ids: frozenset[str]
+
+
+# These are the raw-part inputs to the SQL below and the approval-request
+# predicate. Content/status-only streaming edits cannot change these controls.
+_ARTIFACT_CONTROL_PART_FIELDS = (
+    "part_type",
+    "call_id",
+    "parent_call_id",
+    "root_call_id",
+    "input_data",
+    "output_data",
+    "extra_metadata",
+)
+
+
+def artifact_control_parts_changed(
+    current: Mapping[str, ConversationPartData],
+    preceding: Mapping[str, ConversationPartData],
+    changed_ids: frozenset[str],
+) -> bool:
+    for part_id in changed_ids:
+        new, old = current.get(part_id), preceding.get(part_id)
+        if new is None or old is None:
+            return True
+        if any(getattr(new, name) != getattr(old, name) for name in _ARTIFACT_CONTROL_PART_FIELDS):
+            return True
+    return False
 
 
 async def load_artifact_privacy_context(

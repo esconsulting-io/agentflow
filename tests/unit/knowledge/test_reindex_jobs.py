@@ -14,8 +14,6 @@ from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _auth_user(tenant_name: str):
     return authenticated_principal_fixture(
@@ -25,7 +23,6 @@ def _auth_user(tenant_name: str):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["refresh", "reindex"])
 async def test_index_submission_without_funding_does_not_queue(monkeypatch, operation) -> None:
     kb = SimpleNamespace(id=str(uuid4()))
@@ -61,7 +58,6 @@ def _job(job_id: str, *, tenant_id: str = "tenant-a", kb_id: str | None = None, 
     }
 
 
-@pytest.mark.asyncio
 async def test_reindex_job_cannot_change_another_knowledge_bases_status(monkeypatch):
     ownership = make_batch_job_ownership(str(uuid4()))
     job = _job(ownership.job_id, kb_id=str(uuid4()), status="processing")
@@ -81,7 +77,6 @@ async def test_reindex_job_cannot_change_another_knowledge_bases_status(monkeypa
     )
 
 
-@pytest.mark.asyncio
 async def test_reindex_failure_terminalizes_job_when_status_persistence_also_fails(monkeypatch):
     kb = make_knowledge_base(name="Reindex failure", description="", tenant="tenant-a")
     ownership = make_batch_job_ownership(str(uuid4()))
@@ -107,7 +102,6 @@ async def test_reindex_failure_terminalizes_job_when_status_persistence_also_fai
     failed.assert_awaited_once_with(ownership, "Knowledge-base reindex failed: Original is unavailable")
 
 
-@pytest.mark.asyncio
 async def test_reindex_submit_route_returns_accepted_durable_job(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _file_kb()
     job_id = str(uuid4())
@@ -136,7 +130,6 @@ async def test_reindex_submit_route_returns_accepted_durable_job(monkeypatch: py
     assert response.progress.total == 1
 
 
-@pytest.mark.asyncio
 async def test_reindex_submit_route_rejects_website_kb_pointing_at_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -156,7 +149,6 @@ async def test_reindex_submit_route_rejects_website_kb_pointing_at_refresh(
     assert "refresh" in exc_info.value.body.message
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("conflict", [refresh.IndexJobConflictError, refresh.SourceGenerationConflict])
 async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.MonkeyPatch, conflict) -> None:
     kb = _file_kb()
@@ -178,7 +170,6 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
     assert exc_info.value.body.code == "reindex_conflict"
 
 
-@pytest.mark.asyncio
 async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: pytest.MonkeyPatch) -> None:
     async def deny(_kb_id: str, _current_user: object, *, request: Request, write: bool, management: bool) -> None:
         assert request.scope["type"] == "http"
@@ -198,7 +189,6 @@ async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: p
     assert exc_info.value.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_reindex_failed_status_uses_reindex_error_code() -> None:
     job_id = str(uuid4())
     kb_id = str(uuid4())

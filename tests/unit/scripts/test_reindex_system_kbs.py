@@ -17,7 +17,6 @@ def _stats(*, failed: int = 0) -> dict[str, int]:
     }
 
 
-@pytest.mark.asyncio
 async def test_continue_on_error_continues_but_exits_nonzero(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reindex_system_kbs, "load_dotenv", lambda: None)
     monkeypatch.setattr(reindex_system_kbs, "register_runtime_catalog_modules", lambda: None)
@@ -39,7 +38,6 @@ async def test_continue_on_error_continues_but_exits_nonzero(monkeypatch: pytest
     assert exit_code == 1
 
 
-@pytest.mark.asyncio
 async def test_continue_on_error_continues_after_expected_tenant_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reindex_system_kbs, "load_dotenv", lambda: None)
     monkeypatch.setattr(reindex_system_kbs, "register_runtime_catalog_modules", lambda: None)
@@ -63,7 +61,6 @@ async def test_continue_on_error_continues_after_expected_tenant_exception(monke
     assert exit_code == 1
 
 
-@pytest.mark.asyncio
 async def test_reindex_tenant_cancellation_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reindex_system_kbs, "load_dotenv", lambda: None)
     monkeypatch.setattr(reindex_system_kbs, "register_runtime_catalog_modules", lambda: None)

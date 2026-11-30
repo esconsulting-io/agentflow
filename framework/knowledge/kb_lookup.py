@@ -86,13 +86,7 @@ async def resolve_knowledge_base_record(
                 await cached.initialize()
             return cached
 
-        try:
-            kb = await KnowledgeBase.load_from_database(kb_id, include_unavailable=include_unavailable)
-        except Exception as e:  # noqa: BLE001 — keep serving the old instance on refresh failures
-            if cached is not None and cached._initialized:
-                logger.warning(f"Failed to refresh stale KB {kb_id}; using cached instance: {e}")
-                return cached
-            raise
+        kb = await KnowledgeBase.load_from_database(kb_id, include_unavailable=include_unavailable)
         if kb is None:
             if cached is not None:
                 logger.warning(f"KB {kb_id} is no longer available; evicting cached instance")
@@ -102,11 +96,8 @@ async def resolve_knowledge_base_record(
         if cached is not None:
             try:
                 await kb_registry.replace(cached, kb)
-            except Exception as e:  # noqa: BLE001 — preserve the still-serving cached instance if refresh init fails
+            except Exception:  # noqa: BLE001 — close an unpublished replacement before propagating its failure
                 await _close_kb(kb)
-                if cached._initialized:
-                    logger.warning(f"Failed to initialize refreshed KB {kb_id}; using cached instance: {e}")
-                    return cached
                 raise
             await _close_kb(cached)
             return kb

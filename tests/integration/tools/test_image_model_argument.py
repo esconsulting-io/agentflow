@@ -131,7 +131,6 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
         yield runtime
     finally:
         await drain_background_tasks(timeout=10)
-        await llm.close_litellm_request_cache()
         await close_funder_runtime()
         await redis_pool.close_shared_redis()
 

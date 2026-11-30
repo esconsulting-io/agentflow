@@ -11,11 +11,14 @@ from framework.exceptions import ToolError
 from framework.knowledge.kb_document_reader import TOOL_NAME, read_kb_document_page
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.line_pages import LINE_PAGE_CONTRACT, MaxLines, StartLine
+from framework.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 
 
 @tool(
+    side_effects="none",
+    parallel_safe=True,
     name=TOOL_NAME,
     label="Read Knowledge Base Document",
     description=(
@@ -42,10 +45,12 @@ async def read_kb_document(
     ],
     max_lines: MaxLines = 0,
     start_line: StartLine = 1,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """Read one page of an assigned knowledge-base document."""
     try:
-        return await read_kb_document_page(source, max_lines=max_lines, start_line=start_line)
+        return await read_kb_document_page(source, max_lines=max_lines, start_line=start_line, runtime=runtime)
     except ToolError:
         raise
     except Exception as exc:  # noqa: BLE001 - the model gets fixed text; the log keeps the cause

@@ -109,8 +109,7 @@ uploads/*
 !uploads/.gitkeep
 
 # Test artifacts and temporary files
-tests/results/*
-!tests/results/.gitkeep
+tests/results/
 tests/performance_baseline.json
 tests/test_results_*.json
 tests/baseline_results.json
@@ -142,7 +141,6 @@ credentials/
 # Local eval runtime artifacts (not tracked)
 tmp/evals/
 eval_datasets/*
-!eval_datasets/calibration_labels.template.tsv
 !eval_datasets/local/
 eval_datasets/local/*
 !eval_datasets/local/demo_smoke.json
@@ -150,6 +148,7 @@ eval_datasets/local/*
 !eval_datasets/local/goal_behavior.json
 !eval_datasets/local/memory_shorthand.json
 !eval_datasets/local/harness_scorecard.json
+!eval_datasets/local/bundled_tool_selection.json
 !eval_datasets/local/image_follow_ups.json
 !eval_datasets/local/fixtures/
 !eval_datasets/scheduled/
@@ -163,3 +162,8 @@ docker-compose.override.yml
 # Raw experiment captures under docs/evidence/ are reproducible by re-running
 # the script that wrote them; only the .md write-ups are checked in.
 docs/evidence/*.json
+
+# Local logs and working notes
+*.log
+logs/
+.scratch/

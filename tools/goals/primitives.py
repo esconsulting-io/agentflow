@@ -15,6 +15,7 @@ from config.settings import (
     GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS,
 )
 from framework import ToolRuntimeContext
+from framework.database import clock as database_clock
 from framework.decorators.tool import tool
 from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
 from framework.services.goal_service import GoalService, GoalServiceError
@@ -23,7 +24,6 @@ from framework.services.goal_workflow_primitives import (
     request_goal_workflow_primitive,
 )
 from framework.tools.clean_validation import AppliesWhen, ToolArgumentModel
-from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.validation import validate_exact_string
 from tools.goals._tool_helpers import _active_goal_context, _json_object, _tool_error
 from tools.workflows.events import load_workflow_event_catalog
@@ -324,7 +324,7 @@ def _duration_ms(value: int, unit: DurationUnit, *, field_name: str, tool_name: 
     return ms
 
 
-def _future_rfc3339_datetime(value: str, field_name: str, tool_name: str) -> str:
+def _rfc3339_datetime(value: str, field_name: str, tool_name: str) -> str:
     exact = validate_exact_string(value, field_name=field_name, tool_name=tool_name)
     if not _RFC3339_DATETIME_RE.match(exact):
         raise _tool_error(tool_name, f"{field_name} must be an RFC3339 datetime with timezone")
@@ -335,8 +335,6 @@ def _future_rfc3339_datetime(value: str, field_name: str, tool_name: str) -> str
         raise _tool_error(tool_name, f"{field_name} must be an RFC3339 datetime with timezone") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise _tool_error(tool_name, f"{field_name} must include a timezone")
-    if parsed.astimezone(timezone.utc) <= datetime.now(timezone.utc):
-        raise _tool_error(tool_name, f"{field_name} must be in the future")
     return exact
 
 
@@ -409,10 +407,10 @@ def _datetime_from_rfc3339(value: str) -> datetime:
     return datetime.fromisoformat(parse_value).astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _fire_at_for_wait_config(config: dict[str, Any], *, tool_name: str) -> datetime | None:
+def _fire_at_for_wait_config(config: dict[str, Any], *, tool_name: str, now: datetime) -> datetime | None:
     wait_type = config.get("waitType")
     if wait_type == "timer":
-        return utc_now_naive() + timedelta(
+        return now + timedelta(
             milliseconds=_duration_ms(
                 config["durationValue"],
                 config["durationUnit"],
@@ -430,16 +428,17 @@ def _expected_fire_at_for_primitive(
     config: dict[str, Any],
     *,
     tool_name: str,
+    now: datetime,
 ) -> datetime | None:
     if primitive == "delay":
-        return utc_now_naive() + timedelta(milliseconds=int(config["durationMs"]))
+        return now + timedelta(milliseconds=int(config["durationMs"]))
     if primitive == "wait_until":
-        return _fire_at_for_wait_config(config, tool_name=tool_name)
+        return _fire_at_for_wait_config(config, tool_name=tool_name, now=now)
     if primitive == "wait_for_any":
         candidates = [
             value
             for value in (
-                _fire_at_for_wait_config(branch, tool_name=tool_name) for branch in config.get("branches", [])
+                _fire_at_for_wait_config(branch, tool_name=tool_name, now=now) for branch in config.get("branches", [])
             )
             if value is not None
         ]
@@ -447,10 +446,10 @@ def _expected_fire_at_for_primitive(
     return None
 
 
-def _health_check_at(expected_fire_at: datetime | None) -> datetime:
+def _health_check_at(expected_fire_at: datetime | None, *, now: datetime) -> datetime:
     if expected_fire_at is not None:
         return expected_fire_at + timedelta(seconds=GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS)
-    return utc_now_naive() + timedelta(seconds=GOAL_CONTINUATION_STALE_AFTER_SECONDS)
+    return now + timedelta(seconds=GOAL_CONTINUATION_STALE_AFTER_SECONDS)
 
 
 def _tool_response(
@@ -490,7 +489,7 @@ def _wait_config(
         config.update({"durationValue": duration_value, "durationUnit": duration_unit})
     elif wait_type == "date":
         assert target_date is not None
-        config["targetDate"] = _future_rfc3339_datetime(target_date, "target_date", tool_name)
+        config["targetDate"] = _rfc3339_datetime(target_date, "target_date", tool_name)
     elif wait_type == "event":
         assert event_id is not None
         exact_source, exact_event_type = _event_id_pair(event_id, field_name="event_id", tool_name=tool_name)
@@ -625,8 +624,14 @@ async def _request_primitive(
     expected_event: dict[str, Any] | None = None,
     notices: list[str] | None = None,
 ) -> dict[str, Any]:
-    expected_fire_at = _expected_fire_at_for_primitive(primitive, config, tool_name=tool_name)
-    health_check_at = _health_check_at(expected_fire_at)
+    now = await database_clock.utc_now_naive()
+    wait_configs = config["branches"] if primitive == "wait_for_any" else [config]
+    for index, wait_config in enumerate(wait_configs):
+        if wait_config.get("waitType") == "date" and _datetime_from_rfc3339(wait_config["targetDate"]) <= now:
+            error_owner = f"{tool_name} branch {index}" if primitive == "wait_for_any" else tool_name
+            raise _tool_error(error_owner, "target_date must be in the future")
+    expected_fire_at = _expected_fire_at_for_primitive(primitive, config, tool_name=tool_name, now=now)
+    health_check_at = _health_check_at(expected_fire_at, now=now)
     metadata_payload = _base_metadata(
         metadata,
         primitive=primitive,

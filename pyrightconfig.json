@@ -15,7 +15,6 @@
     ".worktrees",
     "build",
     "dist",
-    "AIQToolkit",
     "tests",
     "tools",
     "scripts",

@@ -1,11 +1,11 @@
-"""Memory retry controls must keep tenant-selected embedding providers usable."""
+"""One admitted embedding batch sends one provider request, including on a retryable failure."""
 
 import httpx
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
 
-from framework.knowledge.embedders.litellm_embedder import aembedding_with_exact_provider_receipt
 from framework.llm.litellm_errors import is_litellm_exception
+from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
 
 
 @pytest.mark.parametrize("outcome", ["success", "unavailable", "connection_failed"])
@@ -35,7 +35,7 @@ async def test_non_openai_embedding_dispatch_uses_the_provider_once(monkeypatch,
 
     monkeypatch.setattr(AsyncHTTPHandler, "create_client", client)
     arguments = {
-        "single_attempt": True,
+        "single_attempt": outcome != "unavailable",
         "model": "cohere/embed-english-v3.0",
         "input": ["remember this fact"],
         "input_type": "search_document",
@@ -53,11 +53,14 @@ async def test_non_openai_embedding_dispatch_uses_the_provider_once(monkeypatch,
         )
         arguments.pop("input_type")
         arguments.pop("api_key")
-    if outcome == "success":
-        result = await aembedding_with_exact_provider_receipt(**arguments)
-        assert result.data[0]["embedding"] == [0.25, 0.75]
-    else:
-        with pytest.raises(Exception) as rejected:
-            await aembedding_with_exact_provider_receipt(**arguments)
-        assert is_litellm_exception(rejected.value)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as shared:
+        monkeypatch.setattr("framework.llm.http_client.get_shared_http_client", lambda: shared)
+        if outcome == "success":
+            result = await aembedding_with_exact_provider_receipt(**arguments)
+            assert result.data[0]["embedding"] == [0.25, 0.75]
+        else:
+            with pytest.raises(Exception) as rejected:
+                await aembedding_with_exact_provider_receipt(**arguments)
+            assert is_litellm_exception(rejected.value)
+        assert not shared.is_closed
     assert len(requests) == 1

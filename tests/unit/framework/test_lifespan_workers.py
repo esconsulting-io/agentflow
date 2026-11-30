@@ -9,10 +9,7 @@ import pytest
 from app import lifespan as lifespan_module
 from framework.database.connection import set_current_tenant as real_set_current_tenant
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-
-@pytest.mark.asyncio
 async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(monkeypatch):
     sleep_calls = 0
     current_tenant: str | None = None
@@ -48,7 +45,6 @@ async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(mo
     assert tenant_context_calls == ["tenant-a", "tenant-z"]
 
 
-@pytest.mark.asyncio
 async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkeypatch):
     sleep_calls = 0
     current_tenant: str | None = None
@@ -90,7 +86,6 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
     assert logger_error.call_args.args == ("Expired cache cleanup error for tenant tenant-b",)
 
 
-@pytest.mark.asyncio
 async def test_worker_tenant_discovery_is_cached_for_all_polling_loops(monkeypatch):
     resolver_calls = 0
     to_thread_calls = 0
@@ -130,7 +125,6 @@ async def test_worker_tenant_discovery_is_cached_for_all_polling_loops(monkeypat
     assert lifespan_module._removed_worker_tenant_names == frozenset()
 
 
-@pytest.mark.asyncio
 async def test_worker_tenant_discovery_times_out(monkeypatch):
     release_discovery = asyncio.Event()
     to_thread_calls = 0
@@ -158,7 +152,6 @@ async def test_worker_tenant_discovery_times_out(monkeypatch):
     assert await lifespan_module._discover_worker_tenant_names() == frozenset({"tenant-a"})
 
 
-@pytest.mark.asyncio
 async def test_initial_worker_tenant_discovery_failure_starts_empty_and_retries(monkeypatch):
     logger_warning = Mock()
 
@@ -181,7 +174,6 @@ async def test_initial_worker_tenant_discovery_failure_starts_empty_and_retries(
     )
 
 
-@pytest.mark.asyncio
 async def test_initial_worker_tenant_discovery_rejects_invalid_explicit_config(monkeypatch):
     async def discover() -> frozenset[str]:
         raise ValueError("invalid explicit tenant")
@@ -193,7 +185,6 @@ async def test_initial_worker_tenant_discovery_rejects_invalid_explicit_config(m
         await lifespan_module._initialize_worker_tenant_names()
 
 
-@pytest.mark.asyncio
 async def test_initial_worker_tenant_discovery_does_not_mask_programming_errors(monkeypatch):
     async def discover() -> frozenset[str]:
         raise RuntimeError("unexpected resolver defect")
@@ -204,7 +195,6 @@ async def test_initial_worker_tenant_discovery_does_not_mask_programming_errors(
         await lifespan_module._initialize_worker_tenant_names()
 
 
-@pytest.mark.asyncio
 async def test_worker_tenant_discovery_refreshes_the_shared_cache(monkeypatch):
     sleep_calls = 0
 
@@ -234,7 +224,6 @@ async def test_worker_tenant_discovery_refreshes_the_shared_cache(monkeypatch):
     assert lifespan_module._get_all_tenant_names() == {"tenant-b", "tenant-from-http"}
 
 
-@pytest.mark.asyncio
 async def test_worker_tenant_discovery_refresh_retains_last_good_cache(monkeypatch):
     sleep_calls = 0
     logger_warning = Mock()
@@ -265,7 +254,6 @@ async def test_worker_tenant_discovery_refresh_retains_last_good_cache(monkeypat
     )
 
 
-@pytest.mark.asyncio
 async def test_worker_tenant_discovery_reenables_a_readded_tenant(monkeypatch):
     sleep_calls = 0
 
@@ -291,7 +279,6 @@ async def test_worker_tenant_discovery_reenables_a_readded_tenant(monkeypatch):
     assert lifespan_module._get_all_tenant_names() == {"tenant-a", "tenant-b"}
 
 
-@pytest.mark.asyncio
 async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
     tenant_snapshots = iter(({"tenant-a", "tenant-b"}, set()))
     sleep_calls = 0

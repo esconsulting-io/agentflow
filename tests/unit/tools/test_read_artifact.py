@@ -47,7 +47,6 @@ def saved_artifact(monkeypatch):
     return artifact, lookups
 
 
-@pytest.mark.asyncio
 async def test_a_large_artifact_is_read_whole_in_one_call_with_its_content_hash(saved_artifact):
     """Fails when a read returns less than the complete saved content or a hash other than the whole document's."""
     artifact, lookups = saved_artifact
@@ -69,7 +68,6 @@ async def test_a_large_artifact_is_read_whole_in_one_call_with_its_content_hash(
     assert lookups == [artifact.id, artifact.id]
 
 
-@pytest.mark.asyncio
 async def test_artifact_from_another_conversation_does_not_disclose_content_or_hash(saved_artifact):
     artifact, _ = saved_artifact
     with pytest.raises(ToolError) as error:
@@ -86,7 +84,6 @@ async def test_artifact_from_another_conversation_does_not_disclose_content_or_h
         {"path": "no-leading-slash"},
     ],
 )
-@pytest.mark.asyncio
 async def test_malformed_page_arguments_fail_before_storage_lookup(saved_artifact, arguments):
     _, lookups = saved_artifact
     events = [

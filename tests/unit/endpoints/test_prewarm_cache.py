@@ -15,8 +15,8 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import execution
-from app.endpoints.execution import prewarm_agent_cache
+from app import agent_start_service as execution
+from app.agent_start_service import prewarm_agent_cache
 from framework.agents._prompt_mixin import PromptMixin
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
@@ -26,10 +26,9 @@ from framework.llm.reasoning import (
     ReasoningConfig,
     resolve_reasoning,
 )
+from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from tests.fixtures.prompt_blocks import prompt_block_row
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _PrefixHost(PromptMixin):
@@ -39,15 +38,8 @@ class _PrefixHost(PromptMixin):
         self._include_datetime: bool | None = False
         self.name = "PrewarmAgent"
         self.role = ExecutionType.AGENT
-        self.config = SimpleNamespace(available=True)
         self._db_agent_id = "agent-db-id"
-        self._configured_prompt_cache = {}
-        self.config = SimpleNamespace(
-            voice="default",
-            style="default",
-            verbosity="medium",
-            model_fields_set=set(),
-        )
+        self.config = AgentConfig(name=self.name, description="Prewarm system-message fixture")
 
     def list_sub_agents(self) -> list[str]:
         return []

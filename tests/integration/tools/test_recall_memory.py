@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from framework.models.memory_policy import MemoryPolicy
+from tests.fixtures.retrieval_metrics import relevance_metrics
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.memory.memory_tools import recall_memory
@@ -199,3 +200,70 @@ async def test_rejections_are_typed(tenant: Tenant) -> None:
     )
     assert "SELECT" not in json.dumps(storage)
     await tenant.sql("ALTER TABLE memories_unavailable RENAME TO memories")
+
+
+async def test_labelled_personal_facts_rank_consistently_through_recall_memory(tenant: Tenant) -> None:
+    facts = [
+        ("Dana prefers metric units and temperatures in Celsius.", "metric units Celsius"),
+        ("Dana prefers Delta for morning flights from Boston.", "Delta Boston airline flights"),
+        ("Dana drinks espresso with oat milk and no sugar.", "espresso oat milk sugar"),
+        ("Dana schedules focused work before noon and meetings after two.", "focused work noon meetings"),
+        ("Dana lives in Cambridge and commutes by bicycle.", "Cambridge bicycle commute"),
+        ("Dana's BLUEHERON project launches in Rotterdam in March 2027.", "BLUEHERON Rotterdam launch"),
+        ("Dana's Acme contract renews September 30 with an eight percent discount.", "Acme September renewal discount"),
+        ("Dana's hardware supplier Kestrel handles the Heronfield rollout.", "Kestrel Heronfield supplier"),
+        ("Dana prefers concise weekly status reports using bullet points.", "weekly status reports bullet points"),
+        ("Dana's presentation color palette uses navy blue and teal.", "presentation palette navy teal"),
+        ("Dana's emergency contact is Morgan at the family office.", "emergency contact Morgan family"),
+        ("Dana celebrates a birthday in July and prefers quiet dinners.", "birthday July quiet dinners"),
+    ]
+    ids = [await tenant.seed_memory(content) for content, _ in facts]
+    reports = {}
+    for label, policy in {
+        "default_floor": MemoryPolicy(archival_limit=10),
+        "zero_floor": MemoryPolicy(archival_limit=10, min_score=0.0),
+    }.items():
+        ranks = []
+        for expected, (_, query) in zip(ids, facts, strict=True):
+            result = await _recall(tenant, query, memory_policy=policy)
+            returned = [memory["id"] for memory in result["memories"]]
+            ranks.append(returned.index(expected) + 1 if expected in returned else None)
+        reports[label] = relevance_metrics(ranks)
+    print("[retrieval_eval]", json.dumps({"case": "recall_memory", "metrics": reports}))
+    assert reports["default_floor"]["recall@5"] == 1.0
+    assert reports["default_floor"]["ndcg@10"] >= 0.95
+    assert reports["zero_floor"] == reports["default_floor"]
+
+
+async def test_query_cache_rotation_dispatches_and_accounts_for_new_effective_credentials(tenant: Tenant, monkeypatch):
+    """The shared memory embedder reuses only the current payer's vector; real budget admission records misses."""
+    from sqlalchemy import text
+
+    from framework.database.connection import get_async_session, tenant_context
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+
+    await tenant.seed_memory("The heliograph workshop opens beside the northern reservoir.")
+    service = get_tenant_llm_service()
+    original_key = service._get_platform_api_key
+
+    async def rotated_key(provider):
+        return "fixture-rotated-memory-provider-key" if provider == "openai" else await original_key(provider)
+
+    async def attempts():
+        async with tenant_context(tenant.name), get_async_session() as session:
+            return await session.scalar(text("SELECT count(*) FROM provider_attempt_evidence"))
+
+    before = await attempts()
+    first = await _recall(tenant, "heliograph workshop")
+    assert _contents(first) == ["The heliograph workshop opens beside the northern reservoir."]
+    assert await attempts() == before + 1
+    assert len(tenant.provider.requests) == 1
+    assert await _recall(tenant, "heliograph workshop") == first
+    assert await attempts() == before + 1
+    assert len(tenant.provider.requests) == 1
+    monkeypatch.setattr(service, "_get_platform_api_key", rotated_key)
+    service._invalidate_tenant_caches(tenant.name)
+    rotated = await _recall(tenant, "heliograph workshop")
+    assert _contents(rotated) == _contents(first)
+    assert await attempts() == before + 2
+    assert len(tenant.provider.requests) == 2

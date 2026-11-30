@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
-from app.endpoints import execution
+from app import agent_start_service as execution
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
@@ -15,8 +15,6 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.identity.principal import PrincipalRef
 from framework.services import settings_service, tenant_config_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)

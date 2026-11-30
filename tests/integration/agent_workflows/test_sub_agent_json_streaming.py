@@ -380,4 +380,4 @@ class TestSubAgentJSONStreaming:
 
 
 # Integration test markers
-pytestmark = [pytest.mark.integration, pytest.mark.sub_agents, pytest.mark.streaming]
+pytestmark = [pytest.mark.integration]

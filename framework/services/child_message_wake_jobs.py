@@ -8,7 +8,6 @@ background root turn whose seed is a child-notice receipt.
 from __future__ import annotations
 
 import hashlib
-from html import escape as html_escape
 from typing import Any
 
 from sqlalchemy import Row, select
@@ -262,7 +261,7 @@ def child_message_wake_prompt(
 
     child_message = named_context_block(
         "sub_agent_message",
-        data_provenance_disclosure(html_escape(message, quote=False), source="sub-agent message"),
+        data_provenance_disclosure(message, source="sub-agent message"),
         attrs={"sender": sender, "task_id": job_id, "call_id": child_call_id},
     )
     request = (

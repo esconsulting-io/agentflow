@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from decimal import Decimal
 import json
 import os
 from types import SimpleNamespace
@@ -65,28 +64,29 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
     """Real admission for provider tests; the owning processing DB is disposable."""
     from config import settings as config
     from framework.budget import funder_runtime, tenant_budget_context
-    from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
-    from framework.budget.funder_rebuild import initialize_funder
-    from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+    from framework.budget.deployment_activation import inspect_tenant_activation
+    from framework.budget.funder_authority import FunderRedisAuthority
+    from framework.budget.funder_enrollment import enroll_funder
     from framework.budget.run_budget import RunCounter
     from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter
 
     context = tenant_budget_context(processing_tenant)
-    fence = FunderFence(
-        TenantShardIdentity.from_tenant_database(
-            environment=config.settings.ENVIRONMENT, tenant_database=processing_tenant
-        ),
-        canonical_budget_subject_key(context),
-        datetime.now(timezone.utc).date().replace(day=1),
-        uuid.uuid4(),
-        "a" * 64,
-        Decimal("1000"),
-    )
     url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     async with FunderRedisAuthority.connect(url) as authority:
         db = await get_database()
-        await initialize_funder(db.async_session_factory, authority, fence, actor="test", reason="provider integration")
+        fence, _ = await inspect_tenant_activation(
+            db.async_session_factory, environment=config.settings.ENVIRONMENT, context=context
+        )
+        fence = await enroll_funder(
+            db.async_session_factory,
+            authority,
+            fence,
+            context=context,
+            include_unscoped=True,
+            actor="test",
+            reason="provider integration",
+        )
         # The deployed worker initializes both projections before enforced
         # traffic. Exercise that real baseline, not a synthetic zero counter.
         assert await reconcile_users(
@@ -534,7 +534,7 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
 
         return chunks()
 
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", provider_stream)
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider_stream)
     try:
         yield state
     finally:
@@ -558,7 +558,6 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
         await db.delete_agent(agent_id)
         await db.delete_agent(child_id)
         clear_context()
-        await litellm_service.close_litellm_request_cache()
         await close_funder_runtime()
         await redis_pool.close_shared_redis()
 

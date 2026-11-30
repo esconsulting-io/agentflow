@@ -3,12 +3,24 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.context import tool_context
+from framework.database import connection
 from framework.services.conversation_title_service import ConversationTitleService
 
-pytestmark = pytest.mark.unit
+
+@pytest.fixture(autouse=True)
+def title_tenant():
+    token = connection.set_current_tenant("tenant-a")
+    execution = tool_context.current_tenant_id.set(None)
+    principal = tool_context.current_auth_principal.set(None)
+    try:
+        yield
+    finally:
+        tool_context.current_auth_principal.reset(principal)
+        tool_context.current_tenant_id.reset(execution)
+        connection._current_tenant.reset(token)
 
 
-@pytest.mark.asyncio
 async def test_generate_title_keeps_existing_title_without_force(monkeypatch: pytest.MonkeyPatch) -> None:
     service = ConversationTitleService()
     monkeypatch.setattr(service, "get_title", AsyncMock(return_value="QBR Prep"))
@@ -16,13 +28,7 @@ async def test_generate_title_keeps_existing_title_without_force(monkeypatch: py
     assert await service.generate_title("Discuss a new topic", "conv_1") == "QBR Prep"
 
 
-@pytest.mark.asyncio
 async def test_forced_title_waits_for_inflight_generation_then_replaces_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "framework.services.conversation_title_service.get_tenant_id",
-        lambda: "tenant-a",
-    )
-
     service = ConversationTitleService()
     first_started = asyncio.Event()
     release_first = asyncio.Event()
@@ -55,3 +61,37 @@ async def test_forced_title_waits_for_inflight_generation_then_replaces_it(monke
     assert await initial == "Old topic"
     assert await forced == "New topic"
     assert messages == ["Old topic", "New topic"]
+
+
+async def test_same_conversation_id_in_different_tenants_never_shares_title_generation(monkeypatch):
+    from config.settings import settings
+
+    service = ConversationTitleService()
+    started = {tenant: asyncio.Event() for tenant in ("tenant-a", "tenant-b")}
+    release = asyncio.Event()
+
+    async def generate(_message, _conversation_id, _max_length, *, tenant_id, **_kwargs):
+        assert connection.require_resolved_tenant_name() == tenant_id
+        started[tenant_id].set()
+        await release.wait()
+        assert connection.require_resolved_tenant_name() == tenant_id
+        return f"Title for {tenant_id}"
+
+    monkeypatch.setattr(service, "_do_generate_title", generate)
+    monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "configured")
+    # These standalone calls have configured DB identities, without an explicit DB ContextVar.
+    token = connection.set_current_tenant(None)
+    tasks = []
+    try:
+        for tenant in started:
+            monkeypatch.setenv("TENANT", tenant)
+            task = asyncio.create_task(service.generate_title("Same message", "same-conversation"))
+            tasks.append(task)
+            await asyncio.wait_for(started[tenant].wait(), timeout=2)
+        release.set()
+        assert await asyncio.gather(*tasks) == ["Title for tenant-a", "Title for tenant-b"]
+        assert service._inflight == {}
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        connection._current_tenant.reset(token)

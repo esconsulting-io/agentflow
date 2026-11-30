@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 
 from framework.artifacts import ContentEditAction, StateAction, artifact
 from framework.artifacts.state_models import ArtifactStreamStatus
+from framework.models.skill_preview import SkillPreviewReceipt
 from framework.skills.draft import SkillDraftContent
 
 
@@ -19,6 +20,7 @@ class DraftSkillState(BaseModel):
     assigned: StrictBool = False
     discarded: bool = False
     discarded_at: str | None = None
+    preview: SkillPreviewReceipt | None = None
 
 
 def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) -> str | None:
@@ -36,6 +38,7 @@ def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) 
     icon="book",
     description="A reviewable, editable AgentFlow skill draft awaiting explicit creation from Settings.",
     content_schema=SkillDraftContent,
+    server_managed_state_keys=("created", "created_at", "skill_id", "assigned", "preview"),
     state_schema=DraftSkillState,
     content_edit_action=ContentEditAction(summarizer=describe_user_skill_edit),
     actions={

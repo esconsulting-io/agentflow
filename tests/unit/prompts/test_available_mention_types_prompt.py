@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import pytest
-
 from config.settings import MAIN_AGENT_NAME
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_prompt_block_catalog
-
-pytestmark = pytest.mark.unit
 
 
 def test_registered_for_all_agents_and_listed_in_agent_catalog():

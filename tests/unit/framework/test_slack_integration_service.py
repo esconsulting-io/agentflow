@@ -30,8 +30,6 @@ from framework.services.slack_integration_service import (
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.utils.encryption import get_encryption_service
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.mark.asyncio
 async def test_get_slack_app_credentials_uses_typed_not_configured_error() -> None:

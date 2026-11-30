@@ -9,7 +9,7 @@ import pytest
 from framework.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
 from framework.slack.socket_worker import SlackSocketWorker, run_bolt_socket_mode_worker
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _message_im_envelope() -> dict:

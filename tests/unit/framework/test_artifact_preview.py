@@ -49,9 +49,6 @@ def _registered_summarizer_contracts():
     ]
 
 
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
-
 def test_validate_preview_accepts_well_formed():
     result = validate_preview("x", {"title": "Hello", "subtitle": "World", "extra": 1})
     assert result["title"] == "Hello"

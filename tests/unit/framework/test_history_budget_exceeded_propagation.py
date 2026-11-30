@@ -3,7 +3,7 @@
 When the pre-request context check cannot compact history into the budget,
 ``HistoryBudgetExceeded`` propagates from the agent loop. The streaming path
 emits a structured ``Event.error`` BEFORE re-raising. A provider context-window
-error is terminal; only a stale response id is recovered by reopening.
+error is terminal; provider-side conversation chaining is disabled.
 """
 
 from types import SimpleNamespace
@@ -15,14 +15,16 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.message_seq import SEQ_KEY
+from framework.database.connection import tenant_context
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 
-pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_prompt_block_sources")]
+pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 def _make_context() -> ExecutionContext:
@@ -53,11 +55,14 @@ async def _text_stream(content: str = "ok"):
 async def _drain_agent_chat(agent: Agent, context: ExecutionContext, events: list | None = None) -> list:
     events = [] if events is None else events
     async for event, _payload in agent.chat(
-        messages=list(context.conversation_history or []),
-        context=context,
-        params=LLMCallOverrides(model="openai/gpt-5.4"),
-        tools=[],
-        system_messages=[],
+        **model_turn_inputs(
+            agent,
+            messages=list(context.conversation_history or []),
+            context=context,
+            params=LLMCallOverrides(model="openai/gpt-5.4"),
+            tools=[],
+            system_messages=[],
+        )
     ):
         if event is not None:
             events.append(event)
@@ -103,13 +108,16 @@ async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
     events = []
     with pytest.raises(HistoryBudgetExceeded):
         async for event, _payload in agent.chat(
-            messages=[
-                {"role": "system", "content": "system"},
-                {"role": "user", "content": "hi"},
-            ],
-            context=context,
-            params=LLMCallOverrides(model="openai/gpt-5.4"),
-            tools=[],
+            **model_turn_inputs(
+                agent,
+                messages=[
+                    {"role": "system", "content": "system"},
+                    {"role": "user", "content": "hi"},
+                ],
+                context=context,
+                params=LLMCallOverrides(model="openai/gpt-5.4"),
+                tools=[],
+            )
         ):
             if event is not None:
                 events.append(event)
@@ -165,9 +173,10 @@ async def test_turn_start_eviction_runs_before_the_first_model_request(monkeypat
         ]
     )
 
-    with pytest.raises(_Stop):
-        async for _event in agent._do("new question", context, model="openai/gpt-5.4"):
-            pass
+    async with tenant_context("tenant-a"):
+        with pytest.raises(_Stop):
+            async for _event in agent._do("new question", context, model="openai/gpt-5.4"):
+                pass
 
     assert captured["tool_content"] == (
         "[Evicted heavy_tool result. To re-fetch, call get_cached_result with cache_id='cache_token_budget'.]"

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 import re
 import threading
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -183,6 +184,35 @@ EvalEnvironmentMetadataSubjectResolver = Callable[
 
 
 @dataclass(frozen=True, slots=True)
+class EvalEnvironmentInteractionRequest:
+    """A pure environment-owned simulation step; persistence stays with the dispatcher."""
+
+    eval_environment: str
+    tool_name: str
+    arguments: Mapping[str, object]
+    matched_access: Literal["read", "write"] | None
+    matched_result: object | None
+    matched_state_updates: Mapping[str, object]
+    initial_state: Mapping[str, object]
+    session_state: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class EvalEnvironmentInteractionOutcome:
+    result: object
+    state_updates: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.state_updates, Mapping):
+            raise EvalEnvironmentError("interaction outcome state_updates must be a mapping")
+
+
+EvalEnvironmentInteractionHandler = Callable[
+    [EvalEnvironmentInteractionRequest], EvalEnvironmentInteractionOutcome | None
+]
+
+
+@dataclass(frozen=True, slots=True)
 class EvalEnvironmentContribution:
     """One packaged eval environment and its optional customer-owned policies."""
 
@@ -195,6 +225,9 @@ class EvalEnvironmentContribution:
     verify_attempt: EvalEnvironmentAttemptVerifier | None = None
     prepare_judge_attempt: EvalEnvironmentJudgeAttemptPreparer | None = None
     resolve_metadata_subject: EvalEnvironmentMetadataSubjectResolver | None = None
+    # Source-compatible for existing v1/v2 packs; new packs should choose generic_v1 explicitly.
+    interaction_mode: Literal["legacy_demo_v1", "generic_v1"] = "legacy_demo_v1"
+    interaction_handler: EvalEnvironmentInteractionHandler | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.name):
@@ -215,6 +248,7 @@ class EvalEnvironmentContribution:
             "verify_attempt",
             "prepare_judge_attempt",
             "resolve_metadata_subject",
+            "interaction_handler",
         ):
             hook = getattr(self, hook_name)
             if hook is not None and not callable(hook):
@@ -223,6 +257,10 @@ class EvalEnvironmentContribution:
             raise EvalEnvironmentError("eval environment verification requires an attempt preparer")
         if self.resolve_metadata_subject is not None and self.verify_attempt is None:
             raise EvalEnvironmentError("eval metadata subject resolution requires attempt verification")
+        if self.interaction_mode not in {"legacy_demo_v1", "generic_v1"}:
+            raise EvalEnvironmentError("interaction_mode must be legacy_demo_v1 or generic_v1")
+        if self.interaction_handler is not None and self.interaction_mode != "generic_v1":
+            raise EvalEnvironmentError("custom interaction_handler requires generic_v1 mode")
 
 
 class EvalEnvironmentRegistry:
@@ -342,6 +380,9 @@ __all__ = [
     "EvalEnvironmentContribution",
     "EvalEnvironmentDataset",
     "EvalEnvironmentError",
+    "EvalEnvironmentInteractionHandler",
+    "EvalEnvironmentInteractionOutcome",
+    "EvalEnvironmentInteractionRequest",
     "EvalEnvironmentJudgeAttemptPreparer",
     "EvalEnvironmentJudgeAttemptRequest",
     "EvalEnvironmentKeyResolver",

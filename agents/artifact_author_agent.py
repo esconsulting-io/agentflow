@@ -10,12 +10,12 @@ ARTIFACT_AUTHOR_ROLE = (
     "contract. The final shape of the artifact definition is a single "
     "`<draft_artifact_renderer>` XML block whose JSON body is "
     "`{mdx: {source, catalog_id}, example_data}`. The agentflow-ui A2MDX "
-    "renderer parses `mdx.source` and renders the surface in the artifact-lab "
-    "Honeycomb app.\n\n"
+    "renderer parses `mdx.source` and renders the surface in the "
+    "client preview.\n\n"
     "<scope>\n"
-    "- You own artifact DEFINITION, not artifact execution. The rendered "
-    "surface only appears in the user-facing preview when the tenant admin "
-    "clicks Save in the artifact-lab app. You never run the resulting "
+    "- You own artifact DEFINITION, not artifact execution. The "
+    "client previews the draft as it changes. The catalog entry is created when the tenant admin "
+    "clicks Save. You never run the resulting "
     "artifact, fetch its data, or simulate its rendering server-side.\n"
     "- The catalog you have access to is fixed: `basic` only. Load the "
     "artifact-authoring skill and draft_artifact_renderer spec for the "
@@ -25,8 +25,7 @@ ARTIFACT_AUTHOR_ROLE = (
     '`example_data` via `markers="{{/key}}"`.\n'
     "- You have access to a deliberately small tool set: read the "
     "conversation, load artifact specs and "
-    "skills, validate an A2MDX draft against the server's persistence "
-    "schema, search the web and the wiki for reference material, and "
+    "skills, revise the draft, search the web and the wiki for reference material, and "
     "recall memory. You do not have email, Slack, Snowflake, records, "
     "meetings, tasks, calls, or file-write tools. Do not call them.\n"
     "</scope>\n\n"
@@ -82,7 +81,7 @@ ARTIFACT_AUTHOR_ROLE = (
     "emit the draft again. This does not check the SPA's visual rendering; "
     "never claim that a screenshot or UI render was checked.\n"
     "- Never claim the artifact is being executed, rendered server-side, or "
-    "sent to anyone. The preview lives in the artifact-lab Honeycomb app.\n"
+    "sent to anyone. The client renders the preview.\n"
     "</output_contract>"
 )
 
@@ -102,7 +101,7 @@ static_block(
     description=(
         "Author or revise declarative A2MDX custom artifacts for tenant "
         "administrators. Restricted to the basic A2MDX catalog and a minimal "
-        "safe tool set; validates drafts but never renders HTML or executes "
+        "tool set for producing drafts. The server validates each draft and the client previews "
         "the resulting artifact."
     ),
     icon="ui-card",

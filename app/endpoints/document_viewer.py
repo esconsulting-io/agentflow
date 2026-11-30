@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel
 
+from app.agent_catalog import get_active_agent_catalog_entry
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.download_headers import download_headers
@@ -23,7 +24,12 @@ from app.endpoints.shared import _resolve_agent_db_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
 from framework.attachments.policy import AttachmentProcessingStatus
+from framework.attachments.reader import load_attachment_text
+from framework.citations.read_pages import source_text_sha256
+from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
+from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
+from framework.knowledge.kb_document_reader import load_kb_document_text
 from framework.knowledge.kb_original_lookup import KBOriginalReference, lookup_kb_original_reference
 from framework.knowledge.kb_source_objects import (
     KBSourceObject,
@@ -32,11 +38,12 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
+from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.slide_deck import load_slide_deck
 from framework.knowledge.upload_staging import MAX_FILE_SIZE
 from framework.logging.enhanced_logger import get_logger
-from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.s3_service import get_s3_service
+from framework.tools.line_pages import select_line_page, split_page_lines
 
 logger = get_logger()
 
@@ -66,6 +73,114 @@ class DocumentViewerResponse(BaseModel):
     processing_error_code: str | None = None
     processing_error: str | None = None
     content_preview_truncated: bool = False
+
+
+class DocumentCitationTextResponse(BaseModel):
+    content: str
+    start_line: int
+    end_line: int
+    text_sha256: str
+
+
+@router.get(
+    "/citation-text",
+    response_model=DocumentCitationTextResponse,
+    responses=api_error_responses(403, 404, 409, 413, 422, 503),
+)
+async def get_document_citation_text(
+    request: Request,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    kb_id: Annotated[UUID, Query()],
+    document_id: Annotated[str, Query(min_length=1, max_length=4096)],
+    text_sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    start_line: Annotated[int, Query(ge=1, le=2_147_483_647)],
+    end_line: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> DocumentCitationTextResponse:
+    """Read exactly a cited extraction range, never a replacement original or newer revision."""
+    if end_line < start_line or end_line - start_line >= 10_000:
+        raise ApiError(422, "document_citation_invalid", "Invalid cited line range.")
+    kb = await get_authorized_kb_from_database(str(kb_id), current_user, request=request, management=True)
+    try:
+        reference = await lookup_kb_document_reference(
+            kb_id=kb.id,
+            document_id=document_id,
+            file_path=None,
+            source_is_readable=lambda source_id, name: runtime_managed_file_is_enabled(
+                current_user, kb_id=kb.id, document_id=source_id, resource_name=name
+            ),
+        )
+    except KBSourceObjectIntegrityError as error:
+        raise ApiError(409, "document_citation_unavailable", "The cited document revision is unavailable.") from error
+    if reference is None:
+        raise ApiError(404, "document_citation_unavailable", "The cited document revision is unavailable.")
+    extracted = (
+        SourceTextReference.model_validate_json(reference["source_text"]) if "source_text" in reference else None
+    )
+    if extracted is not None and extracted.checksum_sha256 != text_sha256:
+        raise ApiError(404, "document_citation_unavailable", "The cited document revision is unavailable.")
+    try:
+        text = await load_kb_document_text(
+            tenant_id=current_user.tenant_name,
+            kb_id=kb.id,
+            kb_created_at=kb.created_at,
+            document_id=document_id,
+            reference=reference,
+            source_text=extracted,
+            original_sha256=reference.get("original_sha256"),
+        )
+    except ToolError as error:
+        status_code = {"STORAGE_UNAVAILABLE": 503, "DOCUMENT_TOO_LARGE": 413}.get(error.error_type, 409)
+        code = "document_citation_storage_unavailable" if status_code == 503 else "document_citation_unavailable"
+        raise ApiError(status_code, code, "The cited document revision could not be read.") from error
+    return _citation_text_response(text, text_sha256=text_sha256, start_line=start_line, end_line=end_line)
+
+
+@router.get(
+    "/attachment-citation-text",
+    response_model=DocumentCitationTextResponse,
+    responses=api_error_responses(403, 404, 409, 413, 422, 503),
+)
+async def get_attachment_citation_text(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    file_id: Annotated[UUID, Query()],
+    text_sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    start_line: Annotated[int, Query(ge=1, le=2_147_483_647)],
+    end_line: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> DocumentCitationTextResponse:
+    """The ordinary attachment grant plus an exact extraction digest and line range."""
+    if end_line < start_line or end_line - start_line >= 10_000:
+        raise ApiError(422, "document_citation_invalid", "Invalid cited line range.")
+    metadata = await get_authorized_attachment_metadata(str(file_id), current_user)
+    try:
+        text = await load_attachment_text(metadata, tenant_id=current_user.tenant_name, tool_name="document_citation")
+    except ToolError as error:
+        status_code = {"STORAGE_UNAVAILABLE": 503, "DOCUMENT_TOO_LARGE": 413, "FILE_PROCESSING": 409}.get(
+            error.error_type, 409
+        )
+        code = "document_citation_storage_unavailable" if status_code == 503 else "document_citation_unavailable"
+        raise ApiError(status_code, code, "The cited attachment revision could not be read.") from error
+    return _citation_text_response(text, text_sha256=text_sha256, start_line=start_line, end_line=end_line)
+
+
+def _citation_text_response(
+    text: str, *, text_sha256: str, start_line: int, end_line: int
+) -> DocumentCitationTextResponse:
+    if source_text_sha256(text) != text_sha256:
+        raise ApiError(404, "document_citation_unavailable", "The cited document revision is unavailable.")
+    lines = split_page_lines(text)
+    if end_line > len(lines):
+        raise ApiError(422, "document_citation_invalid", "Invalid cited line range.")
+    page = select_line_page(
+        lines, start_line=start_line, max_lines=end_line - start_line + 1, tool_name="citation", noun="document"
+    )
+    if page.end_line != end_line:
+        raise ApiError(422, "document_citation_invalid", "The cited range exceeds one reader page.")
+    return DocumentCitationTextResponse(
+        content="\n".join(page.lines),
+        start_line=start_line,
+        end_line=end_line,
+        text_sha256=text_sha256,
+    )
 
 
 def _required_query_value(value: str | None, name: str) -> str:

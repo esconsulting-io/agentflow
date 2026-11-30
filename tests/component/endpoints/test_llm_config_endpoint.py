@@ -22,7 +22,7 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
 )
 from framework.llm.provider_model_access import is_provider_model_access_probe_supported
-from framework.services.bedrock_llm import (
+from framework.llm.providers.bedrock_access import (
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
@@ -1431,7 +1431,8 @@ def registered_embedding_model():
         extension_contribution_registry.restore(snapshot)
 
 
-def test_decision_picker_exposes_workspace_model_to_users_without_exposing_admin_configuration(monkeypatch):
+@pytest.mark.parametrize("accessible", [True, False, None], ids=["listed", "not-entitled", "probe-unavailable"])
+def test_decision_picker_exposes_workspace_model_to_users_without_exposing_admin_configuration(monkeypatch, accessible):
     model = "openrouter/typesafe/jev-1.14"
     service = MagicMock()
     service.get_model_policy = AsyncMock(
@@ -1445,6 +1446,11 @@ def test_decision_picker_exposes_workspace_model_to_users_without_exposing_admin
     )
     service.get_tenant_configurations = AsyncMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
+    monkeypatch.setattr(
+        llm.provider_model_access,
+        "resolve_provider_model_access",
+        AsyncMock(return_value={model: llm.ProviderModelAccess(accessible=accessible)}),
+    )
     app = _build_test_app()
 
     async def reader():
@@ -1460,6 +1466,11 @@ def test_decision_picker_exposes_workspace_model_to_users_without_exposing_admin
     assert response.status_code == 200
     assert response.json()["workspace_model"] == model
     assert {item["id"] for item in response.json()["agentflow_catalog_models"]} == set(llm.get_decision_model_ids())
+    option = next(item for item in response.json()["agentflow_catalog_models"] if item["id"] == model)
+    assert option["provider_accessible"] is accessible
+    assert option["available"] is (accessible is True)
+    if accessible is not True:
+        assert option["availability_reason"]
     assert response.json()["byo_credential_models"] == []
     service.get_model_policy.assert_awaited_once_with("tenant-a")
     service.get_tenant_configurations.assert_not_awaited()

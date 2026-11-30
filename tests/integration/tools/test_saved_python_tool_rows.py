@@ -11,11 +11,11 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework import registry as registry_module
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentTools, ToolModel
-from framework.registry import TenantToolState
 from framework.services.tool_service import ToolService, UnsupportedPythonToolError, tool_runtime_from_data
+from framework.tools import registry as registry_module
+from framework.tools.registry import TenantToolState
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

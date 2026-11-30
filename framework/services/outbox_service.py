@@ -1,30 +1,6 @@
-"""Persistence outbox: durable retries for hot-path writes.
+"""Persist execution, transcript, accounting, wake and callback intents for at-least-once delivery.
 
-Problem being solved
---------------------
-
-Three streaming-path writes are dispatched via ``fire_and_forget`` today:
-``ExecutionService.complete_execution_part``, and the pre-tool
-``record_agent_text_segment`` / ``record_agent_reasoning_segment`` calls in
-``Agent._do``. They all queue through ``drain_background_tasks`` on
-graceful shutdown, but an OOM, SIGKILL, or ALB-timeout mid-stream drops
-them — leaving conversations with an in-memory "tool finished" view
-alongside a persistent "tool still running" row (or streamed text the
-user saw that never reached ``conversation_parts``).
-
-Contract
---------
-
-Callers replace ``fire_and_forget(some_write(...))`` with
-``enqueue_outbox(handler_name, payload)``. The enqueue is synchronous:
-once it returns, the intent to write is durable. A background worker
-(``framework.workers.outbox_worker``) polls the table, applies each
-row's registered handler, and deletes the row on success. Handler
-failure bumps ``attempts`` and backs off exponentially.
-
-Handlers are registered at import time via
-``register_outbox_handler(name, fn)``. ``fn`` must be an async callable
-taking the stored payload dict and performing the write.
+Handler budgets, replay authority and operator recovery are described in docs/async-execution.md.
 """
 
 from __future__ import annotations
@@ -46,7 +22,8 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram
+from framework.observability.metrics import safe_histogram, safe_increment
+from framework.security.redaction import redact_text
 from framework.services.conversation_root_turn_service import (
     RootTurnAuthorityLost,
     WriterIssuer,
@@ -90,7 +67,28 @@ _LAST_ERROR_MAX_CHARS = 1000
 _LLM_USAGE_CLAIM_LEASE_SECONDS = 60
 
 
-def register_outbox_handler(name: str, handler: OutboxHandler) -> None:
+@dataclass(frozen=True)
+class OutboxRetryPolicy:
+    max_attempts: int = 8
+    operator_retry: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 2147483647:
+            raise ValueError("Outbox max_attempts must be a positive 32-bit integer")
+        if type(self.operator_retry) is not bool:
+            raise ValueError("Outbox operator_retry must be a boolean")
+
+
+_retry_policies: dict[str, OutboxRetryPolicy] = {}
+
+
+def get_outbox_retry_policy(name: str) -> OutboxRetryPolicy:
+    return _retry_policies.get(name, OutboxRetryPolicy())
+
+
+def register_outbox_handler(
+    name: str, handler: OutboxHandler, *, retry_policy: OutboxRetryPolicy | None = None
+) -> None:
     """Register an async handler for outbox rows with ``handler_name == name``.
 
     Idempotent for the same ``(name, handler)`` pair — re-registering the
@@ -99,12 +97,18 @@ def register_outbox_handler(name: str, handler: OutboxHandler) -> None:
     name raises, because silent override would let a refactor regress
     durability for already-enqueued rows.
     """
+    if retry_policy is not None and not isinstance(retry_policy, OutboxRetryPolicy):
+        raise TypeError("retry_policy must be an OutboxRetryPolicy")
     existing = _handlers.get(name)
     if existing is not None and existing is not handler:
         raise ValueError(
             f"Outbox handler {name!r} already registered with a different function. "
             "Pick a distinct name or update the existing callers."
         )
+    if existing is not None and retry_policy is not None and get_outbox_retry_policy(name) != retry_policy:
+        raise ValueError(f"Outbox handler {name!r} already registered with another retry policy")
+    if existing is None:
+        _retry_policies[name] = retry_policy or OutboxRetryPolicy()
     _handlers[name] = handler
 
 
@@ -216,66 +220,43 @@ async def _apply_llm_usage_with_lease(
 
     try:
         post_commit = await _invoke_handler(handler, payload, session=None)
-    except TerminalOutboxError as exc:
+    except Exception as exc:  # noqa: BLE001 - retain unknown payment evidence, never infer no spend.
         attempts = prev_attempts + 1
-        await session.execute(
-            sa.text(
-                """
-                UPDATE persistence_outbox
-                SET attempts = :attempts,
-                    last_error = :error,
-                    next_retry_at = 'infinity'::timestamptz
-                WHERE id = :id AND last_error = :claim_token
-                """
-            ),
+        exhausted = attempts >= get_outbox_retry_policy(_LLM_USAGE_HANDLER).max_attempts
+        reason = "terminal" if isinstance(exc, TerminalOutboxError) else "retry_exhausted" if exhausted else None
+        error = (f"{reason}: " if reason else "") + redact_text(str(exc))
+        parked = await session.execute(
+            sa.text("""
+            UPDATE persistence_outbox SET attempts=:attempts,last_error=:error,
+                next_retry_at=CASE WHEN :terminal THEN 'infinity'::timestamptz
+                    ELSE now()+make_interval(secs=>:backoff) END
+            WHERE id=:id AND last_error=:claim_token RETURNING id
+        """),
             {
                 "attempts": attempts,
-                "error": f"terminal: {exc}"[:_LAST_ERROR_MAX_CHARS],
+                "error": error[:_LAST_ERROR_MAX_CHARS],
+                "terminal": reason is not None,
+                "backoff": min(2 ** min(attempts, 12), _BACKOFF_CAP_SECONDS),
                 "id": row_id,
                 "claim_token": claim_token,
             },
         )
+        retained = parked.scalar_one_or_none() is not None
         await session.commit()
-        logger.error(
-            "Outbox LLM-usage apply reached a terminal failure; row parked for operator action",
-            event="outbox.llm_usage.terminal_failure",
-            data={"source": source, "row_id": row_id, "attempts": attempts, "error": str(exc)},
-        )
-        return False
-    except Exception as exc:  # noqa: BLE001 - durable row owns retry policy.
-        attempts = prev_attempts + 1
-        backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
-        await session.execute(
-            sa.text(
-                """
-                UPDATE persistence_outbox
-                SET attempts = :attempts,
-                    last_error = :error,
-                    next_retry_at = NOW() + make_interval(secs => :backoff)
-                WHERE id = :id AND last_error = :claim_token
-                """
-            ),
-            {
-                "attempts": attempts,
-                "error": str(exc)[:_LAST_ERROR_MAX_CHARS],
-                "backoff": backoff,
-                "id": row_id,
-                "claim_token": claim_token,
-            },
-        )
-        await session.commit()
-        logger.warning(
-            "Outbox LLM-usage apply failed; worker will retry",
-            event="outbox.llm_usage.handler_failed",
-            data={
-                "source": source,
-                "row_id": row_id,
-                "attempts": attempts,
-                "error": str(exc),
-                "usage_event_key": payload.get("usage_event_key"),
-                "usage_event_digest": payload.get("usage_event_digest"),
-            },
-        )
+        if retained:
+            if reason is not None:
+                safe_increment("outbox.dead_letter", tags=[f"reason:{reason}", "handler:record_llm_usage"])
+            logger.warning(
+                "Outbox LLM-usage reconciliation retained for retry or operator review",
+                event="outbox.llm_usage.handler_failed",
+                data={
+                    "source": source,
+                    "row_id": row_id,
+                    "attempts": attempts,
+                    "reason": reason,
+                    "error_type": type(exc).__name__,
+                },
+            )
         return False
 
     deleted = await session.execute(
@@ -486,7 +467,7 @@ async def _claim_matching_hint(session: Any, hint: Any) -> Any:
     """Claim only the exact durable row whose authority was just validated."""
     result = await session.execute(
         sa.text(
-            "SELECT id, handler, payload, attempts FROM persistence_outbox "
+            "SELECT id, handler, payload, attempts, last_error FROM persistence_outbox "
             "WHERE id = CAST(:id AS uuid) AND next_retry_at <= NOW() FOR UPDATE SKIP LOCKED"
         ),
         {"id": hint["id"]},
@@ -512,7 +493,13 @@ async def _park_hint(session: Any, hint: Any, error: str, *, terminal: bool = Fa
         await _park_terminal_and_commit(session, row_id=row["id"], prev_attempts=int(row["attempts"]), error=error)
     else:
         await _park_and_commit(
-            session, row_id=row["id"], prev_attempts=int(row["attempts"]), error=error, exponential=exponential
+            session,
+            row_id=row["id"],
+            prev_attempts=int(row["attempts"]),
+            error=error,
+            exponential=exponential,
+            handler_name=row["handler"],
+            operator_retry=isinstance(row["last_error"], str) and row["last_error"].startswith("operator_retry:"),
         )
 
 
@@ -685,23 +672,24 @@ async def _park_and_commit(
     prev_attempts: int,
     error: str,
     exponential: bool = True,
+    handler_name: str = "",
+    operator_retry: bool = False,
 ) -> int:
-    """Park a row with error + commit. Returns the new ``attempts`` value.
+    """Commit one failed attempt, parking permanently when its budget ends.
 
-    Two backoff schedules:
-    - ``exponential=True`` (default): ``min(2**attempts, cap)`` — used for
-      transient failures (handler raised, unknown-handler during rolling
-      deploy). Fast initial retry, eventual hour-long cap.
-    - ``exponential=False``: always the cap. Used for poison-pill states
-      (malformed payload) where no amount of retry will help — we park at
-      the ceiling so it doesn't churn the queue on every poll.
-
-    Centralises the ``attempts+1`` / backoff formula / park + commit
-    boilerplate that the ``_apply_with_claim`` and ``drain_outbox`` error
-    branches all repeat.
+    Ordinary failures back off exponentially to one hour; malformed payloads
+    wait one hour between attempts. An operator grant permits one attempt.
     """
     attempts = prev_attempts + 1
-    backoff = min(2**attempts, _BACKOFF_CAP_SECONDS) if exponential else _BACKOFF_CAP_SECONDS
+    if operator_retry or attempts >= get_outbox_retry_policy(handler_name).max_attempts:
+        return await _park_terminal_and_commit(
+            session,
+            row_id=row_id,
+            prev_attempts=prev_attempts,
+            error=error,
+            reason="retry_exhausted",
+        )
+    backoff = min(2 ** min(attempts, 12), _BACKOFF_CAP_SECONDS) if exponential else _BACKOFF_CAP_SECONDS
     await _park_row_with_error(
         session,
         row_id=row_id,
@@ -719,6 +707,7 @@ async def _park_terminal_and_commit(
     row_id: Any,
     prev_attempts: int,
     error: str,
+    reason: str = "terminal",
 ) -> int:
     attempts = prev_attempts + 1
     await session.execute(
@@ -733,11 +722,17 @@ async def _park_terminal_and_commit(
         ),
         {
             "attempts": attempts,
-            "error": f"terminal: {error}"[:_LAST_ERROR_MAX_CHARS],
+            "error": f"{reason}: {redact_text(error)}"[:_LAST_ERROR_MAX_CHARS],
             "id": row_id,
         },
     )
     await session.commit()
+    safe_increment("outbox.dead_letter", tags=[f"reason:{reason}"])
+    logger.error(
+        "Outbox entry parked for operator review",
+        event="outbox.dead_letter",
+        data={"row_id": str(row_id), "attempts": attempts, "reason": reason},
+    )
     return attempts
 
 
@@ -762,7 +757,7 @@ async def _park_row_with_error(
         ),
         {
             "attempts": attempts,
-            "error": error[:_LAST_ERROR_MAX_CHARS],
+            "error": ("retryable: " + redact_text(error))[:_LAST_ERROR_MAX_CHARS],
             "backoff": backoff_seconds,
             "id": row_id,
         },

@@ -94,7 +94,7 @@ async def _bind_runtime(agent_id: str):
 async def _rendered_skill_catalog() -> str:
     # Imported here: a module-level import of the top-level ``prompts`` package shadows
     # ``tests/unit/prompts`` when the whole suite is collected together.
-    from prompts.dynamic.available_skills import PROMPT as available_skills_prompt
+    from framework.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
 
     try:
         return await available_skills_prompt.render()

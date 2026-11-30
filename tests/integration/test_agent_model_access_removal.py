@@ -11,12 +11,13 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.agents import configuration_service as agent_configuration_service
 from framework.database.base import DatabaseConfig
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
 from framework.registry import TenantToolState
-from framework.services import subagent_service, tenant_llm_service
+from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
 from framework.tools.discovery import import_tool_modules
 
@@ -29,7 +30,7 @@ RETAINED = "openai/gpt-5.4-mini"
 @pytest_asyncio.fixture
 async def model_access_database(owned_database_url, monkeypatch):
     # Configuration writes converge resource grants, so use the complete migrated schema.
-    engine = create_async_engine(owned_database_url)
+    engine = create_async_engine(sa.engine.make_url(owned_database_url).set(drivername="postgresql+asyncpg"))
     try:
         factory = async_sessionmaker(engine, expire_on_commit=False)
         db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=owned_database_url))
@@ -44,7 +45,7 @@ async def model_access_database(owned_database_url, monkeypatch):
 
         monkeypatch.setattr(service, "_database_for_tenant", database_for_tenant)
         monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: service)
-        monkeypatch.setattr(subagent_service, "get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr(agent_configuration_service, "get_database", AsyncMock(return_value=db))
         monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(encrypt=lambda _key: "encrypted"))
         monkeypatch.setattr(service, "_validate_new_byo_model_pricing_for_scope", AsyncMock())
         monkeypatch.setattr(service, "_validate_new_model_pricing", AsyncMock())
@@ -205,7 +206,9 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
                 )
             )
         if writer == "update":
-            return await subagent_service.SubAgentService.update_agent(agent_id, {"llm_config": {"model": SELECTED}})
+            return await agent_configuration_service.AgentConfigurationService.update_agent(
+                agent_id, {"llm_config": {"model": SELECTED}}
+            )
         return await db.update_agent(
             agent_id, {"is_active": True} if writer == "reactivate" else {"llm_config": {"model": SELECTED}}
         )

@@ -33,16 +33,16 @@ from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.database.connection import get_async_session
-from framework.llm.litellm_service import (
-    NATIVE_COMPACTION_KEY,
-    REASONING_PROVENANCE_KEY,
+from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
+from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
+from framework.llm.providers.reasoning import message_for_local_token_count
+from framework.llm.reasoning import (
     ReasoningReplayScope,
-    _litellm_token_counter,
+    background_reasoning_for_model,
     native_compaction_replays_to,
     reasoning_artifacts_replay_to,
 )
-from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
-from framework.llm.reasoning import background_reasoning_for_model
+from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
@@ -156,7 +156,13 @@ class OutboundContextBudgetExceeded(_ContextPolicyError):
         )
 
 
-_REASONING_MESSAGE_KEYS = ("thinking_blocks", "reasoning_items", "reasoning_content", REASONING_PROVENANCE_KEY)
+_REASONING_MESSAGE_KEYS = (
+    "thinking_blocks",
+    "reasoning_items",
+    "reasoning_details",
+    "reasoning_content",
+    REASONING_PROVENANCE_KEY,
+)
 
 
 def _replayed_artifact_kind(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> str:
@@ -188,12 +194,10 @@ def _replayed_native_compaction(
 
 
 def _message_for_token_count(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> dict[str, Any]:
-    """Render provider-visible reasoning payloads for LiteLLM's token counter.
+    """Fence persisted replay before using the provider-owned count projection.
 
-    The counted copy prices the reasoning dispatch replays to ``model``: signed
-    thinking blocks and plaintext tool-turn reasoning as text, encrypted items at
-    their billed size (``_encrypted_reasoning_billed_tokens``). Every other
-    reasoning representation is dropped, as dispatch drops it.
+    Encrypted Responses items use their billed token count separately; their
+    ciphertext must not also enter the local text estimate.
     """
     message = render_child_notice_message(message)
     if NATIVE_COMPACTION_KEY in message:
@@ -214,37 +218,12 @@ def _message_for_token_count(message: dict[str, Any], replay_scope: ReasoningRep
             kept_text.append("\n\n".join(texts) if texts else json.dumps(item, sort_keys=True))
         return {"role": message["role"], "content": "\n\n".join(kept_text)}
     kind = _replayed_artifact_kind(message, replay_scope)
-    reasoning_blocks: list[dict[str, Any]] = []
-    if kind == "signed_block":
-        for block in message.get("thinking_blocks") or []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "thinking":
-                reasoning_blocks.append(block)
-            elif block.get("type") == "redacted_thinking":
-                reasoning_blocks.append({"type": "thinking", "thinking": str(block.get("data") or "")})
-    elif (
-        kind == "plaintext"
-        and message.get("role") == MessageRole.ASSISTANT
-        and message.get("tool_calls")
-        and isinstance(message.get("reasoning_content"), str)
-    ):
-        reasoning_blocks.append({"type": "text", "text": message["reasoning_content"]})
-    if not any(key in message for key in _REASONING_MESSAGE_KEYS):
-        return message
-
     counted = {key: value for key, value in message.items() if key not in _REASONING_MESSAGE_KEYS}
-    if not reasoning_blocks:
-        return counted
-    content = message.get("content")
-    if isinstance(content, list):
-        content_parts = list(content)
-    elif content in (None, ""):
-        content_parts = []
-    else:
-        content_parts = [{"type": "text", "text": str(content)}]
-    counted["content"] = content_parts + reasoning_blocks
-    return counted
+    if kind == "signed_block" and "thinking_blocks" in message:
+        counted["thinking_blocks"] = message["thinking_blocks"]
+    elif kind == "plaintext" and "reasoning_content" in message:
+        counted["reasoning_content"] = message["reasoning_content"]
+    return message_for_local_token_count(counted, replay_scope.model) if replay_scope is not None else counted
 
 
 def _encrypted_reasoning_billed_tokens(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> int:
@@ -277,7 +256,7 @@ def _count_message_tokens(
     """
     # An image reference has no pixels until dispatch; charge each one a fixed provider-independent upper bound.
     return (
-        _litellm_token_counter(
+        count_local_tokens(
             model=model,
             messages=[
                 without_attachment_images(_message_for_token_count(message, replay_scope)) for message in messages
@@ -302,7 +281,7 @@ def _token_count_memo_key(
 ) -> TokenCountMemoKey:
     """Key a per-message token count by model and the digest of its COUNTED form.
 
-    The digest covers ``_message_for_token_count(message, model)`` — the exact
+    The digest covers ``_message_for_token_count(message, replay_scope)`` — the exact
     dict handed to the tokenizer — not the raw message. Two consequences make
     this the right key:
 
@@ -754,7 +733,7 @@ class ConversationMemoryManager:
             "tools",
             model,
             canonical_json_hash(tools, coerce_unserializable=True),
-            lambda: _litellm_token_counter(model=model, messages=[], tools=tools) - self._base_template_tokens(model),
+            lambda: count_local_tokens(model=model, messages=[], tools=tools) - self._base_template_tokens(model),
         )
 
     def _history_tokens(

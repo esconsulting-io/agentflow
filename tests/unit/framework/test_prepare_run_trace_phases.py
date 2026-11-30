@@ -21,8 +21,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 
-pytestmark = pytest.mark.unit
-
 _EXPECTED_PHASES = {
     "prepare_request_context",
     "resolve_model_policy",
@@ -60,7 +58,9 @@ def prepared_agent(monkeypatch) -> Agent:
     return agent
 
 
-async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
+async def _prepare_run_trace_events(
+    agent: Agent, *, model: str | None = None, request_context: RuntimeContext | None = None
+):
     context = ExecutionContext(call_id="setup_call", root_call_id="setup_call")
     run_state = await agent._prepare_run(
         input="hello",
@@ -77,7 +77,7 @@ async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
         verbosity=None,
         reasoning_summary=None,
         selected_tools=None,
-        request_context=RuntimeContext(memory_enabled=True),
+        request_context=request_context if request_context is not None else RuntimeContext(memory_enabled=True),
         history_preloaded=True,
     )
     return run_state.trace_events
@@ -106,7 +106,6 @@ async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
         ),
     ],
 )
-@pytest.mark.asyncio
 async def test_prepare_run_rejects_model_incompatible_with_saved_format(
     prepared_agent, monkeypatch, configured_model, override_model, response_format, error
 ):
@@ -129,7 +128,6 @@ def _phase_events(events, event_type: EventType, phase_name: str):  # noqa: ANN0
     ]
 
 
-@pytest.mark.asyncio
 async def test_prepare_run_traces_every_phase_that_can_block(prepared_agent):
     """Each of these awaits DB or Redis, so each can be the slow one on a real turn."""
     events = await _prepare_run_trace_events(prepared_agent)
@@ -146,7 +144,6 @@ async def test_prepare_run_traces_every_phase_that_can_block(prepared_agent):
     assert prompt_guardrail_end.content["result"] == {"blocking_count": 0, "background_count": 0}
 
 
-@pytest.mark.asyncio
 async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkeypatch):
     """One catalog resolution per turn, not one before and one after the context build.
 
@@ -178,18 +175,28 @@ async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkey
     assert len(filter_calls) == 1
 
 
-@pytest.mark.asyncio
-async def test_prepare_request_context_preserves_the_tool_filter_inputs(prepared_agent):
-    """The dedup is only safe because the copy keeps what the tool filter reads."""
-    request_context = RuntimeContext(memory_enabled=True, eval_environment="fixtures", goal_mode_active=True)
+async def test_preparing_runs_does_not_pin_shared_context_to_the_first_policy(prepared_agent, monkeypatch):
+    request_context = RuntimeContext(memory_enabled=False, eval_environment="fixtures", goal_mode_active=True)
+    resolved = []
 
-    copied = request_context.copy()
+    def tools(_selected_tools, *, request_context):
+        resolved.append(request_context)
+        return []
 
-    assert copied.eval_environment == "fixtures"
-    assert copied.goal_mode_active is True
+    monkeypatch.setattr(prepared_agent, "_resolve_selected_tool_definitions", tools)
+    prepared_agent.config.retrieval_mode = "both"
+    await _prepare_run_trace_events(prepared_agent, request_context=request_context)
+    prepared_agent.config.retrieval_mode = "automatic"
+    await _prepare_run_trace_events(prepared_agent, request_context=request_context)
+
+    assert request_context.memory_policy is None and request_context.retrieval_mode is None
+    assert [item.retrieval_mode for item in resolved] == ["both", "automatic"]
+    for item in resolved:
+        assert item is not request_context
+        assert item.memory_policy.include_user_core is False and item.memory_policy.include_agent_core is False
+        assert item.eval_environment == "fixtures" and item.goal_mode_active is True
 
 
-@pytest.mark.asyncio
 async def test_prompt_guardrail_failure_keeps_its_trace_phase(prepared_agent, monkeypatch):
     async def _fail_guardrails(**_kwargs):
         raise _PromptGuardrailError("PromptGuardrailBlockedError", "blocked")

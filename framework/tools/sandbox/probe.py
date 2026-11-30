@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 
+from config.settings import settings
 from framework.tools.sandbox.deno_executor import DenoSandboxExecutor, deno_runtime_available
 
-_TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 DEVELOPMENT_ENVIRONMENTS = frozenset({"dev", "development", "test", "testing", "local"})
-
-
-def env_flag_enabled(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in _TRUTHY_ENV_VALUES
 
 
 @dataclass(frozen=True)
@@ -34,19 +29,16 @@ class SandboxProbeResult:
 
 
 def customer_toolkits_enabled() -> bool:
-    raw = os.getenv("CUSTOMER_TOOLKITS_ENABLED")
-    if raw is None:
-        return True
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+    return settings.CUSTOMER_TOOLKITS_ENABLED
 
 
 def customer_sandbox_required() -> bool:
     if not customer_toolkits_enabled():
         return False
-    raw = os.getenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER")
-    if raw is not None:
-        return raw.strip().lower() in _TRUTHY_ENV_VALUES
-    environment = os.getenv("ENVIRONMENT", "").strip().lower()
+    required = settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER
+    if required is not None:
+        return required
+    environment = settings.ENVIRONMENT.strip().lower()
     return bool(environment and environment not in DEVELOPMENT_ENVIRONMENTS)
 
 
@@ -74,7 +66,6 @@ def probe_sandbox_runner() -> SandboxProbeResult:
 __all__ = [
     "DEVELOPMENT_ENVIRONMENTS",
     "SandboxProbeResult",
-    "env_flag_enabled",
     "customer_sandbox_required",
     "customer_toolkits_enabled",
     "probe_sandbox_runner",

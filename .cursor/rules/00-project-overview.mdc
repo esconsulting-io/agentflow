@@ -47,45 +47,33 @@ framework/                 # Core framework
   observability/           # DataDog APM metrics and tracing
   workers/                 # Background: batch_worker, scheduled_job_worker/handlers, funder recovery, outbox, reapers
   batch/                   # Batch processing: job store, processor
-  context/                 # Context assembly: CRM, knowledge, personalization, Slack/email/meeting mention resolvers
+  context/                 # Execution context, mention discovery and entity resolvers
   vision/                  # Image analysis and processing
   attachments/             # Document parsing
   skills/                  # Skills framework registry
   security/                # Shared redaction helpers for diagnostic/tool surfaces
   logging/                 # Enhanced structured logging
-  scheduling/              # Scheduled job management
   cancellation.py          # Cooperative cancellation manager
   base_client.py           # Client singleton pattern
   exceptions.py            # Framework-wide exception hierarchy
   utils/                   # Serialization, file utils
 
-tools/                     # Tool implementations by domain
-  basic/                   # Common utilities
-  calls/                   # Call management
-  conversations/           # Conversation tools
-  data/                    # Data analysis
-  graphql/                 # GraphQL tools
-  internal/                # Reasoning, planning, retrieval
-  memory/                  # User memory tools
-  records/                 # Record management
-  reminders/               # Reminder tools
-  research/                # Research tools
-  scheduling/              # Scheduling tools
-  slack/                   # Slack integration
-  tasks/                   # Task management tools
-  users/                   # User directory lookup and ID resolution
-  youtube/                 # YouTube tools
+tools/                     # Bundled tools organized by domain
+  attachments/, knowledge/ # File access and retrieval
+  conversations/, goals/   # Conversation and goal operations
+  mcp/, settings/          # Integrations and agent configuration
+  memory/, wiki/           # Personal knowledge
+  mentions/, workflows/    # Entity references and workflows
+  internal/                # Framework runtime tools
 
-app/endpoints/             # FastAPI route handlers (30+ files)
-  knowledge_bases/         # KB sub-package (21 files)
+app/endpoints/             # FastAPI route handlers
+  knowledge_bases/         # KB sub-package
 skills/                    # Prompt-based agent playbooks
-clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0116_mention_manifest_display_contract)
+migrations/versions/       # Alembic migrations
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
-credentials/               # Service account credentials (SHOULD be gitignored)
 knowledge_bases/           # Top-level KB data files
 ```
 

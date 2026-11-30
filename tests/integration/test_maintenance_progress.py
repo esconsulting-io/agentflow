@@ -237,9 +237,9 @@ async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scop
     from framework.context.tool_context import current_auth_principal
     from framework.database.connection import get_current_tenant
     from framework.execution.runtime_partition import current_runtime_scope_partition
+    from framework.execution.runtime_scope_keys import canonical_scope_partition
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
-    from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
     db, identity, user = conversation
 
@@ -1316,8 +1316,8 @@ async def test_new_turn_wakeup_survives_an_in_flight_claim(conversation, process
     assert (await _rows(db, identity))[0]["completed_seq"] == 3
 
 
-async def test_enrollment_epoch_default_is_utc_naive(conversation):
-    db, _identity, _user = conversation
+async def test_part_and_enrollment_epoch_defaults_share_utc_clock(conversation):
+    db, identity, _user = conversation
     async with db.async_session_factory() as session:
         await session.execute(sa.text("SET LOCAL TIME ZONE 'Africa/Lagos'"))
         await session.execute(sa.text("DELETE FROM conversation_maintenance_epoch"))
@@ -1325,7 +1325,13 @@ async def test_enrollment_epoch_default_is_utc_naive(conversation):
             sa.text("INSERT INTO conversation_maintenance_epoch DEFAULT VALUES RETURNING eligible_since")
         )
         utc_now = utc_now_naive()
-        assert abs((eligible_since - utc_now).total_seconds()) < 10
+        part_started_at = await session.scalar(
+            sa.text("""INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
+                       VALUES (:part, :conversation, 'user', 2, 'Post-enrollment turn') RETURNING started_at"""),
+            {"part": uuid4().hex, "conversation": identity},
+        )
+        assert eligible_since <= part_started_at
+        assert abs((part_started_at - utc_now).total_seconds()) < 10
         await session.rollback()
 
 
@@ -1398,6 +1404,63 @@ def _core_add(content):
             ]
         }
     )
+
+
+async def test_explicit_save_preserves_other_facts_in_the_same_review_window(
+    conversation, processing_tenant, monkeypatch
+):
+    from framework.tools.runtime_context import build_tool_runtime_context
+    from tools.memory.memory_tools import save_memory
+
+    db, identity, user = conversation
+    captured = []
+    _runtime(monkeypatch, captured)
+    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    flight = "My flight is Tuesday."
+    correction = "Correction: the report is due Monday."
+    preference = "Use metric units for project estimates."
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversation_parts SET content=:content WHERE conversation_id=:id AND seq=0"),
+            {"id": identity, "content": f"{correction} Please remember: {flight}"},
+        )
+        await session.execute(
+            sa.text("UPDATE conversation_parts SET content='I saved your flight.' WHERE conversation_id=:id AND seq=1"),
+            {"id": identity},
+        )
+        await session.commit()
+
+    runtime = build_tool_runtime_context(
+        call_id="save-flight", conversation_id=identity, tenant_id=processing_tenant, user_id=user
+    )
+    await save_memory(flight, kind="core", runtime=runtime)
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET next_conversation_part_seq=3 WHERE id=:id"), {"id": identity}
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
+            VALUES (:id || '-preference', :id, 'user', 2, :preference)
+        """),
+            {"id": identity, "preference": preference},
+        )
+        await session.commit()
+
+    # Even when the provider proposes the explicit save again, the stored facts are unique.
+    operations = [json.loads(_core_add(fact))["operations"][0] for fact in (flight, correction, preference)]
+    model = _model_responses(monkeypatch, [json.dumps({"operations": operations})])
+    await _run_maintenance(identity, user, processing_tenant, captured)
+    assert model.create_chat_completion.await_count == 1, await _maintenance_state(db, identity)
+    prompt = model.create_chat_completion.await_args.kwargs["messages"][0]["content"]
+    assert correction in prompt and preference in prompt and flight in prompt
+    async with db.async_session_factory() as session:
+        stored = await session.scalars(
+            sa.text("SELECT content FROM memories WHERE owner_user_id=:user"), {"user": user}
+        )
+        assert sorted(stored) == sorted([flight, correction, preference])
+    state = await _maintenance_state(db, identity)
+    assert (state["completed_seq"], state["last_outcome"]) == (2, "updated")
 
 
 @pytest.mark.parametrize(

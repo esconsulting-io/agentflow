@@ -7,32 +7,24 @@ from contextlib import AbstractContextManager
 import os
 import re
 from typing import Any
-from urllib.parse import quote_plus, unquote, urlparse, urlunparse
+from urllib.parse import unquote, urlparse
 
+from framework.database_endpoint import (
+    TENANT_NAME_RE as TENANT_NAME_RE,
+    DatabaseEndpoint,
+    validate_tenant_name as normalize_tenant_name,
+)
 from framework.logging.enhanced_logger import get_logger
 
 TENANT_LIST_ENV_VARS = ("TENANT_NAMES", "TENANT_DATABASES")
 DEFAULT_ADMIN_DATABASE = "postgres"
 DEFAULT_EXCLUDED_DATABASES = frozenset({"postgres", "template0", "template1", "rdsadmin"})
-TENANT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
 # Callable that opens a psycopg-style connection context manager to an admin
 # database. Tests can inject a fake without importing psycopg.
 AdminConnector = Callable[[str], AbstractContextManager[Any]]
 
 logger = get_logger()
-
-
-def normalize_tenant_name(tenant_name: str) -> str:
-    """Normalize and validate tenant name for use as a PostgreSQL database name."""
-    normalized = tenant_name.strip().lower()
-    if not normalized:
-        raise ValueError("Tenant name cannot be empty")
-    if not TENANT_NAME_RE.match(normalized):
-        raise ValueError(
-            f"Invalid tenant name '{tenant_name}': must be 1-63 lowercase alphanumeric, hyphen, or underscore"
-        )
-    return normalized
 
 
 def parse_tenant_list(raw_tenant_list: str) -> list[str]:
@@ -76,7 +68,7 @@ def reject_control_database_tenants(tenants: Iterable[str], env: Mapping[str, st
         raise ValueError("Retired control database cannot be configured as a tenant database")
 
 
-def _excluded_database_names(env: Mapping[str, str]) -> set[str]:
+def excluded_tenant_database_names(env: Mapping[str, str]) -> set[str]:
     excluded = set(DEFAULT_EXCLUDED_DATABASES)
     excluded.update(parse_tenant_list(env.get("AGENTFLOW_RETIRED_DATABASE_NAMES", "agentflow_control")))
     for env_var in ("POSTGRES_ADMIN_DB",):
@@ -97,19 +89,20 @@ def discover_tenants_from_postgres(
     connector: AdminConnector | None = None,
 ) -> list[str]:
     """Discover tenant databases from PostgreSQL without relying on an external tenant registry."""
-    env_map = env or os.environ
+    env_map = os.environ if env is None else env
     admin_url = build_admin_database_url(env=env_map)
     open_connection = connector or _default_admin_connector
-    excluded = _excluded_database_names(env_map)
+    excluded = excluded_tenant_database_names(env_map)
 
     with open_connection(admin_url) as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT datname
-            FROM pg_database
-            WHERE datistemplate = false
-              AND datallowconn = true
-            ORDER BY datname
+            SELECT d.datname
+            FROM pg_catalog.pg_database d
+            JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase = d.oid AND s.setrole = 0
+            WHERE NOT d.datistemplate AND d.datallowconn
+              AND ('agentflow.tenant=' || d.datname) = ANY(s.setconfig)
+            ORDER BY d.datname
             """
         )
         rows = cur.fetchall()
@@ -149,7 +142,7 @@ def resolve_tenants(
     - TENANT_NAMES or TENANT_DATABASES
     - PostgreSQL database discovery
     """
-    env_map = env or os.environ
+    env_map = os.environ if env is None else env
 
     tenant_override = env_map.get("TENANT", "").strip()
     if tenant_override:
@@ -191,7 +184,7 @@ def resolve_business_tenants(
     tenant-shaped name. Keep it available to migration tooling while excluding
     it from scheduled, outbox, and Slack worker execution.
     """
-    env_map = env or os.environ
+    env_map = os.environ if env is None else env
     tenants = resolve_tenants(env=env_map, tenant_discoverer=tenant_discoverer)
     healthcheck_database = env_map.get("DB_HEALTHCHECK_DATABASE", "").strip().lower()
     if not healthcheck_database:
@@ -211,52 +204,55 @@ def build_admin_database_url(env: Mapping[str, str] | None = None) -> str:
     """
     Build a DATABASE_URL pointing at the PostgreSQL admin database.
 
-    Used by ensure_tenant_database to connect as an admin user and create
-    per-tenant databases on demand. The connection reuses the same host and
-    credentials as tenant connections; only the database name changes. Override
-    the admin DB name with POSTGRES_ADMIN_DB (defaults to postgres).
+    Read cluster membership using the configured endpoint and POSTGRES_ADMIN_DB.
     """
-    env_map = env or os.environ
+    env_map = os.environ if env is None else env
     admin_db = env_map.get("POSTGRES_ADMIN_DB", DEFAULT_ADMIN_DATABASE).strip() or DEFAULT_ADMIN_DATABASE
     return build_tenant_database_url(admin_db, env=env_map)
 
 
 def _default_admin_connector(url: str) -> AbstractContextManager[Any]:
-    """Default psycopg connector used by tenant database discovery and creation."""
+    """Open the catalog reader on the configured PostgreSQL endpoint."""
     import psycopg
 
-    # CREATE DATABASE cannot run inside a transaction block, so autocommit is required.
     return psycopg.connect(url, autocommit=True)
 
 
-def ensure_tenant_database(
-    tenant: str,
-    env: Mapping[str, str] | None = None,
-    connector: AdminConnector | None = None,
-) -> bool:
-    """
-    Ensure a PostgreSQL database exists for the tenant, creating it if missing.
+def register_migrated_tenant(
+    tenant: str, env: Mapping[str, str] | None = None, *, database_url: str | None = None
+) -> None:
+    """Publish membership after explicit provisioning or adoption of a migrated database."""
+    import json
 
-    Returns True if the database was created, False if it already existed.
-    Raises on connection or permission errors so the caller can mark the tenant
-    as failed.
-    """
+    import psycopg
+    from psycopg import sql
+
+    from framework.database.schema_readiness import lineage_query
+    from framework.extensions.migrations import build_migration_plan
+
     tenant = normalize_tenant_name(tenant)
-    reject_control_database_tenants([tenant], env or os.environ)
-    admin_url = build_admin_database_url(env=env)
-    open_connection = connector or _default_admin_connector
-
-    with open_connection(admin_url) as conn, conn.cursor() as cur:
-        cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (tenant,))
-        if cur.fetchone() is not None:
-            logger.info("Database already exists for tenant", event="tenant_database_exists", data={"tenant": tenant})
-            return False
-
-        # normalize_tenant_name restricts characters to [a-z0-9_-], so the
-        # double-quoted identifier below cannot contain a closing quote.
-        cur.execute(f'CREATE DATABASE "{tenant}"')
-        logger.info("Created database for tenant", event="tenant_database_created", data={"tenant": tenant})
-        return True
+    env_map = os.environ if env is None else env
+    if tenant in excluded_tenant_database_names(env_map):
+        raise ValueError(f"Cannot register infrastructure database {tenant!r} as a tenant")
+    with psycopg.connect(database_url or build_tenant_database_url(tenant, env_map)) as conn:
+        if conn.info.dbname != tenant:
+            raise RuntimeError("Tenant registration connection targets a different database")
+        plan = build_migration_plan()
+        expected = {index: target.head for index, target in enumerate(plan.targets)}
+        rows = conn.execute(lineage_query(plan)).fetchall()
+        if len(rows) != len(expected) or dict(rows) != expected:
+            raise RuntimeError(
+                f"Database {tenant!r} requires the current Core and extension migrations before adoption"
+            )
+        receipt = json.dumps({target.target_id: target.head for target in plan.targets}, sort_keys=True)
+        conn.execute(
+            sql.SQL("ALTER DATABASE {} SET agentflow.migration_heads TO {}").format(
+                sql.Identifier(tenant), sql.Literal(receipt)
+            )
+        )
+        conn.execute(
+            sql.SQL("ALTER DATABASE {} SET agentflow.tenant TO {}").format(sql.Identifier(tenant), sql.Literal(tenant))
+        )
 
 
 def build_tenant_database_url(tenant: str, env: Mapping[str, str] | None = None) -> str:
@@ -267,25 +263,5 @@ def build_tenant_database_url(tenant: str, env: Mapping[str, str] | None = None)
     1. AURORA_* variables
     2. DATABASE_URL rewritten to tenant database path
     """
-    env_map = env or os.environ
     tenant = normalize_tenant_name(tenant)
-
-    host = env_map.get("AURORA_ENDPOINT")
-    username = env_map.get("AURORA_USERNAME")
-    password = env_map.get("AURORA_PASSWORD")
-    port = env_map.get("AURORA_PORT", "5432")
-
-    if host and username and password is not None:
-        encoded_password = quote_plus(password)
-        return f"postgresql://{username}:{encoded_password}@{host}:{port}/{tenant}"
-
-    database_url = env_map.get("DATABASE_URL")
-    if not database_url:
-        raise RuntimeError(
-            "Database configuration missing. Set AURORA_ENDPOINT/AURORA_USERNAME/AURORA_PASSWORD or DATABASE_URL."
-        )
-
-    parsed = urlparse(database_url)
-    if not parsed.scheme:
-        raise RuntimeError(f"Invalid DATABASE_URL: {database_url}")
-    return urlunparse(parsed._replace(path=f"/{tenant}"))
+    return DatabaseEndpoint.from_env(env).url_for(tenant, drivername="postgresql").render_as_string(hide_password=False)

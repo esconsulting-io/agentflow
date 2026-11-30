@@ -7,7 +7,7 @@ import pytest
 from framework.attachments import resolve as resolve_module
 from framework.exceptions import ToolError
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _FILE_ID = "550e8400-e29b-41d4-a716-446655440000"
 
@@ -20,7 +20,7 @@ async def test_resolve_file_attachments_requires_context_access_before_download(
 
     monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(resolve_module, "get_user_id", lambda: "auth0|owner")
-    monkeypatch.setattr(resolve_module, "get_is_tenant_admin", lambda: False)
+    monkeypatch.setattr(resolve_module, "has_attachment_admin_access", lambda: False)
 
     async def _metadata(file_id: str, tenant: str | None = None) -> dict[str, Any]:
         metadata_tenants.append(tenant)
@@ -90,7 +90,7 @@ async def test_resolve_file_attachments_does_not_download_unauthorized_attachmen
 
     monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(resolve_module, "get_user_id", lambda: "auth0|other")
-    monkeypatch.setattr(resolve_module, "get_is_tenant_admin", lambda: False)
+    monkeypatch.setattr(resolve_module, "has_attachment_admin_access", lambda: False)
 
     async def _metadata(file_id: str, tenant: str | None = None) -> dict[str, Any]:  # noqa: ARG001
         return {"s3_key": "attachments/file.txt", "original_name": "file.txt", "uploaded_by_user_id": "auth0|owner"}
@@ -116,7 +116,7 @@ async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversati
 
     monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(resolve_module, "get_user_id", lambda: "auth0|owner")
-    monkeypatch.setattr(resolve_module, "get_is_tenant_admin", lambda: False)
+    monkeypatch.setattr(resolve_module, "has_attachment_admin_access", lambda: False)
 
     async def _metadata(file_id: str, tenant: str | None = None) -> dict[str, Any]:  # noqa: ARG001
         return {
@@ -142,3 +142,29 @@ async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversati
         await resolve_module.resolve_file_attachments([_FILE_ID], tool_name="tool")
     assert exc_info.value.error_type == "ACCESS_DENIED"
     assert s3_requested is False
+
+
+@pytest.mark.parametrize(
+    "signed_scopes,principal_tenant,ambient_admin,expected",
+    [
+        ((), "tenant-a", True, False),
+        (("agentflow:admin",), "tenant-a", False, True),
+        (("agentflow:admin",), "tenant-b", True, False),
+    ],
+)
+async def test_attachment_admin_authority_uses_signed_scope_and_bound_tenant(
+    monkeypatch, signed_scopes, principal_tenant, ambient_admin, expected
+):
+    from framework.context.tool_context import current_is_tenant_admin
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    principal = authenticated_principal_fixture(
+        user_id="attachment-reader", tenant_name=principal_tenant, role="admin", token_scopes=signed_scopes
+    )
+    monkeypatch.setattr(resolve_module, "get_auth_principal", lambda: principal)
+    monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
+    token = current_is_tenant_admin.set(ambient_admin)
+    try:
+        assert resolve_module.has_attachment_admin_access() is expected
+    finally:
+        current_is_tenant_admin.reset(token)

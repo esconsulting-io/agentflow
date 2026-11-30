@@ -13,8 +13,6 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from tools.goals import artifact_response
 from tools.goals.artifact_response import wait_for_artifact_response
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 _RUNTIME = build_tool_runtime_context(call_id="call_1", conversation_id="conv_1")
 
 

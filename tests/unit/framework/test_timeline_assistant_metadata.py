@@ -6,8 +6,6 @@ from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services import timeline_service
 from framework.services.timeline_service import _terminal_outcome_metadata, build_assistant_metadata
 
-pytestmark = [pytest.mark.unit]
-
 
 @pytest.mark.parametrize(
     "stored,output,expected",
@@ -36,7 +34,11 @@ pytestmark = [pytest.mark.unit]
     ],
 )
 def test_error_projection_does_not_promote_unrelated_output_or_conflicting_errors(stored, output, expected):
-    assert timeline_service._execution_error_content(stored, output) == expected
+    assert timeline_service._execution_error_content(stored, output) == {
+        **expected,
+        "code": "internal_error",
+        "message": expected["error_message"],
+    }
 
 
 def test_terminal_outcome_metadata_drops_invalid_persisted_values(monkeypatch: pytest.MonkeyPatch):

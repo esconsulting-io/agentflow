@@ -8,6 +8,7 @@ conversation event.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from html import escape
 
 from framework.prompts.utils import xml_attr
 
@@ -20,10 +21,8 @@ def _attrs(attrs: Mapping[str, object | None] | None) -> str:
 
 
 def escape_context_body(body: str) -> str:
-    # Prevent model-visible body content from injecting a premature ``</tag>``
-    # that closes the wrapper, regardless of where the content originated.
-    # ``<\/`` still parses cleanly for the LLM but is no longer a literal tag.
-    return body.replace("</", "<\\/")
+    """Encode raw element text once, preserving literal entities as evidence."""
+    return escape(body, quote=False)
 
 
 def named_context_block(name: str, body: str, attrs: Mapping[str, object | None] | None = None) -> str:

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_v
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.execution.scoped_runtime import (
@@ -17,7 +17,6 @@ from framework.execution.scoped_runtime import (
 )
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion
 from framework.knowledge.source_jobs import submit_failed_source_retry_job
-from framework.services.s3_service import get_s3_service
 
 
 class SourceRetryTarget(BaseModel):
@@ -130,10 +129,5 @@ async def remove_retained_source(
         )
     except SourceGenerationConflict as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "source_removal_conflict", str(exc)) from exc
-    # Logical retirement is authoritative even when object-store cleanup fails.
-    # The tombstone prevents any delayed worker from resurrecting its chunks.
-    try:
-        await get_s3_service(current_user.tenant_name).delete_kb_files(kb_id=kb.id, s3_keys=[removal.object_key])
-    except Exception as exc:  # noqa: BLE001 - retirement has already committed
-        logger.warning(f"Retired source cleanup failed for KB {kb.id}: {type(exc).__name__}")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    headers = {"X-KB-Object-Deletion-Id": str(removal.deletion_id)} if removal.deletion_id is not None else {}
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=headers)

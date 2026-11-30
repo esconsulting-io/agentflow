@@ -10,7 +10,6 @@ from framework.artifacts.custom_renderer import (
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.services.artifact_service import _validate_custom_content
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 SOURCE = (
     '@surface schedule catalog=basic\n@root\n<Calendar id="schedule" label="Launch schedule" '
     'rows="{{/events}}" date="2026-10-15" view="agenda" />'

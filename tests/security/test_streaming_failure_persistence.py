@@ -230,6 +230,7 @@ async def _drive_failing_chat(tenant: str, *, conversation_id: str) -> list[Even
 class TestStreamingFailurePersistence:
     """Pin the four user-visible properties of the mid-stream-failure fix."""
 
+    @pytest.mark.protected_behavior("security-0099")
     async def test_sse_error_event_projects_internal_diagnostics(self, isolated_tenants: tuple[str, str]):
         """The public frame identifies the failure without exposing raw internal text."""
         tenant_a, _ = isolated_tenants
@@ -252,6 +253,7 @@ class TestStreamingFailurePersistence:
         assert error.content["error_message"] == "We couldn't complete your request. Please try again."
         assert _FAILURE_MESSAGE not in str(error.content)
 
+    @pytest.mark.protected_behavior("security-0098")
     async def test_partial_segment_persisted_with_streamed_content(self, isolated_tenants: tuple[str, str]):
         """Assertion #2: ``conversation_parts`` must contain a partial
         assistant text segment carrying the tokens streamed before the
@@ -292,6 +294,7 @@ class TestStreamingFailurePersistence:
             f"Got {part['status']!r}, expected 'failed_partial'. Row: {part!r}"
         )
 
+    @pytest.mark.protected_behavior("security-0097")
     async def test_partial_segment_carries_error_metadata(self, isolated_tenants: tuple[str, str]):
         """Assertion #3: the partial segment's ``extra_metadata`` must
         carry ``is_error=True`` plus the actual exception's type and
@@ -323,6 +326,7 @@ class TestStreamingFailurePersistence:
             f"Got {metadata.get('error_message')!r}, expected {_FAILURE_MESSAGE!r}."
         )
 
+    @pytest.mark.protected_behavior("security-0096")
     async def test_partial_does_not_leak_into_other_tenant(self, isolated_tenants: tuple[str, str]):
         """Assertion #4: tenant B's view of ``conversation_parts`` must
         NOT contain tenant A's partial.

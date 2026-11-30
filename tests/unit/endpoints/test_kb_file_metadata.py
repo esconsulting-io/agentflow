@@ -1,12 +1,8 @@
-import pytest
-
 from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
     derive_document_media_type,
     derive_document_viewer_media_type,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def test_website_source_type_wins_over_dotted_host_suffix() -> None:

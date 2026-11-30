@@ -29,11 +29,12 @@ import pytest
 import pytest_asyncio
 
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.extensions import PublicFetchPolicyError, register_public_fetch_policy
-from framework.knowledge.sources import public_fetch_policy
 from framework.models.executable import Event, EventType
+from framework.security import public_fetch_policy
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.pdf_documents import Fill, Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id
@@ -113,6 +114,7 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
     """Provision, migrate, and bootstrap two disposable tenant databases."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("get_url_context integration tests require DATABASE_URL for disposable tenant databases")
+    clear_context()
     provisioner = TenantProvisioner()
     created: list[str] = []
     try:

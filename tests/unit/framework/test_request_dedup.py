@@ -32,8 +32,6 @@ from framework.execution.request_lock import (
 )
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture()
 def _mock_metrics_client():
@@ -120,7 +118,6 @@ def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_try_acquire_local_first_request_wins(_force_redis_none, _mock_metrics_client):
     acquired = await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -136,7 +133,6 @@ async def test_try_acquire_local_first_request_wins(_force_redis_none, _mock_met
     assert "backend:local" in tags
 
 
-@pytest.mark.asyncio
 async def test_try_acquire_local_duplicate_fails(_force_redis_none, _mock_metrics_client):
     await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -159,7 +155,6 @@ async def test_try_acquire_local_duplicate_fails(_force_redis_none, _mock_metric
     assert len(duplicate_calls) == 1
 
 
-@pytest.mark.asyncio
 async def test_try_acquire_different_conversations_both_succeed(_force_redis_none):
     acquired_a = await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -181,7 +176,6 @@ async def test_try_acquire_different_conversations_both_succeed(_force_redis_non
     assert acquired_c is not None  # Different tenant, different key
 
 
-@pytest.mark.asyncio
 async def test_try_acquire_rejects_missing_ids(_force_redis_none):
     """Every production caller validates both ids first, so an empty one is a caller bug."""
     with pytest.raises(ValueError, match="conversation_id"):
@@ -190,7 +184,6 @@ async def test_try_acquire_rejects_missing_ids(_force_redis_none):
         await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="")
 
 
-@pytest.mark.asyncio
 async def test_release_after_acquire_allows_reacquire(_force_redis_none):
     lease = await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -209,7 +202,6 @@ async def test_release_after_acquire_allows_reacquire(_force_redis_none):
     )
 
 
-@pytest.mark.asyncio
 async def test_ttl_expiry_allows_reacquire(
     _force_redis_none,
     _monotonic_clock: Callable[[float], None],
@@ -248,7 +240,6 @@ async def test_ttl_expiry_allows_reacquire(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_try_acquire_redis_first_wins(monkeypatch, _mock_metrics_client):
     mock_redis = AsyncMock()
     mock_redis.set.return_value = True  # SETNX succeeded
@@ -276,7 +267,6 @@ async def test_try_acquire_redis_first_wins(monkeypatch, _mock_metrics_client):
     assert "backend:redis" in tags
 
 
-@pytest.mark.asyncio
 async def test_redis_acquire_uses_px_for_subsecond_ttls(monkeypatch, _mock_metrics_client):
     """Regression for the Bugbot finding: ``ttl_sec`` is typed as float
     but the old code passed ``ex=int(ttl_sec)`` to Redis, which silently
@@ -307,7 +297,6 @@ async def test_redis_acquire_uses_px_for_subsecond_ttls(monkeypatch, _mock_metri
     assert call_kwargs.get("px") == 500
 
 
-@pytest.mark.asyncio
 async def test_redis_acquire_clamps_zero_ttl_to_minimum(monkeypatch, _mock_metrics_client):
     """Even for a zero TTL, Redis must get a valid ``px`` (>= 1ms) so
     it doesn't reject the command with "ERR invalid expire time".
@@ -330,7 +319,6 @@ async def test_redis_acquire_clamps_zero_ttl_to_minimum(monkeypatch, _mock_metri
     assert call_kwargs.get("px") == 1  # clamped minimum
 
 
-@pytest.mark.asyncio
 async def test_try_acquire_redis_duplicate_returns_false(monkeypatch, _mock_metrics_client):
     mock_redis = AsyncMock()
     mock_redis.set.return_value = None  # SETNX failed — key exists
@@ -352,7 +340,6 @@ async def test_try_acquire_redis_duplicate_returns_false(monkeypatch, _mock_metr
     assert "backend:redis" in tags
 
 
-@pytest.mark.asyncio
 async def test_configured_redis_error_fails_closed(monkeypatch, _mock_metrics_client):
     mock_redis = AsyncMock()
     mock_redis.set.side_effect = ConnectionError("redis down")
@@ -374,7 +361,6 @@ async def test_configured_redis_error_fails_closed(monkeypatch, _mock_metrics_cl
     _mock_metrics_client.increment.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_configured_redis_missing_client_fails_closed(monkeypatch):
     async def _fake_get_redis():
         return None
@@ -390,7 +376,6 @@ async def test_configured_redis_missing_client_fails_closed(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("command_applied", [False, True])
 async def test_ambiguous_redis_acquire_never_falls_back_locally(
     monkeypatch,
@@ -437,7 +422,6 @@ async def test_ambiguous_redis_acquire_never_falls_back_locally(
     assert (key in ambiguous_redis.values) is not command_applied
 
 
-@pytest.mark.asyncio
 async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, _mock_metrics_client):
     class _CancelledRedis:
         def __init__(self):
@@ -481,7 +465,6 @@ async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, 
     _mock_metrics_client.increment.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_unconfirmed_ambiguous_acquire_advertises_lock_ttl(monkeypatch):
     class _UnconfirmedRedis:
         def __init__(self):
@@ -516,7 +499,6 @@ async def test_unconfirmed_ambiguous_acquire_advertises_lock_ttl(monkeypatch):
     assert exc_info.value.retry_after_seconds == 37
 
 
-@pytest.mark.asyncio
 async def test_release_redis_compare_and_deletes_with_owner_token(monkeypatch):
     """Release of an owned lock must use a Lua compare-and-delete keyed on
     this request's owner token — never an unconditional ``delete`` — so a
@@ -548,7 +530,6 @@ async def test_release_redis_compare_and_deletes_with_owner_token(monkeypatch):
     assert eval_args[3] == owner_token
 
 
-@pytest.mark.asyncio
 async def test_release_redis_error_does_not_raise(monkeypatch):
     mock_redis = AsyncMock()
     mock_redis.set.return_value = True
@@ -601,7 +582,6 @@ class _FakeRedis:
         return 0
 
 
-@pytest.mark.asyncio
 async def test_lease_releases_redis_lock_from_another_task(monkeypatch):
     """The lease carries its owner token, so cleanup in a different
     task/context from acquisition still releases the lock.
@@ -626,7 +606,6 @@ async def test_lease_releases_redis_lock_from_another_task(monkeypatch):
     assert key not in request_lock._local_locks
 
 
-@pytest.mark.asyncio
 async def test_lease_releases_local_lock_from_another_task(_force_redis_none):
     lease = await asyncio.create_task(
         try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1")
@@ -640,7 +619,6 @@ async def test_lease_releases_local_lock_from_another_task(_force_redis_none):
     assert key not in request_lock._local_locks
 
 
-@pytest.mark.asyncio
 async def test_foreign_release_cannot_clobber_other_requests_redis_lock(monkeypatch):
     """Lost-mutual-exclusion regression (Redis path).
 
@@ -701,7 +679,6 @@ async def test_foreign_release_cannot_clobber_other_requests_redis_lock(monkeypa
     assert key not in fake._store  # true owner released successfully
 
 
-@pytest.mark.asyncio
 async def test_foreign_release_cannot_clobber_other_requests_local_lock(_force_redis_none):
     """Lost-mutual-exclusion regression (in-memory fallback path).
 

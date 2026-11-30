@@ -10,13 +10,9 @@ clusters.
 
 import types
 
-import pytest
-
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
 from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
-
-pytestmark = pytest.mark.unit
 
 
 class _FakeLLMService:
@@ -84,7 +80,6 @@ def _stub_system_events(monkeypatch) -> None:
     monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add))
 
 
-@pytest.mark.asyncio
 async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_prefix(monkeypatch):
     """When a refinement falls in the summarized prefix, it's absorbed by the summary.
 
@@ -137,7 +132,6 @@ async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_pr
     assert "old retry" in llm.prompts[0] or "<refinement>" in llm.prompts[0]
 
 
-@pytest.mark.asyncio
 async def test_first_system_message_role_preserved_at_index_zero(monkeypatch):
     """The first system message is the agent's role and stays at index 0."""
     _install_checkpoint_store(monkeypatch)
@@ -166,7 +160,6 @@ async def test_first_system_message_role_preserved_at_index_zero(monkeypatch):
     assert pruned[0]["content"] == "primary role"
 
 
-@pytest.mark.asyncio
 async def test_no_first_system_message_history_compacts_without_anchor(monkeypatch):
     """History without a leading system message still compacts cleanly."""
     _install_checkpoint_store(monkeypatch)

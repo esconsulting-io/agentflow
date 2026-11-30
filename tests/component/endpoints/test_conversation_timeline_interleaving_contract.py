@@ -20,8 +20,6 @@ from framework.services.agent_chat_error_classifier import classify_agent_chat_e
 from framework.streaming.event_json import event_to_public_dict
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 
-pytestmark = [pytest.mark.core]
-
 
 def _part(
     *,
@@ -282,6 +280,8 @@ def test_timeline_preserves_executable_auth_details_through_dispatch_persistence
     assert error["call_id"] == "blocked"
     assert error["parent_call_id"] == error["root_call_id"] == "root"
     expected = {
+        "code": "tool_auth",
+        "message": "Connect Linear to continue",
         "error_type": code,
         "error_message": "Connect Linear to continue",
         "error_source": "tool",

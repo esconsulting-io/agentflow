@@ -20,8 +20,6 @@ from framework.models.agent_models import AgentConfig
 from framework.services import agent_catalog_service as catalog
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
-pytestmark = pytest.mark.unit
-
 MAIN_ID = "00000000-0000-0000-0000-000000000001"
 
 
@@ -78,6 +76,7 @@ class _CatalogDb:
 
 
 def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_CatalogDb, list[int]]:
+    monkeypatch.setenv("TENANT", "tenant")
     db = _CatalogDb()
     bootstraps: list[int] = []
 
@@ -103,7 +102,6 @@ def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_C
     return db, bootstraps
 
 
-@pytest.mark.asyncio
 async def test_first_listing_bootstraps_the_tenant_once_before_its_lease(monkeypatch):
     db, bootstraps = _wire_unconverged_tenant(monkeypatch)
     registry = DatabaseBackedRegistry()
@@ -118,7 +116,6 @@ async def test_first_listing_bootstraps_the_tenant_once_before_its_lease(monkeyp
     assert db.sessions == sessions_after_first + 1
 
 
-@pytest.mark.asyncio
 async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch):
     db, _ = _wire_unconverged_tenant(monkeypatch)
     db.tool_rows = [
@@ -142,7 +139,6 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
     assert assignments.tool_names == ("visible_tool", "hidden_tool")
 
 
-@pytest.mark.asyncio
 async def test_listing_honors_deferred_bootstrap_backoff(monkeypatch):
     db, bootstraps = _wire_unconverged_tenant(monkeypatch, deferred=True)
     registry = DatabaseBackedRegistry()
@@ -156,7 +152,6 @@ async def test_listing_honors_deferred_bootstrap_backoff(monkeypatch):
     assert db.sessions == 0
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_listing_bootstraps_before_reading_the_parent(monkeypatch):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch, deferred=True)
     registry = DatabaseBackedRegistry()
@@ -176,7 +171,6 @@ class _ReadyRegistry:
         return None
 
 
-@pytest.mark.asyncio
 async def test_listing_reports_database_failure_as_registry_unavailable(monkeypatch):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
 
@@ -190,7 +184,6 @@ async def test_listing_reports_database_failure_as_registry_unavailable(monkeypa
     assert isinstance(raised.value.__cause__, PoolTimeout)
 
 
-@pytest.mark.asyncio
 async def test_listing_skips_only_the_parent_whose_child_availability_check_fails(monkeypatch, caplog):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     db.rows = [
@@ -215,7 +208,6 @@ async def test_listing_skips_only_the_parent_whose_child_availability_check_fail
     assert not any(record.exc_info for record in caplog.records if "Skipping agent" in record.message)
 
 
-@pytest.mark.asyncio
 async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     helper = AgentConfig(id="helper", name="custom_helper", description="Researches accounts", is_system_agent=False)
@@ -240,7 +232,6 @@ async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch
     assert again["custom_helper"]["tool_definition"] == loaded["tool_definition"]
 
 
-@pytest.mark.asyncio
 async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(monkeypatch):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     main = AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
@@ -256,7 +247,6 @@ async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(mo
     assert [entry.name for entry, _payload in await catalog.list_agent_catalog(_ReadyRegistry())] == ["MainAgent"]
 
 
-@pytest.mark.asyncio
 async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkeypatch):
     """The settings read routes resolve their agent through this entry lookup."""
     db, _ = _wire_unconverged_tenant(monkeypatch)
@@ -296,7 +286,6 @@ async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkey
     assert entry.name == "MainAgent"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_at", ["checkout", "read"])
 async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_session(failure_at):
     """A failed snapshot checkout/read stays retryable and always releases its owner."""
@@ -320,3 +309,19 @@ async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_ses
     assert (raised.value.operation, raised.value.agent_id) == ("get_agent_by_id", MAIN_ID)
     assert isinstance(raised.value.__cause__, PoolTimeout)
     assert closed == [True]
+
+
+async def test_expected_metadata_lookup_refusals_remain_domain_errors(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from framework.domain_errors import DomainOperationError
+
+    database = AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(return_value=None)))
+    monkeypatch.setattr(catalog, "get_database", database)
+    with pytest.raises(DomainOperationError) as invalid:
+        await catalog.get_active_agent_catalog_entry(" ")
+    assert (invalid.value.reason, str(invalid.value)) == ("invalid_request", "Agent ID is required")
+    database.assert_not_awaited()
+    with pytest.raises(DomainOperationError) as missing:
+        await catalog.get_active_agent_catalog_entry(MAIN_ID)
+    assert (missing.value.reason, str(missing.value)) == ("not_found", f"Agent with ID '{MAIN_ID}' not found")

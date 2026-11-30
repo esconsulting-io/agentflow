@@ -11,8 +11,6 @@ import pytest
 from framework.services.slack_integration_service import SlackAppNotConfiguredError
 from scripts import run_slack_socket_worker
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def test_resolve_app_token_prefers_tenant_app_token(monkeypatch):
     monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-legacy")
@@ -58,7 +56,6 @@ def test_discover_socket_mode_tenants_uses_business_tenant_resolver(monkeypatch)
     assert run_slack_socket_worker._discover_socket_mode_tenants() == ["tenant_a", "tenant_b"]
 
 
-@pytest.mark.asyncio
 async def test_load_tenant_socket_tokens_uses_enabled_installation_bot_token():
     class FakeIntegrationService:
         async def get_app_credentials(self, *, tenant_id):
@@ -85,7 +82,6 @@ async def test_load_tenant_socket_tokens_uses_enabled_installation_bot_token():
     assert tokens.slack_team_id == "T123"
 
 
-@pytest.mark.asyncio
 async def test_load_tenant_socket_tokens_requires_enabled_installation():
     class FakeIntegrationService:
         async def get_app_credentials(self, *, tenant_id):
@@ -104,7 +100,6 @@ async def test_load_tenant_socket_tokens_requires_enabled_installation():
         )
 
 
-@pytest.mark.asyncio
 async def test_load_tenant_socket_tokens_treats_missing_app_credentials_as_dormant():
     class FakeIntegrationService:
         async def get_app_credentials(self, *, tenant_id):
@@ -120,7 +115,6 @@ async def test_load_tenant_socket_tokens_treats_missing_app_credentials_as_dorma
         )
 
 
-@pytest.mark.asyncio
 async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
     captured: dict[str, object] = {}
     queued = AsyncMock()
@@ -181,7 +175,6 @@ async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
     assert queued.call_args.kwargs["delivery_id"] == "Ev123"
 
 
-@pytest.mark.asyncio
 async def test_run_tenant_socket_worker_logs_dormant_state_once_and_activates_without_restart(monkeypatch):
     attempts = 0
     sleep_delays: list[int] = []
@@ -231,7 +224,6 @@ async def test_run_tenant_socket_worker_logs_dormant_state_once_and_activates_wi
     )
 
 
-@pytest.mark.asyncio
 async def test_run_tenant_socket_worker_keeps_invalid_configuration_as_warning(monkeypatch):
     mock_logger = Mock()
 
@@ -263,7 +255,6 @@ async def test_run_tenant_socket_worker_keeps_invalid_configuration_as_warning(m
     )
 
 
-@pytest.mark.asyncio
 async def test_supervisor_isolates_multiple_bots_in_one_tenant_and_cancels_them_on_shutdown(monkeypatch):
     started = set()
     stopped = set()
@@ -317,7 +308,6 @@ def one_bot_per_tenant(monkeypatch):
     monkeypatch.setattr(run_slack_socket_worker, "get_slack_http_dispatcher", lambda bot_id: bot_id)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [OperationalError, InvalidPassword])
 async def test_supervisor_exits_on_repeated_discovery_failure_and_drains_tenant_workers(
     one_bot_per_tenant, monkeypatch, error_type
@@ -357,7 +347,6 @@ async def test_supervisor_exits_on_repeated_discovery_failure_and_drains_tenant_
     assert "private database diagnostic" not in str(error.value)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failures_before_success", [1, 2])
 @pytest.mark.parametrize("discovered_tenants", [[], ["tenant_a"]])
 async def test_supervisor_retries_transient_discovery_failure_and_resets_budget(

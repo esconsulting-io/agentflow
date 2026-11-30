@@ -16,8 +16,6 @@ from framework.mcp.runtime_tool import McpTool
 from framework.models.executable import ExecutionContext
 from framework.tools.runtime_context import build_tool_runtime_context
 
-pytestmark = pytest.mark.unit
-
 
 def _tool(schema, *, output=False):
     return McpTool(
@@ -109,7 +107,7 @@ async def test_transport_dispatch_does_not_trigger_sdk_schema_discovery(monkeypa
     async def http_client():
         yield None
 
-    monkeypatch.setattr("framework.mcp.client.ClientSession", Session)
+    monkeypatch.setattr("framework.mcp.client._CatalogSession", Session)
     monkeypatch.setattr("framework.mcp.client.streamable_http_client", transport)
     monkeypatch.setattr("framework.mcp.client._create_mcp_http_client", lambda **_kwargs: http_client())
     monkeypatch.setattr(

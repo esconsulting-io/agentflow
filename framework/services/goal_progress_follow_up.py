@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
@@ -80,7 +81,9 @@ async def run_goal_progress_follow_up(
         conversation_id=current.goal.conversation_id,
         root_call_id=root_call_id,
     )
-    budget_checkpoint = await enforce_goal_background_turn_budget(current, root_call_id=root_call_id)
+    budget_checkpoint = await enforce_goal_background_turn_budget(
+        current, root_call_id=root_call_id, seed_part_id=seed_part_id
+    )
     if budget_checkpoint is not None:
         return budget_checkpoint
     conversation_run_id: str | None = None
@@ -113,11 +116,14 @@ async def run_goal_progress_follow_up(
                 **({"reason_key": reason_key} if reason_key else {}),
                 **({"wake_reason": wake_reason, "wake_payload": wake_payload} if wake_reason is not None else {}),
             },
-            run_on_duplicate_seed=True,
+            run_on_incomplete_duplicate_seed=True,
+            background=True,
             run_kwargs={"request_context": context.request_context},
             conversation_run_id=conversation_run_id,
             run_user_id=effective_run_user_id,
         )
+    except BackgroundTurnDeferred:
+        raise
     except Exception as exc:  # noqa: BLE001 - goal progress failures should become visible goal state
         error = error_payload_from_exception(exc)
         logger.warning(
@@ -132,9 +138,11 @@ async def run_goal_progress_follow_up(
     if follow_up.failed:
         return await _record_progress_failure(current, follow_up.error)
 
-    if follow_up.skipped:
+    if follow_up.root_call_id is not None:
+        contract_root_call_id = follow_up.root_call_id
+    elif follow_up.skipped:
         contract_root_call_id = root_call_id
-    elif follow_up.root_call_id is None:
+    else:
         return await _record_progress_failure(
             current,
             {
@@ -142,8 +150,6 @@ async def run_goal_progress_follow_up(
                 "error_message": "Goal progress follow-up did not produce a root call id.",
             },
         )
-    else:
-        contract_root_call_id = follow_up.root_call_id
 
     try:
         return await enforce_goal_turn_contract(current.goal.id, contract_root_call_id)

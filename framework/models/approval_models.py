@@ -149,6 +149,7 @@ class ApprovalRequest(BaseModel):
 
     # Request details
     arguments: dict[str, Any]
+    arguments_editable: bool = True
     server_evidence: ToolApprovalEvidence | None = Field(default=None, exclude=True, repr=False)
     description: str | None = None
     status: ApprovalStatus = ApprovalStatus.PENDING
@@ -158,6 +159,8 @@ class ApprovalRequest(BaseModel):
     user_id: str | None = None
     agent_name: str | None = None
     call_id: str | None = None
+    # Explicit forward protocol; never inferred from an ownerless legacy approval.
+    dispatch_wait_job_id: str | None = Field(default=None, exclude=True, repr=False)
     # Timing
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     timeout_seconds: ApprovalTimeoutSeconds | None = None
@@ -173,7 +176,7 @@ class ApprovalRequest(BaseModel):
             raise ValueError(f"{info.field_name} must be a non-empty unpadded string")
         return value
 
-    @field_validator("conversation_id", "user_id", "agent_name", "call_id")
+    @field_validator("conversation_id", "user_id", "agent_name", "call_id", "dispatch_wait_job_id")
     @classmethod
     def validate_optional_identifiers(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is not None and (not value or value != value.strip()):
@@ -376,6 +379,13 @@ class ApprovalInvalidStatusError(ApprovalError):
         self.status = status
         status_value = status.value if isinstance(status, ApprovalStatus) else str(status)
         super().__init__(f"Approval responses only accept approved or denied, got '{status_value}'")
+
+
+class ApprovalArgumentsLockedError(ApprovalError):
+    """The requested change requires a fresh tool preview and approval."""
+
+    def __init__(self) -> None:
+        super().__init__("This approval applies to the displayed arguments. Request a new preview to change them.")
 
 
 class ApprovalOrphanedError(ApprovalError):

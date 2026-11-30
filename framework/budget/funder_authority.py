@@ -20,6 +20,7 @@ from framework.budget.identity import TenantShardIdentity, require_sha256_digest
 # Reject rather than round. All intermediate arithmetic is checked BEFORE writes.
 MAX_UNITS = 2**53 - 1
 SCALE = Decimal("100000000")
+MAX_COUNTER_USD = Decimal(MAX_UNITS) / SCALE
 
 
 def usd_units(value: Decimal) -> int:
@@ -35,6 +36,10 @@ def usd_units(value: Decimal) -> int:
 
 class AuthorityUnavailable(RuntimeError):
     """Missing, corrupt, stale or unreachable authority: do not dispatch."""
+
+
+class RetiredAuthority(AuthorityUnavailable):
+    """This closed month's receipts were compacted; replay through the durable ledger."""
 
 
 class AuthorityConflict(AuthorityUnavailable):
@@ -119,7 +124,12 @@ local function hash_or_absent(key)
   return redis.call('TYPE', key).ok == 'none' or persistent_hash(key)
 end
 if not persistent_hash(KEYS[1]) then return {'unavailable', 'state_missing_or_expiring'} end
-if redis.call('HEXISTS', KEYS[1], 'blocked') == 1 then return {'unavailable', 'recovery_in_progress'} end
+local blocked = redis.call('HGET', KEYS[1], 'blocked')
+if blocked then
+  if string.sub(blocked,1,8) == 'retired:' then
+    if ARGV[1] ~= 'read' then return {'retired', 'closed_month'} end
+  else return {'unavailable', 'recovery_in_progress'} end
+end
 local s = redis.call('HMGET', KEYS[1], 'schema', 'generation', 'policy', 'cap', 'settled', 'reserved', 'active')
 local policy_replay = ARGV[1] == 'policy' and s[3] == ARGV[5] and s[4] == ARGV[6]
 if s[1] ~= '1' or s[2] ~= ARGV[2] or
@@ -314,6 +324,8 @@ class FunderRedisAuthority:
             raise AuthorityUnavailable("Budget Redis operation failed; retry the same evidence") from exc
         if not isinstance(result, list) or not result or not all(isinstance(item, str) for item in result):
             raise AuthorityUnavailable("Invalid Redis authority response")
+        if result[0] == "retired":
+            raise RetiredAuthority("Closed-month receipts are compacted; use retained ledger evidence")
         if result[0] == "conflict":
             raise AuthorityConflict(result[1])
         if result[0] == "denied":

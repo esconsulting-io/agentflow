@@ -22,7 +22,7 @@ def _psycopg_url(value: str) -> str:
     return value.replace("postgresql+asyncpg://", "postgresql://").replace("postgresql+psycopg://", "postgresql://")
 
 
-def _default_tenant_connector(tenant: str, env: Mapping[str, str]) -> AbstractContextManager[Any]:
+def connect_readonly_tenant(tenant: str, env: Mapping[str, str]) -> AbstractContextManager[Any]:
     import psycopg
 
     return psycopg.connect(
@@ -84,7 +84,7 @@ def audit_tenant_heads(
         report["error"] = "The local migration plan has no targets"
         return report
 
-    open_tenant = connector or _default_tenant_connector
+    open_tenant = connector or connect_readonly_tenant
     env_map = os.environ if env is None else env
     for tenant in tenant_names:
         try:

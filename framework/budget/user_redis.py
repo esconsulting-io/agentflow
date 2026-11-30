@@ -147,7 +147,7 @@ _PUBLISH = r"""
 local current=redis.call('HGET',KEYS[1],'revision') or ''
 if current ~= ARGV[1] then return 0 end
 for i=4,6 do
-  if redis.call('TYPE',KEYS[i]).ok ~= 'hash' then return 0 end
+  if redis.call('TYPE',KEYS[i]).ok ~= 'hash' or redis.call('HLEN',KEYS[i]) ~= tonumber(ARGV[i-2]) then return 0 end
 end
 for i=1,3 do
   redis.call('RENAME',KEYS[i+3],KEYS[i])
@@ -340,7 +340,15 @@ class MemberRedisCounter:
                     await pipe.execute()
             return bool(
                 await self.redis.eval(
-                    _PUBLISH, 7, *live, *staged, counter.prefix + ":recovery", expected_revision or ""
+                    _PUBLISH,
+                    7,
+                    *live,
+                    *staged,
+                    counter.prefix + ":recovery",
+                    expected_revision or "",
+                    1,
+                    len(users),
+                    len(journal),
                 )
             )
         except RedisError as exc:

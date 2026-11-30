@@ -6,13 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.services.website_to_brand import (
+from framework.first_party.brand.website import (
     _extract_assets,
     _extract_main_text,
     _extract_response_text,
 )
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def test_extract_assets_resolves_relative_urls_and_prefers_logo_sources() -> None:
@@ -71,7 +69,7 @@ def test_extract_main_text_falls_back_to_soup_and_caps_llm_input(monkeypatch: py
         assert include_tables is False
         return None
 
-    monkeypatch.setattr("framework.services.website_to_brand.trafilatura.extract", trafilatura_extract)
+    monkeypatch.setattr("framework.first_party.brand.website.trafilatura.extract", trafilatura_extract)
     long_body = "A" * 20_050
     html = f"<html><script>ignored()</script><body><h1>Welcome</h1><p>{long_body}</p></body></html>"
 

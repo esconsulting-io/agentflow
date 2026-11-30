@@ -14,15 +14,14 @@ import pytest
 from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt
 from framework.prompts.agent_blocks import get_agent_blocks
-from framework.prompts.discovery import default_prompt_root, discover_prompts
-
-pytestmark = pytest.mark.unit
+from framework.prompts.discovery import builtin_prompt_root, default_prompt_root, discover_prompts
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _register_framework_prompts() -> None:
     # Register framework static/dynamic blocks and the built-in agent role
     # blocks (registered at agent-module import time via ``static_block``).
+    discover_prompts(builtin_prompt_root(), raise_on_failure=True)
     discover_prompts(default_prompt_root(), raise_on_failure=True)
     import agents.default_sub_agent  # noqa: F401
     import agents.slack_agent  # noqa: F401

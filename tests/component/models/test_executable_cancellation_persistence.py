@@ -137,7 +137,7 @@ async def test_cancellation_forwards_nested_terminal_events_then_closes_do():
 
     with (
         patch(
-            "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+            "framework.services.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
         patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
@@ -185,7 +185,7 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
 
     with (
         patch(
-            "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+            "framework.services.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ) as record_agent_text_segment,
         patch(
@@ -207,7 +207,9 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
         for e in events
     )
     record_agent_text_segment.assert_awaited_once()
-    kwargs = record_agent_text_segment.await_args.kwargs
+    handler, kwargs = record_agent_text_segment.await_args.args
+    assert handler == "record_text_segment"
+    assert kwargs["part_id"].startswith("seg_terminal_")
     assert kwargs["conversation_id"] == "conv_cancel_1"
     assert kwargs["status"] == "cancelled"
     assert kwargs["content"] == ""
@@ -246,7 +248,7 @@ async def test_guardrail_block_cancel_emits_blocked_root_end_not_user_stopped():
 
     with (
         patch(
-            "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+            "framework.services.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
         patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
@@ -321,3 +323,50 @@ async def test_tool_result_terminal_outcome_key_is_payload_not_framework_metadat
     assert [event.type for event in events] == [EventType.START, EventType.END]
     assert events[-1].content["result"] == {"terminal_outcome": "external_vendor_value", "ok": True}
     assert "terminal_outcome" not in events[-1].metadata.additional_data
+
+
+@pytest.mark.asyncio
+async def test_raised_root_error_commits_terminal_intent_before_error_event():
+    class BrokenAgent(_CancellableAgent):
+        async def _do(self, _input, context, **_kwargs):
+            raise ValueError("broken root")
+            yield
+
+    enqueue = AsyncMock()
+    with (
+        patch("framework.services.outbox_service.enqueue_outbox", enqueue),
+        patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
+    ):
+        events = [
+            event
+            async for event in BrokenAgent(name="broken-agent").run(
+                "hello", call_id="broken-root", conversation_id="broken-conversation", stream=True
+            )
+        ]
+    handler, payload = enqueue.await_args.args
+    assert handler == "record_text_segment"
+    assert payload["status"] == "failed"
+    assert payload["extra_metadata"]["error_type"] == "ValueError"
+    assert payload["extra_metadata"]["error_message"] == events[-1].content["error_message"]
+    assert payload["part_id"].startswith("seg_terminal_")
+    assert [event.type for event in events][-1] == EventType.ERROR
+
+
+@pytest.mark.asyncio
+async def test_terminal_marker_enqueue_failure_is_not_silently_acknowledged():
+    token = asyncio.Event()
+    token.set()
+    events = []
+    with (
+        patch(
+            "framework.services.outbox_service.enqueue_outbox",
+            new=AsyncMock(side_effect=RuntimeError("durable marker unavailable")),
+        ),
+        patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        pytest.raises(RuntimeError, match="durable marker unavailable"),
+    ):
+        async for event in _CancellableAgent(name="failed-marker").run(
+            "hello", call_id="failed-marker", conversation_id="marker-conversation", cancellation_token=token
+        ):
+            events.append(event)
+    assert not any(event.type == EventType.END for event in events)

@@ -6,6 +6,7 @@ import os
 import shutil
 from typing import Sequence
 
+from config.settings import settings
 from framework.tools.sandbox.bundle import sandbox_bundle_config_path
 from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
 
@@ -14,7 +15,7 @@ _DEFAULT_RUNNER_ENTRY = "/opt/agentflow/runner/main.bundle.js"
 
 
 def resolve_deno_path() -> str:
-    configured = os.getenv("AGENTFLOW_DENO_PATH", "").strip()
+    configured = settings.AGENTFLOW_DENO_PATH
     if configured:
         return configured
     return shutil.which("deno") or _DEFAULT_DENO_PATH
@@ -36,7 +37,7 @@ def deno_executable_ready() -> bool:
 
 
 def resolve_runner_entry() -> str:
-    configured = os.getenv("AGENTFLOW_SANDBOX_RUNNER_ENTRY", "").strip()
+    configured = settings.AGENTFLOW_SANDBOX_RUNNER_ENTRY
     if configured:
         return configured
     if os.path.isfile(_DEFAULT_RUNNER_ENTRY):
@@ -71,15 +72,13 @@ def _permission_argv(*, readable_dir: str) -> list[str]:
 def build_deno_run_argv(
     *,
     bundle_dir: str,
-    network_allowlist: Sequence[str],
+    network_allowlist: Sequence[str],  # noqa: ARG001 - retained caller contract; host bridge enforces it
     daemon: bool,
 ) -> list[str]:
     """Build a ``deno run`` argv for the sandbox runner; ``network_allowlist`` holds validated hostnames."""
     argv = _permission_argv(readable_dir=bundle_dir)
-    if network_allowlist:
-        argv.append(f"--allow-net={','.join(network_allowlist)}")
-    else:
-        argv.append("--deny-net")
+    # All HTTP is mediated by the host, including connect-time public-IP checks.
+    argv.append("--deny-net")
     bundle_config = sandbox_bundle_config_path(bundle_dir)
     if bundle_config is not None:
         argv.extend(["--config", bundle_config])

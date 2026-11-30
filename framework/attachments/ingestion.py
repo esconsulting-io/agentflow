@@ -17,7 +17,6 @@ import tempfile
 from typing import Any
 import uuid
 
-import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.attachments.extracted_text import (
@@ -50,6 +49,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.base import AttachmentData
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.litellm_errors import is_litellm_exception
+from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
@@ -235,7 +235,7 @@ async def count_attachment_tokens(text: str) -> int:
     thread to keep the request event loop responsive.
     """
     try:
-        return await asyncio.to_thread(litellm.token_counter, model=_TOKEN_COUNT_MODEL, text=text)
+        return await asyncio.to_thread(count_local_tokens, model=_TOKEN_COUNT_MODEL, text=text)
     except Exception as e:  # noqa: BLE001 - preserve provider exception classification
         if is_litellm_exception(e):
             raise

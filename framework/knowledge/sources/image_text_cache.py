@@ -1,6 +1,7 @@
 """Immutable, original-scoped image transcriptions retained across ingestion retries."""
 
 import asyncio
+from datetime import datetime
 import hashlib
 from typing import Literal
 
@@ -46,7 +47,15 @@ class _ImageTextReceipt(BaseModel):
 class ImageTextCache:
     """One prefix listing, at most four concurrent receipt reads, one immutable write per new result."""
 
-    def __init__(self, *, tenant_id: str, kb_id: str, source: SourceFileInput, config: ImageTextConfig):
+    def __init__(
+        self,
+        *,
+        tenant_id: str,
+        kb_id: str,
+        source: SourceFileInput,
+        config: ImageTextConfig,
+        expected_kb_created_at: datetime | None = None,
+    ):
         validate_kb_source_object_key(source.object_key, kb_id=kb_id)
         if source.checksum_sha256 is None:
             raise ValueError("Image transcription cache requires the admitted original checksum")
@@ -62,6 +71,7 @@ class ImageTextCache:
         digest = hashlib.sha256(self.binding.model_dump_json().encode("utf-8")).hexdigest()
         self.prefix = f"knowledge_bases/{kb_id}/image-transcriptions/{digest}/"
         self.store = get_s3_service(tenant_id)
+        self.expected_kb_created_at = expected_kb_created_at
         self.results: dict[str, ImageTextResult] = {}
 
     def _key(self, digest: str) -> str:
@@ -116,7 +126,12 @@ class ImageTextCache:
         payload = receipt.model_dump_json().encode("utf-8")
         if len(payload) > _MAX_RECEIPT_BYTES or result.image_sha256 != digest:
             raise ImageTextExtractionError("Image transcription has an invalid receipt")
-        created = await self.store.upload_bytes_if_absent(payload, self._key(digest), content_type="application/json")
+        created = await self.store.upload_bytes_if_absent(
+            payload,
+            self._key(digest),
+            content_type="application/json",
+            expected_kb_created_at=self.expected_kb_created_at,
+        )
         if not created:
             result = await self._read(digest)
         self.results[digest] = result

@@ -11,8 +11,6 @@ from framework.database._postgresql_helpers import (
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
 
-pytestmark = pytest.mark.unit
-
 
 def test_validate_agent_name_preserves_exact_valid_name() -> None:
     assert _validate_agent_name("Sales Agent") == "Sales Agent"

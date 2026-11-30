@@ -4,8 +4,6 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
@@ -46,7 +44,6 @@ class _SessionContext:
         return None
 
 
-@pytest.mark.asyncio
 async def test_list_conversation_markers_for_conversations_executes_one_partitioned_query() -> None:
     db = make_postgresql_db()
     now = datetime.now(timezone.utc)
@@ -84,7 +81,6 @@ async def test_list_conversation_markers_for_conversations_executes_one_partitio
     assert "marker_rank <= 200" in sql
 
 
-@pytest.mark.asyncio
 async def test_list_conversation_markers_for_conversations_skips_query_for_empty_scope() -> None:
     db = make_postgresql_db()
 

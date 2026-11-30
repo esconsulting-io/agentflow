@@ -8,7 +8,7 @@ from framework.database.base import MemoryBatchResult, MemoryCreateResult, Memor
 from framework.memory import memory_service
 from framework.memory.memory_service import MemoryOperation
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 TEST_MEMORY_ID = "00000000-0000-4000-8000-000000000001"
 TEST_OTHER_MEMORY_ID = "00000000-0000-4000-8000-000000000002"
@@ -171,6 +171,7 @@ async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition()
         kind=None,
         limit=None,
         offset=0,
+        after=None,
         scope_partition_key=None,
     )
     mock_db.apply_memory_operations.assert_awaited_once()

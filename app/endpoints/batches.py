@@ -13,6 +13,7 @@ import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
@@ -49,7 +50,7 @@ from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.streaming.capacity import acquire_sse_slot_or_503
-from framework.streaming.response import create_sse_response
+from framework.streaming.response import SSE_RESPONSE, create_sse_response
 
 router = APIRouter(
     prefix="/batches",
@@ -331,7 +332,7 @@ def _records_to_csv(results: list[dict[str, object]]) -> str:
     return buffer.getvalue()
 
 
-@router.post("", response_model=OperationJobResponse)
+@router.post("", response_model=OperationJobResponse, openapi_extra={"x-agentflow-heavy-route": True})
 async def create_batch(
     request: CompletionRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -341,7 +342,12 @@ async def create_batch(
     return await submit_async_operation(request, current_user, idempotency_key=idempotency_key)
 
 
-@router.post("/upload", response_model=OperationJobResponse, description=UPLOAD_FORMATS_DESCRIPTION)
+@router.post(
+    "/upload",
+    response_model=OperationJobResponse,
+    description=UPLOAD_FORMATS_DESCRIPTION,
+    openapi_extra={"x-agentflow-heavy-route": True},
+)
 async def upload_batch_file(
     file: UploadFile = File(...),
     operation: str | None = Form(default=None),
@@ -536,7 +542,7 @@ async def _batch_status_events(batch_id: str, *, current_user: AuthenticatedPrin
         await asyncio.sleep(poll_interval)
 
 
-@router.get("/{batch_id}/stream")
+@router.get("/{batch_id}/stream", response_class=StreamingResponse, responses=SSE_RESPONSE)
 async def stream_batch_status(
     batch_id: str,
     poll_interval: float = Query(
@@ -621,7 +627,14 @@ async def get_batch_output(
     return Response(content=_records_to_csv(results), media_type="text/csv")
 
 
-@router.post("/{batch_id}/cancel")
+class BatchCancellationResponse(BaseModel):
+    success: Literal[True]
+    id: str
+    status: Literal["cancelled"]
+    message: str
+
+
+@router.post("/{batch_id}/cancel", response_model=BatchCancellationResponse)
 async def cancel_batch(
     batch_id: str,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -711,7 +724,9 @@ async def cancel_batch(
     }
 
 
-@router.post("/{batch_id}/retry-failed", response_model=OperationJobResponse)
+@router.post(
+    "/{batch_id}/retry-failed", response_model=OperationJobResponse, openapi_extra={"x-agentflow-heavy-route": True}
+)
 async def retry_failed_batch_items(
     batch_id: str,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),

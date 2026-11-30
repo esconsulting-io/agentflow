@@ -6,8 +6,6 @@ from framework import content_paths
 from framework.extensions import AgentFlowExtension
 from framework.extensions.registry import LoadedExtension, extension_registry
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 @pytest.fixture(autouse=True)
 def restore_extension_registry():

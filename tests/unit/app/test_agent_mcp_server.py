@@ -474,7 +474,17 @@ async def test_knowledge_base_tools_run_the_agents_retrieval_and_document_tools(
     assert len(registry.calls) == 2
 
 
-async def test_knowledge_base_tools_respect_the_agents_tool_assignments():
+async def test_knowledge_base_tools_respect_assignments_without_loading_optional_retrieval(monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def without_retrieval(name, *args, **kwargs):
+        if name == "tools.internal.retrieval":
+            raise AssertionError("An unavailable retrieval capability must not import and register optional tools")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_retrieval)
     context = _context(frozenset({"load_skill"}))
     assert await tools.TOOL_HANDLERS["list_knowledgebases"](context, {}) == {"knowledge_bases": []}
     with pytest.raises(tools.AgentMcpToolError, match="does not have the read_kb_document capability"):

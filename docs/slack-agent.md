@@ -23,7 +23,15 @@ Slack is a transport into the normal agent runtime. Tools, instructions, memory,
 
 1. A tenant-specific HTTP callback verifies the selected bot's signing secret, workspace installation, and app identity. Socket Mode accepts the corresponding app's events and commands.
 2. Before acknowledging, ingress saves a durable request. HTTP events/interactions use the existing outbox to hand off; slash commands queue directly. Both transports use the existing leased batch worker's `slack_turn` operation for agent execution.
-3. The worker rechecks the installation and the linked or verified workspace-member identity, then invokes `AgentFlowSlackRuntimeService` and the standard chat execution path. Bot charging and tenant limits remain enforced; see [workspace access](slack-workspace-access.md). Receipt and job identities prevent duplicate callbacks from starting another turn.
+3. The worker rechecks the installation and the linked or verified workspace-member identity, then invokes the shared `AgentFlowChannelRuntimeService` and the standard chat execution path. Bot charging and tenant limits remain enforced; see [workspace access](slack-workspace-access.md). Receipt and job identities prevent duplicate callbacks from starting another turn.
+
+Slack and Teams use `framework.channels.ChannelRuntimeRequest` and the app-owned
+`AgentFlowChannelRuntimeService` for canonical human actor, tenant funding, bot charging and native turn admission.
+The channel integration still owns signature verification, installation/user linking and output delivery: Slack
+renders rich public events and files; Teams sends completed visible text. Neither the runtime contract nor reporting
+source composition grants a new provider spending authority. Usage reporting receives the supported Slack/Teams
+sources explicitly at app composition and resolves them in one bounded read.
+
 4. New Slack threads use the bound agent. Existing threads retain their original conversation and agent after a binding is edited. Conversation origins and message IDs include the bot ID.
 5. Replies stream into Slack threads. Slash commands post a persistent root anchor in the invoking channel and reply inside that thread. The root identifies the requester and command without republishing private command arguments. Posting the root verifies channel participation before paid execution.
 6. Server-managed files and surrounding text are queued as an ordered response on the existing persistence outbox. Each upload checkpoints its reserved Slack file ID before proceeding to the next file. Files are finalized privately, then posted together with native Markdown and inline image blocks in the agent's presentation order. Other file formats use Slack file permalinks. The share step checks existing file shares after an uncertain post response. Delivery retries reuse the saved attachment and reserved uploads; they never invoke the agent or regenerate media.

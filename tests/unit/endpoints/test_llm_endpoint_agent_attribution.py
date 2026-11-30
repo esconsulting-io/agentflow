@@ -22,14 +22,14 @@ import pytest
 
 import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.billing.usage_recording import _resolve_usage_agent_id
 from framework.context.tool_context import clear_context
-from framework.llm.litellm_service import _resolve_usage_agent_id
 from framework.llm.model_registry import ResponsesAPIRequiredError
 from framework.llm.reasoning import ReasoningNotSupportedError
 from framework.services.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
@@ -95,11 +95,14 @@ class _RecordingLLMService:
         )
 
 
-def _stub_helper_model_resolver(monkeypatch) -> None:
+def _stub_tenant_model_resolution(monkeypatch) -> None:
+    async def resolve_model(_tenant, model, **_kwargs):
+        return types.SimpleNamespace(model=model or "openai/gpt-5.4")
+
     async def _resolve_helper_model(*_args, **_kwargs):
         return types.SimpleNamespace(model="openai/gpt-5.4-mini")
 
-    tenant_service = types.SimpleNamespace(resolve_helper_model=_resolve_helper_model)
+    tenant_service = types.SimpleNamespace(resolve_helper_model=_resolve_helper_model, resolve_model=resolve_model)
     monkeypatch.setattr(llm_endpoint, "get_tenant_llm_service", lambda: tenant_service)
 
 
@@ -109,11 +112,7 @@ def llm_service(monkeypatch) -> _RecordingLLMService:
     snapshot = dict(ServiceRegistry._services)
     ServiceRegistry.register("llm_service", service)
 
-    async def _passthrough_model(*, model, **_kwargs):
-        return model or "openai/gpt-5.4"
-
-    monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
-    _stub_helper_model_resolver(monkeypatch)
+    _stub_tenant_model_resolution(monkeypatch)
     yield service
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(snapshot)
@@ -125,11 +124,7 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
     snapshot = dict(ServiceRegistry._services)
     ServiceRegistry.register("llm_service", service)
 
-    async def _passthrough_model(*, model, **_kwargs):
-        return model or "openai/gpt-5.4"
-
-    monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
-    _stub_helper_model_resolver(monkeypatch)
+    _stub_tenant_model_resolution(monkeypatch)
     yield service
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(snapshot)
@@ -511,6 +506,8 @@ async def test_streaming_provider_failure_emits_public_classification(llm_servic
     events = [json.loads(line.removeprefix("data: ")) for line in body.splitlines() if line.startswith("data: ")]
     error_event = next(event for event in events if event["type"] == "error")
     assert error_event["content"] == {
+        "code": "internal_error",
+        "message": "We couldn't complete your request. Please try again.",
         "error_type": "TimeoutError",
         "error_message": "We couldn't complete your request. Please try again.",
         "error_source": "agentflow",
@@ -537,11 +534,7 @@ async def test_chat_capability_errors_are_client_errors_not_generic_500(
     snapshot = dict(ServiceRegistry._services)
     ServiceRegistry.register("llm_service", service)
 
-    async def _passthrough_model(*, model, **_kwargs):
-        return model or "openai/gpt-5.4"
-
-    monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
-    _stub_helper_model_resolver(monkeypatch)
+    _stub_tenant_model_resolution(monkeypatch)
     app_client = _client()
     try:
         async with app_client as client:

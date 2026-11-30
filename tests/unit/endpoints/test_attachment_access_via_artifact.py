@@ -11,7 +11,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import ArtifactData
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 FILE_AUDIO_ID = "77777777-7777-4777-8777-777777777777"
 FILE_MISSING_ID = "88888888-8888-4888-8888-888888888888"

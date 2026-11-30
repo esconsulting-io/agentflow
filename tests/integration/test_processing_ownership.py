@@ -268,6 +268,33 @@ async def test_evaluation_run_job_without_run_id_is_rejected_at_enqueue(batch_jo
 
 
 @pytest.mark.asyncio
+async def test_failed_goal_wake_requeues_once_for_same_actor_and_fences_previous_claim(batch_job_id: str) -> None:
+    metadata = JobMetadata(
+        operation="goal_progress_follow_up",
+        idempotency_key=batch_job_id,
+        config={"reason_key": "deadline_overdue"},
+        tenant_id=os.environ["TENANT"],
+    )
+
+    async def enqueue(actor: str = _TEST_USER_ID):
+        return await create_job(batch_job_id, actor, [], metadata, retry_failed=True)
+
+    assert await enqueue() is None
+    original = await mark_processing(batch_job_id)
+    assert original and await mark_failed(original, "wake interrupted")
+    with pytest.raises(ValueError, match="different ownership"):
+        await enqueue("another-editor")
+    outcomes = await asyncio.gather(enqueue(), enqueue())
+    assert [row["status"] for row in outcomes if row is not None] == ["queued"]
+    assert outcomes.count(None) == 1
+    retry = await mark_processing(batch_job_id)
+    assert retry and retry.generation > original.generation
+    assert not await mark_completed(original)
+    assert await mark_completed(retry)
+    assert (await enqueue())["status"] == "completed"
+
+
+@pytest.mark.asyncio
 async def test_concurrent_workers_can_claim_a_queued_job_only_once(batch_job_id: str) -> None:
     """Two replicas racing on one queued row cannot both obtain processing ownership."""
     await _create_job(batch_job_id)
@@ -303,6 +330,65 @@ async def test_heartbeat_renews_same_claim_and_prevents_recovery(batch_job_id: s
     assert row["lease_expires_at"] - row["heartbeat_at"] == lease_duration
     assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 0
     assert (await _job_row(batch_job_id))["claim_token"] == claim.token
+
+
+@pytest.mark.asyncio
+async def test_blocked_lease_renewal_stops_work_by_the_claim_deadline(batch_job_id: str) -> None:
+    await _create_job(batch_job_id)
+    claim = await mark_processing(batch_job_id)
+    assert claim is not None
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.text(
+                "UPDATE batch_jobs SET heartbeat_at=now(), lease_expires_at=now()+interval '1 second' WHERE id=:id"
+            ),
+            {"id": batch_job_id},
+        )
+    claim = await refresh_processing_lease(claim)
+    assert claim is not None
+    async with db.async_session_factory() as locker, locker.begin():
+        await locker.execute(sa.text("SELECT id FROM batch_jobs WHERE id=:id FOR UPDATE"), {"id": batch_job_id})
+        with pytest.raises(BatchJobClaimLost, match="could not be verified"):
+            await job_store.run_with_processing_lease(asyncio.sleep(2), claim, interval_seconds=0.01)
+
+
+@pytest.mark.asyncio
+async def test_skewed_worker_clocks_cannot_shift_queue_deadlines_or_revive_an_expired_claim(
+    batch_job_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class WorkerClock(datetime):
+        skew = timedelta(days=1)
+
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + cls.skew
+
+    tenant = os.environ["TENANT"]
+    monkeypatch.setattr(job_store, "datetime", WorkerClock)
+    await _create_job(batch_job_id)
+    claim = await mark_processing(batch_job_id)
+    assert claim is not None
+    assert abs(claim.lease_expires_at - datetime.now(timezone.utc) - timedelta(minutes=30)) < timedelta(seconds=10)
+    assert await recover_stale_batch_jobs(tenant_id=tenant) == 0
+
+    WorkerClock.skew = -timedelta(days=1)
+    assert await job_store.defer_processing_job(claim, "capacity busy", delay_seconds=60)
+    WorkerClock.skew = timedelta(days=1)
+    assert all(row["id"] != batch_job_id for row in await job_store.get_pending_jobs(tenant))
+    assert await mark_processing(batch_job_id) is None
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.text("UPDATE batch_jobs SET run_after = statement_timestamp() WHERE id = :id"), {"id": batch_job_id}
+        )
+    claim = await mark_processing(batch_job_id)
+    assert claim is not None
+    await _expire(batch_job_id)
+    WorkerClock.skew = -timedelta(days=1)
+    assert await refresh_processing_lease(claim) is None
+    assert await recover_stale_batch_jobs(tenant_id=tenant) == 1
+    assert (await _job_row(batch_job_id))["status"] == "queued"
 
 
 @pytest.mark.asyncio
@@ -1162,3 +1248,212 @@ async def test_provider_results_require_submitted_authority(batch_job_id: str) -
             {"provider_status": "completed"},
             [{"index": 0, "success": True, "result": {"late": True}, "error": None}],
         )
+
+
+@pytest.mark.parametrize("operation", ["tool_async", "sub_agent_async"])
+@pytest.mark.parametrize("has_terminal_item", [False, True])
+async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_committed_result(
+    batch_job_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    has_terminal_item: bool,
+) -> None:
+    monkeypatch.setattr("config.settings.ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", 3)
+    from framework.budget import tenant_budget_context
+    from framework.execution.root_turn import hold_root_turn
+    from framework.execution.runtime_context import RuntimeContext
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.models.agent_models import AgentConfig
+    from framework.services.conversation_root_turn_service import bind_root_turn
+    from framework.services.conversation_service import ConversationService
+    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from framework.services.execution_service import ExecutionService
+    from framework.tools.runtime_context import ToolRuntimeSnapshot
+
+    agent_id = f"recovery-{batch_job_id}"
+    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=_TEST_USER_ID, agent_id=agent_id, title="Finite recovery"
+    )
+    conversation_id = conversation.id
+    call_id, root_call_id = f"child-{batch_job_id}", f"root-{batch_job_id}"
+    run = await ConversationService.create_run(
+        conversation_id=conversation_id, root_call_id=root_call_id, user_id=_TEST_USER_ID
+    )
+    async with hold_root_turn(tenant_id=os.environ["TENANT"], conversation_id=conversation_id, run_id=run.id) as lease:
+        with bind_root_turn(lease):
+            await ExecutionService.start_execution_part(
+                call_id=call_id,
+                conversation_id=conversation_id,
+                tool_name="ResearchAgent",
+                part_type="tool_request" if operation == "tool_async" else "sub_agent_request",
+                input_data={"task": "recover"},
+                parent_call_id=root_call_id,
+                root_call_id=root_call_id,
+                seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+            )
+    prefix = (
+        job_store.TOOL_ASYNC_JOB_ID_PREFIX if operation == "tool_async" else job_store.SUB_AGENT_ASYNC_JOB_ID_PREFIX
+    )
+    batch_job_id = job_store.async_job_id(prefix, conversation_id, call_id)
+    request_context = RuntimeContext(memory_enabled=True)
+    runtime_config = (
+        {"tool_runtime": ToolRuntimeSnapshot.from_request_context(request_context).to_payload()}
+        if operation == "tool_async"
+        else {"request_context": request_context.to_payload()}
+    )
+    await create_job(
+        batch_job_id,
+        _TEST_USER_ID,
+        [{"value": "input"}],
+        JobMetadata(
+            operation=operation,
+            tenant_id=os.environ["TENANT"],
+            budget_context=tenant_budget_context(os.environ["TENANT"]).model_dump(mode="json", by_alias=True),
+            model_policy_overlay=None,
+            runtime_scope_snapshot=RuntimeScopeSnapshot(
+                runtime_provider=None, runtime_scope_path=(), runtime_effective_config={}, runtime_context={}
+            ),
+            config={
+                **runtime_config,
+                "conversation_id": conversation_id,
+                "tool_call_id": call_id,
+                "tool_name": "ResearchAgent",
+                "parent_call_id": root_call_id,
+                "root_call_id": root_call_id,
+            },
+        ),
+    )
+    for attempt in range(3):
+        ownership = await mark_processing(batch_job_id)
+        assert ownership is not None
+        if attempt == 2 and has_terminal_item:
+            await save_results(ownership, [{"index": 0, "success": True, "result": "already committed", "error": None}])
+        await _expire(batch_job_id)
+        assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 1
+        row = await _job_row(batch_job_id)
+        if attempt < 2:
+            assert row["status"] == "queued"
+            assert row["failed_attempts"] == attempt + 1
+        elif has_terminal_item:
+            assert row["status"] == "completed"
+            assert row["failed_attempts"] == 2
+            assert row["processed_items"] == 1
+        else:
+            assert row["status"] == "failed"
+            assert row["failed_attempts"] == 3
+            assert row["processed_items"] == 0
+            assert row["abandonment_reason"] == "stale_recovery_exhausted"
+    assert await mark_processing(batch_job_id) is None
+    assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 0
+
+    request = await ConversationService.get_conversation_part(
+        build_execution_part_id(conversation_id, call_id), conversation_id=conversation_id
+    )
+    assert request is not None
+    assert request.status == ("completed" if has_terminal_item else "failed")
+    response = await ConversationService.get_conversation_part(
+        build_execution_response_part_id(request.id), conversation_id=conversation_id
+    )
+    assert response is not None
+    assert response.status == request.status
+    if not has_terminal_item:
+        assert "automatic replay stopped" in str(response.error_info)
+
+
+@pytest.mark.asyncio
+async def test_stopped_dispatch_expires_only_its_exact_process_claim_and_preserves_result(batch_job_id: str):
+    conversation_id, call_id = batch_job_id, f"stopped-{batch_job_id}"
+    batch_job_id = job_store.async_job_id(job_store.TOOL_ASYNC_JOB_ID_PREFIX, conversation_id, call_id)
+    await create_job(
+        batch_job_id,
+        _TEST_USER_ID,
+        [{"value": "input"}],
+        JobMetadata(
+            operation="tool_async",
+            tenant_id=os.environ["TENANT"],
+            config={
+                "conversation_id": conversation_id,
+                "tool_call_id": call_id,
+                "tool_name": "lookup",
+            },
+        ),
+    )
+    ownership = await mark_processing(batch_job_id)
+    assert ownership is not None
+    assert not await job_store.expire_stopped_dispatch_claim(
+        job_id=batch_job_id, claim_generation=ownership.generation + 1
+    )
+    await save_results(ownership, [{"index": 0, "success": True, "result": "committed", "error": None}])
+    assert await job_store.expire_stopped_dispatch_claim(job_id=batch_job_id, claim_generation=ownership.generation)
+    assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 1
+    row = await _job_row(batch_job_id)
+    assert row["status"] == "completed"
+    assert row["processed_items"] == 1
+    assert not await job_store.expire_stopped_dispatch_claim(job_id=batch_job_id, claim_generation=ownership.generation)
+
+
+@pytest.mark.asyncio
+async def test_expired_corrupt_metadata_is_quarantined_without_replaying_or_rewriting_results(
+    batch_job_id: str, processing_tenant: str
+) -> None:
+    import json
+
+    payloads = [
+        "legacy-not-an-object",
+        [],
+        {},
+        {"operation": "tool_async", "config": [], "tenant_id": processing_tenant},
+    ]
+    claims = []
+    before_items = {}
+    db = await get_database()
+    for index, metadata in enumerate(payloads):
+        job_id = f"{batch_job_id}-corrupt-{index}"
+        await _create_job(job_id)
+        claim = await mark_processing(job_id)
+        assert claim is not None
+        claims.append(claim)
+        await save_results(claim, [{"index": 0, "success": True, "result": {"committed": index}, "error": None}])
+        await _expire(job_id)
+        async with db.async_session_factory() as session:
+            before_items[job_id] = await session.scalar(
+                sa.text("SELECT to_jsonb(i) FROM batch_job_items i WHERE job_id=:job"), {"job": job_id}
+            )
+            await session.execute(
+                sa.text("UPDATE batch_jobs SET metadata=CAST(:metadata AS JSONB) WHERE id=:job"),
+                {"job": job_id, "metadata": json.dumps(metadata)},
+            )
+            await session.commit()
+
+    live_id = f"{batch_job_id}-live-corrupt"
+    await _create_job(live_id)
+    assert await mark_processing(live_id) is not None
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("UPDATE batch_jobs SET metadata='[]'::jsonb WHERE id=:job"), {"job": live_id})
+        await session.commit()
+
+    # The same bounded worker sweep handles legacy scalar JSON and incomplete
+    # object contracts; a live claim is never quarantined by this observer.
+    assert await recover_stale_async_jobs(tenant_id=processing_tenant, limit=2) == 2
+    assert await recover_stale_async_jobs(tenant_id=processing_tenant, limit=2) == 2
+    assert await recover_stale_async_jobs(tenant_id=processing_tenant, limit=2) == 0
+    assert (await _job_row(live_id))["status"] == "processing"
+    async with db.async_session_factory() as session:
+        for claim in claims:
+            row = (
+                (await session.execute(sa.text("SELECT * FROM batch_jobs WHERE id=:job"), {"job": claim.job_id}))
+                .mappings()
+                .one()
+            )
+            assert row["status"] == "failed" and row["abandonment_reason"] == "invalid_metadata"
+            assert row["claim_token"] is None and row["lease_expires_at"] is None
+            assert row["claim_generation"] == claim.generation and row["failed_attempts"] == 0
+            assert (
+                await session.scalar(
+                    sa.text("SELECT to_jsonb(i) FROM batch_job_items i WHERE job_id=:job"), {"job": claim.job_id}
+                )
+                == before_items[claim.job_id]
+            )
+    for claim in claims:
+        assert not await mark_completed(claim)

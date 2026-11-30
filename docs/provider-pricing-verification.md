@@ -304,3 +304,18 @@ cost.
 If local accounting fails after the provider is terminal, the polling lease is released for retry and the job is not
 misclassified as a provider failure. Exact provider receipts on failed or cancelled batches are persisted before the
 terminal job state.
+
+## Interrupted streams and incomplete counters
+
+A provider can continue billable work after AgentFlow loses its stream. Counters captured before a terminal receipt
+are incomplete evidence, not a request cost or a smaller ceiling. AgentFlow retains them in the unknown attempt's
+transition payload under `observed_usage`, with `complete=false` and source `provider` or `local_estimate`.
+The latter identifies local token counts of the request and received text, rather than provider measurements.
+No prompt text, response text, credentials, or raw provider object is included.
+
+An interrupted stream without final charge evidence exposes no partial cost estimate in its accounting result,
+cost diagnostic, or cost log. Its full frozen admission ceiling remains reserved. Operators can inspect the
+attempt's `reserved_ceiling_usd` and the unknown transition's incomplete counters separately; the counters cannot
+reduce that ceiling or create measured spend. Identical unknown evidence replays idempotently. The existing hold
+expiry may record an explicitly estimated admission ceiling, and later verified final receipt evidence corrects
+the effective charge through the normal settlement path. A partial subtotal is never accepted as that receipt.

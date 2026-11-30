@@ -14,11 +14,13 @@ from datetime import date, datetime
 from decimal import Decimal
 import json
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 
 from framework.billing.execution_charges import BillableLineItem, ChargeSource, ExecutionCharge
-from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from framework.budget.policy import exact_usd
 from framework.budget.providers import tenant_budget_context
 
 _BUDGET_COLUMNS = (
@@ -173,3 +175,75 @@ def canonical_usage_payload_fields(
         "rate_card_id": charge.source_reference if charge.source == "rate_card" else None,
         "accounting_contract_version": 1,
     }
+
+
+async def seed_settled_reporting_attempt(
+    session: Any,
+    *,
+    key: str,
+    digest: str,
+    tenant: str,
+    subject: str,
+    period: object,
+    provider: str,
+    model: str,
+    total: Decimal,
+) -> None:
+    """Seed the upstream ledger relationships used by read-model and outbox integration tests."""
+    params = {
+        "id": uuid.uuid4(),
+        "key": key,
+        "digest": digest,
+        "tenant": tenant,
+        "subject": subject,
+        "period": period,
+        "provider": provider,
+        "model": model,
+        "amount": exact_usd(total),
+        "shard": TenantShardIdentity.from_tenant_database(environment="test", tenant_database=tenant).tenant_shard_key,
+    }
+    await session.execute(
+        sa.text("""
+        INSERT INTO funder_authorities (subject_key,period_start,tenant_name,environment,shard_key,generation,
+            policy_digest,cap_usd,status)
+        VALUES (:subject,:period,:tenant,'test',:shard,gen_random_uuid(),:digest,100000,'active')
+        ON CONFLICT (subject_key,period_start) DO NOTHING
+    """),
+        params,
+    )
+    await session.execute(
+        sa.text("""
+        INSERT INTO provider_attempt_evidence (attempt_id,tenant_name,usage_event_key,created_at,phase,
+            provider,model_name,budget_subject_key,budget_period_start,reserved_ceiling_usd,evidence,evidence_digest)
+        VALUES (:id,:tenant,:key,now(),'pre_dispatch',:provider,:model,:subject,:period,
+            greatest(:amount,1),'{}',:digest)
+    """),
+        params,
+    )
+    await session.execute(
+        sa.text("""
+        INSERT INTO funder_attempt_bindings (attempt_id,subject_key,period_start,generation,evidence_digest,ceiling_usd)
+        SELECT :id,subject_key,period_start,generation,:digest,greatest(:amount,1)
+        FROM funder_authorities WHERE subject_key=:subject AND period_start=:period
+    """),
+        params,
+    )
+    await session.execute(
+        sa.text("""
+        INSERT INTO provider_attempt_transitions (attempt_id,phase,payload) VALUES
+            (:id,'dispatchable','{}'),(:id,'settled',jsonb_build_object('usage_event_digest',CAST(:digest AS text)))
+    """),
+        params,
+    )
+    for phase in ("dispatchable", "settled"):
+        await session.execute(
+            sa.text("UPDATE provider_attempt_evidence SET phase=:phase WHERE attempt_id=:id"),
+            {**params, "phase": phase},
+        )
+    await session.execute(
+        sa.text("""
+        INSERT INTO funder_delivery_events (event_id,attempt_id,kind,transition_phase,outcome_digest,budget_charge_usd)
+        VALUES (gen_random_uuid(),:id,'settle','settled',:digest,:amount)
+    """),
+        params,
+    )

@@ -3,9 +3,11 @@
 Execution service for managing tool calls, agent executions, and metrics.
 """
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 import uuid
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from sqlalchemy.exc import IntegrityError
 
@@ -19,10 +21,11 @@ from framework.database.base import (
     ExecutionMetricData,
     json_object_arg,
 )
-from framework.database.connection import get_database
+from framework.database.connection import get_database, resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionMetrics
+from framework.observability.trace_payloads import TracePhasePayloadWrite
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
     build_execution_part_id,
@@ -32,11 +35,26 @@ from framework.services.execution_contract import (
     is_terminal_status,
     validate_execution_status,
 )
-from framework.services.trace_phase_payloads import TracePhasePayloadWrite
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive, utc_now_naive
 
 logger = get_logger()
+
+# Awaiting writers retain their lock; idle conversations and closed loops are not retained.
+_TRACE_WRITE_LOCKS: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, WeakValueDictionary[tuple[str | None, str], asyncio.Lock]
+] = WeakKeyDictionary()
+
+
+def _trace_write_lock(conversation_id: str) -> asyncio.Lock:
+    locks = _TRACE_WRITE_LOCKS.setdefault(asyncio.get_running_loop(), WeakValueDictionary())
+    key = (resolved_tenant_name(), conversation_id)
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
+
 
 _CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
 _AGENT_TRANSCRIPT_TRACE_CONFIG = {
@@ -205,10 +223,12 @@ class ExecutionService:
         return await db.get_execution_metrics(call_id)
 
     @staticmethod
-    async def get_conversation_metrics(conversation_id: str) -> list[ExecutionMetricData]:
+    async def get_conversation_metrics(
+        conversation_id: str, *, call_ids: list[str] | None = None
+    ) -> list[ExecutionMetricData]:
         """Get all metrics for a conversation."""
         db = await get_database()
-        return await db.get_conversation_metrics(conversation_id)
+        return await db.get_conversation_metrics(conversation_id, call_ids=call_ids)
 
     # ── conversation_parts write methods ──
 
@@ -718,7 +738,9 @@ class ExecutionService:
             "completed_at": completed,
             "duration_ms": duration_ms,
         }
-        async with db.async_session_factory() as session:
+        # These transactions serialize on the conversation row in PostgreSQL. Queue this
+        # process's writers before they consume admission permits and physical connections.
+        async with _trace_write_lock(conversation_id), db.async_session_factory() as session:
             try:
                 existing_request = await db.update_conversation_part(
                     request_part_id,

@@ -15,12 +15,10 @@ from framework.execution.runtime_partition import (
     current_personal_scope_partition,
     current_runtime_scope_partition,
 )
+from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.memory import memory_service
-from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.wiki import wiki_service
-
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _PRODUCT = {"provider": "fabrikam", "scopeType": "product", "scopeId": "fabrikam-fitness"}
 _HQ = {"provider": "fabrikam", "scopeType": "hq", "scopeId": "mt-fabrikam-studios-hq"}

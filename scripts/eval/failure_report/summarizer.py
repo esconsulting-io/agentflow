@@ -7,8 +7,8 @@ import json
 import logging
 from typing import Any
 
+from scripts.eval.failure_report.llm_client import ReportLLMClient
 from scripts.eval.failure_report.models import ExecutiveSummary, ScenarioReport
-from scripts.eval.judge_client import EvalJudgeLLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +117,7 @@ class FailureReportSummarizer:
     ) -> None:
         self.model = model
         self.concurrency = max(1, concurrency)
-        self._client = EvalJudgeLLMClient()
+        self._client = ReportLLMClient()
 
     async def summarize_scenario(self, report: ScenarioReport) -> ScenarioReport:
         response = await self._client.create_chat_completion(

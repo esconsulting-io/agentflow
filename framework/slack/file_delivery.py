@@ -16,10 +16,10 @@ from framework.services.outbox_service import (
     register_outbox_handler,
 )
 from framework.services.slack_integration_service import get_slack_integration_service
-from framework.services.slack_workspace_access_service import SlackWorkspaceAccessError, SlackWorkspaceAccessService
 from framework.slack.block_kit import markdown_text_block
 from framework.slack.identity import slack_member_identity
 from framework.slack.stream_sink import delete_slack_message
+from framework.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
 
 _UPLOAD = "slack_upload_file"
 _SHARE = "slack_share_file"

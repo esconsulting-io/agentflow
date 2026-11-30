@@ -7,6 +7,7 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.database.base import PromptBlockData
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.evals.context import active_prompt_eval_environment, eval_environment_prompt_catalog_scope
 from framework.prompts import db_blocks
 from framework.prompts.block_registry import (
@@ -19,14 +20,15 @@ from framework.prompts.block_registry import (
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.fixture(autouse=True)
 def _clean_tool_context():
     clear_context()
+    previous_tenant = get_current_tenant()
+    set_current_tenant("tenant-a")
     yield
     clear_context()
+    set_current_tenant(previous_tenant)
 
 
 def _builder(name: str):
@@ -128,7 +130,6 @@ def test_registered_prompt_block_overrides_ignores_type_mismatched_db_rows():
         prompt_block_registry._blocks = snapshot
 
 
-@pytest.mark.asyncio
 async def test_load_db_prompt_blocks_loads_canonical_rows_and_filters_locally(monkeypatch):
     queried_agent_names: list[str | None] = []
 
@@ -158,7 +159,6 @@ async def test_load_db_prompt_blocks_loads_canonical_rows_and_filters_locally(mo
     assert [row.name for row in rows] == ["global_context", "agent_context"]
 
 
-@pytest.mark.asyncio
 async def test_load_db_prompt_blocks_queries_globally_and_filters_unregistered_retargeted_dynamic_rows(monkeypatch):
     queried_agent_names: list[str | None] = []
 
@@ -181,7 +181,6 @@ async def test_load_db_prompt_blocks_queries_globally_and_filters_unregistered_r
     assert rows == []
 
 
-@pytest.mark.asyncio
 async def test_load_db_prompt_blocks_raises_when_db_rows_cannot_load(monkeypatch):
     async def _get_database():
         raise RuntimeError("database unavailable")
@@ -192,7 +191,6 @@ async def test_load_db_prompt_blocks_raises_when_db_rows_cannot_load(monkeypatch
         await db_blocks.load_db_prompt_blocks("Agent", include_unavailable=True)
 
 
-@pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_preload_only_builds_preloadable_blocks(monkeypatch):
     registry = PromptBlockRegistry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -271,7 +269,6 @@ async def test_build_registered_prompt_blocks_preload_only_builds_preloadable_bl
     assert len(db_rows) == 2
 
 
-@pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_preload_only_noops_when_nothing_is_preloadable(monkeypatch):
     registry = PromptBlockRegistry()
 
@@ -303,7 +300,6 @@ async def test_build_registered_prompt_blocks_preload_only_noops_when_nothing_is
     assert db_rows == []
 
 
-@pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkeypatch):
     registry = PromptBlockRegistry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -327,7 +323,6 @@ async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkey
     assert db_rows == [prompt_block_row("shared_context", type="dynamic", agents=["Agent"])]
 
 
-@pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_applies_config_after_metadata_overrides(monkeypatch):
     registry = PromptBlockRegistry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -371,7 +366,6 @@ async def test_build_registered_prompt_blocks_applies_config_after_metadata_over
     }
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_empty_names_builds_nothing():
     registry = PromptBlockRegistry()
 
@@ -383,7 +377,6 @@ async def test_build_blocks_empty_names_builds_nothing():
     assert await registry.build_blocks("Agent", names=[]) == {}
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
     registry = PromptBlockRegistry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -399,7 +392,6 @@ async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
     assert result == {"shared_context": "<shared_context>\nshared body\n</shared_context>"}
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_omits_block_when_builder_raises_prompt_block_empty():
     """A builder that raises ``PromptBlockEmpty`` is dropped from the result."""
     from framework.prompts.block_registry import PromptBlockEmpty
@@ -422,7 +414,6 @@ async def test_build_blocks_omits_block_when_builder_raises_prompt_block_empty()
     assert result["kept_block"] == "<kept_block>\nkept\n</kept_block>"
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_writes_empty_cache_entry_when_builder_raises_prompt_block_empty():
     """Cacheable blocks short-circuit on the next request via an empty cache entry."""
     from framework.prompts.block_registry import PromptBlockEmpty
@@ -452,7 +443,6 @@ async def test_build_blocks_writes_empty_cache_entry_when_builder_raises_prompt_
     assert call_count == 1
 
 
-@pytest.mark.asyncio
 async def test_build_blocks_does_not_propagate_prompt_block_empty_with_raise_on_error():
     """``raise_on_error=True`` re-raises real failures but still treats empty as a normal omit."""
     from framework.prompts.block_registry import PromptBlockEmpty
@@ -470,9 +460,9 @@ async def test_build_blocks_does_not_propagate_prompt_block_empty_with_raise_on_
     assert result == {}
 
 
-@pytest.mark.asyncio
 async def test_evaluation_excludes_enrichment_before_cache_and_partitions_supported_builder_content():
     """Warmed human/tenant content cannot enter candidate or judge prompts, including body overrides."""
+    set_current_tenant("prompt-eval-test")
     set_full_context_fixture(
         bearer_token=None, tenant_id="prompt-eval-test", user_id=canonical_test_user_id("prompt-owner")
     )

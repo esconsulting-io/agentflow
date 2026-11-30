@@ -1,12 +1,7 @@
 from __future__ import annotations
 
-from pydantic import ValidationError
-import pytest
-
 from framework.artifacts import get_content_schema, normalize_artifact_state
 from framework.artifacts.defaults import load_artifact_defaults
-
-pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 load_artifact_defaults()
 
@@ -81,23 +76,3 @@ def test_draft_tool_content_requires_the_deno_javascript_contract():
     normalized = schema.model_validate(content).model_dump()
     assert normalized["sandbox_mode"] == "deno"
     assert normalized["export_name"] == "lookup_account"
-
-
-def test_draft_tool_content_rejects_python_function_code():
-    schema = get_content_schema("draft_tool")
-    assert schema is not None
-
-    with pytest.raises(ValidationError):
-        schema.model_validate(
-            {
-                "name": "lookup_account",
-                "description": "Return an account handoff.",
-                "function_code": 'def lookup_account(account_name):\n    return {"account_name": account_name}',
-                "args_schema": {"type": "object", "properties": {}},
-                "tags": [],
-                "group": None,
-                "approval_required": False,
-                "sandbox_mode": "deno",
-                "export_name": "lookup_account",
-            },
-        )

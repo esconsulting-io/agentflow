@@ -11,7 +11,6 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.prompts import db_blocks
 
 
-@pytest.mark.asyncio
 async def test_runtime_prompt_reads_omit_history_preserving_current_body(
     requires_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

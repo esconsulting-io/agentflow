@@ -8,8 +8,6 @@ from tools.conversations import message_agent
 from tools.internal import background_sub_agents, load_skill, message_parent
 from tools.wiki import wiki_tools
 
-pytestmark = [pytest.mark.unit]
-
 
 def test_calculator_schema_and_approval_are_side_effect_free() -> None:
     """Fails when the provider-facing calculator schema stops stating when number2 is required."""
@@ -43,7 +41,6 @@ def test_calculator_schema_and_approval_are_side_effect_free() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_calculator_sqrt_does_not_require_dummy_operand() -> None:
     assert await calculator.calculator(9, operator="sqrt") == "Result: 3"
 

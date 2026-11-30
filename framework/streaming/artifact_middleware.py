@@ -1,4 +1,3 @@
-# pyright: reportOptionalMemberAccess=false
 """
 Stream middleware for processing LLM streams with XML tag buffering.
 
@@ -51,6 +50,9 @@ from framework.artifacts.markers import (
     ARTIFACT_ID_PATTERN,
     ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN,
     ARTIFACT_MARKER_TAG_NAME,
+    HTML_ATTRIBUTE_PATTERN,
+    RESULT_CACHE_ID_PATTERN,
+    json_for_xml,
     scan_markdown_code_state,
 )
 from framework.artifacts.progress import (
@@ -90,6 +92,7 @@ from framework.streaming.artifact_parsers import (
     get_artifact_types,
     get_streaming_artifact_types,
     parse_artifact_xml,
+    primed_artifact_tenant,
 )
 from framework.tools.draft import ToolDraftGenerationError
 from framework.utils.async_tasks import fire_and_forget
@@ -121,29 +124,6 @@ INLINE_REVISION_UNSUPPORTED = (
 _DATA_VIEW_MEMO_KEY = "_data_view"
 
 
-def _json_for_xml(value: Any, *, attr: bool = False) -> str:
-    """Serialize JSON so cache-ref payload cannot close or inject the surrounding XML.
-
-    ``<``/``>``/``&`` are rewritten to ``\\uXXXX`` JSON escapes — still valid
-    JSON that decodes back to the original value, but the XML/HTML parser never
-    sees a literal tag delimiter. A backtick becomes ``\\u0060`` too, so cached
-    data cannot open a markdown code span that hides later tags in the stream.
-    ``ensure_ascii`` stays at the json default so non-ASCII is already
-    ``\\uXXXX``-escaped. When the JSON sits in a single-quoted attribute, ``'``
-    is escaped to ``&#39;`` as well.
-    """
-    serialized = (
-        json.dumps(value, default=str)
-        .replace("&", "\\u0026")
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("`", "\\u0060")
-    )
-    if attr:
-        serialized = serialized.replace("'", "&#39;")
-    return serialized
-
-
 # One quote-aware attribute grammar for every tag pattern, the same grammar the SPA's
 # chart parser uses: a ``>`` inside a quoted value never ends the tag.
 TAG_ATTRIBUTES = r"""(?:"[^"]*"|'[^']*'|[^"'>])*"""
@@ -161,20 +141,13 @@ def _tag_open_regex(tag_names: set[str] | frozenset[str]) -> re.Pattern:
 # Self-closing tags use a static set (badge, cite) — safe to compile at import.
 SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + rf"){_TAG_REST}/>")
 
-# TAG_OPEN_PATTERN and BUFFERED_TAGS depend on ARTIFACT_TYPES which is
-# per-tenant (defaults + tenant-created rows). Cache both keyed by tenant.
-# "_default" is used when no tenant is bound (tests outside request context).
-_tag_open_pattern_cache: dict[str, re.Pattern] = {}
-_buffered_tags_cache: dict[str, set[str]] = {}
-
-
-def _tenant_cache_key() -> str:
-    tenant_id, _ = get_tenant_context()
-    return tenant_id or "_default"
+# Only primed tenants have distinct vocabularies. None holds code and extension defaults.
+_tag_open_pattern_cache: dict[str | None, re.Pattern] = {}
+_buffered_tags_cache: dict[str | None, set[str]] = {}
 
 
 def _get_buffered_tags() -> set[str]:
-    key = _tenant_cache_key()
+    key = primed_artifact_tenant()
     cached = _buffered_tags_cache.get(key)
     if cached is None:
         cached = get_all_buffered_tags()
@@ -183,7 +156,7 @@ def _get_buffered_tags() -> set[str]:
 
 
 def _get_tag_open_pattern() -> re.Pattern:
-    key = _tenant_cache_key()
+    key = primed_artifact_tenant()
     cached = _tag_open_pattern_cache.get(key)
     if cached is None:
         cached = _tag_open_regex(_get_buffered_tags())
@@ -209,56 +182,6 @@ PARTIAL_TAG_PATTERN = re.compile(rf"<[a-z_][a-z0-9_-]*{_PARTIAL_TAG_REST}$|<$")
 # shared grammar finds the tag's ``>``, so a ref can be validated before anything is shown.
 # A view tag that never completes within this bound fails closed instead of wedging the stream.
 MAX_UNBUFFERED_TAG_CHARS = 128 * 1024
-
-# Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
-_MAGAZINE_DATA_REF_PATTERN = re.compile(r'\bdata-ref=(["\'])(cr_[a-f0-9]+)\1', re.IGNORECASE)
-_MAGAZINE_CACHE_ID_PATTERN = re.compile(r"cr_[a-f0-9]{12}")
-_HTML_ATTR_PATTERN = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(['\"])(.*?)\2", re.DOTALL)
-
-# Pattern for a full chart-slot div. Server-side renders the chart type using
-# either referenced cache data or a tiny inline data-values JSON payload, then
-# replaces the whole div with inline SVG. The attribute order inside the
-# opening tag is permissive — the LLM often emits ``data-chart`` before or
-# after ``data-ref`` / ``data-values``.
-_MAGAZINE_CHART_SLOT_PATTERN = re.compile(
-    r"<div\s+"
-    r"(?P<attrs>"
-    r"(?=[^>]*\bclass\s*=)"
-    r"(?=[^>]*\bdata-chart\s*=)"
-    r"(?=[^>]*(?:\bdata-ref\s*=\s*['\"]cr_[a-f0-9]+['\"]|\bdata-values\s*=))"
-    r"[^>]*"
-    r")>\s*</div>",
-    re.IGNORECASE,
-)
-
-# SVG placeholder returned when a chart-slot cannot be rendered (cache miss,
-# unknown type, invalid data). Keeps the page layout intact without injecting
-# misleading data.
-_CHART_SLOT_PLACEHOLDER = (
-    '<svg viewBox="0 0 300 80" xmlns="http://www.w3.org/2000/svg" '
-    'role="img" aria-label="chart unavailable" '
-    'style="width:100%;max-width:300px;opacity:0.3;">'
-    '<rect x="0" y="0" width="300" height="80" fill="none" stroke="currentColor" '
-    'stroke-width="1" stroke-dasharray="4 4" /></svg>'
-)
-
-RESULT_CACHE_ID_PATTERN = re.compile(r"^cr_[a-f0-9]{12}$")
-
-
-def _parse_html_attrs(attr_text: str) -> dict[str, str]:
-    """Parse a small HTML attribute list.
-
-    This is intentionally narrow: magazine chart slots only need quoted
-    attributes on a single opening ``div``. Entity-unescaping lets the model
-    safely use JSON in ``data-values`` without the renderer seeing HTML
-    entities as literal data.
-    """
-    return {m.group(1).lower(): html.unescape(m.group(3)) for m in _HTML_ATTR_PATTERN.finditer(attr_text)}
-
-
-def _has_class_token(attrs: dict[str, str], token: str) -> bool:
-    return token in attrs.get("class", "").split()
-
 
 # Pattern to detect an incomplete opening tag with attributes at end of buffer
 # Example: '<cite type="web" id="abc"' (no closing '>' yet)
@@ -339,7 +262,6 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
     "error": {"error"},
     "cancelled": {"cancelled"},
 }
-TERMINAL_UNUSABLE_STREAM_STATUS = "error"
 ARTIFACT_PERSISTENCE_FAILURE_REASON = "artifact_persistence_failed"
 ARTIFACT_CONTENT_FAILURE_REASON = "artifact_content_invalid"
 ARTIFACT_FINALIZATION_FAILURE_REASON = "artifact_finalization_failed"
@@ -347,28 +269,6 @@ ARTIFACT_FINALIZATION_FAILURE_REASON = "artifact_finalization_failed"
 
 class ArtifactFinalizationError(RuntimeError):
     """Raised when an in-flight artifact cannot be finalized for its active row."""
-
-
-async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
-    for artifact_id in artifact_ids:
-        try:
-            artifact = await ArtifactService.get_artifact(artifact_id)
-            if artifact is None:
-                continue
-            existing_state = artifact.state if isinstance(artifact.state, dict) else {}
-            if existing_state.get("stream_status") == TERMINAL_UNUSABLE_STREAM_STATUS:
-                continue
-            await ArtifactService.update_artifact_state(
-                artifact_id=artifact_id,
-                state=terminal_artifact_state(artifact.artifact_type, TERMINAL_UNUSABLE_STREAM_STATUS),
-            )
-        except OperationCancelled:
-            raise
-        except Exception as e:  # noqa: BLE001
-            logger.warning(
-                f"Failed to supersede rejected-draft artifact {artifact_id}: {e}",
-                exc_info=True,
-            )
 
 
 class ArtifactMiddleware:
@@ -643,14 +543,13 @@ class ArtifactMiddleware:
         if self.in_tag and len(self.buffer) > MAX_BUFFER_SIZE:
             closing_tag = f"</{self.tag_type}>" if self.tag_type else ""
             if closing_tag and self._find_closing_tag(closing_tag) != -1:
-                output = await self._process_tag_buffer()
-                return await self._resolve_magazine_payload(output)
+                return await self._process_tag_buffer()
             else:
                 logger.error(
                     f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
                     f"Flushing incomplete tag as raw content."
                 )
-                return await self._resolve_magazine_payload(await self._rescue_partial_artifact("buffer_overflow"))
+                return await self._rescue_partial_artifact("buffer_overflow")
 
         if self.in_tag:
             output = await self._process_tag_buffer()
@@ -691,9 +590,6 @@ class ArtifactMiddleware:
             self.buffer = ""
             self._close_scan_start = 0
             self._clear_pending_partial_tag_scan()
-            return await self._resolve_magazine_payload(output)
-
-        output = await self._resolve_magazine_payload(output)
         return output
 
     async def _rescue_on_exception(self, exc: BaseException) -> str:
@@ -732,7 +628,7 @@ class ArtifactMiddleware:
             dict.fromkeys(
                 cache_id
                 for cache_id in cache_ids
-                if _MAGAZINE_CACHE_ID_PATTERN.fullmatch(cache_id) and cache_id not in self._public_result_sources
+                if RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) and cache_id not in self._public_result_sources
             )
         )
         if not missing:
@@ -884,7 +780,7 @@ class ArtifactMiddleware:
                     data = artifact_default.cache_ref_normalizer(data)
                 if is_artifact_type and isinstance(data, dict):
                     data = {**data, "_cache_id": cache_id}
-                parts.append(f"<{tag_name}{attr_str}>{_json_for_xml(data)}</{tag_name}>")
+                parts.append(f"<{tag_name}{attr_str}>{json_for_xml(data)}</{tag_name}>")
         parts.append(text[last_end:])
         return "".join(parts)
 
@@ -1097,148 +993,18 @@ class ArtifactMiddleware:
             has_renderable_payload=has_renderable_payload,
         )
 
-    async def _resolve_magazine_chart_slots(self, output: str) -> str:
-        """Replace magazine chart-slot blocks with inline, server-rendered SVG.
-
-        Supported data sources:
-        - ``data-ref="cr_..."``: fetch cached tool data.
-        - ``data-values='{"values":[...]}'``: render a small derived payload
-          the agent computed from direct tool output.
-
-        Best-effort: when the whole ``<magazine>`` tag is buffered, chart slots
-        resolve once the closing tag arrives. Slots that appear split across
-        unbuffered chunks pass through unchanged rather than blocking the stream.
-        Cache lookups are memoized across the stream so the same cache ref costs
-        one round-trip, even when referenced by multiple slots.
-        """
-        from framework.streaming.magazine_chart_renderer import render_chart
-
-        matches = list(_MAGAZINE_CHART_SLOT_PATTERN.finditer(output))
-        if not matches:
-            return output
-
-        specs: list[dict[str, Any]] = []
-        # Dedupe cache_ids before fetching: multiple slots can share a
-        # single reference (e.g. the same sparkline rendered on two pages).
-        unique_ids: list[str] = []
-        for m in matches:
-            attrs = _parse_html_attrs(m.group("attrs"))
-            chart_type = attrs.get("data-chart", "").strip().lower()
-            cache_id = attrs.get("data-ref", "")
-            inline_values = attrs.get("data-values")
-
-            if not _has_class_token(attrs, "chart-slot") or not chart_type:
-                specs.append({"match": m, "skip": True})
-                continue
-
-            inline_data: Any = None
-            inline_error: str | None = None
-            valid_cache_id = cache_id if _MAGAZINE_CACHE_ID_PATTERN.fullmatch(cache_id) else None
-
-            if valid_cache_id:
-                cid = valid_cache_id
-                if cid not in unique_ids:
-                    unique_ids.append(cid)
-            elif inline_values is not None:
-                try:
-                    inline_data = json.loads(inline_values)
-                except json.JSONDecodeError as exc:
-                    inline_error = str(exc)
-            else:
-                inline_error = "missing data-ref or data-values"
-
-            specs.append(
-                {
-                    "match": m,
-                    "chart_type": chart_type,
-                    "cache_id": valid_cache_id,
-                    "inline_data": inline_data,
-                    "inline_error": inline_error,
-                }
-            )
-
-        await self._prefetch_public_result_sources(unique_ids)
-
-        parts: list[str] = []
-        last_end = 0
-        for spec in specs:
-            match = spec["match"]
-            parts.append(output[last_end : match.start()])
-
-            if spec.get("skip"):
-                parts.append(match.group(0))
-                last_end = match.end()
-                continue
-
-            chart_type = spec["chart_type"]
-            cache_id = spec["cache_id"]
-
-            if cache_id:
-                source = self._public_result_sources.get(cache_id)
-                data = source.value if source is not None else None
-            elif spec["inline_error"]:
-                logger.warning(
-                    f"Magazine chart-slot data-values invalid for {chart_type}: {spec['inline_error']}",
-                    event="magazine.chart.render_failed",
-                    data={"chart_type": chart_type, "reason": "invalid_data_values"},
-                )
-                data = None
-            else:
-                data = spec["inline_data"]
-
-            if data is None and cache_id:
-                logger.warning(
-                    f"Magazine chart-slot cache miss for {cache_id}",
-                    event="magazine.chart.render_failed",
-                    data={"chart_type": chart_type, "cache_id": cache_id, "reason": "cache_miss"},
-                )
-                parts.append(_CHART_SLOT_PLACEHOLDER)
-            elif data is None:
-                parts.append(_CHART_SLOT_PLACEHOLDER)
-            else:
-                svg = render_chart(chart_type, data)
-                parts.append(svg if svg is not None else _CHART_SLOT_PLACEHOLDER)
-
-            last_end = match.end()
-        parts.append(output[last_end:])
-        return "".join(parts)
-
     async def _resolve_magazine_payload(self, output: str) -> str:
-        if not output:
-            return output
-        # A chunk can mix SVG slots and raw data attributes; read their distinct
-        # sources as one batch before either renderer consumes the memo.
-        await self._prefetch_public_result_sources([m.group(2) for m in _MAGAZINE_DATA_REF_PATTERN.finditer(output)])
-        if _MAGAZINE_CHART_SLOT_PATTERN.search(output):
-            output = await self._resolve_magazine_chart_slots(output)
-        if _MAGAZINE_DATA_REF_PATTERN.search(output):
-            output = await self._resolve_magazine_data_refs(output)
-        return output
+        from framework.artifacts.magazine_charts import resolve_magazine_payload
 
-    async def _resolve_magazine_data_refs(self, output: str) -> str:
-        """Resolve data-ref="cr_..." attributes in magazine HTML to inline data-values.
+        async def resolve_sources(cache_ids: list[str]) -> dict[str, Any]:
+            await self._prefetch_public_result_sources(cache_ids)
+            return {
+                cache_id: source.value
+                for cache_id in cache_ids
+                if (source := self._public_result_sources.get(cache_id)) is not None
+            }
 
-        Best-effort: if a data-ref attribute is split across chunks, it passes
-        through unresolved (graceful degradation — the chart renders without data).
-        """
-        matches = list(_MAGAZINE_DATA_REF_PATTERN.finditer(output))
-        if not matches:
-            return output
-
-        await self._prefetch_public_result_sources([match.group(2) for match in matches])
-        results = []
-        for match in matches:
-            source = self._public_result_sources.get(match.group(2))
-            results.append(source.value if source is not None else None)
-
-        for match, data in zip(reversed(matches), reversed(results), strict=True):
-            if data is None:
-                continue
-            data_json = _json_for_xml(data, attr=True)
-            replacement = f"data-values='{data_json}'"
-            output = output[: match.start()] + replacement + output[match.end() :]
-
-        return output
+        return await resolve_magazine_payload(output, resolve_sources=resolve_sources)
 
     async def _process_normal_buffer(self) -> str:
         """Process buffer when not inside a tag.
@@ -1350,7 +1116,7 @@ class ArtifactMiddleware:
                 and not self._artifact_type_is_allowed(tag_type)
                 and any(
                     attr.group(1) == "id" and ARTIFACT_ID_PATTERN.fullmatch(attr.group(3))
-                    for attr in _HTML_ATTR_PATTERN.finditer(tag_start)
+                    for attr in HTML_ATTRIBUTE_PATTERN.finditer(tag_start)
                 )
             ):
                 self.generation_feedback = (
@@ -1887,7 +1653,7 @@ class ArtifactMiddleware:
         complete a split close tag in), keeping total scan work O(total
         buffer) over the stream instead of O(total^2).
 
-        Returns the buffer index of the close tag, or -1 if not present.
+        Returns the buffer offset immediately after the close tag, or -1 if absent.
         """
         start = min(self._close_scan_start, len(self.buffer))
         # Case-insensitive search; ASCII tag names keep a fixed matched length.
@@ -1896,13 +1662,7 @@ class ArtifactMiddleware:
         if match is None:
             self._close_scan_start = max(start, len(self.buffer) - len(closing_tag) + 1)
             return -1
-        return match.start()
-
-    def _closing_tag_length(self, closing_tag: str, closing_idx: int) -> int:
-        """Return the matched closing-tag length at ``closing_idx`` (case-insensitive)."""
-        pattern = re.compile(re.escape(closing_tag), re.IGNORECASE)
-        match = pattern.match(self.buffer, closing_idx)
-        return len(match.group(0)) if match else len(closing_tag)
+        return match.end()
 
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.
@@ -1912,22 +1672,15 @@ class ArtifactMiddleware:
         """
         # Look for closing tag
         closing_tag = f"</{self.tag_type}>"
-        self_closing = bool(
-            self.tag_type in self._known_artifact_types() and self.tag_start and self.tag_start.endswith("/>")
-        )
-        closing_idx = 0 if self_closing else self._find_closing_tag(closing_tag)
-        if closing_idx == -1:
+        if self.tag_type in self._known_artifact_types() and self.tag_start and self.tag_start.endswith("/>"):
+            tag_end = len(self.tag_start)
+        else:
+            tag_end = self._find_closing_tag(closing_tag)
+        if tag_end == -1:
             progress_marker = await self._emit_streaming_progress_marker_if_needed()
             if progress_marker:
                 return progress_marker
-
-        if closing_idx != -1:
-            # Found closing tag - extract complete tag content
-            tag_end = (
-                len(self.tag_start)
-                if self_closing
-                else closing_idx + self._closing_tag_length(closing_tag, closing_idx)
-            )
+        else:
             tag_xml = self.buffer[:tag_end]
             remaining = self.buffer[tag_end:]
             if self.tag_type in self._known_artifact_types() and not self._artifact_type_is_allowed(self.tag_type):

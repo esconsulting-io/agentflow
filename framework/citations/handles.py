@@ -1,8 +1,8 @@
 """Citation handles: the short ``cN`` names the model cites sources by.
 
-When a knowledge-base or web-search result is rendered for the model, the
+When a knowledge-base/web-search result or authorized document page is rendered for the model, the
 server gives each citable source a handle (``c1``, ``c2``, ...) from one
-per-conversation counter shared by both source types and by every delegated
+per-conversation counter shared by these source types and by every delegated
 sub-agent of the conversation. The model cites with ``<cite ref="c3"/>``;
 before any text leaves the system the reference is expanded to the full cite
 tag the SPA renders, built from the source's canonical citation.
@@ -12,6 +12,7 @@ names the same source:
 
 - a knowledge-base chunk is identified by its exact ``citation_id``;
 - a web source is identified by its exact ``url``.
+- an attachment or KB document page binds its exact locator, extracted-text SHA256 and line range.
 
 Reference grammar. A cite reference is an opening ``<cite>`` tag whose only
 attribute is ``ref``, double-quoted, naming a handle:
@@ -32,10 +33,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from html import escape
+import json
 import re
 from typing import Any, ClassVar, Literal
+from uuid import UUID
 
-CitationType = Literal["kb", "web"]
+CitationType = Literal["kb", "web", "file", "kb_document", "wiki"]
 
 
 class CitationHandleContractError(ValueError):
@@ -43,7 +46,8 @@ class CitationHandleContractError(ValueError):
 
 
 MAX_CITATION_ORDINAL = 999_999_999
-MAX_CITE_OPENER_CHARS = 2048
+# A 500-character Wiki path may require 12 URI characters per Unicode scalar.
+MAX_CITE_OPENER_CHARS = 8192
 _CITATION_HANDLE_REGEX = r"c[1-9][0-9]{0,8}"
 _CITATION_HANDLE_PATTERN = re.compile(_CITATION_HANDLE_REGEX)
 
@@ -104,7 +108,103 @@ class WebCitation:
         return {"type": "web", **dict(self.attributes())}
 
 
-Citation = KbCitation | WebCitation
+@dataclass(frozen=True, slots=True)
+class PageCitation:
+    """One successfully read source page, identified by exact text digest and line range."""
+
+    citation_type: Literal["file", "kb_document"]
+    locator: str
+    file: str
+    start_line: int
+    end_line: int
+    text_sha256: str
+    kb_name: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.citation_type not in {"file", "kb_document"}:
+            raise ValueError("Unsupported page citation type")
+        _validate_citation_text(self.locator, "locator")
+        _validate_citation_text(self.file, "file")
+        if (
+            type(self.start_line) is not int
+            or type(self.end_line) is not int
+            or not 1 <= self.start_line <= self.end_line
+        ):
+            raise ValueError("Page citation requires an exact positive line range")
+        if not isinstance(self.text_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", self.text_sha256) is None:
+            raise ValueError("Page citation requires an exact text SHA256")
+        if self.citation_type == "kb_document":
+            _validate_citation_text(self.kb_name, "kb_name")
+            from framework.knowledge.citation_locator import parse_kb_document_locator
+
+            parse_kb_document_locator(self.locator)
+        elif self.kb_name is not None:
+            raise ValueError("File citation cannot declare a KB name")
+        elif str(UUID(self.locator)) != self.locator:
+            raise ValueError("File citation requires a canonical attachment UUID")
+
+    @property
+    def source_identity(self) -> str:
+        return json.dumps([self.locator, self.text_sha256, self.start_line, self.end_line], separators=(",", ":"))
+
+    def attributes(self) -> tuple[tuple[str, str], ...]:
+        if self.citation_type == "file":
+            return (
+                ("id", self.locator),
+                ("file", self.file),
+                ("start_line", str(self.start_line)),
+                ("end_line", str(self.end_line)),
+                ("text_sha256", self.text_sha256),
+            )
+        assert self.kb_name is not None
+        return (
+            ("url", self.locator),
+            ("file", self.file),
+            ("kb_name", self.kb_name),
+            ("start_line", str(self.start_line)),
+            ("end_line", str(self.end_line)),
+            ("text_sha256", self.text_sha256),
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "type": self.citation_type,
+            "locator": self.locator,
+            "file": self.file,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "text_sha256": self.text_sha256,
+            "kb_name": self.kb_name,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class WikiCitation:
+    """An exact authorized personal wiki revision, never a pointer to the latest page."""
+
+    locator: str
+    citation_type: ClassVar[CitationType] = "wiki"
+
+    def __post_init__(self) -> None:
+        from framework.wiki.citation import parse_wiki_citation_locator
+
+        parse_wiki_citation_locator(self.locator)
+
+    @property
+    def source_identity(self) -> str:
+        return self.locator
+
+    def attributes(self) -> tuple[tuple[str, str], ...]:
+        from framework.wiki.citation import parse_wiki_citation_locator
+
+        path, _, _ = parse_wiki_citation_locator(self.locator)
+        return (("url", self.locator), ("file", path))
+
+    def to_json(self) -> dict[str, Any]:
+        return {"type": "wiki", "locator": self.locator}
+
+
+Citation = KbCitation | WebCitation | PageCitation | WikiCitation
 
 
 def _validate_citation_text(value: Any, key: str) -> str:
@@ -153,8 +253,24 @@ def citation_from_json(payload: Mapping[str, Any]) -> Citation:
             file=_optional_citation_text(payload, "file"),
             chunk_index=payload["chunk_index"],
         )
+    if citation_type == "wiki":
+        if set(payload) != {"type", "locator"}:
+            raise ValueError("Stored wiki citation has unexpected fields")
+        return WikiCitation(locator=payload["locator"])
     if citation_type == "web":
         return build_web_citation(payload)
+    if citation_type in {"file", "kb_document"}:
+        if set(payload) != {"type", "locator", "file", "start_line", "end_line", "text_sha256", "kb_name"}:
+            raise ValueError("Stored page citation has unexpected fields")
+        return PageCitation(
+            citation_type=citation_type,
+            locator=payload["locator"],
+            file=payload["file"],
+            start_line=payload["start_line"],
+            end_line=payload["end_line"],
+            text_sha256=payload["text_sha256"],
+            kb_name=payload["kb_name"],
+        )
     raise ValueError(f"stored citation has unsupported type {citation_type!r}")
 
 

@@ -18,7 +18,6 @@ can reload one with ``view_file`` after its turn has left history.
 from __future__ import annotations
 
 import asyncio
-import base64
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
@@ -35,10 +34,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
+from framework.document_parsing.native_parser import read_native_document
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
-from framework.vision.image_utils import detail_for_image, inspect_image_file, normalized_image
 from framework.vision.message_formatter import is_ready_vision_file
 from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
 
@@ -247,16 +246,22 @@ class _NormalizedImageCache:
 _normalized_images = _NormalizedImageCache(_ENCODED_CACHE_MAX_BYTES)
 
 
-def _normalize_download(path: str) -> tuple[_Normalized, str]:
+async def _normalize_download(path: str) -> tuple[_Normalized, str]:
     """Validate and normalize a downloaded original; return it with the original's SHA-256. The download is removed."""
     try:
-        sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-        metadata = inspect_image_file(path)
-        data, mime_type = normalized_image(path, metadata)
-        auto_detail = detail_for_image(metadata, Path(path).stat().st_size)
+        data_url, metadata = await read_native_document("image_normalize", path)
+        sha256, auto_detail = metadata.get("sha256"), metadata.get("auto_detail")
+        if (
+            not isinstance(sha256, str)
+            or len(sha256) != 64
+            or any(char not in "0123456789abcdef" for char in sha256)
+            or auto_detail not in ("low", "high")
+            or not data_url.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"))
+        ):
+            raise ValueError("Image parser returned invalid normalization metadata")
     finally:
         Path(path).unlink()
-    return _Normalized(f"data:{mime_type};base64,{base64.b64encode(data).decode('ascii')}", auto_detail), sha256
+    return _Normalized(data_url, auto_detail), sha256
 
 
 async def _with_one_retry(operation: Any, *, event: str, data: dict[str, Any]) -> Any:
@@ -315,7 +320,7 @@ async def _load_image(ref: AttachmentImageRef, metadata: dict[str, Any], *, tena
     except _LOAD_ERRORS as exc:
         raise _temporarily_unavailable(ref) from exc
     try:
-        normalized, sha256 = await asyncio.to_thread(_normalize_download, path)
+        normalized, sha256 = await _normalize_download(path)
     except ValueError as exc:
         raise _not_supplied(ref, "it is malformed or exceeds the vision pixel limits", code="invalid_pixels") from exc
     except OSError as exc:
@@ -484,6 +489,20 @@ def image_parts_as_references(value: Any) -> Any:
     """
     if isinstance(value, Mapping):
         url = _data_url(value) if value.get("type") in ("image_url", "input_image") else None
+        source = value.get("source")
+        if (
+            value.get("type") == "image"
+            and isinstance(source, Mapping)
+            and source.get("type") == "base64"
+            and isinstance(source.get("media_type"), str)
+            and isinstance(source.get("data"), str)
+        ):
+            url = f"data:{source['media_type']};base64,{source['data']}"
+        image = value.get("image")
+        if isinstance(image, Mapping) and isinstance(image.get("source"), Mapping):
+            data = image["source"].get("bytes")
+            if isinstance(image.get("format"), str) and isinstance(data, str):
+                url = f"data:image/{image['format']};base64,{data}"
         if url is not None:
             digest = _url_digest(url)
             reference = _references_by_url_digest.get().get(digest)

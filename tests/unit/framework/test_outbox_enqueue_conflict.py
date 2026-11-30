@@ -9,16 +9,16 @@ deciding whether the losing enqueue is an identical retry or a conflict.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 import pytest
 
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.services import (
     outbox_handlers,  # noqa: F401 - registers HANDLER_RECORD_LLM_USAGE
     outbox_service,
 )
-
-pytestmark = pytest.mark.unit
 
 
 class _FakeResult:
@@ -67,7 +67,30 @@ class _DrainedConflictSession:
 
 
 def _usage_payload() -> dict[str, Any]:
+    charge = ExecutionCharge(
+        source="provider_receipt",
+        lines=(
+            BillableLineItem(
+                meter="request_total",
+                quantity=Decimal(1),
+                unit="request",
+                unit_size=Decimal(1),
+                unit_price=Decimal("0.25"),
+                amount=Decimal("0.25"),
+            ),
+        ),
+        total=Decimal("0.25"),
+        source_reference="receipt-fixture",
+    )
     return {
+        "accounting_contract_version": 1,
+        "billable_line_items": [line.to_payload() for line in charge.lines],
+        "charge_source": charge.source,
+        "charge_currency": charge.currency,
+        "charge_digest": charge.digest,
+        "charge_source_reference": charge.source_reference,
+        "billing_scope_id": "fixture-openai",
+        "credential_version_id": "fixture-credential",
         "usage_event_key": "evt-1",
         "tenant_name": "tenant-a",
         "user_id": "afp:v1:alice",
@@ -90,7 +113,6 @@ def _usage_payload() -> dict[str, Any]:
         ("user_id", " afp:v1:alice", "user_id"),
     ],
 )
-@pytest.mark.asyncio
 async def test_enqueue_rejects_padded_typed_usage_fields(field: str, value: str, message: str) -> None:
     payload = _usage_payload()
     payload[field] = value
@@ -101,7 +123,6 @@ async def test_enqueue_rejects_padded_typed_usage_fields(field: str, value: str,
         )
 
 
-@pytest.mark.asyncio
 async def test_enqueue_conflict_row_drained_accepts_matching_durable_event() -> None:
     payload = _usage_payload()
     digest = outbox_service.LlmUsageOutboxPayload.decode(payload).usage_event_digest
@@ -114,7 +135,6 @@ async def test_enqueue_conflict_row_drained_accepts_matching_durable_event() -> 
     assert any("SELECT usage_event_digest FROM llm_usage_events" in stmt for stmt in session.statements)
 
 
-@pytest.mark.asyncio
 async def test_enqueue_conflict_row_drained_rejects_different_durable_event() -> None:
     session = _DrainedConflictSession(durable_digest="0" * 64)
 
@@ -122,7 +142,6 @@ async def test_enqueue_conflict_row_drained_rejects_different_durable_event() ->
         await outbox_service.enqueue_outbox_in_session(session, outbox_service._LLM_USAGE_HANDLER, _usage_payload())
 
 
-@pytest.mark.asyncio
 async def test_enqueue_conflict_row_drained_without_durable_event_is_indeterminate() -> None:
     session = _DrainedConflictSession()
 

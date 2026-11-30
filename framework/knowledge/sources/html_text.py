@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 import re
 
 from bs4 import BeautifulSoup, Tag
 from bs4.element import NavigableString
 
-from framework.utils.timeout_utils import run_with_timeout
+from framework.document_parsing.native_parser import read_native_document
 
 _CONTENT_ROOT_SELECTORS = (
     "main",
@@ -177,8 +176,4 @@ def extract_html_text(soup: BeautifulSoup, *, full_document: bool = False) -> st
 async def read_html(file_path: str) -> tuple[str, dict]:
     """Read every document section while excluding executable and navigation markup."""
 
-    def read_sync():
-        soup = BeautifulSoup(Path(file_path).read_text(encoding="utf-8"), "html.parser")
-        return extract_html_text(soup, full_document=True), {}
-
-    return await run_with_timeout(read_sync, wrap_errors=False)
+    return await read_native_document("knowledge_html", file_path)

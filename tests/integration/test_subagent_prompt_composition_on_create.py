@@ -3,7 +3,7 @@
 Creation applies the composition in the same transaction as the agent row and
 guardrail seeding, so a bad composition rolls the whole create back and a valid
 one leaves the new agent on a per-agent config row (not read-time defaults).
-These exercise the real ``SubAgentService.create_sub_agent`` workflow against a
+These exercise the real ``AgentConfigurationService.create_sub_agent`` workflow against a
 tenant database — the exact path the create endpoint drives.
 """
 
@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.configuration_service import AgentConfigurationService, InvalidPromptCompositionError
 from framework.agents.new_agent_template import PROSPECTIVE_AGENT_NAME as _PROSPECTIVE_AGENT_NAME
 from framework.database.base import PromptRevisionConflict
 from framework.database.connection import close_database, get_database, set_current_tenant
@@ -25,7 +26,6 @@ from framework.prompts.catalog import default_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.subagent_service import InvalidPromptCompositionError, SubAgentService
 from tests.utils.real_data_factory import RealTestDataFactory
 
 # Mirror the CI-running integration suites (see tests/integration/api/
@@ -56,7 +56,7 @@ async def _create_parent_agent(db) -> str:
     IDs, no dependence on pre-existing tenant data), matching the sibling
     integration suites (tests/integration/test_kb_capability_lifecycle.py,
     tests/integration/test_postgres_integration.py) that persist agents via
-    ``db.create_agent`` so ``SubAgentService`` can resolve the parent by id.
+    ``db.create_agent`` so ``AgentConfigurationService`` can resolve the parent by id.
     """
     agent_id = RealTestDataFactory.create_unique_id("prompt-composition-parent")
     await db.create_agent(
@@ -109,14 +109,16 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
         defaults = await _prospective_sub_agent_defaults()
-        created = await SubAgentService.create_agent(
+        created = await AgentConfigurationService.create_agent(
             user_id=TEST_USER_ID,
             name=f"NoComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
             **_EMPTY_CREATE_RESOURCES,
             parent_ids=[parent_id],
         )
-        assert await SubAgentService.list_active_parent_ids_by_child([created.id]) == {created.id: [parent_id]}
+        assert await AgentConfigurationService.list_active_parent_ids_by_child([created.id]) == {
+            created.id: [parent_id]
+        }
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
         assert config.revision == 1
@@ -149,7 +151,7 @@ async def test_create_with_customized_block_ids_persists_composition() -> None:
         dropped = defaults[-1]
         customized = [defaults[1], defaults[0], *defaults[2:-1]]
 
-        created = await SubAgentService.create_agent(
+        created = await AgentConfigurationService.create_agent(
             user_id=TEST_USER_ID,
             name=f"CustomComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
@@ -208,7 +210,7 @@ async def test_create_with_code_agent_name_and_customized_composition_is_rejecte
         agents_before = await _row_count(db, "agents")
         configs_before = await _row_count(db, "prompt_configs")
         with pytest.raises(ValueError, match="collides with a built-in agent"):
-            await SubAgentService.create_agent(
+            await AgentConfigurationService.create_agent(
                 user_id=TEST_USER_ID,
                 name=collision_name,
                 description="temporary integration-test sub-agent",
@@ -255,7 +257,6 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             agent_name=_PROSPECTIVE_AGENT_NAME,
             role=ExecutionType.SUB_AGENT.value,
             block_ids=[],
-            custom_instructions=None,
             block_mutations=[mutation],
         )
         projected_catalog = await load_agent_prompt_block_catalog(
@@ -267,7 +268,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
         block_ids = [new_block_id, *_removable_block_ids(projected_catalog)]
         assert new_block_id in block_ids
 
-        created = await SubAgentService.create_agent(
+        created = await AgentConfigurationService.create_agent(
             user_id=TEST_USER_ID,
             name=f"MutationComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
@@ -295,7 +296,7 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
     try:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
-        created = await SubAgentService.create_agent(
+        created = await AgentConfigurationService.create_agent(
             user_id=TEST_USER_ID,
             name=f"TargetIsolation {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
@@ -326,7 +327,6 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
                 agent_id=created.id,
                 agent_name=created.name,
                 block_ids=[*before.block_ids, foreign_block],
-                custom_instructions=None,
                 actor_user_id=TEST_USER_ID,
                 expected_revision=before.revision,
                 block_mutations=[],
@@ -351,7 +351,7 @@ async def test_create_with_unknown_block_id_rolls_back_atomically() -> None:
         guardrails_before = await _row_count(db, "agent_guardrails")
         configs_before = await _row_count(db, "prompt_configs")
         with pytest.raises(InvalidPromptCompositionError):
-            await SubAgentService.create_agent(
+            await AgentConfigurationService.create_agent(
                 user_id=TEST_USER_ID,
                 name=name,
                 description="temporary integration-test sub-agent",
@@ -381,7 +381,7 @@ async def test_create_with_update_mutation_rolls_back_atomically() -> None:
         # An update mutation references a block that cannot exist for a
         # brand-new agent; the service must reject it loudly, not coerce it.
         with pytest.raises(InvalidPromptCompositionError):
-            await SubAgentService.create_agent(
+            await AgentConfigurationService.create_agent(
                 user_id=TEST_USER_ID,
                 name=name,
                 description="temporary integration-test sub-agent",

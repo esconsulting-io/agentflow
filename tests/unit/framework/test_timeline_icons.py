@@ -7,7 +7,6 @@ from framework.artifacts.custom_renderer import validate_custom_artifact_compone
 from framework.artifacts.inline_visuals import TimelineContent
 from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
 SOURCE = '@surface plan catalog=basic\n@root\n<Timeline id="events" label="Milestones" rows="{{/events}}" />'
 
 

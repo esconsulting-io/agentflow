@@ -38,6 +38,10 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.migration_models import ConversationCitationHandle
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.integrations import web_search as web_search_selection
+from framework.integrations.web_search_providers.contract import EXCERPT_TARGET_CHARS
+from framework.integrations.web_search_providers.exa import EXA_SEARCH_ENDPOINT
+from framework.integrations.web_search_providers.parallel import PARALLEL_SEARCH_ENDPOINT
+from framework.integrations.web_search_providers.perplexity import PERPLEXITY_SEARCH_ENDPOINT
 from framework.models.executable import Event, EventType
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
@@ -50,10 +54,6 @@ from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import search_web as search_web_module
 from tools.research.search_web import search_web, search_web_text
-from tools.research.web_search_providers.contract import EXCERPT_TARGET_CHARS
-from tools.research.web_search_providers.exa import EXA_SEARCH_ENDPOINT
-from tools.research.web_search_providers.parallel import PARALLEL_SEARCH_ENDPOINT
-from tools.research.web_search_providers.perplexity import PERPLEXITY_SEARCH_ENDPOINT
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
@@ -114,6 +114,7 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
     """Provision, migrate, and bootstrap two disposable tenant databases."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("search_web integration tests require DATABASE_URL for disposable tenant databases")
+    clear_context()
     provisioner = TenantProvisioner()
     created: list[str] = []
     try:

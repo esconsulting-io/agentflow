@@ -6,7 +6,7 @@ prompt blocks come from the context-block builder, skills and knowledge bases go
 read-only.
 
 ``ask_agent`` (opt-in per exposure) runs a full agent turn through the same chat pipeline as SPA chat, as the
-signed-in user: ``app.mcp_server.delegation`` mints that user's own Syncly API token, so the agent's tools get the
+signed-in user: ``app.mcp_server.delegation`` mints that user's own upstream API token, so the agent's tools get the
 user's permissions and audit identity. Runs are deduplicated and outlive one call (``framework.agent_mcp.run_service``),
 and approval prompts are declined because MCP clients cannot answer them mid-turn.
 """
@@ -142,7 +142,7 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
         title="Ask the agent",
         description=(
             "Send a message to this agent and get its answer. The agent works as you, with its own tools, skills and "
-            "knowledge, and with your Syncly permissions, so it can create and change records. Pass the returned "
+            "knowledge, and with your permissions, so it can create and change records. Pass the returned "
             "conversation_id to continue the same conversation. If the agent is still working when this call "
             "returns, the result has status 'running': call get_agent_run with its run_id; do not resend the message. "
             "An identical message on the same conversation reuses any unfinished run, even if completion is "
@@ -319,10 +319,10 @@ async def _get_skill(context: AgentMcpRequestContext, arguments: dict[str, Any])
 
 
 async def _list_knowledgebases(context: AgentMcpRequestContext, _arguments: dict[str, Any]) -> dict[str, Any]:
-    from tools.internal.retrieval import available_knowledge_bases_for_agent
-
     if "retrieval" not in context.available_tool_names:
         return {"knowledge_bases": []}
+    from tools.internal.retrieval import available_knowledge_bases_for_agent
+
     runtime = _tool_runtime(context, call_id=build_call_id("agent_mcp"))
     with tool_runtime_scope(runtime):
         knowledge_bases = await available_knowledge_bases_for_agent(context.agent_id)
@@ -380,7 +380,7 @@ async def _execute_run(
     from fastapi import HTTPException
     from fastapi.security import HTTPAuthorizationCredentials
 
-    from app.endpoints.execution import _chat_with_agent_impl
+    from app.agent_start_service import execute_agent_chat
     from app.endpoints.shared import BaseAgentRequest
     from app.mcp_server.delegation import delegated_user
     from app.mcp_server.oauth.upstream import UpstreamDelegationError
@@ -397,7 +397,7 @@ async def _execute_run(
             stream=False,
         )
         request._non_interactive_client = True
-        response = await _chat_with_agent_impl(
+        response = await execute_agent_chat(
             request=request,
             id=context.agent_id,
             current_user=user.principal,

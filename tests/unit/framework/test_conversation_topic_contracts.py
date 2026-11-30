@@ -8,8 +8,6 @@ import pytest
 from app.endpoints import conversation_topics as endpoint
 from framework.conversation_topics.models import Classification, Topic, TopicSettings, classification_format
 
-pytestmark = pytest.mark.unit
-
 
 def catalog():
     return [

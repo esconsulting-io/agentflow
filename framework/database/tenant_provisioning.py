@@ -16,6 +16,8 @@ Usage:
 """
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 import json
 import os
@@ -24,12 +26,21 @@ import sys
 import asyncpg
 import psycopg
 from psycopg import sql
-from sqlalchemy.engine.url import URL, make_url
+from sqlalchemy.engine.url import URL
 
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
+from framework.database.tenant_provisioning_state import (
+    ProvisioningBusy,
+    catalog_settings,
+    provisioning_lock,
+    read_receipt,
+    receipt_statement,
+)
+from framework.database_endpoint import DatabaseEndpoint
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
 
 logger = get_logger()
 
@@ -48,19 +59,6 @@ class TenantDeprovisionResult:
         return self.database_dropped or self.s3_bucket_deleted
 
 
-def _url_attr(url: URL | None, name: str):
-    if url is None:
-        return None
-    return getattr(url, name)
-
-
-def _first_env_value(*names: str) -> str | None:
-    for name in names:
-        if name in os.environ:
-            return os.environ[name]
-    return None
-
-
 class TenantProvisioner:
     """
     Service for provisioning new tenant databases.
@@ -72,43 +70,18 @@ class TenantProvisioner:
 
     def __init__(self):
         """Initialize the provisioner with connection parameters."""
-        database_url = os.environ.get("DATABASE_URL")
-        parsed_url = make_url(database_url) if database_url else None
-
-        self.host = (
-            os.environ.get("POSTGRES_HOST") or os.environ.get("AURORA_ENDPOINT") or _url_attr(parsed_url, "host")
-        )
-        self.port = int(
-            os.environ.get("POSTGRES_PORT") or os.environ.get("AURORA_PORT") or _url_attr(parsed_url, "port") or "5432"
-        )
-        self.username = (
-            os.environ.get("POSTGRES_USER") or os.environ.get("AURORA_USERNAME") or _url_attr(parsed_url, "username")
-        )
-        self.password = _first_env_value("POSTGRES_PASSWORD", "AURORA_PASSWORD") or _url_attr(parsed_url, "password")
+        self._endpoint = DatabaseEndpoint.from_env()
+        url = self._endpoint.url
+        self.host = url.host
+        self.port = url.port or 5432
+        self.username = url.username
+        self.password = url.password
         self.admin_database = os.environ.get("POSTGRES_ADMIN_DB", "postgres")
-
         if not self.host or not self.username or self.password is None:
-            raise RuntimeError(
-                "Tenant provisioning database configuration is incomplete. Set POSTGRES_*, AURORA_*, "
-                "or DATABASE_URL so the provisioner can connect to PostgreSQL."
-            )
+            raise RuntimeError("Tenant provisioning database configuration is incomplete")
 
     def _build_connection_url(self, database: str, *, drivername: str = "postgresql+asyncpg") -> URL:
-        """Build a tenant-scoped connection URL.
-
-        Uses ``sqlalchemy.engine.url.URL.create`` so the password is properly
-        percent-encoded (passwords containing ``@`` / ``/`` / ``:`` would
-        otherwise corrupt a hand-built f-string DSN), matching the pattern
-        used in ``framework/database/connection.py``.
-        """
-        return URL.create(
-            drivername=drivername,
-            username=self.username,
-            password=self.password,
-            host=self.host,
-            port=self.port,
-            database=database,
-        )
+        return self._endpoint.url_for(database, drivername=drivername)
 
     def _get_admin_connection_string(self) -> str:
         """Get connection string for admin database (to create new databases)."""
@@ -130,6 +103,16 @@ class TenantProvisioner:
             autocommit=True,
         )
 
+    def _tenant_resource_name(self, tenant: str) -> str:
+        tenant = validate_tenant_name(tenant)
+        protected = excluded_tenant_database_names(os.environ) | {self.admin_database.strip().lower()}
+        health_database = os.environ.get("DB_HEALTHCHECK_DATABASE", "").strip().lower()
+        if health_database:
+            protected.add(health_database)
+        if tenant in protected:
+            raise ValueError("Infrastructure databases cannot be tenant lifecycle targets")
+        return tenant
+
     async def database_exists(self, tenant: str) -> bool:
         """Check if a database already exists for the tenant."""
         tenant = validate_tenant_name(tenant)
@@ -146,6 +129,52 @@ class TenantProvisioner:
             return result is not None
         finally:
             await conn.close()
+
+    @asynccontextmanager
+    async def _provisioning_session(self, tenant: str) -> AsyncIterator[psycopg.AsyncConnection]:
+        connection = await self._connect_admin_database()
+        try:
+            async with provisioning_lock(connection, tenant):
+                yield connection
+        finally:
+            await connection.close()
+
+    async def provisioning_status(self, tenant: str) -> tuple[bool, bool]:
+        """Distinguish an allocated database from a completed, migrated tenant."""
+        from framework.database.schema_readiness import current_lineages
+        from framework.extensions.migrations import build_migration_plan
+
+        tenant = validate_tenant_name(tenant)
+        connection = await self._connect_admin_database()
+        try:
+            settings = await catalog_settings(connection, tenant)
+        finally:
+            await connection.close()
+        if settings is None:
+            return False, False
+        receipt = read_receipt(settings)
+        from framework.database.tenant_provisioning_jobs import operation
+
+        queued_operation = operation(receipt)
+        if queued_operation is not None and queued_operation["status"] != "completed":
+            return True, False
+        if f"agentflow.tenant={tenant}" not in settings or (
+            receipt is not None and (receipt["phase"] != "complete" or receipt["model_defaults_pending"])
+        ):
+            return True, False
+        heads = next(
+            (
+                value.removeprefix("agentflow.migration_heads=")
+                for value in settings
+                if value.startswith("agentflow.migration_heads=")
+            ),
+            None,
+        )
+        try:
+            applied = json.loads(heads) if heads is not None else None
+        except ValueError:
+            return True, False
+        return True, isinstance(applied, dict) and current_lineages(build_migration_plan(), applied)
 
     async def create_database(self, tenant: str) -> bool:
         """
@@ -200,11 +229,28 @@ class TenantProvisioner:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout_bytes, stderr_bytes = await proc.communicate()
+        try:
+            stdout_bytes, stderr_bytes = await proc.communicate()
+        except asyncio.CancelledError:
+            from framework.utils.async_tasks import await_cancellation_safe
+
+            async def stop_migration() -> None:
+                if proc.returncode is None:
+                    with suppress(ProcessLookupError):
+                        proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.communicate(), timeout=5)
+                except TimeoutError:
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.communicate()
+
+            await await_cancellation_safe(stop_migration())
+            raise
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         if proc.returncode != 0:
-            logger.error(f"Migration plan failed for tenant '{tenant}': {stderr}")
+            logger.error(f"Migration plan failed for tenant '{tenant}': {redact_text(stderr)}")
             raise RuntimeError(f"Migration failed: {redact_text(stderr)}")
         logger.debug(f"Ran migrations for tenant '{tenant}': {stdout.strip()}")
 
@@ -239,14 +285,13 @@ class TenantProvisioner:
             logger.warning(f"Bootstrap module not available for tenant '{tenant}': {e}")
             raise
 
-    async def initialize_model_defaults(self, tenant: str) -> None:
-        """Save current model defaults for a database created by this provision call: the enabled model selection and
+    async def initialize_model_defaults(self, tenant: str, *, provisioning_receipt: dict | None = None) -> None:
+        """Save current model defaults for a database with a verified creation receipt: the enabled model selection and
         the workspace default image model it implies.
 
         Historical migrations retain their original model snapshots. Call this
-        only after migrating a newly created database so retries and existing
-        tenants retain their saved selections. Failure uses the provisioner's
-        existing caller-owned rollback contract.
+        only after migrating a newly created database. The defaults and clearing
+        the pending intent commit together so retries preserve later saved choices.
         """
         from framework.extensions.loader import load_configured_extensions
         from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
@@ -277,6 +322,9 @@ class TenantProvisioner:
                 )
                 if row_id is None:
                     raise RuntimeError("Tenant configuration row is missing after migrations.")
+                if provisioning_receipt is not None:
+                    completed = {**provisioning_receipt, "model_defaults_pending": False}
+                    await connection.execute(receipt_statement(tenant, completed).as_string())
         finally:
             await connection.close()
 
@@ -306,12 +354,14 @@ class TenantProvisioner:
         run_migrations: bool = True,
         seed_data: bool = True,
         provision_s3_bucket: bool = True,
+        *,
+        operation_id: str | None = None,
     ) -> dict:
         """
         Full tenant provisioning workflow.
 
-        1. Provision tenant S3 bucket
-        2. Create PostgreSQL database
+        1. Create PostgreSQL database and record durable intent
+        2. Provision tenant S3 bucket
         3. Run Alembic migrations
         4. Seed default data via ``bootstrap_tenant`` (idempotent system-data sync)
 
@@ -329,7 +379,7 @@ class TenantProvisioner:
         Returns:
             Dictionary with provisioning status
         """
-        tenant = validate_tenant_name(tenant)
+        tenant = self._tenant_resource_name(tenant)
         result = {
             "tenant": tenant,
             "database_created": False,
@@ -340,29 +390,87 @@ class TenantProvisioner:
             "errors": [],
         }
 
-        # Step 1: Provision S3 first so naming or IAM failures do not leave a
-        # newly-created database for a tenant that still cannot upload files.
-        if provision_s3_bucket:
-            result["s3_bucket"], result["s3_bucket_created"] = await self.provision_s3_bucket(tenant)
+        from framework.database.tenant_provisioning_jobs import operation
 
-        # Step 2: Create database — raises on failure (nothing to roll back).
-        result["database_created"] = await self.create_database(tenant)
+        async with self._provisioning_session(tenant) as connection:
+            # A discovered operation may have been removed before this worker acquired the lock.
+            if operation_id is None:
+                result["database_created"] = await self.create_database(tenant)
+            settings = await catalog_settings(connection, tenant)
+            if operation_id is not None and settings is None:
+                raise ProvisioningBusy("Provisioning operation was removed or superseded")
+            receipt = read_receipt(settings or [])
+            if receipt is None:
+                receipt = {"version": 1, "model_defaults_pending": result["database_created"]}
+            queued_operation = operation(receipt)
+            if operation_id is None:
+                if queued_operation is not None and queued_operation["status"] in {"queued", "running"}:
+                    raise ProvisioningBusy("A queued provisioning operation owns this tenant")
+                receipt.pop("operation", None)  # An explicit legacy rerun supersedes the current ticket.
+                queued_operation = None
+            else:
+                if queued_operation is None or queued_operation["id"] != operation_id:
+                    raise ProvisioningBusy("Provisioning operation was superseded")
+                if queued_operation["status"] == "completed":
+                    return queued_operation["result"]
+                if queued_operation["status"] == "failed":
+                    raise ProvisioningBusy("Failed provisioning requires explicit operator retry")
+                options = {
+                    "run_migrations": run_migrations,
+                    "seed_data": seed_data,
+                    "provision_s3_bucket": provision_s3_bucket,
+                }
+                if queued_operation["options"] != options:
+                    raise ProvisioningBusy("Provisioning operation options changed")
+                queued_operation["status"] = "running"
+                queued_operation["attempts"] = queued_operation.get("attempts", 0) + 1
+                result["database_created"] = queued_operation["database_created"]
+            try:
 
-        # Step 3: Run migrations — raises on failure so callers see a
-        # half-provisioned tenant explicitly rather than via a quiet ``errors``
-        # list that silently propagates into lazy-bootstrap on first request.
-        if run_migrations:
-            await self.run_migrations(tenant)
-            result["migrations_run"] = True
-            if result["database_created"]:
-                await self.initialize_model_defaults(tenant)
+                async def phase(name: str) -> None:
+                    receipt["phase"] = name
+                    await connection.execute(receipt_statement(tenant, receipt))
 
-        # Step 4: Bootstrap system data. Must be explicit (not lazy) so a crash
-        # between "create DB" and "first request" cannot leave a tenant that
-        # lazy-bootstrap later treats as fresh.
-        if seed_data and result["migrations_run"]:
-            await self.seed_default_data(tenant)
-            result["data_seeded"] = True
+                # Record intent before storage effects, and keep the last attempted stage on failure.
+                await phase("storage")
+                if provision_s3_bucket:
+                    result["s3_bucket"], result["s3_bucket_created"] = await self.provision_s3_bucket(tenant)
+
+                if run_migrations:
+                    await phase("migrations")
+                    await self.run_migrations(tenant)
+                    result["migrations_run"] = True
+                    if receipt["model_defaults_pending"]:
+                        await phase("model_defaults")
+                        await self.initialize_model_defaults(tenant, provisioning_receipt=receipt)
+                        receipt["model_defaults_pending"] = False
+
+                if seed_data and result["migrations_run"]:
+                    await phase("bootstrap")
+                    await self.seed_default_data(tenant)
+                    result["data_seeded"] = True
+
+                if result["migrations_run"]:
+                    await phase("registration")
+                    await asyncio.to_thread(
+                        register_migrated_tenant,
+                        tenant,
+                        database_url=self._build_connection_url(tenant, drivername="postgresql").render_as_string(
+                            hide_password=False
+                        ),
+                    )
+                if queued_operation is not None:
+                    queued_operation.update(status="completed", result=result)
+                    queued_operation.pop("error_code", None)
+                await phase("complete")
+            except BaseException as error:
+                if queued_operation is not None:
+                    from framework.utils.async_tasks import await_cancellation_safe
+
+                    queued_operation["status"] = "queued" if isinstance(error, asyncio.CancelledError) else "failed"
+                    queued_operation["error_code"] = f"provisioning_interrupted:{type(error).__name__}"
+                    await await_cancellation_safe(connection.execute(receipt_statement(tenant, receipt)))
+                raise
 
         logger.info(f"Tenant provisioning complete for '{tenant}': {result}")
         return result
@@ -390,47 +498,48 @@ class TenantProvisioner:
         Returns:
             Per-resource deletion status for this attempt
         """
-        tenant = validate_tenant_name(tenant)
-        database_exists = await self.database_exists(tenant)
-        s3_bucket = None
-        s3_bucket_deleted = False
-        if deprovision_s3_bucket:
-            s3_bucket, s3_bucket_deleted = await self.deprovision_s3_bucket(tenant)
+        tenant = self._tenant_resource_name(tenant)
+        async with self._provisioning_session(tenant):
+            database_exists = await self.database_exists(tenant)
+            s3_bucket = None
+            s3_bucket_deleted = False
+            if deprovision_s3_bucket:
+                s3_bucket, s3_bucket_deleted = await self.deprovision_s3_bucket(tenant)
 
-        if not database_exists:
-            logger.warning(f"Database for tenant '{tenant}' does not exist")
-            return TenantDeprovisionResult(
-                tenant=tenant,
-                database_dropped=False,
-                s3_bucket=s3_bucket,
-                s3_bucket_deleted=s3_bucket_deleted,
-            )
-
-        conn = await self._connect_admin_database()
-        try:
-            if force:
-                # Terminate existing connections
-                await conn.execute(
-                    """
-                    SELECT pg_terminate_backend(pg_stat_activity.pid)
-                    FROM pg_stat_activity
-                    WHERE pg_stat_activity.datname = %s
-                    AND pid <> pg_backend_pid()
-                """,
-                    (tenant,),
+            if not database_exists:
+                logger.warning(f"Database for tenant '{tenant}' does not exist")
+                return TenantDeprovisionResult(
+                    tenant=tenant,
+                    database_dropped=False,
+                    s3_bucket=s3_bucket,
+                    s3_bucket_deleted=s3_bucket_deleted,
                 )
 
-            drop_database_sql = sql.SQL("DROP DATABASE {}").format(sql.Identifier(tenant))
-            await conn.execute(drop_database_sql)
-            logger.info(f"Dropped database for tenant '{tenant}'")
-            return TenantDeprovisionResult(
-                tenant=tenant,
-                database_dropped=True,
-                s3_bucket=s3_bucket,
-                s3_bucket_deleted=s3_bucket_deleted,
-            )
-        finally:
-            await conn.close()
+            conn = await self._connect_admin_database()
+            try:
+                if force:
+                    # Terminate existing connections
+                    await conn.execute(
+                        """
+                        SELECT pg_terminate_backend(pg_stat_activity.pid)
+                        FROM pg_stat_activity
+                        WHERE pg_stat_activity.datname = %s
+                        AND pid <> pg_backend_pid()
+                    """,
+                        (tenant,),
+                    )
+
+                drop_database_sql = sql.SQL("DROP DATABASE {}").format(sql.Identifier(tenant))
+                await conn.execute(drop_database_sql)
+                logger.info(f"Dropped database for tenant '{tenant}'")
+                return TenantDeprovisionResult(
+                    tenant=tenant,
+                    database_dropped=True,
+                    s3_bucket=s3_bucket,
+                    s3_bucket_deleted=s3_bucket_deleted,
+                )
+            finally:
+                await conn.close()
 
 
 # Convenience function for use in Lambda/serverless contexts

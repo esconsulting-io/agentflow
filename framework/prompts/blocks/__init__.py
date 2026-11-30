@@ -13,13 +13,14 @@ package so their registration side-effects run before any prompt renders.
 
 from pathlib import Path
 
-from framework.content_paths import base_content_roots, bundled_pack_content_roots, extension_content_roots
+from framework.content_paths import ContentSource, content_sources
 from framework.prompts.discovery import default_prompt_root, discover_prompts
 
 
-def _discover_prompt_roots(roots: list[Path]) -> None:
-    for root in roots:
-        discover_prompts(root, skip_existing=True, raise_on_failure=True)
+def _discover_prompt_roots(sources: list[ContentSource]) -> None:
+    for source in sources:
+        if source.root is not None:
+            discover_prompts(source.root, skip_existing=True, raise_on_failure=True, source_layer=source.layer)
 
 
 _discovered_extension_prompt_roots: set[Path] = set()
@@ -31,16 +32,22 @@ def discover_extension_prompts() -> None:
     Startup paths call this both when this package is first imported and again
     once extension registration completes; each root is scanned only once.
     """
-    new_roots = [root for root in extension_content_roots("prompts") if root not in _discovered_extension_prompt_roots]
+    new_roots = [
+        source
+        for source in content_sources("prompts", framework_root=default_prompt_root())
+        if source.layer == "extension"
+        and source.root is not None
+        and source.root not in _discovered_extension_prompt_roots
+    ]
     _discover_prompt_roots(new_roots)
-    _discovered_extension_prompt_roots.update(new_roots)
+    _discovered_extension_prompt_roots.update(source.root for source in new_roots if source.root is not None)
 
 
 _discover_prompt_roots(
     [
-        *base_content_roots("prompts"),
-        default_prompt_root(),
-        *bundled_pack_content_roots("prompts"),
+        source
+        for source in content_sources("prompts", framework_root=default_prompt_root())
+        if source.layer != "extension" and source.root is not None
     ]
 )
 discover_extension_prompts()

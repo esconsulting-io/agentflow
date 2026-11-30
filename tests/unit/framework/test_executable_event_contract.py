@@ -33,8 +33,6 @@ from framework.streaming.event_json import event_to_base_dict, event_to_public_d
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.runtime_context import build_tool_runtime_context
 
-pytestmark = pytest.mark.unit
-
 
 @pytest.mark.parametrize("category", [None, "internal_error", "unexpected_category", "provider_unknown", []])
 def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback(category):
@@ -51,6 +49,8 @@ def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback(ca
     public = event_to_public_dict(event)
 
     assert public["content"] == {
+        "code": "internal_error",
+        "message": "We couldn't complete your request. Please try again.",
         "error_type": "RuntimeError",
         "error_message": "We couldn't complete your request. Please try again.",
         "error_category": "internal_error",
@@ -119,6 +119,7 @@ def test_public_projection_preserves_classification_without_private_diagnostics(
         "retry_after_seconds": 30,
         "tool_name": "lookup",
     }
+    expected.update(code=category, message=expected["error_message"])
     if category == "tool_failure":
         expected["error_info"] = {
             "tool_name": "lookup",
@@ -567,24 +568,24 @@ async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
     provider,
     model,
 ):
-    record_agent_text_segment = AsyncMock()
-    monkeypatch.setattr(
-        "framework.services.execution_service.ExecutionService.record_agent_text_segment",
-        record_agent_text_segment,
-    )
+    terminal_outbox = AsyncMock(return_value="terminal-write")
+    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", terminal_outbox)
     monkeypatch.setattr(
         "framework.services.execution_service.ExecutionService.log_execution_metrics",
         AsyncMock(),
     )
 
-    events = [
-        event
-        async for event in agent_class(name="payment_failure").run(
-            "hello",
-            call_id=call_id,
-            conversation_id=conversation_id,
-        )
-    ]
+    from framework.database.connection import tenant_context
+
+    async with tenant_context("payment-failure-test"):
+        events = [
+            event
+            async for event in agent_class(name="payment_failure").run(
+                "hello",
+                call_id=call_id,
+                conversation_id=conversation_id,
+            )
+        ]
 
     expected_classification = {
         "error_source": "provider",
@@ -597,8 +598,9 @@ async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
     error_content = next(event.content for event in events if event.type == EventType.ERROR)
     assert expected_classification.items() <= error_content.items()
 
-    record_agent_text_segment.assert_awaited_once()
-    persisted = record_agent_text_segment.await_args.kwargs
+    terminal_outbox.assert_awaited_once()
+    assert terminal_outbox.await_args.args[0] == "record_text_segment"
+    persisted = terminal_outbox.await_args.args[1]
     assistant = TimelineBuilder(
         [
             ConversationPartData(
@@ -1157,6 +1159,27 @@ async def test_executable_llmobs_close_failure_does_not_block_end_event(monkeypa
     assert annotate_calls == ["annotate"]
     assert events[-1].type == EventType.END
     assert events[-1].content["result"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("executable", "terminal_event"), [(_SimpleTool, EventType.END), (_NonRetryableFailingTool, EventType.ERROR)]
+)
+async def test_apm_failure_closes_owned_span_once_and_preserves_terminal_event(monkeypatch, executable, terminal_event):
+    from unittest.mock import MagicMock
+
+    span_context = MagicMock()
+    span_context.__enter__.return_value.set_metric.side_effect = RuntimeError("metric failed")
+    span_context.__exit__.side_effect = RuntimeError("close failed")
+    monkeypatch.setattr("framework.observability.tracing.start_span", lambda *_args, **_kwargs: span_context)
+    events = [
+        event
+        async for event in executable(name="trace_failure").run(
+            runtime=build_tool_runtime_context(call_id="apm_failure"), input="{}", call_id="apm_failure", stream=True
+        )
+    ]
+    assert sum(event.type == terminal_event for event in events) == 1
+    span_context.__exit__.assert_called_once_with(None, None, None)
 
 
 @pytest.mark.asyncio

@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from framework.integrations.manifests import IntegrationManifest, IntegrationProbeBinding
+from framework.extensions import IntegrationManifest, IntegrationProbeBinding, ProbeResult, register_integration_probe
+from framework.extensions.api.integrations import get_registered_integration_probe
 from framework.integrations.probes import (
     INTEGRATION_PROBES,
-    ProbeResult,
-    register_integration_probe,
     validate_integration_probe_bindings,
 )
-
-pytestmark = pytest.mark.unit
 
 
 async def _customer_probe(_credentials: dict[str, str]) -> ProbeResult:
@@ -40,7 +37,9 @@ def test_customer_probe_registration_and_manifest_validation(monkeypatch: pytest
     with pytest.raises(ValueError, match="unregistered probes"):
         validate_integration_probe_bindings()
 
+    assert get_registered_integration_probe("customer_service") is None
     register_integration_probe("customer_service", _customer_probe)
+    assert get_registered_integration_probe("customer_service") is _customer_probe
     validate_integration_probe_bindings()
 
     with pytest.raises(ValueError, match="already registered"):
@@ -50,3 +49,5 @@ def test_customer_probe_registration_and_manifest_validation(monkeypatch: pytest
 def test_customer_probe_rejects_noncanonical_identifier() -> None:
     with pytest.raises(ValueError, match="lowercase snake_case"):
         register_integration_probe("Customer Service", _customer_probe)
+    with pytest.raises(ValueError, match="lowercase snake_case"):
+        get_registered_integration_probe("Customer Service")

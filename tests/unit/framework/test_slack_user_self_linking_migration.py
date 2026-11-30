@@ -6,8 +6,6 @@ import pytest
 
 from framework.identity.principal import PrincipalRef
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _migration():
     return importlib.reload(importlib.import_module("migrations.versions.0271_slack_user_self_linking"))

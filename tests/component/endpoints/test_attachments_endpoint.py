@@ -13,8 +13,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.core, pytest.mark.unit]
-
 
 def _user() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
@@ -43,7 +41,6 @@ def _ingest_result() -> dict:
     }
 
 
-@pytest.mark.asyncio
 async def test_universal_upload_requires_upload_access_with_current_user_id():
     require_access = AsyncMock(return_value=None)
     ingest_file = AsyncMock(return_value=_ingest_result())
@@ -62,7 +59,6 @@ async def test_universal_upload_requires_upload_access_with_current_user_id():
     assert response.file_id == "file-1"
 
 
-@pytest.mark.asyncio
 async def test_upload_stream_rejects_oversized_body_without_buffering_the_full_payload():
     class _ChunkedUpload:
         size = None
@@ -86,7 +82,6 @@ async def test_upload_stream_rejects_oversized_body_without_buffering_the_full_p
     assert upload.chunks == [b"unread"]
 
 
-@pytest.mark.asyncio
 async def test_universal_upload_rejects_padded_conversation_id_before_access_check():
     require_access = AsyncMock(return_value=None)
     ingest_file = AsyncMock(return_value=_ingest_result())
@@ -108,7 +103,6 @@ async def test_universal_upload_rejects_padded_conversation_id_before_access_che
     ingest_file.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_universal_upload_rejects_padded_source():
     require_access = AsyncMock(return_value=None)
     ingest_file = AsyncMock(return_value=_ingest_result())
@@ -131,7 +125,6 @@ async def test_universal_upload_rejects_padded_source():
     ingest_file.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_universal_upload_rejects_non_string_source():
     require_access = AsyncMock(return_value=None)
     ingest_file = AsyncMock(return_value=_ingest_result())
@@ -154,7 +147,6 @@ async def test_universal_upload_rejects_non_string_source():
     ingest_file.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_universal_upload_hides_inaccessible_conversation_as_bad_request():
     require_access = AsyncMock(side_effect=HTTPException(status_code=404, detail="Conversation not found"))
     ingest_file = AsyncMock(return_value=_ingest_result())
@@ -181,7 +173,6 @@ def _s3_service_for_download(payload: bytes):
     return s3
 
 
-@pytest.mark.asyncio
 async def test_html_download_forces_attachment_disposition_and_nosniff():
     """User-uploaded HTML must never render inline — the browser would execute
     any scripts in the document, opening an XSS surface. Force
@@ -206,7 +197,6 @@ async def test_html_download_forces_attachment_disposition_and_nosniff():
     assert response.headers["x-content-type-options"] == "nosniff"
 
 
-@pytest.mark.asyncio
 async def test_non_html_download_keeps_inline_disposition_and_nosniff():
     """Non-HTML downloads keep inline rendering (PDFs/images preview in the
     browser), but ``X-Content-Type-Options: nosniff`` is set on every
@@ -241,7 +231,6 @@ async def test_non_html_download_keeps_inline_disposition_and_nosniff():
     )
 
 
-@pytest.mark.asyncio
 async def test_download_with_artifact_id_preserves_query_value_for_authorization():
     user = _user()
     authorize = AsyncMock(side_effect=HTTPException(status_code=400, detail="artifact_id cannot contain whitespace"))
@@ -260,7 +249,6 @@ async def test_download_with_artifact_id_preserves_query_value_for_authorization
     authorize.assert_awaited_once_with(file_id="file-audio", artifact_id=" art_1 ", current_user=user)
 
 
-@pytest.mark.asyncio
 async def test_universal_content_passes_message_reference_to_document_authorization():
     user = _user()
     file_id = RealTestDataFactory.create_uuid()

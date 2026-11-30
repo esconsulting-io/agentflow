@@ -1,0 +1,25 @@
+"""HTTP agent lookup; background consumers use the canonical framework catalog."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from fastapi import HTTPException
+
+from app.domain_errors import http_domain_boundary
+from config.settings import MAIN_AGENT_NAME
+from framework.agents.shared_registry import get_agent_registry
+from framework.services import agent_catalog_service
+
+if TYPE_CHECKING:
+    from framework.agents.agent import Agent
+
+get_active_agent_catalog_entry = http_domain_boundary(agent_catalog_service.get_active_agent_catalog_entry)
+
+
+async def require_main_agent(*, detail: str = "MainAgent not available") -> Agent:
+    """Resolve the installation's root agent for a trusted HTTP adapter."""
+    agent = await get_agent_registry().get_agent_by_name(MAIN_AGENT_NAME)
+    if agent is None:
+        raise HTTPException(status_code=503, detail=detail)
+    return agent

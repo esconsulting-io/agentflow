@@ -19,7 +19,7 @@ stays focused on dispatch/streaming/accounting:
   from ``OPENAI_PROMPT_CACHE_RETENTION`` (24h by default).
 - **TTL.** ``resolve_anthropic_cache_ttls`` resolves both breakpoint classes'
   5m vs 1h TTLs once per dispatch, from ``ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL`` /
-  ``ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL`` and the catalog's published Bedrock TTLs;
+  ``ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL`` and the catalog's declared write TTLs;
   ``_cache_control_marker`` then builds markers from that fixed pair, so no
   part of one request can be marked with a TTL another part disagrees with.
 - **Cost pricing.** ``_cache_write_quantities_for_pricing`` returns exact
@@ -41,10 +41,10 @@ import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
-import os
 import re
 from typing import Any, Mapping, Sequence
 
+from config.settings import settings
 from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
@@ -66,49 +66,26 @@ def _is_openrouter_claude_model(model: str) -> bool:
     return model.startswith("openrouter/anthropic/claude-")
 
 
-def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
-    """Return True when the target model should honour Anthropic prompt caching.
+def _declared_cache_ttls(model_name: str | None) -> frozenset[str]:
+    """Cache-control markers require a provider route and reviewed, explicit write TTLs."""
+    if not isinstance(model_name, str) or extract_provider(model_name, default=None) not in {
+        "anthropic",
+        "bedrock",
+        "openrouter",
+    }:
+        return frozenset()
+    spec = get_model_spec(model_name)
+    return spec.supported_prompt_cache_ttls if spec is not None else frozenset()
 
-    Direct Anthropic models all accept ``cache_control`` markers. OpenRouter
-    forwards Anthropic Claude routes' content-block markers to the selected
-    upstream provider. Bedrock serves Claude through the Converse API, where
-    LiteLLM converts the markers to ``cachePoint`` blocks — but AWS enables
-    prompt caching per model, so Bedrock models are gated on registry data
-    (``ModelSpec.supports_prompt_caching``).
-    """
-    if not isinstance(model_name, str):
-        return False
-    provider = extract_provider(model_name, default=None)
-    if provider == "anthropic":
-        return True
-    if provider == "openrouter":
-        return _is_openrouter_claude_model(model_name)
-    if provider == "bedrock":
-        spec = get_model_spec(model_name)
-        if spec is None:
-            return False
-        return spec.supports_prompt_caching
-    return False
+
+def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
+    return bool(_declared_cache_ttls(model_name))
 
 
 def _anthropic_model_family(model: str) -> str:
-    """Coarsen an Anthropic model identifier to a bounded-cardinality family.
-
-    DataDog custom metric tag cardinality is billed per unique value. The
-    full Anthropic model string embeds a date suffix
-    (``claude-sonnet-4-5-20250929``), which rolls over on every model
-    release and fragments the dashboard. Bucket to ``haiku`` / ``sonnet``
-    / ``opus`` so hit-rate stays comparable across model upgrades, with
-    ``other`` as a catch-all for unrecognised names.
-    """
-    lowered = model.lower()
-    if "haiku" in lowered:
-        return "haiku"
-    if "sonnet" in lowered:
-        return "sonnet"
-    if "opus" in lowered:
-        return "opus"
-    return "other"
+    """Group cache metrics across releases without emitting full model IDs as Datadog tags."""
+    parts = re.split(r"[^a-z0-9]+", model.lower())
+    return next((part for part in parts if part in {"haiku", "sonnet", "opus", "fable"}), "other")
 
 
 def _emit_anthropic_cache_metric(
@@ -184,27 +161,16 @@ def _effective_anthropic_cache_ttl(
     """
     if default_ttl not in _VALID_ANTHROPIC_CACHE_TTLS:
         raise ValueError(f"default_ttl={default_ttl!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
-    raw = os.environ.get(env_var, "").strip().lower()
-    if not raw:
-        return default_ttl
-    if raw not in _VALID_ANTHROPIC_CACHE_TTLS:
-        raise ValueError(f"{env_var}={raw!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
-    return raw
+    if env_var not in (_STATIC_ANTHROPIC_CACHE_TTL_ENV, _HISTORY_ANTHROPIC_CACHE_TTL_ENV):
+        raise ValueError(f"Unsupported cache TTL setting: {env_var}")
+    configured = getattr(settings, env_var)
+    return default_ttl if configured is None else configured
 
 
-def _resolve_cache_ttl(model_name: str | None, default_ttl: str, env_var: str) -> str:
-    """Resolve one breakpoint class's TTL against env and the model catalog."""
+def _resolve_cache_ttl(model_name: str | None, supported: frozenset[str], default_ttl: str, env_var: str) -> str:
     ttl = _effective_anthropic_cache_ttl(default_ttl, env_var=env_var)
-    if isinstance(model_name, str) and extract_provider(model_name, default=None) == "bedrock":
-        spec = get_model_spec(model_name)
-        supported_ttls = spec.supported_prompt_cache_ttls if spec is not None else frozenset()
-        if ttl not in supported_ttls:
-            if os.environ.get(env_var, "").strip():
-                raise ValueError(f"{model_name} does not support configured {env_var}={ttl!r}")
-            if "5m" in supported_ttls:
-                ttl = "5m"
-            else:
-                raise ValueError(f"{model_name} has no exact provider-published prompt-cache TTL")
+    if ttl not in supported:
+        raise ValueError(f"{model_name} does not support configured {env_var}={ttl!r}")
     return ttl
 
 
@@ -218,7 +184,7 @@ class AnthropicCacheTtls:
     Both are resolved a single time, at the dispatch boundary, because both
     depend on mutable process state — the ``ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL`` /
     ``ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL`` environment variables and the model
-    catalog's published Bedrock TTLs. Resolving per content part let a catalog
+    catalog's declared write TTLs. Resolving per content part let a catalog
     refresh or an env rotation land between two parts of the same request, so
     one request could emit 5m markers on some blocks and 1h on others while
     settlement priced a single TTL. Resolving once and threading the result
@@ -240,21 +206,18 @@ def resolve_anthropic_cache_ttls(model_name: str | None) -> AnthropicCacheTtls:
     called unconditionally at the dispatch boundary, so it must be inert for
     every non-caching model rather than raising on one.
     """
-    if not _supports_anthropic_prompt_cache(model_name):
+    supported = _declared_cache_ttls(model_name)
+    if not supported:
         return AnthropicCacheTtls(
-            static=_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
-            history=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
+            static=_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL, history=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL
         )
-    # New OpenRouter routes use the provider's cheaper 5m default; explicit
-    # Anthropic TTL overrides apply equally to direct and routed Claude.
-    static_default = (
-        "5m"
-        if isinstance(model_name, str) and _is_openrouter_claude_model(model_name)
-        else _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL
-    )
     ttls = AnthropicCacheTtls(
-        static=_resolve_cache_ttl(model_name, static_default, _STATIC_ANTHROPIC_CACHE_TTL_ENV),
-        history=_resolve_cache_ttl(model_name, _DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL, _HISTORY_ANTHROPIC_CACHE_TTL_ENV),
+        static=_resolve_cache_ttl(
+            model_name, supported, _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL, _STATIC_ANTHROPIC_CACHE_TTL_ENV
+        ),
+        history=_resolve_cache_ttl(
+            model_name, supported, _DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL, _HISTORY_ANTHROPIC_CACHE_TTL_ENV
+        ),
     )
     if ttls.static == "5m" and ttls.history == "1h":
         raise ValueError(
@@ -366,6 +329,31 @@ def _cache_write_quantities_for_pricing(
     return {None: cache_write_tokens}
 
 
+def apply_prompt_cache_routing(
+    params: dict[str, Any], *, model: str, tenant_id: str | None, agent_name: str | None, conversation_id: str | None
+) -> str | None:
+    """Set shared provider routing parameters. xAI uses a transport-specific field after credentials are bound."""
+    provider = extract_provider(model, default=None)
+    if provider == "xai":
+        return _xai_prompt_cache_key(model=model, tenant_id=tenant_id, conversation_id=conversation_id)
+    if provider == "openrouter":
+        if isinstance(conversation_id, str) and not conversation_id.strip():
+            conversation_id = None
+        key = _openrouter_prompt_cache_key(
+            model=model, tenant_id=tenant_id, agent_name=agent_name, conversation_id=conversation_id
+        )
+        field = "session_id" if conversation_id is not None else "prompt_cache_key"
+    else:
+        key = _openai_prompt_cache_key(model=model, tenant_id=tenant_id, agent_name=agent_name)
+        field = "prompt_cache_key"
+        retention = _openai_prompt_cache_retention(model)
+        if retention is not None:
+            params["prompt_cache_retention"] = retention
+    if key is not None:
+        params[field] = key
+    return key
+
+
 def _prompt_cache_key_part(value: Any, *, fallback: str, max_len: int) -> str:
     cleaned = re.sub(r"[^a-z0-9_-]+", "-", str(value or fallback).strip().lower()).strip("-_")
     return (cleaned or fallback)[:max_len]
@@ -386,34 +374,17 @@ def _openai_prompt_cache_key(
 
 
 # Models with a published choice between in-memory and extended retention.
-# Exact families avoid accidentally enabling 24h on mini/nano or newer APIs.
-# https://developers.openai.com/api/docs/guides/prompt-caching#extended-retention-models
-_OPENAI_EXTENDED_CACHE_MODELS = frozenset(
-    {
-        "gpt-5.4",
-        "gpt-5.2",
-        "gpt-5.1-codex-max",
-        "gpt-5.1",
-        "gpt-5.1-codex",
-        "gpt-5.1-codex-mini",
-        "gpt-5.1-chat-latest",
-        "gpt-5",
-        "gpt-5-codex",
-        "gpt-4.1",
-    }
-)
-
-
 def _openai_prompt_cache_retention(model: str) -> str | None:
-    """Select explicit retention only for models supporting both retention policies."""
+    """Resolve legacy retention controls only for registered models that declare them."""
     if extract_provider(model) != "openai":
         return None
-    model_name = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model.rsplit("/", 1)[-1])
-    if model_name not in _OPENAI_EXTENDED_CACHE_MODELS:
+    spec = get_model_spec(model)
+    if spec is None or not spec.supported_openai_cache_retention:
         return None
-    retention = os.getenv("OPENAI_PROMPT_CACHE_RETENTION", "24h")
-    if retention not in {"24h", "in_memory"}:
-        raise ValueError("OPENAI_PROMPT_CACHE_RETENTION must be '24h' or 'in_memory'")
+    retention = settings.OPENAI_PROMPT_CACHE_RETENTION
+    if retention not in spec.supported_openai_cache_retention:
+        allowed = ", ".join(sorted(spec.supported_openai_cache_retention))
+        raise ValueError(f"OPENAI_PROMPT_CACHE_RETENTION must be one of [{allowed}] for {model}")
     return retention
 
 
@@ -810,10 +781,6 @@ def _latest_completed_tool_result_index_after_latest_user(messages: list[dict[st
     return latest_completed_idx
 
 
-_PRIOR_TURN_CACHE_TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
-_PRIOR_TURN_CACHE_FALSY: frozenset[str] = frozenset({"0", "false", "no", "off"})
-
-
 def _prior_turn_cache_enabled() -> bool:
     """Return True when the prior-turn cache breakpoint is turned on.
 
@@ -829,20 +796,7 @@ def _prior_turn_cache_enabled() -> bool:
     caching on — matching the sibling ``_effective_anthropic_cache_ttl`` and
     ``_prior_turn_cache_min_turns``.
     """
-    raw = os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE", "").strip().lower()
-    if not raw:
-        return True
-    if raw in _PRIOR_TURN_CACHE_TRUTHY:
-        return True
-    if raw in _PRIOR_TURN_CACHE_FALSY:
-        return False
-    raise ValueError(
-        f"ANTHROPIC_PRIOR_TURN_CACHE={raw!r} is not supported "
-        f"(valid: {sorted(_PRIOR_TURN_CACHE_TRUTHY | _PRIOR_TURN_CACHE_FALSY)})"
-    )
-
-
-_DEFAULT_PRIOR_TURN_CACHE_MIN_TURNS = 4
+    return settings.ANTHROPIC_PRIOR_TURN_CACHE
 
 
 def _prior_turn_cache_min_turns() -> int:
@@ -866,16 +820,7 @@ def _prior_turn_cache_min_turns() -> int:
     malformed value fails loud rather than silently reverting so an ops
     typo can't quietly disable the gate.
     """
-    raw = os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", "").strip()
-    if not raw:
-        return _DEFAULT_PRIOR_TURN_CACHE_MIN_TURNS
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS must be an integer, got {raw!r}") from exc
-    if value < 1:
-        raise ValueError(f"ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS must be >= 1, got {value}")
-    return value
+    return settings.ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS
 
 
 def _without_cache_breakpoint_offset(msg: dict[str, Any]) -> dict[str, Any]:

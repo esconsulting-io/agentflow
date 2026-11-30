@@ -10,12 +10,6 @@ from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.mock_only,
-    pytest.mark.streaming,
-    pytest.mark.sub_agents,
-]
 
 
 @pytest.fixture(autouse=True)

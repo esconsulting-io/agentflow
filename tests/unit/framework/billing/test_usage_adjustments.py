@@ -5,8 +5,6 @@ import pytest
 
 from framework.billing.usage_adjustments import LlmUsageAdjustment
 
-pytestmark = pytest.mark.unit
-
 
 def test_adjustment_round_trip_is_linked_attributed_and_digest_protected() -> None:
     adjustment = LlmUsageAdjustment(

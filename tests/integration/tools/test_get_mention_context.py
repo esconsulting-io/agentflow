@@ -30,6 +30,7 @@ from framework.database.migration_models import Agent, Attachment, KnowledgeBase
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.models.executable import Event, EventType
+from framework.tools.builtins.mention_context import get_mention_context
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.serialization import safe_json_serialize
@@ -37,7 +38,6 @@ from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.mentions.mention_tools import get_mention_context
 
 pytestmark = [
     pytest.mark.integration,

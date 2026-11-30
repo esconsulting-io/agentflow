@@ -28,6 +28,10 @@ _ALLOW_NET_JSON_RE = re.compile(r"@allowNet\s+\{string\[\]\}\s*(\[[\s\S]*?\])", 
 class JSDocToolParserError(ValueError):
     """Raised when source cannot be parsed into valid tool specs."""
 
+    def __init__(self, message: str, *, failure_code: str = "invalid_source"):
+        super().__init__(message)
+        self.failure_code = failure_code
+
 
 @dataclass(frozen=True)
 class ParsedToolParam:
@@ -91,14 +95,16 @@ def validate_module_name(module_name: str) -> str:
     return module_name
 
 
-def parse_sandbox_tools_from_source(source: str, *, filename: str = "module.ts") -> list[ParsedSandboxTool]:
+def parse_sandbox_tools_from_source(
+    source: str, *, filename: str = "module.ts", single_export: bool = False
+) -> list[ParsedSandboxTool]:
     """Parse every exported function in a JS/TS module into tool contracts."""
     try:
         validate_sandbox_module_imports(source, field_name="source")
     except ValueError as exc:
-        raise JSDocToolParserError(str(exc)) from exc
+        raise JSDocToolParserError(str(exc), failure_code="import_policy") from exc
     try:
-        discovered = discover_exported_tools_from_source(source, filename=filename)
+        discovered = discover_exported_tools_from_source(source, filename=filename, single_export=single_export)
     except DenoValidationUnavailable:
         raise
     except DenoDiscoverError as exc:
@@ -125,9 +131,10 @@ def infer_single_export_from_source(
     *,
     tool_name: str,
     fallback_description: str,
+    single_export: bool = False,
 ) -> ParsedSandboxTool:
     """Infer a single exported function contract for Path A inline tools."""
-    tools = parse_sandbox_tools_from_source(source)
+    tools = parse_sandbox_tools_from_source(source, single_export=single_export)
     by_name = [tool for tool in tools if tool.name == tool_name or tool.export_name == tool_name]
     if len(by_name) != 1:
         if len(tools) == 1:

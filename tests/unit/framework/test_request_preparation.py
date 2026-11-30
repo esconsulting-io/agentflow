@@ -23,8 +23,6 @@ from framework.extensions.request_profiles import request_user_profile_provider_
 from framework.services.settings_service import SettingsService
 from tests.fixtures.prompt_blocks import prompt_block_row
 
-pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
 
 def _user(*, runtime_budget_context=None):
     return SimpleNamespace(
@@ -45,14 +43,12 @@ def isolated_request_user_profile_provider():
         request_user_profile_provider_registry.restore(snapshot)
 
 
-@pytest.mark.asyncio
 async def test_fetch_user_profile_is_empty_without_registered_provider(
     isolated_request_user_profile_provider,
 ) -> None:
     assert await _fetch_user_profile() is None
 
 
-@pytest.mark.asyncio
 async def test_fetch_user_profile_uses_registered_provider(
     isolated_request_user_profile_provider,
 ) -> None:
@@ -94,7 +90,6 @@ def test_register_request_user_profile_provider_rejects_duplicate(
         register_request_user_profile_provider(provide_profile)
 
 
-@pytest.mark.asyncio
 async def test_fetch_user_profile_absorbs_provider_failure(
     isolated_request_user_profile_provider,
 ) -> None:
@@ -484,7 +479,6 @@ def test_runtime_context_serializes_identity_fields():
     assert restored.user_name == "Ada Lovelace"
 
 
-@pytest.mark.asyncio
 async def test_timezone_less_request_resolves_the_stored_value_and_renders_it(monkeypatch):
     """Headless runs, SDK calls, and scheduled jobs send no client timezone:
     the core resolver supplies the stored one and <current_user> shows it."""

@@ -11,7 +11,6 @@ have no observations checkpoint to retire older ones; automatic slide images fil
 
 from __future__ import annotations
 
-import asyncio
 import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -41,6 +40,11 @@ from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, validate_attachment_file_id
 from framework.attachments.resolve import require_attachment_context_access
 from framework.context.tool_context import get_agent_id, get_tenant_id
+from framework.document_parsing.native_parser import (
+    NativeDocumentParseError,
+    read_native_document,
+    run_native_parser_bytes,
+)
 from framework.exceptions import ToolError, ToolValidationError
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.run_access import require_readable_kb_document
@@ -52,14 +56,11 @@ from framework.knowledge.sources.slide_deck import (
     asset_key,
     load_slide_deck,
     prepare_slide_deck,
-    render_pages,
 )
 from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
-from framework.utils import pdf_pages
-from framework.vision.image_utils import encode_image_to_base64, get_image_mime_type, validate_image_file
 from framework.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
 from framework.vision.slide_selection import relevant_slides, retrieved_slide_context
 from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
@@ -234,25 +235,42 @@ async def require_view_source(source: str) -> ViewSource:
     return ViewSource(tenant=tenant, kind=kind, key=key, original_hash=original_hash)
 
 
-def _pdf_page_count(pdf: bytes) -> int:
-    with pdf_pages.open_pdf(pdf) as document:
-        return len(document)
+async def _pdf_page_count(pdf: bytes) -> int:
+    result = await run_native_parser_bytes("pdf_info", pdf)
+    if type(result) is not int or result < 0:
+        raise NativeDocumentParseError("PDF parser returned an invalid page count")
+    return result
 
 
-def _pdf_page_texts(pdf: bytes, numbers: list[int]) -> list[str]:
-    with pdf_pages.open_pdf(pdf) as document:
-        return [pdf_pages.page_text(document[number - 1]) for number in numbers]
+async def _pdf_page_texts(pdf: bytes, numbers: list[int]) -> list[str]:
+    result = await run_native_parser_bytes("pdf_page_texts", pdf, numbers=numbers)
+    if not isinstance(result, list) or len(result) != len(numbers) or any(not isinstance(item, str) for item in result):
+        raise NativeDocumentParseError("PDF parser returned invalid page text")
+    return result
 
 
-def _image_url(path: str) -> str | None:
-    """Validate and encode a downloaded image as a data URL, then remove the download."""
+async def _pdf_render_pages(pdf: bytes, numbers: list[int], *, crop: SlideCrop | None = None) -> list[bytes]:
+    result = await run_native_parser_bytes(
+        "pdf_render", pdf, numbers=numbers, crop=crop.model_dump(mode="python") if crop is not None else None
+    )
+    if (
+        not isinstance(result, list)
+        or len(result) != len(numbers)
+        or any(not isinstance(item, bytes) for item in result)
+    ):
+        raise NativeDocumentParseError("PDF parser returned invalid page images")
+    return result
+
+
+async def _image_url(path: str) -> str | None:
+    """Validate and encode an original in the bounded worker, then remove the download."""
     try:
-        if not validate_image_file(path):
-            return None
-        base64_image = encode_image_to_base64(path)
+        image_url, _metadata = await read_native_document("image_encode", path)
+        return image_url
+    except ValueError:
+        return None
     finally:
         Path(path).unlink()
-    return f"data:{get_image_mime_type(path)};base64,{base64_image}" if base64_image else None
 
 
 async def load_view(resolved: ViewSource, *, prepare: bool) -> ViewedFile | None:
@@ -270,7 +288,14 @@ async def load_view(resolved: ViewSource, *, prepare: bool) -> ViewedFile | None
     if resolved.kind == "pdf":
         pdf = await storage.download_bytes(resolved.key, max_bytes=MAX_DECK_BYTES)
         try:
-            page_count = await asyncio.to_thread(_pdf_page_count, pdf)
+            page_count = await _pdf_page_count(pdf)
+        except NativeDocumentParseError as exc:
+            raise ToolError(
+                tool_name=TOOL_NAME,
+                message="PDF processing could not finish. Try a smaller file or contact an administrator.",
+                error_type="DOCUMENT_PROCESSING_FAILED",
+                is_retryable=False,
+            ) from exc
         except ValueError as exc:
             raise ToolError(
                 tool_name=TOOL_NAME,
@@ -279,7 +304,7 @@ async def load_view(resolved: ViewSource, *, prepare: bool) -> ViewedFile | None
                 is_retryable=False,
             ) from exc
         return ViewedFile("pdf", hashlib.sha256(pdf).hexdigest(), page_count, pdf=pdf)
-    url = await asyncio.to_thread(_image_url, await storage.download_file(resolved.key))
+    url = await _image_url(await storage.download_file(resolved.key))
     if url is None:
         raise ToolError(
             tool_name=TOOL_NAME,
@@ -296,7 +321,7 @@ async def page_evidence(viewed: ViewedFile, numbers: list[int]) -> list[str]:
         return [viewed.deck.manifest.slides[number - 1].text() for number in numbers]
     if viewed.pdf is None:
         raise ValueError("Only slides and PDF pages have page text")
-    return await asyncio.to_thread(_pdf_page_texts, viewed.pdf, numbers)
+    return await _pdf_page_texts(viewed.pdf, numbers)
 
 
 async def require_selected_view(selection: ViewSelection) -> ViewedFile:
@@ -408,7 +433,7 @@ async def _artifact_image_url(image: ArtifactImage, conversation_id: str | None)
         or not metadata.get("s3_key")
     ):
         raise LookupError("Artifact image is missing or inaccessible")
-    url = await asyncio.to_thread(_image_url, await get_s3_service(tenant).download_file(metadata["s3_key"]))
+    url = await _image_url(await get_s3_service(tenant).download_file(metadata["s3_key"]))
     if url is None:
         raise ValueError("Artifact image pixels are invalid")
     return url
@@ -611,7 +636,7 @@ async def append_view_images(
             numbers = [number for number in selection.pages if (selection.source, number, crop) not in supplied]
             if not numbers:
                 continue
-            images = await asyncio.to_thread(render_pages, viewed.pdf, numbers, crop=crop)
+            images = await _pdf_render_pages(viewed.pdf, numbers, crop=crop)
             for number, image in zip(numbers, images, strict=True):
                 supplied.add((selection.source, number, crop))
                 region = (

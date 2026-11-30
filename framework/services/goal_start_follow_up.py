@@ -7,6 +7,7 @@ from typing import Any
 
 from framework.budget.context import BudgetContext
 from framework.database.base import ConversationRunData
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
@@ -110,7 +111,9 @@ async def run_goal_start_follow_up(
         conversation_id=context.snapshot.goal.conversation_id,
         root_call_id=root_call_id,
     )
-    budget_checkpoint = await enforce_goal_background_turn_budget(context.snapshot, root_call_id=root_call_id)
+    budget_checkpoint = await enforce_goal_background_turn_budget(
+        context.snapshot, root_call_id=root_call_id, seed_part_id=goal_start_follow_up_part_id(snapshot.goal.id)
+    )
     if budget_checkpoint is not None:
         await settle_conversation_run(run_id=conversation_run_id, status="cancelled")
         return budget_checkpoint
@@ -124,17 +127,20 @@ async def run_goal_start_follow_up(
             call_id_prefix=_CALL_ID_PREFIX,
             root_call_id=root_call_id,
             extra_metadata={"goal_id": snapshot.goal.id},
-            run_on_duplicate_seed=True,
+            run_on_incomplete_duplicate_seed=True,
+            background=True,
             run_kwargs={"request_context": context.request_context},
             conversation_run_id=conversation_run_id,
             run_user_id=context.snapshot.goal.created_by_user_id,
         )
+    except BackgroundTurnDeferred:
+        raise
     except Exception as exc:  # noqa: BLE001 - goal startup failures should become visible goal state
         return await _record_follow_up_failure(snapshot, error_payload_from_exception(exc))
     # trigger_agent_follow_up settled the run under its root-turn lease.
     if follow_up.failed:
         return await _record_follow_up_failure(snapshot, follow_up.error)
-    if follow_up.skipped:
+    if follow_up.skipped and follow_up.root_call_id is None:
         return await _record_follow_up_failure(
             snapshot,
             {
