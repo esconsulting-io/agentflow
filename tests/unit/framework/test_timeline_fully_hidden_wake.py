@@ -1,15 +1,11 @@
-"""Timeline rendering for the interim child→parent wake seed (finding F).
-
-An interim child→parent message must NOT appear in the main timeline at all: it
-lives only in the sub-agent container. The wake seed is a root-scope ui_hidden
-user part, but unlike the completion follow-up it carries ``fully_hidden`` so it
-produces NO event chip. These tests assert the contract against TimelineBuilder
-output built from real ConversationPartData rows.
-"""
+"""Child input receipts remain internal; unrelated system events retain their visible chips."""
 
 from datetime import datetime, timezone
 
+import pytest
+
 from framework.database.base import ConversationPartData
+from framework.services.child_notice_receipts import child_notice_metadata
 from framework.services.timeline_service import TimelineBuilder
 
 
@@ -86,9 +82,20 @@ def test_fully_hidden_interim_wake_seed_produces_no_timeline_row():
     assert all(m.get("id") != "msg_childmsg_sub_agent_sub_call_1_3" for m in messages)
 
 
-def test_completion_follow_up_seed_keeps_its_event_chip():
-    """The completion follow-up seed does NOT set fully_hidden, so its chip is
-    preserved — finding F must not regress completion-follow-up behavior."""
+@pytest.mark.parametrize("child_receipt", [False, True], ids=["ordinary-event", "child-receipt"])
+def test_system_seed_visibility_preserves_the_answer(child_receipt):
+    metadata = {
+        "ui_hidden": True,
+        "trigger_type": "automation_run",
+        "trigger_display": "Automation started",
+        "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
+    }
+    if child_receipt:
+        metadata = child_notice_metadata(
+            trigger_type="background_sub_agent",
+            trigger_display="Default Sub-Agent completed",
+            source={"task_id": "sub_agent_task", "child_call_id": "child_call"},
+        )
     parts = [
         _part(part_id="user_1", part_type="user", seq=1, content="Research ACME."),
         _part(
@@ -96,12 +103,7 @@ def test_completion_follow_up_seed_keeps_its_event_chip():
             part_type="user",
             seq=2,
             content="The background task completed ...",
-            extra_metadata={
-                "ui_hidden": True,
-                "trigger_type": "background_follow_up",
-                "trigger_display": "Background task completed",
-                "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
-            },
+            extra_metadata=metadata,
         ),
         _part(
             part_id="root_call",
@@ -116,13 +118,16 @@ def test_completion_follow_up_seed_keeps_its_event_chip():
     messages = TimelineBuilder(parts, metrics=[]).build()
 
     event_rows = [m for m in messages if m.get("role") == "event"]
-    assert len(event_rows) == 1
-    assert event_rows[0]["content"] == "Background task completed"
-    assert event_rows[0]["metadata"] == {
-        "ui_hidden": True,
-        "trigger_type": "background_follow_up",
-        "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
-    }
+    if child_receipt:
+        assert event_rows == []
+    else:
+        assert len(event_rows) == 1
+        assert event_rows[0]["content"] == "Automation started"
+        assert event_rows[0]["metadata"] == {
+            "ui_hidden": True,
+            "trigger_type": "automation_run",
+            "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
+        }
     assistant = next(message for message in messages if message.get("role") == "assistant")
     assert "request_user_part_id" not in assistant
     assert assistant["metadata"]["trigger_seed_part_id"] == "msg_bg_sub_agent_sub_call_1"

@@ -2197,6 +2197,7 @@ class ToolExecutor:
 
         if context.conversation_id and batch.observed_seqs and max(batch.observed_seqs) >= context.seq_counter:
             await adopt_owned_seq_block(context)
+        context.observed_part_seqs.update(batch.observed_seqs)
 
         # Rebuild the tool-result history before the memory manager compacts it.
         # This is serial work after the concurrent tools complete, so it must not
@@ -2780,8 +2781,16 @@ class ToolExecutor:
                 raise ValueError(f"Invalid sub-agent input for '{tool_name}': {exc}") from exc
             raw_args = json.dumps(tool_args, ensure_ascii=False)
 
+        native_async = (
+            not is_sub_agent
+            and tool_obj is not None
+            and tool_obj.supports_async
+            and tool_obj.async_execution == "native"
+        )
         tool_blocking = (
-            tool_args.get("blocking", True) if not is_sub_agent or "blocking" in sub_agent_control_field_names else True
+            tool_args.get("blocking", not native_async)
+            if not is_sub_agent or "blocking" in sub_agent_control_field_names
+            else True
         )
         if not isinstance(tool_blocking, bool):
             raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
@@ -2802,6 +2811,10 @@ class ToolExecutor:
                     tool_name=tool_name,
                     tool_blocking=tool_blocking,
                 )
+                # Native async APIs already own durable admission and delivery.
+                # Their blocking control chooses receipt versus reply, not another worker.
+                if native_async:
+                    tool_blocking = True
 
         locked_arguments = self.tool_manager.get_locked_arguments(tool_name) if tool_obj is not None else {}
         return _PreparedToolCall(

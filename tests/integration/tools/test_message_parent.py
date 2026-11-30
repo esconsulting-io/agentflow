@@ -110,7 +110,7 @@ async def test_a_background_child_sends_and_the_parent_is_woken(children) -> Non
         {
             "sent": True,
             "task_id": task_id,
-            "note": "Message sent to the parent. Continue your work, or end this turn if you need its answer.",
+            "note": "Message sent to the parent.",
         }
     ]
     (message,) = _child_messages(parts, child_call_id)

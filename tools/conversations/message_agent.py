@@ -45,14 +45,19 @@ AgentRecipient = Annotated[ParentRecipient | TaskRecipient | ConversationRecipie
     name="message_agent",
     label="Message Agent",
     concurrency="coordination",
+    supports_async=True,
+    auth="internal",
+    async_execution="native",
     progress_updates=(ProgressPhrase(phase="messaging", status="Messaging the agent..."),),
     description=(
         "Send an agent a message. recipient={type: parent} addresses the parent of this background task; "
         "recipient={type: task, task_id} addresses a background task you delegated (use its exact task_id, "
         "not its agent name); recipient={type: conversation, conversation_id} queues an update to the agent "
         "serving a chat you can edit. Works independently of Goals. "
-        "Messages are asynchronous: send once and continue the conversation. If you need an answer before "
-        "doing more work, end your turn; the reply starts another turn with your existing history. "
+        "Messages are asynchronous by default: send once and continue the conversation. "
+        "For a task recipient, set blocking=true to receive the child's actual reply in this tool result. "
+        "Parent and conversation recipients accept asynchronous updates only. "
+        "Normal child replies, including questions, return to the parent automatically. "
         "Keep the same task_id for later messages. A working child reads the message at its next safe turn boundary; "
         "an idle child starts another ordinary turn with its existing history. "
         "Each background_result includes the child's task_id. "
@@ -78,6 +83,15 @@ async def message_agent(
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Send through the addressed agent's existing delivery and reply contract."""
+    if runtime.execution.blocking and not isinstance(recipient, TaskRecipient):
+        from framework.exceptions import ToolError
+
+        raise ToolError(
+            "Only task recipients support blocking replies. Send this update with blocking=false.",
+            tool_name="message_agent",
+            error_type="UNSUPPORTED_REPLY_MODE",
+            is_retryable=False,
+        )
     if isinstance(recipient, ParentRecipient):
         return await send_parent_message(message=message, runtime=runtime, tool_name="message_agent")
     if isinstance(recipient, TaskRecipient):
@@ -86,6 +100,7 @@ async def message_agent(
             message=message,
             runtime=runtime,
             tool_name="message_agent",
+            blocking=runtime.execution.blocking,
         )
     receipt = await queue_agent_message(conversation_id=recipient.conversation_id, message=message, runtime=runtime)
     return {"sent": True, **receipt}

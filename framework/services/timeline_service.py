@@ -45,6 +45,7 @@ from framework.models.executable import Event, is_nonblocking_question_content
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
+from framework.services.child_notice_receipts import is_root_receipt
 from framework.services.delegation_timeline import project_delegation_timelines
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -624,14 +625,14 @@ class TimelineBuilder:
                 compare_group_roots.setdefault(compare_group, set()).add(root_call_id)
         self._compare_group_root_counts = {group: len(roots) for group, roots in compare_group_roots.items()}
 
-        self._add_interaction_only_root_anchors()
+        self._add_transcriptless_root_anchors()
         self._system_generated = bool(self._conversation_metadata.get("system_generated"))
         sorted_roots = sorted(self._root_parts, key=self._part_sort_key)
         self._first_user_part_id = next((p.id for p in sorted_roots if p.part_type == "user"), None)
         self._prepared = True
 
-    def _add_interaction_only_root_anchors(self) -> None:
-        """Expose pending interactions before the root transcript is persisted."""
+    def _add_transcriptless_root_anchors(self) -> None:
+        """Expose executions and pending interactions before the root emits text."""
         root_transcript_call_ids = {
             part.call_id
             for part in self._root_parts
@@ -643,10 +644,12 @@ class TimelineBuilder:
         }
         anchors_by_root_call_id: dict[str, ConversationPartData] = {}
         for part in self._parts:
-            if (
-                part.part_type != AGENT_TEXT_PART_TYPE
-                or _interaction_event_type(part.extra_metadata, part=part) not in _PENDING_INTERACTION_EVENT_TYPES
-            ):
+            pending_interaction = (
+                part.part_type == AGENT_TEXT_PART_TYPE
+                and _interaction_event_type(part.extra_metadata, part=part) in _PENDING_INTERACTION_EVENT_TYPES
+            )
+            root_execution = is_execution_request_part_type(part.part_type) and part.parent_call_id == part.root_call_id
+            if not (pending_interaction or root_execution):
                 continue
             root_call_id = part.root_call_id
             if (
@@ -1060,7 +1063,10 @@ class TimelineBuilder:
                 ui_messages.append(user_msg)
 
             if not all_agent_parts:
-                continue
+                # Execution-only anchors use the same message and event builder.
+                all_agent_parts = [part for part in turn_parts if is_execution_request_part_type(part.part_type)]
+                if not all_agent_parts:
+                    continue
 
             # Receipts can split one execution across messages. Its execution tree has one owner.
             root_call_id = all_agent_parts[0].call_id
@@ -1138,7 +1144,11 @@ class TimelineBuilder:
         if bool(user_extra.get("ui_hidden")) or automated:
             # A fully-hidden seed (e.g. an interim child→parent wake) produces no
             # timeline row at all — it must not surface even as an event chip.
-            if bool(user_extra.get("fully_hidden")):
+            if bool(user_extra.get("fully_hidden")) or is_root_receipt(
+                part_type=user_part.part_type,
+                parent_call_id=user_part.parent_call_id,
+                extra_metadata=user_extra,
+            ):
                 return {"_hide_user": True}
             trigger_type = str(
                 user_extra.get("trigger_type") or ("automation_run" if automated else "background_follow_up")
@@ -1423,7 +1433,7 @@ class TimelineBuilder:
         # Agent text, reasoning, and durable agent-local events
         for ap in all_agent_parts:
             ap_extra = ap.extra_metadata
-            if not ap.content:
+            if ap.part_type not in AGENT_TRANSCRIPT_PART_TYPES or not ap.content:
                 continue
             is_reasoning = ap.part_type == AGENT_REASONING_PART_TYPE
             event: dict[str, Any] = {
@@ -1467,7 +1477,10 @@ class TimelineBuilder:
             unified_events.extend(self._build_tool_events(ep))
 
         # Agent terminal event
-        has_root_transcript = any(not _is_interaction_projection_part(part) for part in all_agent_parts)
+        has_root_transcript = any(
+            part.part_type in AGENT_TRANSCRIPT_PART_TYPES and not _is_interaction_projection_part(part)
+            for part in all_agent_parts
+        )
         should_emit_terminal = bool(
             root_call_id
             and has_root_transcript

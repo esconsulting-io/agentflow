@@ -1,0 +1,63 @@
+"""Collect a durable delegated reply using the conversation's existing wake stream."""
+
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.orm import aliased
+
+from framework.batch.background_follow_up import background_follow_up_seed_part_id
+from framework.batch.job_store import sub_agent_async_job_id
+from framework.database.connection import get_async_session
+from framework.database.migration_models import BatchJob, ConversationPart
+from framework.exceptions import ToolError
+from framework.services.conversation_root_turn_service import current_root_turn
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.streaming.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
+from framework.tools.runtime_context import ToolRuntimeContext
+
+
+async def await_delegated_reply(
+    *, conversation_id: str, call_id: str, tool_name: str, runtime: ToolRuntimeContext
+) -> dict[str, Any]:
+    """Wait for the accepting attempt, never the prior result at the stable task address.
+
+    Admission already checked ownership. Capture the wake cursor before reading
+    durable state so completion between the read and subscription cannot be lost.
+    No connection or transaction is retained while the agent works.
+    """
+    job_id = sub_agent_async_job_id(conversation_id, call_id)
+    response_id = build_execution_response_part_id(build_execution_part_id(conversation_id, call_id))
+    receipt = aliased(ConversationPart)
+    while True:
+        cursor = await capture_conversation_stream_wake_cursor(conversation_id)
+        async with get_async_session() as session:
+            row = (
+                await session.execute(
+                    sa.select(BatchJob.status, ConversationPart.output_data, receipt.seq.label("receipt_seq"))
+                    .select_from(BatchJob)
+                    .outerjoin(ConversationPart, ConversationPart.id == response_id)
+                    .outerjoin(receipt, receipt.id == background_follow_up_seed_part_id(job_id))
+                    .where(BatchJob.id == job_id)
+                )
+            ).one()
+        if row.receipt_seq is not None:
+            runtime.observed_seqs.append(row.receipt_seq)
+            lease = current_root_turn()
+            if lease is not None and lease.authority.conversation_id == conversation_id:
+                lease.input_receipt_seqs.add(row.receipt_seq)
+        if row.status == "completed" and row.receipt_seq is not None:
+            if not isinstance(row.output_data, dict):
+                raise ValueError("Completed delegated turn has no persisted reply")
+            return row.output_data
+        if row.status == "cancelled" or (row.status == "failed" and row.receipt_seq is not None):
+            raise ToolError(
+                f"The receiving agent's turn {row.status}.",
+                tool_name=tool_name,
+                error_type="AGENT_REPLY_FAILED",
+                is_retryable=False,
+                details={"status": row.status, "response": row.output_data},
+            )
+        await wait_for_conversation_stream_change(cursor)

@@ -306,6 +306,7 @@ async def send_task_message(
     message: str,
     runtime: ToolRuntimeContext,
     tool_name: str,
+    blocking: bool = False,
 ) -> dict[str, Any]:
     """Deliver to an owned delegated task, continuing a finished attempt through its existing contract."""
     scope = require_runtime_scope(runtime, tool_name)
@@ -369,6 +370,17 @@ async def send_task_message(
                 task_id=task_id,
                 details={"status": job.status},
             )
+        accepting_call_id = require_non_empty_str(part.parent_call_id, "receiving agent call")
     runtime.observed_seqs.append(part.seq)
     await notify_conversation_stream_changed(job.conversation_id)
+    if blocking:
+        from framework.services.agent_reply_service import await_delegated_reply
+
+        response = await await_delegated_reply(
+            conversation_id=job.conversation_id,
+            call_id=accepting_call_id,
+            tool_name=tool_name,
+            runtime=runtime,
+        )
+        return {**response, "task_id": job.conversation_task_id}
     return {**receipt, "task_id": job.conversation_task_id}

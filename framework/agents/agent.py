@@ -5123,7 +5123,7 @@ class Agent(PromptMixin, Executable):
                 parent_call_id=context.call_id,
                 exclude_part_ids=excluded_part_ids,
             )
-            input_seqs = {message_seq(message) for message in context.conversation_history}
+            input_seqs = {message_seq(message) for message in context.conversation_history} | context.observed_part_seqs
             return [part for part in parts if part.seq not in input_seqs]
         user_id = get_user_id()
         if self._db_agent_id is None or user_id is None:

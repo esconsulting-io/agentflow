@@ -111,7 +111,19 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
     assert presented not in observed["listed"]
     assert _SECRET not in observed["snapshot"]
     assert presented not in observed["snapshot"]
-    assert '"type": "artifact_draft"' not in observed["snapshot"]
+    # Execution-only turns are visible before the root presents its answer.
+    # The existing public draft trace permits only the type and display label.
+    snapshot = json.loads(observed["snapshot"])
+    draft_results = [
+        event["content"]["result"]
+        for message in snapshot["content"]["messages"]
+        for event in message.get("unifiedEvents", [])
+        if event["type"] == "end" and event.get("call_name") == "create_artifact"
+    ]
+    assert draft_results == [
+        {"type": "artifact_draft", "artifact_type": "report", "label": "Report"},
+        {"type": "artifact_draft", "artifact_type": "report", "label": "Report"},
+    ]
 
     async with tenant_context(harness.tenant):
         published = await ArtifactService.get_artifact(presented)

@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 import functools
 import inspect
 import re
-from typing import Any, Generic, ParamSpec, TypeVar
+from typing import Any, Generic, Literal, ParamSpec, TypeVar
 
 import docstring_parser
 
@@ -111,6 +111,7 @@ def tool(
     timeout: float | None = None,
     auth: ToolAuth | None = None,
     supports_async: bool = False,
+    async_execution: Literal["worker", "native"] = "worker",
     concurrency: ToolConcurrencyMode = "bounded",
     parallel_safe: bool = False,
     side_effects: ToolSideEffects = "unclassified",
@@ -152,6 +153,8 @@ def tool(
         auth: Execution auth contract: "user", "service" or "internal".
         supports_async: Whether the tool exposes the framework-owned blocking control for background execution.
             Requires ``auth="service"`` or ``auth="internal"``.
+        async_execution: ``worker`` dispatches background calls through the batch worker. ``native`` uses the
+            callable's own durable asynchronous transport; blocking defaults to false and is passed in runtime.
         runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
         concurrency: Bounded operations share root and tenant capacity. Coordination is reserved for tools
             waiting on or controlling user/parent/child/event work; they must not occupy their children's capacity.
@@ -250,6 +253,7 @@ def tool(
                 connection_requirements=requires,
                 auth=auth,
                 supports_async=supports_async,
+                async_execution=async_execution,
                 concurrency=concurrency,
                 parallel_safe=parallel_safe,
                 side_effects=side_effects,

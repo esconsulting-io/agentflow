@@ -40,6 +40,8 @@ class ToolExecutionContext:
     """Stable call coordinates for one tool invocation."""
 
     call_id: str
+    # Native asynchronous transports return a receipt unless a caller requests the reply.
+    blocking: bool = field(default=False, kw_only=True)
     # Set by Tool.run for the logical call, stable over approval and worker attempts.
     idempotency_key: str | None = None
     parent_call_id: str | None = None

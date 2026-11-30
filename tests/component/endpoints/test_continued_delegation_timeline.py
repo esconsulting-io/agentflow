@@ -13,7 +13,8 @@ from framework.services.timeline_service import TimelineBuilder
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "completed", "cancelled"])
-def test_continuation_updates_original_card_without_crossing_same_named_siblings(status):
+@pytest.mark.parametrize("parent_has_text", [False, True], ids=["before-parent-text", "with-parent-text"])
+def test_continuation_updates_original_card_without_crossing_same_named_siblings(status, parent_has_text):
     conversation = f"conv_{uuid4().hex}"
     first, sibling, revision = (uuid4().hex for _ in range(3))
     now = datetime.now(timezone.utc)
@@ -56,7 +57,8 @@ def test_continuation_updates_original_card_without_crossing_same_named_siblings
             completed_at=now + timedelta(seconds=seq + 2),
         )
     part("user", 8, content="Hidden completion.", extra_metadata={"ui_hidden": True})
-    part("agent_text", 9, content="Sending feedback.", call_id="followup", root_call_id="followup")
+    if parent_has_text:
+        part("agent_text", 9, content="Sending feedback.", call_id="followup", root_call_id="followup")
     part(
         "sub_agent_request",
         10,
@@ -97,8 +99,9 @@ def test_continuation_updates_original_card_without_crossing_same_named_siblings
         )
     # A completion receipt can split the parent's active execution across UI messages.
     # Its child execution tree still belongs to that execution exactly once.
-    part("user", 14, content="Another completion.", extra_metadata={"ui_hidden": True, "fully_hidden": True})
-    part("agent_text", 15, content="Combined poem.", call_id="followup", root_call_id="followup")
+    if parent_has_text:
+        part("user", 14, content="Another completion.", extra_metadata={"ui_hidden": True, "fully_hidden": True})
+        part("agent_text", 15, content="Combined poem.", call_id="followup", root_call_id="followup")
     original_parts = deepcopy(parts)
     metrics = [
         SimpleNamespace(
@@ -129,3 +132,5 @@ def test_continuation_updates_original_card_without_crossing_same_named_siblings
         "Hopeful draft."
     ]
     assert parts == original_parts
+    if not parent_has_text:
+        assert not any(event["call_id"] == "followup" and event["type"] == "end" for event in events)

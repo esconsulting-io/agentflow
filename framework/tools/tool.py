@@ -458,6 +458,8 @@ class Tool(Executable):
         verbose: bool = False,
         timeout: float | None = None,
         enable_metrics: bool = True,
+        *,
+        async_execution: Literal["worker", "native"] = "worker",
     ):
         """
         Initialize a Tool with a function to wrap.
@@ -551,6 +553,9 @@ class Tool(Executable):
         self.auth: ToolAuth | None = None
         self.supports_async = False
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
+        if async_execution not in {"worker", "native"} or (async_execution == "native" and not supports_async):
+            raise ValueError("Native async execution requires supports_async=True")
+        self.async_execution = async_execution
         self.configure_runtime_visibility(runtime_visibility)
         self.requires_sub_agents = requires_sub_agents
         if concurrency not in {"bounded", "coordination"}:
@@ -888,7 +893,7 @@ class Tool(Executable):
                         "description": (
                             "Whether to wait for this tool result in the current turn. Set false to run in background."
                         ),
-                        "default": True,
+                        "default": self.async_execution == "worker",
                     },
                 )
             else:
@@ -980,6 +985,12 @@ class Tool(Executable):
             )
         if not isinstance(runtime, ToolRuntimeContext):
             raise TypeError("Tool.run requires runtime=ToolRuntimeContext")
+        if self.async_execution == "native":
+            arguments = parse_tool_input_to_args(tool_name=self.name, raw_input=input)
+            blocking = arguments.get("blocking", False)
+            if type(blocking) is not bool:
+                raise ValueError("blocking must be a boolean")
+            runtime = replace(runtime, execution=replace(runtime.execution, blocking=blocking))
         from framework.evals.attempt import verify_eval_attempt
         from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
 

@@ -23,6 +23,7 @@ from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
     ProviderCall,
+    ProviderError,
     ToolUse,
     background_children,
 )
@@ -51,11 +52,14 @@ async def _message_jobs() -> list[dict[str, Any]]:
         ]
 
 
-async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(children):
+@pytest.mark.parametrize("blocking", [False, True], ids=["async", "sync"])
+async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(children, blocking):
     """Protect result/task association through real workers and provider requests, including default continuation."""
     from tests.integration.tools.background_children import block_text
 
     handled_intents: set[str] = set()
+    returned_replies: list[str] = []
+    unexpected_revision_wakes: list[str] = []
 
     def script(call: ProviderCall):
         text = call.last_user_text()
@@ -74,6 +78,19 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
                 assert "Dark stanza." not in str(call.messages)
                 return ["Revised hopeful stanza."]
             return ["Dark stanza." if "Write dark" in text else "Hopeful stanza."]
+        if blocking and "message_agent" in call.last_tool_results():
+            names = call._tool_names_by_id()
+            replies = [
+                json.loads(block_text(block["content"]))
+                for block in call.messages[-1]["content"]
+                if block.get("type") == "tool_result" and names[block["tool_use_id"]] == "message_agent"
+            ]
+            for reply in replies:
+                assert "result" in reply, reply
+                assert "sent" not in reply, "A synchronous message must return the reply, not a receipt"
+                returned_replies.append(reply["result"])
+        if blocking and "<background_result" in text and any(word in text for word in ("Revised", "Final")):
+            unexpected_revision_wakes.append(text)
         intent = next(
             (
                 marker
@@ -108,7 +125,12 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
             action = "Finalize" if intent == "FINALIZE" else "Revise"
             return [
                 ToolUse(
-                    "message_agent", {"recipient": {"type": "task", "task_id": task}, "message": f"{action} {tone}"}
+                    "message_agent",
+                    {
+                        "recipient": {"type": "task", "task_id": task},
+                        "message": f"{action} {tone}",
+                        **({"blocking": True} if blocking else {}),
+                    },
                 )
                 for tone, task in targets.items()
             ]
@@ -153,10 +175,26 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
         if part.part_type == "sub_agent_response" and part.call_id in {request.call_id for request in final_turns}
     ]
     assert sorted(finals) == ["Final dark stanza.", "Final hopeful stanza."]
+    if blocking:
+        assert set(returned_replies) == {
+            "Revised dark stanza.",
+            "Revised hopeful stanza.",
+            "Final dark stanza.",
+            "Final hopeful stanza.",
+        }
+        from framework.services.background_follow_up_jobs import background_follow_up_job_id
+
+        for request in [*revisions, *final_turns]:
+            await harness.wait_for_status(
+                background_follow_up_job_id(sub_agent_async_job_id(harness.conversation_id, request.call_id)),
+                {"completed"},
+            )
+        assert unexpected_revision_wakes == [], "A consumed synchronous reply must not prompt another parent turn"
     harness.assert_clean()
 
 
-async def test_message_to_working_child_is_incorporated_at_boundary_without_forcing_completion(children):
+@pytest.mark.parametrize("blocking", [False, True], ids=["async", "sync"])
+async def test_message_to_working_child_is_incorporated_at_boundary_without_forcing_completion(children, blocking):
     started, release = asyncio.Event(), asyncio.Event()
     child_calls = 0
 
@@ -181,10 +219,17 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
             task = json.loads(results["DefaultSubAgent"])["task_id"]
             return [
                 ToolUse(
-                    "message_agent", {"recipient": {"type": "task", "task_id": task}, "message": "Use a hopeful ending"}
+                    "message_agent",
+                    {
+                        "recipient": {"type": "task", "task_id": task},
+                        "message": "Use a hopeful ending",
+                        **({"blocking": True} if blocking else {}),
+                    },
                 )
             ]
         if "message_agent" in results:
+            if blocking:
+                assert json.loads(results["message_agent"])["result"] == "A poem with a hopeful ending."
             release.set()
             return ["The writer has the update."]
         if "START" in call.last_user_text():
@@ -192,7 +237,15 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
         return ["Received."]
 
     harness: BackgroundChildren = await children(script)
-    await harness.root_turn("START")
+    root = asyncio.create_task(harness.root_turn("START"))
+    try:
+        await harness.wait_for(
+            lambda parts: any(part.part_type == "user" and part.content == "Use a hopeful ending" for part in parts),
+            "direction change admitted while the first provider call is still running",
+        )
+    finally:
+        release.set()
+        await root
     [child] = await harness.child_call_ids()
     await harness.wait_for_status(sub_agent_async_job_id(harness.conversation_id, child), {"completed"})
     parts = await harness.parts()
@@ -201,6 +254,142 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
         "A poem with a hopeful ending."
     ]
     assert child_calls == 3
+    harness.assert_clean()
+
+
+async def test_synchronous_feedback_returns_child_failure_instead_of_delivery_success(children):
+    """A saved message is not success when the receiving turn fails at the provider boundary."""
+
+    def script(call: ProviderCall):
+        if call.agent == "DefaultSubAgent":
+            if "Revise" in call.last_user_text():
+                return ProviderError("The writer provider rejected the revision.")
+            return ["Original stanza."]
+        if "START" in call.last_user_text():
+            return [ToolUse("DefaultSubAgent", {"message": "Write a stanza.", "blocking": False})]
+        return ["Received."]
+
+    harness: BackgroundChildren = await children(script)
+    await harness.root_turn("START")
+    [call_id] = await harness.child_call_ids()
+    task_id = sub_agent_async_job_id(harness.conversation_id, call_id)
+    await harness.wait_for_status(task_id, {"completed"})
+    async with harness.parent_turn() as runtime:
+        outcome = await harness.run_tool(
+            "message_agent",
+            {"recipient": {"type": "task", "task_id": task_id}, "message": "Revise", "blocking": True},
+            runtime,
+        )
+        error = outcome.failed("AGENT_REPLY_FAILED")
+        assert error["retryable"] is False
+        assert error["error_message"] == "The receiving agent's turn failed."
+    harness.assert_clean()
+
+
+async def test_nested_manager_receives_synchronous_reply_without_an_extra_turn(children):
+    """The same message contract works when the parent is itself a background child."""
+    manager_calls = 0
+
+    def script(call: ProviderCall):
+        nonlocal manager_calls
+        if call.agent == "DefaultSubAgent":
+            return ["Child revision." if "Refine" in call.last_user_text() else "Child draft."]
+        if call.agent == "ResearchAgent":
+            manager_calls += 1
+            results = call.last_tool_results()
+            if "DefaultSubAgent" in results:
+                task_id = json.loads(results["DefaultSubAgent"])["task_id"]
+                return [
+                    ToolUse(
+                        "message_agent",
+                        {"recipient": {"type": "task", "task_id": task_id}, "message": "Refine", "blocking": True},
+                    )
+                ]
+            if "message_agent" in results:
+                assert json.loads(results["message_agent"])["result"] == "Child revision."
+                return ["Manager finished."]
+            assert manager_calls == 1, "A received child reply must not force another manager turn"
+            return [ToolUse("DefaultSubAgent", {"message": "Write a stanza.", "blocking": False})]
+        if "START" in call.last_user_text():
+            return [ToolUse("ResearchAgent", {"message": "Manage the writer.", "blocking": False})]
+        return ["Received."]
+
+    harness: BackgroundChildren = await children(script)
+    await harness.root_turn("START")
+    [manager] = await harness.background_task_ids("ResearchAgent")
+    await harness.wait_for_status(manager, {"completed"})
+    assert manager_calls == 3
+    harness.assert_clean()
+
+
+async def test_normal_child_question_resumes_from_parent_answer_in_the_same_conversation(children):
+    """A clarification is an ordinary reply, not a side message plus a waiting acknowledgement."""
+    from framework.services.background_follow_up_jobs import background_follow_up_job_id
+
+    question = "Should the ending be hopeful or dark?"
+    answer = "Use a hopeful ending."
+    final = "Rest gives the little hinges hope."
+    answered = False
+    child_calls = 0
+    final_replies = 0
+
+    async def script(call: ProviderCall):
+        nonlocal answered, child_calls, final_replies
+        history = call.all_text()
+        if call.agent == "DefaultSubAgent":
+            child_calls += 1
+            assert not call.follows_own_reply, "An ordinary reply must finish the conversational turn"
+            if child_calls == 1:
+                return [question]
+            assert child_calls == 2, "Only the parent's answer should resume this child"
+            assert question in history and "Draft a stanza" in history
+            assert answer in call.last_user_text()
+            return [final]
+        if question in history and not answered:
+            answered = True
+            task = re.search(r'<background_result[^>]*task_id="([^"]+)"', history).group(1)
+            assert (await harness.job(task))["status"] == "completed"
+            return [ToolUse("message_agent", {"recipient": {"type": "task", "task_id": task}, "message": answer})]
+        if final in history:
+            final_replies += 1
+            return [final]
+        if call.last_tool_results():
+            return ["Answer sent." if answered else "The writer has started."]
+        if "START" in call.last_user_text():
+            return [
+                ToolUse("DefaultSubAgent", {"message": "Draft a stanza; ask me about its ending.", "blocking": False})
+            ]
+        raise AssertionError("Unexpected parent turn")
+
+    harness: BackgroundChildren = await children(script)
+    await harness.root_turn("START")
+    await harness.wait_for(
+        lambda parts: any(
+            p.part_type == "agent_text" and p.parent_call_id is None and p.content == final for p in parts
+        ),
+        "the parent's final reply after answering its child",
+    )
+    parts = await harness.parts()
+    requests = [p for p in parts if p.part_type == "sub_agent_request"]
+    [original] = [p for p in requests if "continued_from_task_id" not in p.extra_metadata]
+    [continuation] = [p for p in requests if "continued_from_task_id" in p.extra_metadata]
+    task = sub_agent_async_job_id(harness.conversation_id, original.call_id)
+    assert continuation.extra_metadata["continued_from_task_id"] == task
+    for request in requests:
+        await harness.wait_for_status(
+            background_follow_up_job_id(sub_agent_async_job_id(harness.conversation_id, request.call_id)), {"completed"}
+        )
+    [message] = [p for p in parts if p.part_type == "tool_request" and p.tool_name == "message_agent"]
+    assert message.input_data == {"recipient": {"type": "task", "task_id": task}, "message": answer}
+    [receipt] = [p for p in parts if p.part_type == "tool_response" and p.call_id == message.call_id]
+    assert receipt.output_data["status"] == "queued"
+    assert not any(p.extra_metadata.get("message_kind") == "child_agent_message" for p in parts)
+    [question_part] = [p for p in parts if p.part_type == "agent_text" and p.content == question]
+    [answer_part] = [p for p in parts if p.part_type == "user" and p.content == answer]
+    [child_final] = [p for p in parts if p.part_type == "agent_text" and p.parent_call_id and p.content == final]
+    assert question_part.seq < answer_part.seq < child_final.seq
+    assert not any(p.status == "failed" for p in parts)
+    assert child_calls == 2 and final_replies == 1
     harness.assert_clean()
 
 

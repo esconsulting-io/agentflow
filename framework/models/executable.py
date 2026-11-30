@@ -260,6 +260,7 @@ class ExecutionContext:
     conversation_id: str | None = None
     message_id: str | None = None
     conversation_history: list[dict[str, Any]] = field(default_factory=list)
+    observed_part_seqs: set[int] = field(default_factory=set, kw_only=True)
     guardrail_dialogue: tuple[dict[str, str], ...] = field(default=(), repr=False)
     # The result a run reports when it completes without producing new text.
     final_result_override: str | None = None

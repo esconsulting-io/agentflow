@@ -696,7 +696,7 @@ async def deliver_to_parent(
     return {
         "sent": True,
         "task_id": job.conversation_task_id,
-        "note": "Message sent to the parent. Continue your work, or end this turn if you need its answer.",
+        "note": "Message sent to the parent.",
     }
 
 

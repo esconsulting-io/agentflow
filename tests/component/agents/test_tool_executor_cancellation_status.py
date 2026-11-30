@@ -32,6 +32,7 @@ class _FakeTool:
     role = ExecutionType.TOOL
     auth = "service"
     supports_async = True
+    async_execution = "worker"
     icon = None
     icon_color = None
     animation_type = None
