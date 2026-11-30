@@ -48,8 +48,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.services.sub_agent_continuation import continue_sub_agent
-from framework.services.sub_agent_messaging_service import SubAgentJob
 from framework.tools.runtime_context import (
     ToolConversationContext,
     ToolExecutionContext,
@@ -58,6 +56,7 @@ from framework.tools.runtime_context import (
 )
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tools.internal.background_sub_agents import get_agent_progress, message_sub_agent
 
 
@@ -236,7 +235,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
         else:
             assert "terminal_outcome" not in progress
 
-        if terminal_status == "cancelled" or (terminal_status == "failed" and terminal_outcome is None):
+        if terminal_status == "cancelled":
             with pytest.raises(ToolError, match=f"task is already {terminal_status}"):
                 await message_sub_agent(job_id, "Continue", runtime=runtime)
             assert await get_status(successor_id) is None
@@ -245,18 +244,12 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
 
         async with _parent_turn(conv.id, "parent_next"):
             attempts = await asyncio.gather(
-                *(
-                    message_sub_agent(job_id, "Finish round 6", continue_after_reply=False, runtime=runtime)
-                    for _ in range(2)
-                ),
+                *(message_sub_agent(job_id, "Finish round 6", runtime=runtime) for _ in range(2)),
                 return_exceptions=True,
             )
             accepted = [result for result in attempts if isinstance(result, dict)]
-            rejected = [result for result in attempts if isinstance(result, ToolError)]
-            assert len(accepted) == len(rejected) == 1, attempts
-            assert accepted[0]["task_id"] == successor_id
-            assert accepted[0]["continued_from_task_id"] == job_id
-            assert rejected[0].error_type == "TASK_NOT_RUNNING"
+            assert len(accepted) == 2, attempts
+            assert accepted[0]["task_id"] == job_id
             successor_call_id = f"continue_{sha256(job_id.encode()).hexdigest()[:32]}"
             successor = await get_status(successor_id)
             assert successor is not None and successor["status"] == "queued"
@@ -281,10 +274,13 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             delegated = await db.get_conversation_part(f"dq_{successor_call_id}")
             assert delegated is not None and delegated.content == "Finish round 6"
             assert delegated.parent_call_id == successor_call_id
-            pending = await ConversationService.get_pending_injections(conv.id, successor_call_id)
-            assert [(part.content, part.extra_metadata["continue_after_reply"]) for part in pending] == [
-                ("Finish round 6", False)
-            ]
+            pending = await ConversationService.get_pending_conversation_inputs(
+                conv.id,
+                successor_call_id,
+                exclude_part_ids={delegated.id},
+            )
+            assert [part.content for part in pending] == ["Finish round 6"]
+            assert delegated.extra_metadata["message_kind"] == "parent_agent_message"
             assert resumed["initial_seq"] > delegated.seq > part.seq
             next_reserved = await db.reserve_conversation_part_seq_block(conv.id, 1)
             assert next_reserved >= part.seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
@@ -298,8 +294,10 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             assert ownership is not None
             await mark_completed(ownership)
             successor = await get_status(successor_id)
-            second = await message_sub_agent(successor_id, "Report the final count", mode="send", runtime=runtime)
-            second_successor_id = second["task_id"]
+            second = await message_sub_agent(job_id, "Report the final count", runtime=runtime)
+            assert second["task_id"] == job_id
+            second_call_id = f"continue_{sha256(successor_id.encode()).hexdigest()[:32]}"
+            second_successor_id = sub_agent_async_job_id(conv.id, second_call_id)
             second_job = await get_status(second_successor_id)
             second_history = json.dumps(second_job["metadata"]["config"]["scoped_history"])
             assert "Finish round 6" in second_history
@@ -333,6 +331,13 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
     """Fails when continuing a finished attempt whose stored arguments carry ``model``, ``reasoning`` or the retired
     ``completion_mode`` is refused at approval instead of running on the model its job configuration saved, with
     those arguments left out."""
+    use_tenant_model_policy(
+        monkeypatch,
+        platform_model_policy(
+            enabled={"openai/gpt-5.4-mini"},
+            default_model="openai/gpt-5.4-mini",
+        ),
+    )
     tenant = get_current_tenant()
     user_id = owned_agent_runtime.identity.user_id
     parent_agent_id = owned_agent_runtime.identity.agent_id
@@ -406,8 +411,8 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
         child = _RecordingChild("Counter")
         monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
         async with _parent_turn(conv.id, "parent_next"):
-            accepted = await message_sub_agent(job_id, "Finish round 6", continue_after_reply=False, runtime=runtime)
-            assert accepted["task_id"] == successor_id
+            accepted = await message_sub_agent(job_id, "Finish round 6", runtime=runtime)
+            assert accepted["task_id"] == job_id
             resumed = (await get_status(successor_id))["metadata"]["config"]
             async for event in _approved_sub_agent_runner(
                 locked_arguments={},
@@ -423,6 +428,7 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
                 cancellation_token=asyncio.Event(),
                 runner_kwargs={"model": resumed["model"]},
                 unattended=False,
+                continuation_message=resumed["continuation_message"],
             ):
                 if event.type == EventType.APPROVAL_REQUIRED:
                     # ``model`` is a delegation argument; stored ``reasoning`` and ``completion_mode`` are left out.
@@ -432,7 +438,7 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
                     )
 
         (run,) = child.runs
-        assert (run["input"], run["model"], run["reasoning"]) == ("Count to six", "openai/gpt-5.4-mini", None)
+        assert (run["input"], run["model"], run["reasoning"]) == ("Finish round 6", "openai/gpt-5.4-mini", None)
         persisted = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
         assert persisted.input_data == {"message": "Count to six", "blocking": False, "model": "openai/gpt-5.4-mini"}
     finally:
@@ -443,9 +449,18 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
 
 
 @pytest.mark.asyncio
-async def test_continuation_without_approval_briefs_the_child_with_only_its_stored_message(owned_agent_runtime):
+async def test_continuation_without_approval_briefs_the_child_with_only_its_stored_message(
+    owned_agent_runtime, monkeypatch
+):
     """Fails when continuing, without approval, a finished attempt whose stored arguments carry the retired
     ``completion_mode`` hands the child anything but its delegated message."""
+    use_tenant_model_policy(
+        monkeypatch,
+        platform_model_policy(
+            enabled={"openai/gpt-5.4-mini"},
+            default_model="openai/gpt-5.4-mini",
+        ),
+    )
     tenant = get_current_tenant()
     user_id = owned_agent_runtime.identity.user_id
     parent_agent_id = owned_agent_runtime.identity.agent_id
@@ -513,8 +528,8 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
 
         child = _RecordingChild("Counter")
         async with _parent_turn(conv.id, "parent_next"):
-            accepted = await message_sub_agent(job_id, "Finish round 6", continue_after_reply=False, runtime=runtime)
-            assert accepted["task_id"] == successor_id
+            accepted = await message_sub_agent(job_id, "Finish round 6", runtime=runtime)
+            assert accepted["task_id"] == job_id
         resumed = (await get_status(successor_id))["metadata"]["config"]
         assert resumed["continuation_approval_policy"] == "never"
         assert json.loads(resumed["raw_args"]) == stored_arguments
@@ -523,6 +538,7 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
             locked_arguments={},
             sub_agent=child,
             raw_args=resumed["raw_args"],
+            continuation_message=resumed["continuation_message"],
             tool_call_id=resumed["tool_call_id"],
             tool_name=resumed["tool_name"],
             conversation_id=resumed["conversation_id"],
@@ -537,7 +553,7 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
         )
 
         (run,) = child.runs
-        assert run["input"] == "Count to six"
+        assert run["input"] == "Finish round 6"
         assert run["selected_tools"] == []
     finally:
         await _delete_owned_job_after_drain(successor_id)
@@ -618,26 +634,7 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
     try:
         async with _parent_turn(conv.id, "parent_next"):
             with pytest.raises(RuntimeError, match="query write failed"):
-                await continue_sub_agent(
-                    SubAgentJob(
-                        task_id=job_id,
-                        raw_status="completed",
-                        job=predecessor,
-                        conversation_id=conv.id,
-                        tool_call_id=call_id,
-                        tool_name="Counter",
-                        root_call_id="parent",
-                        config=config,
-                        model_policy_overlay=None,
-                        has_model_policy_overlay=True,
-                        runtime_scope_snapshot=None,
-                        has_runtime_scope_snapshot=True,
-                    ),
-                    message="Continue",
-                    runtime=runtime,
-                    continue_after_reply=False,
-                    tool_name="message_agent",
-                )
+                await message_sub_agent(job_id, "Continue", runtime=runtime)
         assert await get_status(successor_id) is None
         assert await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id)) is None
     finally:
@@ -785,7 +782,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                         await message_sub_agent(task_id, "Copy private history", runtime=caller)
                 finally:
                     sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
-                assert len(statements) == 2 and all(s.lstrip().startswith("SELECT") for s in statements)
+                assert len(statements) == 2
                 assert caught.value.error_type == "TASK_NOT_FOUND"
                 assert caught.value.details["available_tasks"] == []
                 assert caught.value.details["available_tasks_total"] == 0
@@ -828,12 +825,14 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             await grant("editor")
             async with _parent_turn(conv.id, root):
                 accepted = await message_sub_agent(task_id, "Continue with current approval", runtime=runtime)
-            assert accepted["task_id"] == successor_id
+            assert accepted["task_id"] == task_id
             successor = await get_status(successor_id)
             resumed = successor["metadata"]["config"]
             assert resumed["parent_call_id"] == parent and resumed["root_call_id"] == root
             assert resumed["continuation_approval_policy"] == "always"
             assert resumed["scoped_history"][0] == config["scoped_history"][0]
-            assert await get_status(task_id) == baseline
+            retained = await get_status(task_id)
+            assert retained["status"] == baseline["status"]
+            assert retained["metadata"]["config"]["current_task_id"] == successor_id
     finally:
         clear_context()

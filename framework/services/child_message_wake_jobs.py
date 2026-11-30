@@ -132,19 +132,6 @@ async def enqueue_child_message_wake_job(
     return job_id
 
 
-async def _conversation_root_agent_has_tool(agent_id: str, tool_name: str) -> bool:
-    """Whether the root agent can call ``tool_name``, resolved like its prompt blocks."""
-    from framework.database.connection import get_database
-    from framework.registry import tool_registry
-
-    db = await get_database()
-    agent_data = await db.get_agent(agent_id)
-    if not agent_data:
-        return False
-    effective_tools = await tool_registry.get_effective_tools_for_agent(agent_data.name)
-    return any(tool.name == tool_name for tool in effective_tools)
-
-
 async def _wake_source_in_session(
     session: AsyncSession, request: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> tuple[Row[Any], Row[Any]]:
@@ -243,11 +230,10 @@ async def _persist_child_message_receipt(
             part_id=child_message_wake_seed_part_id(request["child_job_id"], part.seq),
             root_call_id=build_call_id("agent_childmsg_follow_up"),
             content=child_message_wake_prompt(
-                job_id=request["child_job_id"],
+                job_id=source.metadata["config"].get("delegation_task_id", request["child_job_id"]),
                 child_call_id=part.call_id,
                 sender=sender,
                 message=part.content,
-                wants_reply=part.extra_metadata.get("message_mode") == "send_and_wait",
             ),
             metadata=child_notice_metadata(
                 trigger_type="background_sub_agent_message",
@@ -270,7 +256,6 @@ def child_message_wake_prompt(
     child_call_id: str,
     sender: str,
     message: str,
-    wants_reply: bool,
 ) -> str:
     """The receipt body; immutable once saved, so it carries no changing task state."""
     from framework.prompts.system_context import data_provenance_disclosure, named_context_block
@@ -280,7 +265,12 @@ def child_message_wake_prompt(
         data_provenance_disclosure(html_escape(message, quote=False), source="sub-agent message"),
         attrs={"sender": sender, "task_id": job_id, "call_id": child_call_id},
     )
-    request = "The sub-agent requested a reply." if wants_reply else "The sub-agent sent a progress message."
+    request = (
+        "Handle this message as part of your conversation with the sender. "
+        "Reply when appropriate using "
+        f"message_agent(recipient={{'type': 'task', 'task_id': {job_id!r}}}, message=...). "
+        "An idle child resumes with its existing history."
+    )
     return (
         f"{child_message}\n\n{request} "
         "Only surface something to the user's main chat if they need to know it now; otherwise just handle the "
@@ -288,60 +278,14 @@ def child_message_wake_prompt(
     )
 
 
-async def _reply_instruction(*, job_id: str, agent_id: str, child_terminal: bool, wants_reply: bool) -> str:
-    if child_terminal:
-        return (
-            "This is a delayed notification from a sub-agent that has already finished. Take the message into "
-            "account, but do not attempt to reply to the completed task."
-        )
-    if not await _conversation_root_agent_has_tool(agent_id, _SUB_AGENT_MESSAGING_TOOL):
-        return "You have no sub-agent messaging tool; treat this as a notification."
-    if wants_reply:
-        return (
-            "The sub-agent requested a reply when it sent this message. Call "
-            f"message_agent(recipient={{'type': 'task', 'task_id': {job_id!r}}}, message=...) "
-            "with your answer or decision if the task still "
-            "accepts messages. If it has already finished, treat this as a delayed notification instead of claiming "
-            "it remains blocked."
-        )
-    return (
-        "Take it into account. Reply with "
-        "message_agent(recipient={'type': 'task', 'task_id': ...}, message=...) "
-        "only if the task is still active and "
-        "needs guidance."
-    )
-
-
-def manager_child_message_notice(
-    *, job_id: str, child_call_id: str, sender: str, message: str, wants_reply: bool
-) -> str:
-    """The injected notice a waiting manager reads for one of its children's messages."""
-    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
-
-    child_message = named_context_block(
-        "sub_agent_message",
-        data_provenance_disclosure(html_escape(message, quote=False), source="sub-agent message"),
-        attrs={"sender": sender, "task_id": job_id, "call_id": child_call_id},
-    )
-    request = (
-        "The sub-agent requested a reply: answer with "
-        f"message_agent(recipient={{'type': 'task', 'task_id': {job_id!r}}}, message=...)."
-        if wants_reply
-        else "The sub-agent sent a progress message; reply with message_agent only if it needs guidance."
-    )
-    return f"{child_message}\n\n{request}"
-
-
 async def wake_parent_with_child_message(
     ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> str:
     """Deliver one saved child message to its waiting manager, else run the root turn; returns the saved status."""
     from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
-    from framework.batch.job_store import is_terminal_async_job_status
     from framework.batch.wake_throttle import interim_wake_slot
     from framework.execution.request_preparation import load_follow_up_memory_enabled
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-    from framework.prompts.system_context import named_context_block
     from framework.services.conversation_service import ConversationService
     from framework.services.goal_follow_up_context import load_goal_follow_up_context
     from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
@@ -353,7 +297,6 @@ async def wake_parent_with_child_message(
     if part is None or type(part.seq) is not int:
         raise ValueError("Child-message wake has no saved message")
     sender = require_non_empty_str((part.extra_metadata or {}).get("sub_agent_name") or "sub-agent", "sender")
-    wants_reply = (part.extra_metadata or {}).get("message_mode") == "send_and_wait"
     if part.replaced_at is not None:
         return "skipped"
     if (
@@ -370,12 +313,11 @@ async def wake_parent_with_child_message(
         source_call_id=part.call_id,
         conversation_id=conversation_id,
         part_id=child_message_wake_seed_part_id(child_job_id, part.seq),
-        content=manager_child_message_notice(
-            job_id=child_job_id,
+        content=child_message_wake_prompt(
+            job_id=part.extra_metadata.get("recipient_task_id", child_job_id),
             child_call_id=part.call_id,
             sender=sender,
             message=part.content,
-            wants_reply=wants_reply,
         ),
         message_kind="child_agent_message",
         tenant_id=tenant_id,
@@ -389,7 +331,6 @@ async def wake_parent_with_child_message(
         return "skipped"
     raw_scope = request.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
     knowledge_base_scope = KnowledgeBaseScopeProjection.from_payload(raw_scope) if raw_scope is not None else None
-    state_reminder: str | None = None
     agent_message_chain_id: str | None = None
 
     async def prepare_run_kwargs() -> dict[str, Any]:
@@ -407,32 +348,22 @@ async def wake_parent_with_child_message(
             )
         )
         request_context.agent_message_chain_id = agent_message_chain_id
-        request_context.add_user_prompt_blocks(
-            reminders=[named_context_block("child_message_state", require_non_empty_str(state_reminder, "state"))]
-        )
         # The woken parent keeps its full toolset so it can answer.
         return {"request_context": request_context}
 
     async def prepare_prompt() -> str | None:
-        nonlocal state_reminder, agent_message_chain_id
+        nonlocal agent_message_chain_id
         source, saved = await _load_wake_source(ownership, request, tenant_id=tenant_id, user_id=user_id)
         agent_message_chain_id = RuntimeContext.from_payload(
             source.metadata["config"]["request_context"]
         ).agent_message_chain_id
         if saved.replaced_at is not None:
             return None
-        state_reminder = await _reply_instruction(
-            job_id=child_job_id,
-            agent_id=require_non_empty_str(source.conversation_agent_id, "conversation agent"),
-            child_terminal=is_terminal_async_job_status(source.status),
-            wants_reply=wants_reply,
-        )
         return child_message_wake_prompt(
-            job_id=child_job_id,
+            job_id=source.metadata["config"].get("delegation_task_id", child_job_id),
             child_call_id=saved.call_id,
             sender=sender,
             message=saved.content,
-            wants_reply=wants_reply,
         )
 
     follow_up = await trigger_agent_follow_up(

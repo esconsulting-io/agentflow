@@ -110,6 +110,7 @@ class TurnBudget:
     response_guardrail_extensions_granted: int = 0
     completion_continuation_rechecks: int = 0
     completion_continuation_extensions_granted: int = 0
+    # Historical checkpoint field; ordinary messages never grant reply-specific extensions.
     parent_reply_extensions_granted: int = 0
 
     @property
@@ -153,12 +154,6 @@ class TurnBudget:
         self.completion_continuation_rechecks += 1
         if self.is_exhausted(turn):
             self.completion_continuation_extensions_granted += 1
-
-    def grant_parent_reply_extension(self, turn: int) -> bool:
-        if not self.is_exhausted(turn) or self.parent_reply_extensions_granted >= self.parent_reply_extension_limit:
-            return False
-        self.parent_reply_extensions_granted += 1
-        return True
 
     def to_audit_dict(self, *, turn: int) -> dict[str, int]:
         return {
@@ -380,7 +375,7 @@ class _RunState:
     root_user_message_seq: int | None = None
     # Injected parts a reclaimed background invocation already rebuilt from its
     # persisted scope, so the turn-top injection check does not append them again.
-    resumed_continuation_part_ids: frozenset[str] = frozenset()
+    initial_input_part_ids: frozenset[str] = frozenset()
     # The final answer a reclaimed invocation had already persisted as its last turn.
     resumed_final_answer: str | None = None
     turn_budget: TurnBudget = dataclasses.field(init=False)

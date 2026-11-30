@@ -7,6 +7,7 @@ from html import escape
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
+import sqlalchemy as sa
 
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import BatchJobOwnership, JobMetadata, create_job_in_session, parse_job_metadata
@@ -30,14 +31,11 @@ from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import fence_generated_writer_in_session
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.services.sub_agent_continuation import continue_sub_agent, finished_attempt_is_incomplete
+from framework.services.sub_agent_continuation import continue_sub_agent
 from framework.services.sub_agent_messaging_service import (
-    MESSAGE_WAIT_DEFAULT_SECONDS,
     MISSING_CONTEXT,
     TASK_NOT_RUNNING,
     AgentMessage,
-    MessageMode,
-    await_sub_agent_reply,
     deliver_to_parent,
     deliver_to_sub_agent,
     load_own_background_job,
@@ -282,10 +280,8 @@ async def process_agent_message_job(
     await run_internal_wake_job(job_id=job_id, tenant_id=tenant_id, user_id=user_id, role="Agent update", work=work)
 
 
-async def send_parent_message(
-    *, message: str, mode: MessageMode, timeout_seconds: float | None, runtime: ToolRuntimeContext, tool_name: str
-) -> dict[str, Any]:
-    """Deliver to this invocation's actual parent, retaining reply waits and both wake budgets."""
+async def send_parent_message(*, message: str, runtime: ToolRuntimeContext, tool_name: str) -> dict[str, Any]:
+    """Deliver to this invocation's actual parent, retaining both wake budgets."""
     job = await load_own_background_job(runtime, tool_name=tool_name)
     if not job.is_running:
         raise_task_error(
@@ -308,11 +304,9 @@ async def send_parent_message(
     return await deliver_to_parent(
         job,
         message=message,
-        mode=mode,
-        timeout_seconds=timeout_seconds if timeout_seconds is not None else MESSAGE_WAIT_DEFAULT_SECONDS,
         tenant_id=tenant_id,
         user_id=user_id,
-        consumed_seqs=runtime.consumed_seqs,
+        observed_seqs=runtime.observed_seqs,
         knowledge_base_scope=runtime.resources.knowledge_base_scope,
     )
 
@@ -321,61 +315,71 @@ async def send_task_message(
     *,
     task_id: str,
     message: str,
-    mode: MessageMode,
-    timeout_seconds: float | None,
-    continue_after_reply: bool | None,
     runtime: ToolRuntimeContext,
     tool_name: str,
 ) -> dict[str, Any]:
     """Deliver to an owned delegated task, continuing a finished attempt through its existing contract."""
-    require_runtime_scope(runtime, tool_name)
-    job = await load_owned_sub_agent_job(task_id, runtime, tool_name=tool_name)
-    wait_seconds = timeout_seconds if timeout_seconds is not None else MESSAGE_WAIT_DEFAULT_SECONDS
-    if continue_after_reply is None:
-        continue_after_reply = True
-    if not job.is_running and (job.raw_status == "completed" or await finished_attempt_is_incomplete(job)):
-        successor = await continue_sub_agent(
-            job, message=message, runtime=runtime, continue_after_reply=continue_after_reply, tool_name=tool_name
+    scope = require_runtime_scope(runtime, tool_name)
+    hint = await load_owned_sub_agent_job(task_id, runtime, tool_name=tool_name)
+    from framework.batch.subtree_cancellation import require_background_source_not_stopped
+    from framework.database.migration_models import BatchJob
+    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+
+    async with get_async_session() as session, session.begin():
+        await require_background_source_not_stopped(
+            session,
+            conversation_id=hint.conversation_id,
+            root_call_id=hint.root_call_id,
+            user_id=scope.user_id,
         )
-        if mode == "send":
-            return {
+        # Serialize admission on the durable conversation address, then lock its current attempt.
+        # A second message joins the queued/running turn instead of losing a continuation race.
+        await session.execute(
+            sa.select(BatchJob.id)
+            .where(
+                BatchJob.id == hint.conversation_task_id,
+            )
+            .with_for_update()
+        )
+        job = await load_owned_sub_agent_job(
+            hint.conversation_task_id,
+            runtime,
+            tool_name=tool_name,
+            session=session,
+            for_update=True,
+        )
+        if job.raw_status in {"completed", "failed"} or (job.is_running and job.config.get("input_closed") is True):
+            part = await continue_sub_agent(job, message=message, runtime=runtime, session=session)
+            receipt = {
                 "sent": True,
-                "task_id": successor.task_id,
-                "continued_from_task_id": task_id,
+                "task_id": job.conversation_task_id,
                 "status": "queued",
                 "note": (
-                    "Continuation queued with saved history and a fresh turn budget. Use this task_id for further "
-                    "messages."
+                    "Message queued as the next turn in the child's existing conversation. Keep using this task_id."
                 ),
             }
-        reply = await await_sub_agent_reply(
-            task_id=successor.task_id,
-            conversation_id=job.conversation_id,
-            scope_call_id=successor.call_id,
-            after_seq=successor.message_seq,
-            timeout_seconds=wait_seconds,
-        )
-        return {**reply, "continued_from_task_id": task_id}
-    if not job.is_running:
-        follow_up = (
-            "It was stopped; do not resend."
-            if job.raw_status == "cancelled"
-            else "Its failure is reported in a follow-up turn; do not resend."
-        )
-        raise_task_error(
-            tool_name,
-            TASK_NOT_RUNNING,
-            f"The task is already {job.status}; nothing was sent. {follow_up}",
-            task_id=task_id,
-            details={"status": job.status},
-        )
-
-    return await deliver_to_sub_agent(
-        job,
-        message=message,
-        mode=mode,
-        timeout_seconds=wait_seconds,
-        continue_after_reply=continue_after_reply,
-        runtime=runtime,
-        started_at=eval_environment_now(runtime.client.eval_environment),
-    )
+        elif job.is_running:
+            part = await deliver_to_sub_agent(
+                job,
+                message=message,
+                runtime=runtime,
+                session=session,
+                started_at=eval_environment_now(runtime.client.eval_environment),
+            )
+            receipt = {
+                "sent": True,
+                "task_id": job.conversation_task_id,
+                "status": job.status,
+                "note": "Message saved; the agent reads it at its next turn boundary.",
+            }
+        else:
+            raise_task_error(
+                tool_name,
+                TASK_NOT_RUNNING,
+                f"The task is already {job.status}; nothing was sent. It was stopped; do not resend.",
+                task_id=task_id,
+                details={"status": job.status},
+            )
+    runtime.observed_seqs.append(part.seq)
+    await notify_conversation_stream_changed(job.conversation_id)
+    return {**receipt, "task_id": job.conversation_task_id}

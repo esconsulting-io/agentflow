@@ -207,12 +207,15 @@ async def _completion_source_in_session(session: AsyncSession, request: Backgrou
     return source
 
 
-async def _validate_completion_source(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
+async def _validate_completion_source(
+    ownership: BatchJobOwnership, request: BackgroundFollowUpPayload
+) -> dict[str, Any]:
     """Match Stop's source-run then delivery-claim order before fencing the new root."""
     async with get_async_session() as session, session.begin():
-        await _completion_source_in_session(session, request)
+        source = await _completion_source_in_session(session, request)
         await lock_processing_claim_in_session(session, ownership)
         await fence_current_root_turn(session, request.conversation_id)
+        return source.metadata["config"]
 
 
 async def _persist_completion_receipt(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
@@ -232,6 +235,7 @@ async def _persist_completion_receipt(ownership: BatchJobOwnership, request: Bac
         source = await _completion_source_in_session(session, request)
         await lock_processing_claim_in_session(session, ownership)
         await fence_current_root_turn(session, request.conversation_id)
+        config = source.metadata["config"]
         prompt = background_completion_prompt(
             role=completion.role,
             tool_name=completion.tool_name,
@@ -239,8 +243,8 @@ async def _persist_completion_receipt(ownership: BatchJobOwnership, request: Bac
             job_id=completion.job_id,
             result=completion.result,
             success=completion.success,
+            recipient_task_id=config.get("delegation_task_id", completion.job_id),
         )
-        config = source.metadata["config"]
         result_metadata: dict[str, Any] = {}
         if config["parent_call_id"] == config["root_call_id"]:
             response = await db.get_conversation_part(
@@ -280,7 +284,12 @@ async def _persist_completion_receipt(ownership: BatchJobOwnership, request: Bac
             metadata=child_notice_metadata(
                 trigger_type=completion.trigger_type,
                 trigger_display=completion.trigger_display,
-                source={"task_id": completion.job_id, "child_call_id": completion.tool_call_id, **result_metadata},
+                source={
+                    "task_id": completion.job_id,
+                    "child_call_id": completion.tool_call_id,
+                    "recipient_task_id": config.get("delegation_task_id", completion.job_id),
+                    **result_metadata,
+                },
             ),
         )
     await notify_conversation_stream_changed(request.conversation_id)
@@ -324,7 +333,7 @@ async def deliver_background_completion(
     goal_context: GoalFollowUpContext | None = None
 
     async def prepare_prompt() -> str:
-        await _validate_completion_source(ownership, request)
+        config = await _validate_completion_source(ownership, request)
         return background_completion_prompt(
             role=completion.role,
             tool_name=completion.tool_name,
@@ -332,6 +341,7 @@ async def deliver_background_completion(
             job_id=completion.job_id,
             result=completion.result,
             success=completion.success,
+            recipient_task_id=config.get("delegation_task_id", completion.job_id),
         )
 
     async def prepare_run_kwargs() -> dict[str, Any]:

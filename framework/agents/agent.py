@@ -55,7 +55,7 @@ from framework.agents.hydration_retention import (
     evict_tool_results_at_turn_start,
     evict_tool_results_for_compaction,
 )
-from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
+from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
     EnclosingTracePhase,
@@ -4600,11 +4600,17 @@ class Agent(PromptMixin, Executable):
                 skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check) and not resumed_parts,
                 is_blocking_sub_agent=bool(is_blocking_sub_agent),
                 resumed_final_answer=resumed_final_answer,
-                resumed_continuation_part_ids=frozenset(
+                initial_input_part_ids=frozenset(
                     part.id
                     for part in resumed_parts
-                    if part.part_type == "user" and part.content and part.extra_metadata.get("injected")
-                ),
+                    if part.part_type == "user"
+                    and part.content
+                    and (
+                        part.extra_metadata.get("injected")
+                        or part.extra_metadata.get("message_kind") == "parent_agent_message"
+                    )
+                )
+                | ({context.message_id} if context.message_id is not None else set()),
                 # ``initial_seq`` is one past the persisted root user-message
                 # part that started this run. Artifact-action parts with a
                 # greater seq are external input that landed mid-turn.
@@ -4634,7 +4640,7 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[Event]:
         """Drive the turn loop: per-turn dispatch + forced final turn when max_turns hit."""
         ts = run_state.turn_state
-        conversation_part_ids_appended_as_continuations: set[str] = set(run_state.resumed_continuation_part_ids)
+        conversation_part_ids_appended_as_continuations: set[str] = set(run_state.initial_input_part_ids)
         if run_state.resumed_final_answer is not None:
             # The lost worker had finished a turn and was waiting; wait again before any model call.
             take_turn = False
@@ -4706,7 +4712,7 @@ class Agent(PromptMixin, Executable):
                 )
                 pending_completion_continuation = False
                 completion_check_phase = None
-                if can_recheck_completion and completion_check_possible:
+                if completion_check_possible:
                     completion_check_phase = TracePhase.start(
                         context,
                         "check_completion_continuations",
@@ -4738,6 +4744,8 @@ class Agent(PromptMixin, Executable):
                 if can_recheck_completion and pending_completion_continuation:
                     run_state.turn_budget.record_completion_continuation_recheck(ts.turn)
                     continue
+                if pending_completion_continuation:
+                    raise RuntimeError("Conversation input arrived after the execution exhausted its turn budget")
                 ts.completed = True
                 break
             if outcome == TurnOutcome.FAIL:
@@ -4889,11 +4897,37 @@ class Agent(PromptMixin, Executable):
             raise wait_error
         yield None, resumed
 
-    async def _pending_child_notice_receipts(
+    @staticmethod
+    def _append_conversation_input(
+        context: ExecutionContext, part: ConversationPartData, appended_part_ids: set[str]
+    ) -> None:
+        message: dict[str, Any] = {
+            "role": "user",
+            "content": part.content,
+            INJECTED_CONTINUATION_KEY: True,
+            SEQ_KEY: part.seq,
+        }
+        attach_child_notice_result(message, part)
+        stamp_user_message(message, part.started_at)
+        context.conversation_history.append(message)
+        appended_part_ids.add(part.id)
+
+    async def _pending_conversation_inputs(
         self, context: ExecutionContext, excluded_part_ids: set[str]
     ) -> list[ConversationPartData]:
+        """Read owned incoming messages for this conversation scope, regardless of sender."""
+        if context.conversation_id is None:
+            return []
+        if context.parent_call_id is not None:
+            parts = await ConversationService.get_pending_conversation_inputs(
+                conversation_id=context.conversation_id,
+                parent_call_id=context.call_id,
+                exclude_part_ids=excluded_part_ids,
+            )
+            input_seqs = {message_seq(message) for message in context.conversation_history}
+            return [part for part in parts if part.seq not in input_seqs]
         user_id = get_user_id()
-        if context.conversation_id is None or self._db_agent_id is None or user_id is None:
+        if self._db_agent_id is None or user_id is None:
             return []
         return await pending_root_child_notices(
             conversation_id=context.conversation_id,
@@ -4921,52 +4955,65 @@ class Agent(PromptMixin, Executable):
         - Sub-agent scope: a non-blocking sub-agent with a scoped conversation
           can be a ``message_sub_agent`` target.
 
-        Best-effort: a query failure reports "none pending" so it can never wedge
-        the loop, and returns the error for the trace phase to expose.
+        Root event reads report errors through the trace phase. A background
+        input read or intake-closure failure must fail the run rather than
+        acknowledge messages that the run cannot safely consume.
         """
-        if context.conversation_id is None:
+        if context.conversation_id is None or run_state.is_blocking_sub_agent:
             return False, None
-        if context.parent_call_id is None:
-            if run_state.root_user_message_seq is None:
-                return False, None
-            try:
-                if await self._pending_child_notice_receipts(context, conversation_part_ids_appended_as_continuations):
-                    return True, None
-                pending_root_user_event_parts = (
-                    await ConversationService.get_root_deliverable_system_event_parts_after_seq(
-                        conversation_id=context.conversation_id,
-                        after_seq=run_state.root_user_message_seq,
-                        trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
-                        exclude_part_ids=conversation_part_ids_appended_as_continuations,
-                    )
-                )
-            except (RootTurnAuthorityLost, RootTurnAuthorityUnavailable):
-                raise
-            except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
-                logger.warning(
-                    "Completion-seam root user-event recheck failed",
-                    event="agent.completion_artifact_action_recheck.failed",
-                    data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
-                )
-                return False, exc
-            return bool(pending_root_user_event_parts), None
-        if run_state.is_blocking_sub_agent:
-            return False, None
-        assert context.conversation_id is not None
         try:
-            pending_injection_parts = await ConversationService.get_pending_injections(
-                conversation_id=context.conversation_id,
-                parent_call_id=context.call_id,
-                exclude_part_ids=conversation_part_ids_appended_as_continuations,
-            )
-        except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
+            if context.parent_call_id is not None:
+                from framework.batch.job_store import (
+                    current_job_claim,
+                    lock_processing_claim_in_session,
+                    sub_agent_async_job_id,
+                )
+
+                claim = current_job_claim()
+                if claim is not None and claim.job_id == sub_agent_async_job_id(
+                    context.conversation_id, context.call_id
+                ):
+                    from sqlalchemy import text
+
+                    # Input admission takes this same lock. Close intake atomically with the last read,
+                    # before teardown: later messages start another ordinary turn, even while the worker
+                    # is still persisting diagnostics and its terminal result.
+                    async with get_async_session() as session, session.begin():
+                        await lock_processing_claim_in_session(session, claim)
+                        if await self._pending_conversation_inputs(
+                            context, conversation_part_ids_appended_as_continuations
+                        ):
+                            return True, None
+                        await session.execute(
+                            text(
+                                "UPDATE batch_jobs SET metadata = jsonb_set(metadata, '{config,input_closed}', "
+                                "'true'::jsonb) WHERE id = :job_id"
+                            ),
+                            {"job_id": claim.job_id},
+                        )
+                    return False, None
+            if await self._pending_conversation_inputs(context, conversation_part_ids_appended_as_continuations):
+                return True, None
+            if context.parent_call_id is None and run_state.root_user_message_seq is not None:
+                events = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
+                    conversation_id=context.conversation_id,
+                    after_seq=run_state.root_user_message_seq,
+                    trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
+                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                )
+                return bool(events), None
+            return False, None
+        except (RootTurnAuthorityLost, RootTurnAuthorityUnavailable):
+            raise
+        except Exception as exc:  # noqa: BLE001 — expose a failed boundary read in its trace phase
+            if context.parent_call_id is not None:
+                raise
             logger.warning(
-                "Completion-seam external-input recheck failed",
+                "Completion-seam input recheck failed",
                 event="agent.completion_continuation_recheck.failed",
                 data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
             )
             return False, exc
-        return bool(pending_injection_parts), None
 
     async def _emit_turn_retry_backoff(
         self,
@@ -5026,101 +5073,55 @@ class Agent(PromptMixin, Executable):
         ts.turn += 1
         await self._checkpoint_native_turn_budget(context, run_state)
 
-        should_check_pending_injections = bool(context.parent_call_id and context.conversation_id)
-        if should_check_pending_injections and run_state.is_blocking_sub_agent:
+        should_check_inputs = bool(context.conversation_id) and not run_state.is_blocking_sub_agent
+        if run_state.is_blocking_sub_agent:
             context.add_custom_metric("pending_injections_blocking_skip", True)
-            should_check_pending_injections = False
-        if should_check_pending_injections and ts.turn == 1 and run_state.skip_initial_pending_injection_check:
+        if should_check_inputs and ts.turn == 1 and run_state.skip_initial_pending_injection_check:
             context.add_custom_metric("pending_injections_initial_skip", True)
-            should_check_pending_injections = False
+            should_check_inputs = False
 
-        turn_continuation_phase = None
-        # A delegated continuation query may reserve the child's fresh seq
-        # block before the next assistant message. Emitting a phase START
-        # before that reservation would consume the block's first sequence and
-        # change the persisted assistant ordering. Root artifact-action reads
-        # do not reserve a child block, so they can be traced at this boundary.
-        if (
-            not should_check_pending_injections
-            and context.parent_call_id is None
-            and context.conversation_id
-            and run_state.root_user_message_seq is not None
-        ):
-            turn_continuation_phase = TracePhase.start(
-                context,
-                "check_turn_continuations",
-                "Check turn continuations",
-                input_data={"turn": ts.turn},
+        if should_check_inputs:
+            input_phase = TracePhase.start(
+                context, "check_pending_inputs", "Check pending messages", input_data={"turn": ts.turn}
             )
-            yield turn_continuation_phase.start_event(), None
-
-        if should_check_pending_injections:
-            # ``should_check_pending_injections`` is only True when
-            # ``conversation_id`` is set (see its definition above); narrow it
-            # for the service calls below.
-            assert context.conversation_id is not None
-            pending_injection_phase = TracePhase.start(
-                context,
-                "check_pending_injections",
-                "Check pending injections",
-                input_data={"turn": ts.turn},
-            )
-            yield pending_injection_phase.start_event(), None
-            injected_parts = []
-            pending_injection_error: BaseException | None = None
+            yield input_phase.start_event(), None
+            incoming_parts = []
+            input_error: BaseException | None = None
             try:
-                injected_parts = await ConversationService.get_pending_injections(
-                    conversation_id=context.conversation_id,
-                    parent_call_id=context.call_id,
-                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                incoming_parts = await self._pending_conversation_inputs(
+                    context, conversation_part_ids_appended_as_continuations
                 )
-                for part in injected_parts:
-                    # Stamp as a parent-agent continuation so the hydration
-                    # sweep does not treat it as a fresh user turn (which would
-                    # age this sub-agent's own in-flight tool results past the
-                    # TTL). The LLM service strips the marker before the call.
-                    # The source part seq rides on the dict under ``_seq`` so
-                    # compaction/checkpoint coverage tracks it without a map.
-                    injected_message: dict[str, Any] = {
-                        "role": "user",
-                        "content": part.content,
-                        INJECTED_CONTINUATION_KEY: True,
-                    }
-                    stamp_user_message(injected_message, part.started_at)
-                    if isinstance(part.seq, int):
-                        injected_message[SEQ_KEY] = part.seq
-                    context.conversation_history.append(injected_message)
-                    conversation_part_ids_appended_as_continuations.add(part.id)
-                    extra_metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
-                    if extra_metadata.get("continue_after_reply", False):
-                        ts.continue_after_parent_message_reply = True
-            except asyncio.CancelledError as exc:
-                pending_injection_error = exc
-            except Exception as exc:  # noqa: BLE001 — must not crash the loop
-                pending_injection_error = exc
-                logger.warning(
-                    f"Injection check failed (conversation={context.conversation_id}, call={context.call_id}): {exc}"
-                )
-            # The phase must close before adopting a fresh owned block:
-            # TracePhase.end_event consumes a sequence, while the child reply
-            # must retain the block's first sequence for its own part.
+                for part in incoming_parts:
+                    self._append_conversation_input(context, part, conversation_part_ids_appended_as_continuations)
+                if context.conversation_id is not None:
+                    record_input_receipts(context.conversation_id, context.conversation_history)
+            except (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable) as exc:
+                input_error = exc
+            except Exception as exc:  # noqa: BLE001 — record the failed boundary read in the trace
+                input_error = exc
+                logger.warning(f"Pending message check failed (conversation={context.conversation_id}): {exc}")
             yield (
                 await _complete_trace_phase(
                     context,
-                    pending_injection_phase,
-                    result={"turn": ts.turn, "injection_count": len(injected_parts)},
-                    success=pending_injection_error is None,
-                    exc=pending_injection_error,
+                    input_phase,
+                    result={"turn": ts.turn, "input_count": len(incoming_parts)},
+                    success=input_error is None,
+                    exc=input_error,
                 ),
                 None,
             )
-            if isinstance(pending_injection_error, asyncio.CancelledError):
-                raise pending_injection_error
-            if injected_parts:
-                # Injected parent messages reserve only their own row, past this
-                # context's block. The reply must order after them, from a block
-                # this context owns.
+            if isinstance(input_error, (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable)):
+                raise input_error
+            if incoming_parts:
+                # Incoming rows own newer seqs; every agent replies from a fresh owned block.
                 await adopt_owned_seq_block(context)
+
+        turn_continuation_phase = None
+        if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
+            turn_continuation_phase = TracePhase.start(
+                context, "check_turn_continuations", "Check turn continuations", input_data={"turn": ts.turn}
+            )
+            yield turn_continuation_phase.start_event(), None
 
         # Root scope: deliver user-authored events that landed mid-turn. The
         # root history is rebuilt once at setup, so without this rail a sidebar
@@ -5132,24 +5133,8 @@ class Agent(PromptMixin, Executable):
         # as user-role continuations, exactly as sub-agent injections are
         # appended above, so hydration/compaction handle them.
         turn_continuation_error: BaseException | None = None
-        child_notice_parts: list[ConversationPartData] = []
         if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
             try:
-                child_notice_parts = await self._pending_child_notice_receipts(
-                    context, conversation_part_ids_appended_as_continuations
-                )
-                for part in child_notice_parts:
-                    message: dict[str, Any] = {
-                        "role": "user",
-                        "content": part.content,
-                        INJECTED_CONTINUATION_KEY: True,
-                        SEQ_KEY: part.seq,
-                    }
-                    attach_child_notice_result(message, part)
-                    stamp_user_message(message, part.started_at)
-                    context.conversation_history.append(message)
-                    conversation_part_ids_appended_as_continuations.add(part.id)
-                record_input_receipts(context.conversation_id, context.conversation_history)
                 root_user_event_parts = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
                     conversation_id=context.conversation_id,
                     after_seq=run_state.root_user_message_seq,
@@ -5158,21 +5143,7 @@ class Agent(PromptMixin, Executable):
                 )
                 delivered_question_answer_part_ids: list[str] = []
                 for part in root_user_event_parts:
-                    # ``INJECTED_CONTINUATION_KEY`` keeps the hydration sweep from
-                    # treating this as a fresh user turn; ``_seq`` rides on the
-                    # dict so compaction/checkpoint coverage tracks it. The
-                    # content is already a ``<system_events>`` envelope — deliver
-                    # verbatim.
-                    root_user_event_continuation_message: dict[str, Any] = {
-                        "role": "user",
-                        "content": part.content,
-                        INJECTED_CONTINUATION_KEY: True,
-                    }
-                    stamp_user_message(root_user_event_continuation_message, part.started_at)
-                    if isinstance(part.seq, int):
-                        root_user_event_continuation_message[SEQ_KEY] = part.seq
-                    context.conversation_history.append(root_user_event_continuation_message)
-                    conversation_part_ids_appended_as_continuations.add(part.id)
+                    self._append_conversation_input(context, part, conversation_part_ids_appended_as_continuations)
                     if part.extra_metadata.get("trigger_type") == SystemEventTriggerType.QUESTION_ANSWERED.value:
                         delivered_question_answer_part_ids.append(part.id)
                 if delivered_question_answer_part_ids:
@@ -5208,17 +5179,11 @@ class Agent(PromptMixin, Executable):
                 turn_continuation_error, (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable)
             ):
                 raise turn_continuation_error
-        if child_notice_parts:
-            # The receipt writer owns a later seq block. Reply after that
-            # independently committed input, without replacing in-flight history.
-            await adopt_owned_seq_block(context)
-
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
         # to be intermediate; native structured output is never released before
         # final local schema validation.
-        is_parent_message_reply = self.role == ExecutionType.SUB_AGENT and ts.continue_after_parent_message_reply
-        response_format = None if is_parent_message_reply else run_state.params.response_format
+        response_format = run_state.params.response_format
         has_response_format = response_format is not None
         response_guardrails = run_state.guardrail_execution_plan.response_blocking
         has_private_final_candidate = has_response_format or bool(response_guardrails)
@@ -5232,11 +5197,7 @@ class Agent(PromptMixin, Executable):
             resource=self.name,
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
-            turn_params = (
-                dataclasses.replace(run_state.params, response_format=None)
-                if is_parent_message_reply and run_state.params.response_format is not None
-                else run_state.params
-            )
+            turn_params = run_state.params
             if turn_params.tool_choice not in (None, "auto"):
                 # Forced tool_choice applies only to the first LLM call in a run;
                 # later tool/result iterations must be free to finish with text.
@@ -5444,8 +5405,7 @@ class Agent(PromptMixin, Executable):
                 "persist_final_response",
                 "Persist final response",
                 input_data={
-                    "parent_message_reply": is_parent_message_reply,
-                    "final": not is_parent_message_reply,
+                    "final": True,
                 },
             )
             yield persist_phase.start_event(), None
@@ -5455,19 +5415,18 @@ class Agent(PromptMixin, Executable):
                     context=context,
                     run_state=run_state,
                     turn_result=turn_result,
-                    phase_text="parent_message_reply" if is_parent_message_reply else "final",
-                    phase_reasoning="parent_message_reply_reasoning" if is_parent_message_reply else "final_reasoning",
-                    is_final=not is_parent_message_reply,
+                    phase_text="final",
+                    phase_reasoning="final_reasoning",
+                    is_final=True,
                 )
             except Exception as exc:
                 yield await _complete_trace_phase(context, persist_phase, success=False, exc=exc), None
                 raise
             if final_response_event is not None:
                 yield final_response_event, None
-            if not is_parent_message_reply:
-                self._record_final_finish_reason(context, turn_result.finish_reason)
-                if turn_result.finish_reason == "length":
-                    yield self._response_length_limit_event(context), None
+            self._record_final_finish_reason(context, turn_result.finish_reason)
+            if turn_result.finish_reason == "length":
+                yield self._response_length_limit_event(context), None
             yield (
                 await _complete_trace_phase(
                     context,
@@ -5484,25 +5443,6 @@ class Agent(PromptMixin, Executable):
                 context=context,
                 run_state=run_state,
             )
-            if is_parent_message_reply:
-                ts.continue_after_parent_message_reply = False
-                # A side-channel parent reply should not consume the child's
-                # final chance to continue its delegated task. Keep that escape
-                # hatch bounded so repeated parent pings cannot uncap the run.
-                parent_reply_extension_granted = run_state.turn_budget.grant_parent_reply_extension(ts.turn)
-                if not parent_reply_extension_granted and run_state.turn_budget.is_exhausted(ts.turn):
-                    logger.warning(
-                        "Parent-reply continuation limit reached",
-                        event="agent.turn_budget.parent_reply_extension_limit",
-                        data={
-                            "agent": self.name,
-                            "extensions_granted": run_state.turn_budget.parent_reply_extensions_granted,
-                            "extension_limit": run_state.turn_budget.parent_reply_extension_limit,
-                            "turn": ts.turn,
-                        },
-                    )
-                yield None, TurnOutcome.CONTINUE
-                return
             yield None, TurnOutcome.COMPLETED
             return
 
@@ -6319,6 +6259,7 @@ class Agent(PromptMixin, Executable):
         await asyncio.gather(*persistence_tasks)
         if is_final:
             run_state.turn_state.completed_assistant_turn = turn_result
+            context.final_result_override = turn_result.content
 
         # The forced-final fallback re-surfaces the pre-tool answer the
         # agent already streamed; ToolExecutor already appended that exact

@@ -183,7 +183,9 @@ def _persistence_patches():
             "framework.agents.agent.ExecutionService.record_agent_reasoning_segment", new=AsyncMock(return_value=None)
         ),
         patch("framework.agents.agent.ExecutionService.log_execution_metrics", new=AsyncMock(return_value=None)),
-        patch("framework.agents.agent.ConversationService.get_pending_injections", new=AsyncMock(return_value=[])),
+        patch(
+            "framework.agents.agent.ConversationService.get_pending_conversation_inputs", new=AsyncMock(return_value=[])
+        ),
     )
 
 

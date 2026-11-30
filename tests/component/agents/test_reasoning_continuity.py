@@ -151,7 +151,7 @@ def isolated_registry(monkeypatch):
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_injections",
+        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         AsyncMock(return_value=[]),
     )
     yield

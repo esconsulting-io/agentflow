@@ -6,7 +6,7 @@ Parent-side tools for background sub-agents a calling agent dispatched (``blocki
 - stop_agent: cancel a queued or running child (parent -> child).
 
 New agent messages use ``message_agent`` with an explicit recipient. Job
-resolution, the error vocabulary and the messaging, wait and stop logic live in
+resolution, the error vocabulary and the messaging and stop logic live in
 ``framework/services/sub_agent_messaging_service.py``; the digest in
 ``framework/services/sub_agent_progress_service.py``. Background task
 completion is delivered by a pushed root-agent follow-up turn, so there is no
@@ -22,8 +22,6 @@ from framework.services.agent_message_service import send_task_message
 from framework.services.sub_agent_messaging_service import (
     AgentMessage,
     BackgroundTaskId,
-    MessageMode,
-    SendAndWaitTimeout,
     load_owned_sub_agent_job,
     require_runtime_scope,
     stop_agent_job,
@@ -91,28 +89,22 @@ async def _get_agent_progress(task_id: str, *, runtime: ToolRuntimeContext, tool
     runtime_visibility="direct_only",
     concurrency="coordination",
     requires_sub_agents=True,
-    progress_updates=(ProgressPhrase(phase="waiting", status="Waiting for the sub-agent to reply..."),),
+    progress_updates=(ProgressPhrase(phase="messaging", status="Messaging the sub-agent..."),),
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="chat_bubble_left_right",
-    description="Replay a saved task-message call. New calls use message_agent with a task recipient.",
+    description="Send an asynchronous task message using the historical name. New calls use message_agent.",
 )
 async def message_sub_agent(
     task_id: BackgroundTaskId,
     message: AgentMessage,
-    mode: MessageMode = "send",
-    timeout_seconds: SendAndWaitTimeout = None,
-    continue_after_reply: bool | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Replay a persisted call using the shared task-delivery contract."""
+    """Use the ordinary asynchronous input path for historical send callers."""
     return await send_task_message(
         task_id=task_id,
         message=message,
-        mode=mode,
-        timeout_seconds=timeout_seconds,
-        continue_after_reply=continue_after_reply,
         runtime=runtime,
         tool_name="message_sub_agent",
     )
@@ -162,7 +154,8 @@ async def stop_agent(
 async def _stop_agent(task_id: str, *, runtime: ToolRuntimeContext, tool_name: str) -> dict[str, Any]:
     job = await load_owned_sub_agent_job(task_id, runtime, tool_name=tool_name)
     scope = require_runtime_scope(runtime, tool_name)
-    return await stop_agent_job(job, scope)
+    result = await stop_agent_job(job, scope)
+    return {**result, "task_id": job.conversation_task_id}
 
 
 @tool(

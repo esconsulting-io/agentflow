@@ -1784,6 +1784,7 @@ class ConversationService:
     @staticmethod
     async def add_parent_agent_message(
         *,
+        session: AsyncSession,
         runtime: "ToolRuntimeContext",
         task_id: str,
         conversation_id: str,
@@ -1791,8 +1792,6 @@ class ConversationService:
         parent_call_id: str,
         root_call_id: str | None,
         source_agent_name: str | None = None,
-        message_mode: str,
-        continue_after_reply: bool,
         started_at: datetime,
         part_id: str | None = None,
     ) -> ConversationPartData:
@@ -1800,6 +1799,7 @@ class ConversationService:
         from framework.services.sub_agent_messaging_service import persist_parent_agent_message
 
         return await persist_parent_agent_message(
+            session=session,
             runtime=runtime,
             task_id=task_id,
             conversation_id=conversation_id,
@@ -1807,10 +1807,8 @@ class ConversationService:
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             source_agent_name=source_agent_name,
-            message_mode=message_mode,
-            continue_after_reply=continue_after_reply,
             started_at=started_at,
-            part_id=part_id if part_id is not None else f"inject_{uuid.uuid4().hex[:12]}",
+            part_id=part_id if part_id is not None else f"msg_{uuid.uuid4().hex[:12]}",
         )
 
     @staticmethod
@@ -2116,18 +2114,14 @@ class ConversationService:
         return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq, min_seq=min_seq)
 
     @staticmethod
-    async def get_pending_injections(
+    async def get_pending_conversation_inputs(
         conversation_id: str,
         parent_call_id: str,
         exclude_part_ids: set[str] | None = None,
     ) -> list[ConversationPartData]:
-        """Get injected user parts scoped to a sub-agent execution.
-
-        Returns user parts with extra_metadata.injected = true, excluding any
-        part IDs already appended as continuations.
-        """
+        """Read incoming conversation input in the retained execution scope."""
         db = await get_database()
-        return await db.get_pending_injections(conversation_id, parent_call_id, exclude_part_ids)
+        return await db.get_pending_conversation_inputs(conversation_id, parent_call_id, exclude_part_ids)
 
     @staticmethod
     async def get_root_deliverable_system_event_parts_after_seq(
@@ -2149,25 +2143,6 @@ class ConversationService:
             trigger_types,
             exclude_part_ids,
         )
-
-    @staticmethod
-    async def mark_parent_reply_consumed_inline(part_id: str) -> None:
-        """Mark a parent-agent reply part as already consumed by a waiting child.
-
-        A ``send_and_wait`` child reads the parent's reply directly as its tool
-        result. The reply part is also an injected user part, so without this
-        marker ``get_pending_injections`` would re-deliver it at the child's next
-        turn boundary (double delivery). Stamping ``reply_consumed_inline``
-        excludes it from that path while leaving ``injected`` intact for timeline
-        rendering and history rebuilding.
-        """
-        db = await get_database()
-        part = await db.get_conversation_part(part_id)
-        if part is None:
-            raise ValueError(f"Cannot mark parent reply consumed: conversation part not found: {part_id}")
-        metadata = dict(part.extra_metadata) if isinstance(part.extra_metadata, dict) else {}
-        metadata["reply_consumed_inline"] = True
-        await db.update_conversation_part(part_id, {"extra_metadata": metadata}, bump_replay_version=False)
 
     @staticmethod
     async def get_conversation_part(

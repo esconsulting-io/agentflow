@@ -18,6 +18,7 @@ class ChildNoticeResult(BaseModel):
     content: Annotated[str, Field(min_length=1)]
     tool_call_id: Annotated[str, Field(min_length=1)]
     tool_name: Annotated[str, Field(min_length=1)]
+    task_id: Annotated[str, Field(min_length=1)] | None = None
     cached_summary: bool = False
     fitted_content: str | None = Field(default=None, exclude=True)
 
@@ -44,7 +45,11 @@ class ChildNoticeResult(BaseModel):
                     escape(self.content if self.fitted_content is None else self.fitted_content, quote=False),
                     source="background task result",
                 ),
-                attrs={"tool_name": self.tool_name, "call_id": self.tool_call_id},
+                attrs={
+                    "tool_name": self.tool_name,
+                    "call_id": self.tool_call_id,
+                    **({"task_id": self.task_id} if self.task_id is not None else {}),
+                },
             )
         )
 

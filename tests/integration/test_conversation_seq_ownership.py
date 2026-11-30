@@ -10,10 +10,9 @@ The contracts pinned here:
 
 - a dispatching parent never writes inside a child's reserved block, whether
   siblings are dispatched in one batch or in separate turns;
-- ``message_agent`` with a task recipient receives the reply a child writes after
-  consuming the parent's message inline in its own parent-recipient call;
-- a child's reply orders after the parent message it answers, whether the
-  message was consumed inline or injected at a turn boundary;
+- asynchronous parent and child messages retain their conversation scope;
+- a child's reply orders after the parent message it answers, at the next safe
+  boundary or in an ordinary subsequent turn;
 - a duplicate part seq fails loudly instead of being silently re-sequenced.
 """
 
@@ -22,7 +21,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
-import json
 import logging
 import re
 from typing import Any
@@ -35,7 +33,6 @@ from sqlalchemy.exc import IntegrityError
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
-from framework.security.redaction import redact_value
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -152,7 +149,17 @@ def _assert_children_own_their_blocks(parts: list[ConversationPartData], child_c
             (part for part in parts if part.part_type == "user" and part.parent_call_id == child_call_id),
             key=lambda part: part.seq,
         )
-        block = range(delegated_query.seq, delegated_query.seq + _BLOCK_SIZE)
+        continued = any(
+            part.call_id == child_call_id
+            and part.part_type == "sub_agent_request"
+            and "continued_from_task_id" in part.extra_metadata
+            for part in parts
+        )
+        block = (
+            range(delegated_query.seq + 1, delegated_query.seq + _BLOCK_SIZE - 1)
+            if continued
+            else range(delegated_query.seq, delegated_query.seq + _BLOCK_SIZE)
+        )
         intruders = [
             (part.seq, part.part_type, part.parent_call_id, part.call_id)
             for part in parts
@@ -215,10 +222,10 @@ def _ask_parent(marker: str) -> ToolUse:
     return ToolUse("ResearchAgent", {"message": f"{marker}: ask the parent which color to use", "blocking": False})
 
 
-def _inline_reply_script(
+def _conversation_reply_script(
     dispatch: Callable[[ProviderCall], list[str | ToolUse] | None],
 ) -> Callable[[ProviderCall], Any]:
-    """Children ask the parent and block; the parent answers with send_and_wait.
+    """Children ask, then receive ordinary input in their current or next turn.
 
     ``dispatch`` returns the root's dispatching tool calls for a request, or
     ``None`` when the root is not dispatching (wakes and completion follow-ups).
@@ -227,24 +234,22 @@ def _inline_reply_script(
     def script(call: ProviderCall) -> list[str | ToolUse]:
         results = call.last_tool_results()
         if call.agent == "ResearchAgent":
-            if call.follows_own_reply:
-                return ["finished"]
-            # A child's scoped history may carry earlier same-named
-            # invocations, so its own task is the last one named.
+            feedback = call.last_user_text().strip()
+            color = next((color for color in _COLORS.values() if re.search(rf"\b{color}\b", feedback)), None)
+            if color is not None:
+                return [f"done: {color}"]
+            if "message_agent" in results:
+                return ["Draft ready for feedback."]
             task = call.last_user_text()
             positions = {marker: task.rfind(f"{marker}: ask the parent") for marker in _COLORS}
             child = max(positions, key=lambda marker: positions[marker])
-            if positions[child] < 0:
-                reply = json.loads(results["message_agent"])["reply"]
-                return [f"done: {reply['content']}" if reply is not None else "no reply from the parent"]
+            assert positions[child] >= 0, repr(task)
             return [
                 ToolUse(
                     "message_agent",
                     {
                         "recipient": {"type": "parent"},
                         "message": f"Which color for {child}?",
-                        "mode": "send_and_wait",
-                        "timeout_seconds": 90,
                     },
                 )
             ]
@@ -275,8 +280,6 @@ def _inline_reply_script(
                     {
                         "recipient": {"type": "task", "task_id": task_id.group(1)},
                         "message": _COLORS[child],
-                        "mode": "send_and_wait",
-                        "timeout_seconds": 90,
                     },
                 )
         if replies:
@@ -290,55 +293,36 @@ def _inline_reply_script(
     return script
 
 
-def _assert_inline_replies(parts: list[ConversationPartData], child_call_ids: list[str]) -> None:
-    requests = _task_message_requests(parts)
-    for response in parts:
-        if response.part_type == "tool_response" and response.call_id in requests:
-            assert (
-                response.status == "completed"
-                and isinstance(response.output_data, dict)
-                and "reply" in response.output_data
-            ), redact_value(
-                {
-                    "input": requests[response.call_id].input_data,
-                    "status": response.status,
-                    "output": response.output_data,
-                    "error": response.error_info,
-                },
-                max_depth=8,
-            )
+def _assert_conversation_replies(parts: list[ConversationPartData], child_call_ids: list[str]) -> None:
+    outputs = _task_message_outputs(parts)
+    assert len(outputs) == 3
+    assert all(output["sent"] is True for output in outputs)
     replies = [
-        output["reply"]["content"] if output["reply"] is not None else None for output in _task_message_outputs(parts)
+        part
+        for part in parts
+        if part.part_type == "user" and part.extra_metadata.get("message_kind") == "parent_agent_message"
     ]
-    assert sorted(replies) == sorted(f"done: {_COLORS[marker]}" for marker in _COLORS)
-    for child_call_id in child_call_ids:
-        parent_reply = next(
-            part
-            for part in parts
-            if part.part_type == "user"
-            and part.parent_call_id == child_call_id
-            and part.extra_metadata.get("message_kind") == "parent_agent_message"
-        )
-        texts = _agent_texts(parts, child_call_id)
-        answer = next(part for part in texts if part.content == f"done: {parent_reply.content}")
-        assert answer.seq > parent_reply.seq
-        assert all(
-            part.seq > parent_reply.seq
-            for part in parts
-            if part.parent_call_id == child_call_id
-            and part.started_at is not None
-            and parent_reply.started_at is not None
-            and part.started_at > answer.started_at
-        )
+    assert sorted(part.content for part in replies) == sorted(_COLORS.values())
+    answers = [
+        part
+        for part in parts
+        if part.part_type == AGENT_TEXT_PART_TYPE
+        and part.parent_call_id in child_call_ids
+        and part.content.startswith("done: ")
+    ]
+    assert sorted(part.content for part in answers) == sorted(f"done: {color}" for color in _COLORS.values())
+    for reply in replies:
+        answer = next(part for part in answers if part.content == f"done: {reply.content}")
+        assert answer.parent_call_id == reply.parent_call_id and answer.seq > reply.seq
 
 
 @pytest.mark.asyncio
-async def test_parallel_children_receive_inline_replies_in_owned_blocks(seq_harness, framework_logs):
-    """Three children dispatched in one batch each ask the parent and get an inline reply.
+async def test_parallel_children_receive_messages_in_owned_blocks(seq_harness, framework_logs):
+    """Three children dispatched in one batch each ask the parent and receive an asynchronous reply.
 
     Fails when the dispatching parent writes into a sibling's block, when the
     follow-up wake run writes past its reservation, or when a child writes its
-    answer in its old block (the parent's send_and_wait never sees it).
+    answer before the message it answers.
     """
 
     def dispatch(call: ProviderCall) -> list[str | ToolUse] | None:
@@ -346,23 +330,48 @@ async def test_parallel_children_receive_inline_replies_in_owned_blocks(seq_harn
             return None
         return [_ask_parent(marker) for marker in _COLORS]
 
-    harness = await seq_harness(_inline_reply_script(dispatch))
+    harness = await seq_harness(_conversation_reply_script(dispatch))
     await harness.root_turn("START")
     await harness.wait_for(lambda parts: _completed_children(parts, 3), "three completed children")
     await harness.wait_for(lambda parts: len(_task_message_outputs(parts)) == 3, "three answered parent messages")
+    await harness.wait_for(
+        lambda parts: (
+            len(
+                [
+                    part
+                    for part in parts
+                    if part.part_type == AGENT_TEXT_PART_TYPE
+                    and part.parent_call_id is not None
+                    and part.content
+                    and part.content.startswith("done: ")
+                ]
+            )
+            == 3
+        ),
+        "three final conversation replies",
+    )
     await drain_background_tasks()
 
     parts = await harness.parts()
     child_call_ids = await harness.child_call_ids()
-    assert len(child_call_ids) == 3
-    _assert_inline_replies(parts, child_call_ids)
+    assert (
+        len(
+            [
+                part
+                for part in parts
+                if part.part_type == "sub_agent_request" and "continued_from_task_id" not in part.extra_metadata
+            ]
+        )
+        == 3
+    )
+    _assert_conversation_replies(parts, child_call_ids)
     _assert_children_own_their_blocks(parts, child_call_ids)
     harness.assert_clean(framework_logs)
 
 
 @pytest.mark.asyncio
 async def test_children_dispatched_in_separate_turns_keep_disjoint_blocks(seq_harness, framework_logs):
-    """One root run dispatches a child per model turn; each is answered inline and no two share a block.
+    """One root run dispatches a child per model turn; each receives a conversation reply and no two share a block.
 
     Fails when the dispatching parent keeps writing from the end of a child's
     block, a range the next sibling's reservation is handed.
@@ -384,23 +393,48 @@ async def test_children_dispatched_in_separate_turns_keep_disjoint_blocks(seq_ha
         markers = list(_COLORS)
         return [_ask_parent(markers[dispatched])] if dispatched < len(markers) else None
 
-    harness = await seq_harness(_inline_reply_script(dispatch))
+    harness = await seq_harness(_conversation_reply_script(dispatch))
     await harness.root_turn("START")
     await harness.wait_for(lambda parts: _completed_children(parts, 3), "three completed children")
     await harness.wait_for(lambda parts: len(_task_message_outputs(parts)) == 3, "three answered parent messages")
+    await harness.wait_for(
+        lambda parts: (
+            len(
+                [
+                    part
+                    for part in parts
+                    if part.part_type == AGENT_TEXT_PART_TYPE
+                    and part.parent_call_id is not None
+                    and part.content
+                    and part.content.startswith("done: ")
+                ]
+            )
+            == 3
+        ),
+        "three final conversation replies",
+    )
     await drain_background_tasks()
 
     parts = await harness.parts()
     child_call_ids = await harness.child_call_ids()
-    assert len(child_call_ids) == 3
-    _assert_inline_replies(parts, child_call_ids)
+    assert (
+        len(
+            [
+                part
+                for part in parts
+                if part.part_type == "sub_agent_request" and "continued_from_task_id" not in part.extra_metadata
+            ]
+        )
+        == 3
+    )
+    _assert_conversation_replies(parts, child_call_ids)
     _assert_children_own_their_blocks(parts, child_call_ids)
     harness.assert_clean(framework_logs)
 
 
 @pytest.mark.asyncio
 async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_harness, framework_logs):
-    """A parent message sent with mode='send' is injected at the child's turn boundary.
+    """An asynchronous parent message is read at the child's turn boundary.
 
     The child's answer must sort after that injected row; it fails when the
     child keeps writing from its dispatch block.
@@ -421,11 +455,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
                 return [ToolUse("search_current_conversation", {"query": "seq test"})]
             if "search_current_conversation" in results:
                 return ["no guidance arrived"]
-            return [
-                ToolUse(
-                    "message_agent", {"recipient": {"type": "parent"}, "message": "Starting the task.", "mode": "send"}
-                )
-            ]
+            return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "Starting the task."})]
         if "message_agent" in results:
             parent_message_sent.set()
             return ["sent"]
@@ -438,7 +468,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
             return [
                 ToolUse(
                     "message_agent",
-                    {"recipient": {"type": "task", "task_id": task_id.group(1)}, "message": "use red", "mode": "send"},
+                    {"recipient": {"type": "task", "task_id": task_id.group(1)}, "message": "use red"},
                 )
             ]
         if "START" in prompt:

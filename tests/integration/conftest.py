@@ -455,6 +455,18 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     agent_id = f"completion_parent_{uuid.uuid4().hex}"
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=owner, agent_id=agent_id)
     db = await get_database()
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
+    model_service = get_tenant_llm_service()
+    policy = await model_service.get_model_policy(processing_tenant)
+    await model_service.set_model_availability(
+        processing_tenant,
+        disabled_providers=[],
+        enabled_models=sorted(policy.enabled_models | {"openai/gpt-5.4"}),
+        updated_by="completion-runtime-test",
+    )
     await db.create_agent(
         AgentConfig(
             id=agent_id,

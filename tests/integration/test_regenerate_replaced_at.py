@@ -6,7 +6,7 @@ They verify:
 * ``mark_conversation_parts_replaced`` cascades forward from the target
   user message and excludes already-replaced rows.
 * Active-view readers (``get_conversation_parts``,
-  ``get_sub_agent_history``, ``get_pending_injections``,
+  ``get_sub_agent_history``, ``get_pending_conversation_inputs``,
   ``get_conversation_parts_stats``) filter ``replaced_at IS NULL``.
 * ``execution_metrics`` rows survive a regenerate so cost/token data
   is preserved across regenerations.
@@ -574,7 +574,7 @@ async def test_pending_injections_excludes_replaced_parts():
             )
         )
 
-        injections = await ConversationService.get_pending_injections(
+        injections = await ConversationService.get_pending_conversation_inputs(
             conversation_id=conversation_id,
             parent_call_id="call_parent",
         )

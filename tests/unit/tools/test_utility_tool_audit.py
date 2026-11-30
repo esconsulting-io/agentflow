@@ -105,14 +105,12 @@ def test_load_wiki_accepts_null_placeholders_for_inapplicable_arguments() -> Non
         (background_sub_agents.message_sub_agent, {"task_id": "task_1", "message": "Status?", "timeout_seconds": 30}),
     ],
 )
-def test_message_tool_rejects_timeout_without_send_and_wait_at_the_tool_boundary(
-    tool, arguments: dict[str, object]
-) -> None:
-    """Fails when timeout_seconds on a non-waiting send gets past argument validation (it was silently ignored)."""
+def test_message_tool_rejects_retired_wait_parameters_at_the_tool_boundary(tool, arguments: dict[str, object]) -> None:
+    """Ordinary sends do not expose or silently accept the retired reply-wait protocol."""
     with pytest.raises(ToolValidationError) as exc_info:
         tool.get().validate_parameters(arguments)
 
-    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["extra_forbidden"]
 
 
 def test_load_skill_schema_states_when_query_is_required() -> None:

@@ -2300,6 +2300,7 @@ async def process_async_job(
                         request_payload.get("skip_initial_pending_injection_check"),
                         "skip_initial_pending_injection_check",
                     ),
+                    continuation_message=request_payload.get("continuation_message"),
                     user_turn_started_at=_delegated_started_at_from_payload(
                         request_payload.get("user_turn_started_at")
                     ),
@@ -3347,6 +3348,7 @@ async def _approved_sub_agent_runner(
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
     unattended: bool,
+    continuation_message: str | None = None,
 ) -> AsyncIterator[Event]:
     tool_args = _validate_sub_agent_approval_arguments(sub_agent, tool_name=tool_name, arguments=tool_args)
     approval_context = ExecutionContext(
@@ -3411,6 +3413,7 @@ async def _approved_sub_agent_runner(
         if updated is None:
             raise RuntimeError(f"Sub-agent execution request {tool_call_id!r} is missing")
     approved_raw_args = json.dumps(tool_args, ensure_ascii=False)
+    run_input = approved_raw_args if continuation_message is None else json.dumps({"message": continuation_message})
     child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
     if parent_agent_id is not None and child_id is None:
         raise RuntimeError(f"Sub-agent '{tool_name}' has no resolvable agent id")
@@ -3425,11 +3428,11 @@ async def _approved_sub_agent_runner(
     )
     recorded = run_choice.recorded_metadata()
     if execution_guard_context is None:
-        async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
+        async for event in sub_agent.execute_as_tool(message=run_input, **runner_kwargs):
             yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
         return
     async with execution_guard_context:
-        async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
+        async for event in sub_agent.execute_as_tool(message=run_input, **runner_kwargs):
             yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
 
 
@@ -3689,7 +3692,7 @@ async def _finalize_background_job(
             tool_call_id=tool_call_id,
             success=success,
             result=background_result,
-            trigger_display=f"{display_label} completed" if display_label else f"Background {role} completed",
+            trigger_display=f"{display_label or f'Background {role}'} {terminal_status}",
             knowledge_base_scope=knowledge_base_scope,
         )
 
@@ -4075,6 +4078,7 @@ async def process_sub_agent_job(
     style: str | None = None,
     verbosity: str | None = None,
     skip_initial_pending_injection_check: bool = False,
+    continuation_message: str | None = None,
     user_turn_started_at: datetime | None = None,
     persist_trace_phases: bool = False,
     request_context: RuntimeContext | None = None,
@@ -4130,6 +4134,13 @@ async def process_sub_agent_job(
         if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
             runner_kwargs["blocking"] = False
         tool_args = _stored_sub_agent_arguments(sub_agent, tool_name=tool_name, raw_args=raw_args)
+        if continuation_message is not None:
+            require_non_empty_str(continuation_message, "continuation_message")
+        run_input = (
+            json.dumps(tool_args, ensure_ascii=False)
+            if continuation_message is None
+            else json.dumps({"message": continuation_message}, ensure_ascii=False)
+        )
         _apply_sub_agent_controls(sub_agent=sub_agent, tool_args=tool_args, runner_kwargs=runner_kwargs)
         if approval_config and approval_config.enabled:
             runner = _approved_sub_agent_runner(
@@ -4148,10 +4159,11 @@ async def process_sub_agent_job(
                 parent_agent_id=parent_agent_id,
                 expected_relationship_fingerprints=expected_relationship_fingerprints,
                 unattended=request_context is not None and request_context.automated,
+                continuation_message=continuation_message,
             )
         else:
             runner = sub_agent.execute_as_tool(
-                message=json.dumps(tool_args, ensure_ascii=False),
+                message=run_input,
                 **runner_kwargs,
             )
             if requested_arguments:

@@ -278,7 +278,7 @@ async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
     async def _get_root_deliverable_parts(**_kwargs):
         raise AssertionError("sub-agent scope must not poll root artifact-action events")
 
-    async def _get_pending_injections(**_kwargs):
+    async def _get_pending_conversation_inputs(**_kwargs):
         return []
 
     monkeypatch.setattr(
@@ -286,8 +286,8 @@ async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
         _get_root_deliverable_parts,
     )
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_injections",
-        _get_pending_injections,
+        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        _get_pending_conversation_inputs,
     )
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)

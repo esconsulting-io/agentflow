@@ -14,6 +14,7 @@ from typing import Any, cast
 
 from framework.agents.sub_agent_model_choice import recorded_requested_arguments
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+from framework.batch.job_store import async_job_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -44,6 +45,7 @@ from framework.models.executable import Event, is_nonblocking_question_content
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
+from framework.services.delegation_timeline import project_delegation_timelines
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
@@ -516,7 +518,7 @@ class TimelineBuilder:
         for message in ui_messages:
             message.pop("_timeline_sort_seq", None)
             message.pop("_timeline_sort_priority", None)
-        return ui_messages
+        return project_delegation_timelines(ui_messages)
 
     def visible_assistant_part_ids(self) -> set[str]:
         """Return agent part IDs that correspond to rendered assistant messages."""
@@ -781,6 +783,8 @@ class TimelineBuilder:
     ) -> list[dict[str, Any]]:
         """Project execution events without rebasing conversation-wide durable seqs."""
         events: list[dict[str, Any]] = []
+        if not ep.call_id:
+            raise ValueError("A timeline execution request requires its call_id")
         response_part = (
             self._response_parts_by_call_id.get(ep.call_id)
             if isinstance(ep.call_id, str) and ep.call_id.strip()
@@ -825,6 +829,20 @@ class TimelineBuilder:
                     "show_in_timeline": dm.get("show_in_timeline", True),
                     "show_in_panel": dm.get("show_in_panel", False),
                     "source_type": dm.get("source_type"),
+                    **(
+                        {
+                            "task_id": async_job_id(
+                                "sub_agent" if call_type == "sub_agent" else "tool", ep.conversation_id, ep.call_id
+                            ),
+                            **(
+                                {"continued_from_task_id": ep.extra_metadata["continued_from_task_id"]}
+                                if "continued_from_task_id" in ep.extra_metadata
+                                else {}
+                            ),
+                        }
+                        if is_non_blocking
+                        else {}
+                    ),
                     **_trace_phase_metadata(ep.extra_metadata),
                     **({"mocked": True} if ep.extra_metadata.get("mocked") is True else {}),
                 },
@@ -962,7 +980,11 @@ class TimelineBuilder:
                             "metadata": self._system_event_metadata(child_extra),
                         }
                     )
-                elif child.part_type == "user" and child.content and child_extra.get("injected"):
+                elif (
+                    child.part_type == "user"
+                    and child.content
+                    and (child_extra.get("injected") or child_extra.get("message_kind") == "parent_agent_message")
+                ):
                     injected_metadata: dict[str, Any] = {
                         "source": child_extra.get("source", "parent_agent"),
                         "source_agent_name": child_extra.get("source_agent_name"),
@@ -1016,6 +1038,7 @@ class TimelineBuilder:
     def _build_ui_messages(self, turns: list[list[ConversationPartData]]) -> list[dict[str, Any]]:
         """Transform grouped turns into UI-ready message dicts."""
         ui_messages: list[dict[str, Any]] = []
+        execution_roots: set[str | None] = set()
 
         for turn_parts in turns:
             # Separate stored system-authored context/events from ordinary turn parts.
@@ -1039,13 +1062,16 @@ class TimelineBuilder:
             if not all_agent_parts:
                 continue
 
-            # Build assistant message with unifiedEvents
+            # Receipts can split one execution across messages. Its execution tree has one owner.
+            root_call_id = all_agent_parts[0].call_id
             asst_msg = self._build_assistant_message(
                 user_part,
                 all_agent_parts,
                 agent_parts,
                 reasoning_agent_parts,
+                include_execution_parts=root_call_id not in execution_roots,
             )
+            execution_roots.add(root_call_id)
             if user_part is not None and user_msg is not None and user_msg.get("role") == "user":
                 asst_msg["request_user_part_id"] = user_part.id
             ui_messages.append(asst_msg)
@@ -1195,6 +1221,8 @@ class TimelineBuilder:
         all_agent_parts: list[ConversationPartData],
         agent_parts: list[ConversationPartData],
         reasoning_agent_parts: list[ConversationPartData],
+        *,
+        include_execution_parts: bool,
     ) -> dict[str, Any]:
         """Build an assistant message with nested unifiedEvents."""
         root_call_id = all_agent_parts[0].call_id
@@ -1228,7 +1256,7 @@ class TimelineBuilder:
         # Collect execution parts (skip for background completion turns)
         exec_parts: list[ConversationPartData] = []
         direct_interaction_parts: list[ConversationPartData] = []
-        if not has_background_agent:
+        if include_execution_parts and not has_background_agent:
             root_children = self._children_by_parent.get(root_call_id, []) if root_call_id else []
             exec_parts = [p for p in root_children if _is_timeline_execution_request_part_type(p.part_type)]
             direct_interaction_parts = [p for p in root_children if _is_interaction_projection_part(p)]

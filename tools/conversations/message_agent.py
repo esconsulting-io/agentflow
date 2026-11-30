@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import ProgressPhrase
 from framework.decorators.tool import tool
-from framework.exceptions import ToolError
 from framework.services.agent_message_service import (
     ConversationId,
     queue_agent_message,
@@ -18,8 +17,6 @@ from framework.services.agent_message_service import (
 from framework.services.sub_agent_messaging_service import (
     AgentMessage,
     BackgroundTaskId,
-    MessageMode,
-    SendAndWaitTimeout,
 )
 from framework.tools.runtime_context import ToolRuntimeContext
 
@@ -33,7 +30,6 @@ class TaskRecipient(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     type: Literal["task"]
     task_id: BackgroundTaskId
-    continue_after_reply: bool = True
 
 
 class ConversationRecipient(BaseModel):
@@ -49,20 +45,18 @@ AgentRecipient = Annotated[ParentRecipient | TaskRecipient | ConversationRecipie
     name="message_agent",
     label="Message Agent",
     concurrency="coordination",
-    progress_updates=(
-        ProgressPhrase(phase="messaging", status="Messaging the agent..."),
-        ProgressPhrase(phase="waiting", status="Waiting for the agent to reply..."),
-    ),
+    progress_updates=(ProgressPhrase(phase="messaging", status="Messaging the agent..."),),
     description=(
         "Send an agent a message. recipient={type: parent} addresses the parent of this background task; "
         "recipient={type: task, task_id} addresses a background task you delegated (use its exact task_id, "
         "not its agent name); recipient={type: conversation, conversation_id} queues an update to the agent "
         "serving a chat you can edit. Works independently of Goals. "
-        "Parent and task recipients support mode=send (default), or send_and_wait with timeout_seconds "
-        "(default 60, max 240) to wait for their reply. A task reads at its next turn boundary; "
-        "a completed or budget-exhausted task continues in a fresh attempt with saved history. "
-        "Use the returned new task_id for later messages. Task recipients default continue_after_reply=true; "
-        "false makes the injected reply finish the task. Parent updates wake the delegating agent; at most "
+        "Messages are asynchronous: send once and continue the conversation. If you need an answer before "
+        "doing more work, end your turn; the reply starts another turn with your existing history. "
+        "Keep the same task_id for later messages. A working child reads the message at its next safe turn boundary; "
+        "an idle child starts another ordinary turn with its existing history. "
+        "Each background_result includes the child's task_id. "
+        "Parent updates wake the delegating agent; at most "
         "12 per task. A parent recipient is only valid inside a real background delegated task. "
         "Conversation recipients support send only: the receiving agent handles the update after any active "
         "user response, without interrupting it. A queued receipt means accepted, not read or completed; do not poll. "
@@ -80,32 +74,18 @@ AgentRecipient = Annotated[ParentRecipient | TaskRecipient | ConversationRecipie
 async def message_agent(
     recipient: AgentRecipient,
     message: AgentMessage,
-    mode: MessageMode = "send",
-    timeout_seconds: SendAndWaitTimeout = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Send through the addressed agent's existing delivery and reply contract."""
     if isinstance(recipient, ParentRecipient):
-        return await send_parent_message(
-            message=message, mode=mode, timeout_seconds=timeout_seconds, runtime=runtime, tool_name="message_agent"
-        )
+        return await send_parent_message(message=message, runtime=runtime, tool_name="message_agent")
     if isinstance(recipient, TaskRecipient):
         return await send_task_message(
             task_id=recipient.task_id,
             message=message,
-            mode=mode,
-            timeout_seconds=timeout_seconds,
-            continue_after_reply=recipient.continue_after_reply,
             runtime=runtime,
             tool_name="message_agent",
-        )
-    if mode != "send":
-        raise ToolError(
-            "Chat recipients support send only; send_and_wait requires a parent or task recipient.",
-            tool_name="message_agent",
-            error_type="VALIDATION_ERROR",
-            is_retryable=False,
         )
     receipt = await queue_agent_message(conversation_id=recipient.conversation_id, message=message, runtime=runtime)
     return {"sent": True, **receipt}

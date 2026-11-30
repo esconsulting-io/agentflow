@@ -1752,21 +1752,16 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get sub-agent history for {tool_name} in {conversation_id}: {e}")
             raise
 
-    async def get_pending_injections(
+    async def get_pending_conversation_inputs(
         self,
         conversation_id: str,
         parent_call_id: str,
         exclude_part_ids: set[str] | None = None,
     ) -> list[ConversationPartData]:
-        """Get injected user parts scoped to a sub-agent execution.
+        """Read scoped incoming user messages not yet appended to the conversation.
 
-        Returns user parts with extra_metadata.injected = true that have not
-        yet been appended as continuations (not in exclude_part_ids).
-
-        Parts a ``send_and_wait`` child already read directly as its tool result
-        carry ``reply_consumed_inline = true`` and are excluded here so the same
-        parent reply is not re-delivered as a fresh turn-boundary injection
-        (exactly-once delivery for the child↔parent send_and_wait handshake).
+        Historical injected rows remain readable. Rows consumed inline by the retired
+        wait protocol stay excluded so claim recovery never delivers them twice.
         """
         try:
             async with self.async_session_factory() as session:
@@ -1777,7 +1772,10 @@ class _ConversationPartsMixin:
                         active_parts_filter(),
                         ConversationPart.parent_call_id == parent_call_id,
                         ConversationPart.part_type == "user",
-                        text("extra_metadata->>'injected' = 'true'"),
+                        or_(
+                            ConversationPart.extra_metadata["message_kind"].astext == "parent_agent_message",
+                            ConversationPart.extra_metadata["injected"].astext == "true",
+                        ),
                         text("(extra_metadata->>'reply_consumed_inline') IS DISTINCT FROM 'true'"),
                     )
                     .order_by(ConversationPart.seq)

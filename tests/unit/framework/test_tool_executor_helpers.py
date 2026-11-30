@@ -42,6 +42,7 @@ from framework.agents.tool_executor import (
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
+from framework.batch.job_store import async_job_id
 from framework.context.tool_context import (
     clear_context,
     get_agent_id,
@@ -1228,7 +1229,7 @@ def test_record_background_task_resets_non_list_existing_value():
 
 @pytest.mark.asyncio
 async def test_emit_non_blocking_start_enqueues_start_event():
-    ctx = _make_context(call_id="parent_call", root_call_id="root_1")
+    ctx = _make_context(call_id="parent_call", root_call_id="root_1", conversation_id="conv_async")
     queue: asyncio.Queue = asyncio.Queue()
 
     await _emit_non_blocking_start(
@@ -1252,14 +1253,18 @@ async def test_emit_non_blocking_start_enqueues_start_event():
     assert event.content["name"] == "send_email"
     assert event.content["input"] == {"to": "a@b.com"}
     # additional_data reflects non-blocking status
-    assert event.metadata.additional_data == {"non_blocking": True, "execution_status": "queued"}
+    assert event.metadata.additional_data == {
+        "non_blocking": True,
+        "execution_status": "queued",
+        "task_id": async_job_id("tool", "conv_async", "call_xyz"),
+    }
     # display_name falls back to tool_name when no display_metadata is supplied
     assert event.metadata.display_name == "send_email"
 
 
 @pytest.mark.asyncio
 async def test_emit_non_blocking_start_merges_display_metadata_and_extras():
-    ctx = _make_context()
+    ctx = _make_context(conversation_id="conv_async")
     queue: asyncio.Queue = asyncio.Queue()
 
     await _emit_non_blocking_start(
@@ -1292,6 +1297,7 @@ async def test_emit_non_blocking_start_merges_display_metadata_and_extras():
     assert event.metadata.additional_data == {
         "non_blocking": True,
         "execution_status": "running",
+        "task_id": async_job_id("sub_agent", "conv_async", "call_1"),
         "require_approval": True,
     }
 

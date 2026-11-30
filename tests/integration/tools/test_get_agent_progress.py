@@ -79,7 +79,7 @@ def _script(call: ProviderCall) -> list[Any]:
     return [
         ToolUse(
             "message_agent",
-            {"recipient": {"type": "parent"}, "message": _QUESTION, "mode": "send_and_wait", "timeout_seconds": 120},
+            {"recipient": {"type": "parent"}, "message": _QUESTION},
         )
     ]
 
@@ -87,7 +87,18 @@ def _script(call: ProviderCall) -> list[Any]:
 async def test_the_digest_reports_every_state_without_calling_the_model(children) -> None:
     """Fails when a running, queued, finished, failed or cancelled task's digest drifts from its contract, or
     when a progress check makes a model call."""
-    harness: BackgroundChildren = await children(_script)
+    release, model_started = asyncio.Event(), asyncio.Event()
+
+    async def script(call: ProviderCall):
+        if call.agent == "ResearchAgent" and "EMEA" in call.last_user_text():
+            return ["done: covered EMEA"]
+        if call.agent == "ResearchAgent" and "message_agent" in call.last_tool_results():
+            model_started.set()
+            await asyncio.wait_for(release.wait(), SETTLE_TIMEOUT_SECONDS)
+            return ["A draft awaiting feedback."]
+        return _script(call)
+
+    harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
     child_call_id = await harness.call_id_of(task_id)
@@ -102,6 +113,7 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
     # what the progress read itself would make.
     await harness.wait_for_parent_wake()
 
+    await asyncio.wait_for(model_started.wait(), SETTLE_TIMEOUT_SECONDS)
     calls_before = len(harness.provider.calls)
     running = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
     assert len(harness.provider.calls) == calls_before
@@ -112,13 +124,13 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
         "running_for_seconds": "<seconds>",
         "idle_seconds": "<seconds>",
         "stale": False,
-        "waiting_on": "parent_reply",
-        "pending_parent_question": _QUESTION,
-        "current_step": {"kind": "tool", "tool_name": "message_agent", "running_for_seconds": "<seconds>"},
-        "tool_calls_completed": 0,
+        "waiting_on": "model",
+        "pending_parent_question": None,
+        "current_step": {"kind": "model", "tool_name": None, "running_for_seconds": "<seconds>"},
+        "tool_calls_completed": 1,
         "tool_calls_failed": 0,
         "recent_activity": [
-            {"kind": "tool", "tool_name": "message_agent", "status": "running", "seconds": "<seconds>"},
+            {"kind": "tool", "tool_name": "message_agent", "status": "completed", "seconds": "<seconds>"},
             {"kind": "text", "tool_name": None, "status": "completed", "seconds": "<seconds>"},
         ],
         "latest_message": _QUESTION,
@@ -130,6 +142,7 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
             "message_agent", {"recipient": {"type": "task", "task_id": task_id}, "message": "EMEA"}, runtime
         )
     assert answered.ok()["sent"] is True
+    release.set()
     await harness.wait_for_status(task_id, {"completed"})
     completed = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
     assert completed == {

@@ -113,8 +113,6 @@ async def ask_parent(
     child_call_id: str,
     ownership: job_store.BatchJobOwnership,
     root_call_id: str,
-    *,
-    mode: str = "send",
 ) -> dict:
     """The child's own ``message_parent`` call; adds the id of the message part it saved, if any."""
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
@@ -134,7 +132,7 @@ async def ask_parent(
         ),
     )
     with job_store.job_claim_scope(ownership), detached_root_turn(), bound_scope_partition(state.partition):
-        result = await message_parent(QUESTION, mode=mode, timeout_seconds=1, runtime=runtime)
+        result = await message_parent(QUESTION, runtime=runtime)
         saved = [
             part
             for part in await (await get_database()).get_parts_by_call_id(child_call_id)
@@ -157,7 +155,7 @@ async def test_child_question_reaches_the_root_once_from_its_saved_part(completi
     child_call_id, ownership, root = await running_child(state)
     job_id = ownership.job_id
 
-    result = await ask_parent(state, child_call_id, ownership, root, mode="send_and_wait")
+    result = await ask_parent(state, child_call_id, ownership, root)
     await drain_background_tasks(timeout=30)
 
     assert result["sent"] is True
@@ -168,7 +166,7 @@ async def test_child_question_reaches_the_root_once_from_its_saved_part(completi
     assert len(state.provider_calls) == 1
     wire = provider_user_text(state.provider_calls[0])
     assert wire.count(QUESTION) == 1
-    assert "The sub-agent requested a reply." in wire
+    assert "Handle this message as part of your conversation with the sender." in wire
     assert await unconsumed(state) == frozenset()
 
 
@@ -232,7 +230,7 @@ async def test_active_root_prioritizes_a_child_question_over_a_peer_completion(c
             payload = await create_completed_sub_agent_source(state, finding=731)
             deliveries.append(await queue_follow_up(state, payload))
             await run_queued_jobs(state)
-            result = await ask_parent(state, call_id, ownership, root, mode="send_and_wait")
+            result = await ask_parent(state, call_id, ownership, root)
             await drain_background_tasks(timeout=30)
             assert result["sent"] is True
             deliveries.append((await wake_job(job_id, result))["id"])
@@ -251,7 +249,7 @@ async def test_active_root_prioritizes_a_child_question_over_a_peer_completion(c
     assert finding is not None
     assert wire.count(QUESTION) == 1
     assert wire.index(QUESTION) < finding.start()
-    assert "The sub-agent requested a reply." in wire
+    assert "Handle this message as part of your conversation with the sender." in wire
     assert "previous_response_id" not in state.provider_calls[1]
     assert await unconsumed(state) == frozenset()
     for job_id in deliveries:

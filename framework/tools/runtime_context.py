@@ -131,10 +131,9 @@ class ToolRuntimeContext:
     client: ToolClientContext = field(default_factory=ToolClientContext)
     budget_context: BudgetContext | None = None
     cancellation_token: asyncio.Event | None = field(default=None, repr=False)
-    # Seqs of conversation rows this call consumed but did not write (``message_parent``
-    # consuming the parent's injected reply inline). Executor-owned and never part of the
-    # result: the dispatching executor orders the context's later writes after them.
-    consumed_seqs: list[int] = field(default_factory=list, repr=False, compare=False)
+    # Conversation rows this call published or consumed outside its executor's seq block.
+    # The executor orders subsequent writes after them; this never enters a tool result.
+    observed_seqs: list[int] = field(default_factory=list, repr=False, compare=False)
     # The connected accounts a tool declared with ``requires=``, bound by ``Tool`` for one execution from this
     # context's principal. ``None`` for a tool without connection requirements; never serialized.
     connections: ToolConnections | None = field(default=None, repr=False, compare=False)
@@ -327,11 +326,11 @@ def build_tool_runtime_context(
     agent_id: str | None = None,
     tenant_id: str | None = None,
     user_id: str | None = None,
+    observed_seqs: list[int] | None = None,
     cancellation_token: asyncio.Event | None = None,
     request_context: RuntimeContext | None = None,
     result_model: str | None = None,
     result_budget_tokens: int | None = None,
-    consumed_seqs: list[int] | None = None,
     turn_budget_checkpoint: Mapping[str, int | bool] | None = None,
 ) -> ToolRuntimeContext:
     """Project agent/request state into the strict tool-facing contract."""
@@ -388,8 +387,8 @@ def build_tool_runtime_context(
         resources=resources,
         client=client,
         budget_context=budget_context,
+        observed_seqs=observed_seqs if observed_seqs is not None else [],
         cancellation_token=cancellation_token,
-        consumed_seqs=consumed_seqs if consumed_seqs is not None else [],
     )
 
 

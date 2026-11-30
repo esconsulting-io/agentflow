@@ -73,14 +73,16 @@ def attach_child_notice_result(message: dict[str, Any], part: Any) -> None:
         from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
 
         task_id = part.extra_metadata["task_id"]
+        recipient_task_id = part.extra_metadata.get("recipient_task_id", task_id)
         result = ChildNoticeResult.model_validate(part.extra_metadata[CHILD_NOTICE_RESULT_KEY])
         if (
             part.id != background_follow_up_seed_part_id(task_id)
             or part.root_call_id != background_follow_up_call_id(task_id)
             or result.tool_call_id != part.extra_metadata["child_call_id"]
+            or result.task_id not in (None, recipient_task_id)
         ):
             raise ValueError("Child notice result requires its canonical persisted source identity")
-        message[CHILD_NOTICE_RESULT_KEY] = result
+        message[CHILD_NOTICE_RESULT_KEY] = result.model_copy(update={"task_id": recipient_task_id})
 
 
 async def _upgrade_pre_receipt_completion_seed(

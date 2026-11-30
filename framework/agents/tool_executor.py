@@ -547,9 +547,8 @@ class _ToolCallBatch:
     turn_budget_checkpoint: dict[str, int | bool] | None = None
     # Children whose relationship to this agent was revoked or changed since the runtime was built.
     unavailable_sub_agent_ids: frozenset[str] = frozenset()
-    # Seqs of rows the batch's tools consumed but did not write (an inline
-    # parent reply), reported through each tool runtime's ``consumed_seqs``.
-    consumed_seqs: list[int] = dataclasses.field(default_factory=list)
+    # Published/consumed conversation rows that later model output must follow.
+    observed_seqs: list[int] = dataclasses.field(default_factory=list)
 
 
 async def _cache_tool_result(
@@ -1437,6 +1436,7 @@ async def _emit_non_blocking_start(
     additional: dict[str, Any] = {
         "non_blocking": True,
         "execution_status": execution_status,
+        "task_id": _background_job_id(context, "sub_agent" if role == "sub_agent" else "tool", tool_call_id),
     }
     if extra_additional_data:
         additional.update(extra_additional_data)
@@ -2256,10 +2256,7 @@ class ToolExecutor:
         if batch.parked is not None:
             raise batch.parked
 
-        # A tool that consumed a row it did not write (an inline parent reply)
-        # reports that row's seq. It lies past this context's block, so every
-        # later write must come from a fresh owned block to order after it.
-        if context.conversation_id and batch.consumed_seqs and max(batch.consumed_seqs) >= context.seq_counter:
+        if context.conversation_id and batch.observed_seqs and max(batch.observed_seqs) >= context.seq_counter:
             await adopt_owned_seq_block(context)
 
         # Rebuild the tool-result history before the memory manager compacts it.
@@ -3109,11 +3106,11 @@ class ToolExecutor:
             agent_id=self.sub_agent_parent_id,
             tenant_id=context.tenant_id,
             user_id=context.user_id,
+            observed_seqs=batch.observed_seqs,
             cancellation_token=context.cancellation_token,
             request_context=batch.request_context,
             result_model=result_model,
             result_budget_tokens=tool_result_budget_tokens(result_model) if result_model is not None else None,
-            consumed_seqs=batch.consumed_seqs,
             turn_budget_checkpoint=batch.turn_budget_checkpoint,
         )
         run_kwargs: dict[str, Any] = {

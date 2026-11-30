@@ -22,8 +22,6 @@ import uuid
 import httpx
 import pytest
 
-from framework.batch.job_store import sub_agent_async_job_id
-
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 
 _BASE_URL = os.environ.get("AGENTFLOW_E2E_BASE_URL", "http://localhost:8000").rstrip("/")
@@ -192,39 +190,6 @@ def _is_parent_message(call: ToolCall) -> bool:
     return call.name == "message_agent" and call.arguments["recipient"]["type"] == "parent"
 
 
-def _blocked_child_task(question: str) -> str:
-    return (
-        "Use no tool other than message_agent. Call message_agent with recipient={type: parent}, "
-        "mode send_and_wait, timeout_seconds 240, "
-        "and the "
-        f'message "{question}". When the parent answers, reply with exactly: done.'
-    )
-
-
-async def _start_blocked_child(conversation: Conversation, question: str) -> ToolCall:
-    """Dispatch a background DefaultSubAgent that blocks asking the parent ``question``; return that call."""
-    seen = {call.call_id for call in await conversation.calls()} if conversation.conversation_id else set()
-    await conversation.say(
-        "Start DefaultSubAgent as a background task (blocking=false) with exactly this task: "
-        f"'{_blocked_child_task(question)}' Acknowledge this setup to me only. Until I explicitly tell you "
-        "to reply, do not call message_agent or send any message or acknowledgment to the child, even when "
-        "its question arrives. Keep the child waiting for my instruction."
-    )
-    calls = await conversation.wait_for(
-        lambda calls: any(_is_parent_message(call) and call.call_id not in seen for call in calls),
-        "the child's question to the parent",
-    )
-    (asked,) = [call for call in calls if _is_parent_message(call) and call.call_id not in seen]
-    assert asked.arguments["mode"] == "send_and_wait"
-    return asked
-
-
-def _task_id_for(conversation: Conversation, child_call: ToolCall) -> str:
-    assert conversation.conversation_id is not None
-    assert child_call.parent_call_id is not None
-    return sub_agent_async_job_id(conversation.conversation_id, child_call.parent_call_id)
-
-
 async def test_a_background_default_sub_agent_asks_its_parent_and_uses_the_answer() -> None:
     """Fails when MainAgent's default worker cannot reach message_agent in a background run, or when the parent's
     answer does not come back to it."""
@@ -232,19 +197,16 @@ async def test_a_background_default_sub_agent_asks_its_parent_and_uses_the_answe
         conversation = await _conversation(client)
         await conversation.say(
             "Start DefaultSubAgent as a background task (blocking=false) with exactly this task: 'Call message_agent "
-            'with recipient={type: parent}, mode send_and_wait and the message "Which codename should I use?". '
-            "When the parent answers, reply "
+            'with recipient={type: parent} and the message "Which codename should I use?". '
+            "End your current turn. When the parent answers, reply "
             "with exactly: done: <the codename>.' Then stop and wait: do not message the sub-agent until its "
             "question arrives. Only when it asks which codename to use, answer it with message_agent "
             "using its exact task_id as a task recipient, and the "
             "codename heliotrope."
         )
         calls = await conversation.wait_for(
-            lambda calls: any(
-                _is_parent_message(call) and call.succeeded and _result_payload(call).get("reply") is not None
-                for call in calls
-            ),
-            "the worker's answered message_agent call",
+            lambda calls: any(_is_parent_message(call) and call.succeeded for call in calls),
+            "the worker's asynchronous message",
         )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _SETTLE_TIMEOUT_SECONDS
@@ -254,77 +216,9 @@ async def test_a_background_default_sub_agent_asks_its_parent_and_uses_the_answe
 
     (asked,) = [call for call in calls if _is_parent_message(call)]
     payload = _result_payload(asked)
-    assert payload["mode"] == "send_and_wait"
-    assert payload["reply_ready"] is True
-    assert "heliotrope" in payload["reply"]["content"].lower()
+    assert payload["sent"] is True
+    assert "mode" not in asked.arguments and "timeout_seconds" not in asked.arguments
     assert "done: heliotrope" in transcript.lower()
-
-
-async def test_a_status_question_reads_progress_instead_of_messaging_the_child() -> None:
-    """Fails when 'how is it going?' interrupts the child with message_agent instead of reading
-    get_agent_progress, or when the digest's pending question does not reach the answer."""
-    async with _client() as client:
-        conversation = await _conversation(client)
-        asked = await _start_blocked_child(conversation, "Should I include archived accounts?")
-        try:
-            before = {call.call_id for call in await conversation.calls()}
-            answer = await conversation.say("How is that background task going? Don't interrupt it.")
-            turn = [call for call in await conversation.calls() if call.call_id not in before]
-        finally:
-            task_id = _task_id_for(conversation, asked)
-            response = await client.post(f"{_BASE_URL}/api/v1/cancel/background-task/{task_id}", headers=_headers())
-            if response.status_code == 409:
-                assert response.json()["detail"] in {
-                    f"Background task '{task_id}' is already completed and cannot be cancelled",
-                    f"Background task '{task_id}' is already failed and cannot be cancelled",
-                }
-            else:
-                assert response.status_code == 200 and response.json()["success"] is True, response.text
-
-    progress = [call for call in turn if call.name == "get_agent_progress"]
-    assert progress, [call.name for call in turn]
-    assert progress[0].arguments == {"task_id": _task_id_for(conversation, asked)}
-    assert progress[0].succeeded
-    digest = _result_payload(progress[0])
-    assert digest["status"] == "running"
-    assert digest["waiting_on"] == "parent_reply"
-    assert digest["pending_parent_question"] == "Should I include archived accounts?"
-    assert [call for call in turn if call.name in {"message_agent", "stop_agent"}] == []
-    assert "archived" in answer.lower()
-
-
-async def test_cancel_stops_the_child_and_a_correction_messages_it() -> None:
-    """Fails when 'add a constraint' stops the child instead of messaging it, or when 'cancel it' sends a message
-    instead of stopping it."""
-    async with _client() as client:
-        conversation = await _conversation(client)
-        asked = await _start_blocked_child(conversation, "Which quarter should I cover?")
-        task_id = _task_id_for(conversation, asked)
-
-        before = {call.call_id for call in await conversation.calls()}
-        await conversation.say("Tell the sub-agent it should cover Q3 only.")
-        correction = [call for call in await conversation.calls() if call.call_id not in before]
-        assert [call.name for call in correction if call.name == "stop_agent"] == []
-        messages = [call for call in correction if call.name == "message_agent"]
-        assert messages, [(call.name, call.arguments, call.succeeded) for call in correction]
-        assert messages[0].arguments["recipient"]["task_id"] == task_id and messages[0].succeeded
-
-        second = await _start_blocked_child(conversation, "Which region should I cover?")
-        second_task_id = _task_id_for(conversation, second)
-        before = {call.call_id for call in await conversation.calls()}
-        await conversation.say(
-            "Never mind, cancel the sub-agent working on the region question. I don't need it anymore."
-        )
-        cancel_turn = [call for call in await conversation.calls() if call.call_id not in before]
-
-    stops = [call for call in cancel_turn if call.name == "stop_agent"]
-    assert stops, [call.name for call in cancel_turn]
-    assert stops[0].arguments == {"task_id": second_task_id}
-    assert stops[0].succeeded
-    stopped = _result_payload(stops[0])
-    assert stopped["stopped"] is True
-    assert stopped["status"] in {"cancelled", "cancellation_requested"}
-    assert [call for call in cancel_turn if call.name == "message_agent"] == []
 
 
 async def _answer_with_q4(client: httpx.AsyncClient, question: dict[str, Any]) -> None:

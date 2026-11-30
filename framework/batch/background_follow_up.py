@@ -94,7 +94,7 @@ def build_background_completion_follow_up_payload(
         "result": result,
         "trigger_type": require_non_empty_str(trigger_type or f"background_{normalized_role}", "trigger_type"),
         "trigger_display": require_non_empty_str(
-            trigger_display or f"Background {resolved_role} completed",
+            trigger_display or f"Background {resolved_role} {'completed' if success else 'failed'}",
             "trigger_display",
         ),
     }
@@ -159,7 +159,14 @@ _CANCELLED_SUB_AGENT_RESULT_GUIDANCE = (
 
 
 def background_completion_prompt(
-    *, role: str, tool_name: str, tool_call_id: str, job_id: str, result: Any, success: bool
+    *,
+    role: str,
+    tool_name: str,
+    tool_call_id: str,
+    job_id: str,
+    result: Any,
+    success: bool,
+    recipient_task_id: str | None = None,
 ) -> str:
     """The hidden receipt that asks the root agent to report one finished background call."""
     incomplete = isinstance(result, dict) and result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
@@ -176,20 +183,22 @@ def background_completion_prompt(
         f"A non-blocking {role} call you initiated has finished.\n"
         f"- name: {tool_name}\n"
         f"- call_id: {tool_call_id}\n"
-        f"- task_id: {job_id}\n"
+        f"- task_id: {recipient_task_id if recipient_task_id is not None else job_id}\n"
         f"- status: {status}\n\n"
         f"{result_guidance}"
-        "Respond to the user with a concise update. "
+        "Incorporate this result into the ongoing conversation. "
+        "Only send a user-facing message when there is a useful update or a requested deliverable; "
+        "do not repeat an answer already provided. "
         "If the delegated work was one step of a larger request, continue it now "
         "(dispatch the next tool/sub-agent or produce the deliverable). "
-        "Do not re-run work that already succeeded. "
+        "Do not re-run work that already succeeded or is still running. "
         "Do not dump raw JSON."
     )
     if incomplete and role == "sub-agent":
         prompt += (
             " This attempt exhausted its execution budget; the task is NOT complete. "
-            "Use message_sub_agent with this task_id and instructions to continue from its saved history. "
-            "Use the returned task_id for subsequent messages. Verify the actual result before claiming completion."
+            "Use message_agent with a task recipient and this task_id to continue from its saved history. "
+            "Keep this task_id for subsequent messages. Verify the actual result before claiming completion."
         )
     return prompt
 

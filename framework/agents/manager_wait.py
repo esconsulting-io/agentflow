@@ -60,7 +60,7 @@ async def await_manager_input(*, context: ExecutionContext, appended_part_ids: s
             cursor = await capture_conversation_stream_wake_cursor(conversation_id)
             unfinished = await has_unfinished_children(conversation_id=conversation_id, parent_call_id=call_id)
             # Read input after children: a notice delivered before that read is visible here.
-            if await ConversationService.get_pending_injections(
+            if await ConversationService.get_pending_conversation_inputs(
                 conversation_id=conversation_id, parent_call_id=call_id, exclude_part_ids=appended_part_ids
             ):
                 return True

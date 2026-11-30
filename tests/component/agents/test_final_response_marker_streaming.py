@@ -103,7 +103,7 @@ async def _fake_tool_execute(_self, tool_calls, context, **_kwargs):
 
 
 @pytest.mark.asyncio
-async def test_marker_only_final_response_preserves_text_and_tool_order():
+async def test_stream_preserves_text_and_tool_order_but_returns_only_the_final_reply():
     agent = _MarkerOnlyAgent()
     events = []
 
@@ -135,9 +135,7 @@ async def test_marker_only_final_response_preserves_text_and_tool_order():
 
     root_end = next(e for e in reversed(events) if e.type == EventType.END and e.call_id == "root_call")
     assert isinstance(root_end.content, dict)
-    result_text = root_end.content.get("result", "")
-    assert "I can pull any section you want." in result_text
-    assert "Here is what is in the guide at a high level." in result_text
+    assert root_end.content["result"] == "Here is what is in the guide at a high level."
 
 
 @pytest.mark.asyncio
@@ -168,7 +166,7 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
             return_value=None,
         ),
         patch(
-            "framework.agents.agent.ConversationService.get_pending_injections",
+            "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
             new_callable=AsyncMock,
             return_value=[],
         ),
