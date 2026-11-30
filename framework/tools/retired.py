@@ -49,6 +49,10 @@ _RETIRED_TOOL_MESSAGES = {
         "create_podcast_episode was retired. Write the episode inline as a complete <podcast_episode> tag "
         "with its hosts and script; the server records the audio after it is saved."
     ),
+    "update_plan": (
+        "update_plan was retired. Read the plan with read_artifact(artifact_id) for its content_hash, then call "
+        "update_artifact(artifact_id, expected_content_hash, patch) with a focused JSON patch of its steps."
+    ),
     "SlackAgent": (
         "SlackAgent is not a sub-agent of this agent. Do the Slack work directly with your Slack search, read and "
         "send tools; if you have none, tell the user Slack is not connected for this agent."
