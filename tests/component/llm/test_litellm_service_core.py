@@ -37,6 +37,7 @@ from framework.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
     ResponsesAPIRequiredError,
+    get_known_model_ids,
     get_model_spec,
 )
 from framework.llm.reasoning import (
@@ -129,9 +130,20 @@ def _deepseek_tool_turn(provenance_model: str) -> dict:
     }
 
 
-def test_deepseek_v4_tool_turn_replays_its_own_reasoning_content():
-    """DeepSeek V4 rejects a tool continuation that drops its prior CoT."""
-    model = "openrouter/deepseek/deepseek-v4-pro"
+@pytest.mark.parametrize(
+    "model",
+    [
+        "openrouter/deepseek/deepseek-v4-pro",
+        "openrouter/z-ai/glm-5.2",
+        "openrouter/moonshotai/kimi-k3",
+        "openrouter/minimax/minimax-m3",
+        "openrouter/nvidia/nemotron-3.5-lightning",
+        "openrouter/qwen/qwen3.5-397b-a17b",
+        "openrouter/qwen/qwen3.7-max",
+    ],
+)
+def test_plaintext_reasoning_tool_turn_replays_its_own_reasoning_content(model):
+    """Unsigned OpenRouter ``reasoning.text`` models get their prior tool-turn reasoning back."""
     message = _deepseek_tool_turn(model)
     keep = _fence_reasoning_artifacts(
         message, target_model=model, provider_account="scope-1", tools_digest="d", response_metadata={}
@@ -162,6 +174,25 @@ def test_deepseek_never_receives_another_model_or_account_reasoning(provenance_m
         provider_account=account,
         tools_digest="d",
         response_metadata={},
+    )
+    _strip_internal_message_keys(message, keep_reasoning_content=keep)
+    assert keep is False
+    assert "reasoning_content" not in message
+
+
+@pytest.mark.parametrize(
+    "model",
+    sorted(name for name in get_known_model_ids() if name.startswith(("openrouter/anthropic/", "openrouter/google/"))),
+)
+def test_openrouter_signed_or_encrypted_reasoning_is_never_replayed(model):
+    """OpenRouter strips Anthropic signatures and drops Gemini encrypted frames from LiteLLM streams.
+
+    These models' catalog entries carry no reasoning artifact, so their own unsigned text never replays.
+    """
+    assert get_model_spec(model).reasoning_artifact == "none"
+    message = _deepseek_tool_turn(model)
+    keep = _fence_reasoning_artifacts(
+        message, target_model=model, provider_account="scope-1", tools_digest="d", response_metadata={}
     )
     _strip_internal_message_keys(message, keep_reasoning_content=keep)
     assert keep is False
