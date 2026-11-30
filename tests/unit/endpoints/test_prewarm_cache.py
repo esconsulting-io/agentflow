@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from app import agent_start_service as execution
 from app.agent_start_service import prewarm_agent_cache
 from framework.agents._prompt_mixin import PromptMixin
+from framework.agents.agent import Agent
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -110,6 +112,7 @@ async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeyp
         agent_name=host.name,
         owner_agent_id=host._db_agent_id,
         budget_context=tenant_budget_context("tenant-x"),
+        memory_enabled=True,
     )
     prompt = host._build_system_messages(request_context=context)[0]["content"]
     assert "Selected agent role." in prompt
@@ -185,6 +188,10 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
     monkeypatch.setattr(execution, "_load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(execution, "resolve_tenant_model", _resolve)
+    monkeypatch.setattr(
+        "framework.execution.request_preparation._load_user_settings",
+        AsyncMock(return_value={"capabilities": {"memoryEnabled": True}}),
+    )
 
     def _allow(*args, **kwargs):
         return None
@@ -259,8 +266,10 @@ async def test_prewarm_bounds_backend_preparation_and_returns_capacity_on_cancel
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("memory_enabled", [True, False])
 async def test_prewarm_returns_without_awaiting_the_warm_completion(
     monkeypatch: pytest.MonkeyPatch,
+    memory_enabled: bool,
 ) -> None:
     """The request returns immediately while the (gated) warm call is still running.
 
@@ -270,6 +279,19 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     gate = asyncio.Event()
     agent = _FakeAgent("anthropic/claude-opus-4-8", gate=gate)
     _patch_prewarm_dependencies(monkeypatch, agent)
+    monkeypatch.setattr(
+        "framework.execution.request_preparation._load_user_settings",
+        AsyncMock(return_value={"capabilities": {"memoryEnabled": memory_enabled}}),
+    )
+    filter_host = Agent(name=agent.name, llm_service=agent.llm_service)
+    definitions = [{"type": "function", "function": {"name": name}} for name in ("do_thing", "save_memory")]
+    monkeypatch.setattr(
+        agent,
+        "_resolve_selected_tool_definitions",
+        lambda _selected, *, request_context: filter_host._filter_tool_definitions_for_runtime(
+            definitions, request_context=request_context
+        ),
+    )
 
     result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
 
@@ -283,6 +305,9 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     gate.set()
     await _drain_background_warm()
     assert agent.llm_service.completed is True
+    assert [tool["function"]["name"] for tool in agent.llm_service.chat_kwargs[0]["tools"]] == (
+        ["do_thing", "save_memory"] if memory_enabled else ["do_thing"]
+    )
 
 
 @pytest.mark.asyncio

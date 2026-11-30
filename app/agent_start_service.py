@@ -165,6 +165,7 @@ from framework.execution.request_preparation import (
     _extract_personalization,
     _load_prompt_configs,
     _load_user_settings,
+    load_run_memory_enabled,
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.run_callback_registry import register_run_callback
@@ -2882,12 +2883,12 @@ async def _build_prewarm_request_context(
     agent_name: str,
     owner_agent_id: str | None,
     budget_context: BudgetContext | None,
+    memory_enabled: bool,
 ) -> RuntimeContext:
     """Build the request context that produces the agent-static cacheable prefix.
 
-    Only the inputs ``_build_system_messages`` reads to assemble the agent-static
-    base prompt (layer 1) are populated: the user's effective prompt
-    configuration and the tenant's registered prompt-block overrides. Per-user
+    Only the stable system/tool prefix inputs are populated: the user's effective
+    memory capability, prompt configuration and the tenant's registered prompt-block overrides. Per-user
     session context (identity, personalization) and per-turn request-scoped blocks
     (datetime, page, selection) are deliberately left unset — they land *after*
     the cache breakpoint, so excluding them keeps the warmed prefix byte-identical
@@ -2900,9 +2901,7 @@ async def _build_prewarm_request_context(
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         budget_context=budget_context,
-        # The warm reads no user settings, so it warms the prefix (memory tools included) of a memory-on turn;
-        # nothing it builds is executed.
-        memory_enabled=True,
+        memory_enabled=memory_enabled,
     )
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
@@ -3010,6 +3009,7 @@ async def _prewarm_agent_cache_impl(
         agent_name=agent.name,
         owner_agent_id=agent._db_agent_id,
         budget_context=current_user.runtime_budget_context,
+        memory_enabled=await load_run_memory_enabled(current_user.user_id, current_user),
     )
     await agent.bind_runtime_artifact_types(request_context)
     system_messages = agent._build_system_messages(request_context=request_context)

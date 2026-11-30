@@ -2906,7 +2906,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         (settled_model, "xhigh"): ("completed", None),
         (receipt_missing_model, None): ("unknown", "charge_unknown"),
         (refused_model, None): ("failed", "budget_enforcement"),
-        (broken_stream_model, None): ("unknown", "internal_error"),
+        (broken_stream_model, None): ("unknown", "charge_unknown"),
         (settled_then_refused_model, None): ("failed", "budget_enforcement"),
     }
     assert costs == {

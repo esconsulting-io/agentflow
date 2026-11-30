@@ -34,6 +34,7 @@ from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, save_temp_f
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.utils.async_tasks import await_cancellation_safe
 
 if TYPE_CHECKING:
     from framework.knowledge.source_files import SourceFileInput
@@ -152,6 +153,16 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         self.tenant_id = tenant_id
         self.image_text_kb_id = image_text_kb_id
         self.kb_created_at = kb_created_at
+
+    async def close(self) -> None:
+        """Release retained archive files after the owning KB has finished using them."""
+
+        def cleanup() -> None:
+            while self._temp_dirs:
+                self._temp_dirs[-1].cleanup()
+                self._temp_dirs.pop()
+
+        await await_cancellation_safe(asyncio.to_thread(cleanup))
 
     async def _extract_zip_files(self, paths: list[str]) -> list[_SourceFile]:
         """Expand files while preserving stable identities for archive members."""

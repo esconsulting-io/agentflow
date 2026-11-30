@@ -21,6 +21,7 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
     CONVERSATION_RUN_OPEN_STATUSES,
+    EXPERIMENT_ORIGIN_TYPE,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     ConversationRunData,
@@ -452,11 +453,18 @@ class TimelineBuilder:
         memory_recall_viewer_user_id: str | None = None,
         budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
         approval_states: list[ApprovalTimelineState] | None = None,
+        conversation_origin_type: str | None = None,
+        conversation_origin_metadata: dict[str, Any] | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
         self._attachments = attachments or []
         self._conversation_metadata = conversation_metadata or {}
+        self._evaluation_input = (
+            conversation_origin_type == EXPERIMENT_ORIGIN_TYPE
+            and conversation_origin_metadata is not None
+            and conversation_origin_metadata.get("surface") == "internal_eval"
+        )
         self._runs_by_message_id = index_runs_by_message_id(runs or [])
         # Root identity also covers retained retries and model-comparison siblings.
         self._runs_by_root_call_id = {run.root_call_id: run for run in reversed(runs or []) if run.root_call_id}
@@ -1131,7 +1139,15 @@ class TimelineBuilder:
         hide_system_seed = (
             self._system_generated and user_part.id == self._first_user_part_id and bool(user_extra.get("hidden"))
         )
-        if hide_system_seed:
+        if (
+            hide_system_seed
+            or bool(user_extra.get("fully_hidden"))
+            or is_root_receipt(
+                part_type=user_part.part_type,
+                parent_call_id=user_part.parent_call_id,
+                extra_metadata=user_extra,
+            )
+        ):
             return {"_hide_user": True}
 
         ts_ms = self._to_timestamp_ms(user_part.started_at, user_part.completed_at)
@@ -1141,15 +1157,8 @@ class TimelineBuilder:
         accepted = run.metadata.get("accepted_request") if run is not None else None
         request = accepted.get("request") if isinstance(accepted, dict) else None
         automated = isinstance(request, dict) and request.get("automated") is True
-        if bool(user_extra.get("ui_hidden")) or automated:
-            # A fully-hidden seed (e.g. an interim child→parent wake) produces no
-            # timeline row at all — it must not surface even as an event chip.
-            if bool(user_extra.get("fully_hidden")) or is_root_receipt(
-                part_type=user_part.part_type,
-                parent_call_id=user_part.parent_call_id,
-                extra_metadata=user_extra,
-            ):
-                return {"_hide_user": True}
+        # Evaluation prompts are recorded evidence, even though their execution is automated.
+        if bool(user_extra.get("ui_hidden")) or (automated and not self._evaluation_input):
             trigger_type = str(
                 user_extra.get("trigger_type") or ("automation_run" if automated else "background_follow_up")
             )

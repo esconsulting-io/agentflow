@@ -619,7 +619,17 @@ async def test_timeline_propagates_diagnostic_payload_database_failure_and_relea
             await session.commit()
 
 
-async def test_timeline_http_retains_old_run_identity_and_observes_committed_revocation(processing_tenant):
+@pytest.mark.parametrize(
+    ("origin_type", "origin_metadata", "input_role"),
+    [
+        ("user_chat", {"surface": "internal_eval"}, "event"),
+        ("experiment", {"surface": "internal_eval"}, "user"),
+        ("experiment", {"surface": "other"}, "event"),
+    ],
+)
+async def test_timeline_http_retains_old_run_identity_and_observes_committed_revocation(
+    processing_tenant, origin_type, origin_metadata, input_role
+):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -628,11 +638,18 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db = await get_database()
-    conversation_id, reply_id, grant_id = [uuid4().hex for _ in range(3)]
+    conversation_id, reply_id, grant_id, input_id = [uuid4().hex for _ in range(4)]
     principal = authenticated_principal_fixture(user_id=f"timeline-{uuid4()}", tenant_name=processing_tenant)
     now = datetime(2026, 1, 1)
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, origin_type="user_chat", scope_partition_key="partition-a"))
+        session.add(
+            Conversation(
+                id=conversation_id,
+                origin_type=origin_type,
+                origin_metadata=origin_metadata,
+                scope_partition_key="partition-a",
+            )
+        )
         await session.flush()
         session.add_all(
             [
@@ -644,7 +661,7 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
                     access_level="viewer",
                 ),
                 ConversationPart(
-                    id=uuid4().hex,
+                    id=input_id,
                     conversation_id=conversation_id,
                     part_type="user",
                     seq=0,
@@ -666,10 +683,16 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
                         id=uuid4().hex,
                         conversation_id=conversation_id,
                         root_call_id=reply_id if i == 0 else uuid4().hex,
+                        message_id=input_id if i == 0 else None,
                         status="completed",
                         started_at=now + timedelta(seconds=i),
                         updated_at=now + timedelta(seconds=i),
-                        extra_metadata={"agent_id": "historical-agent"} if i == 0 else {},
+                        extra_metadata={
+                            "agent_id": "historical-agent",
+                            "accepted_request": {"request": {"automated": True}},
+                        }
+                        if i == 0
+                        else {},
                     )
                     for i in range(501)
                 ],
@@ -685,6 +708,12 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
             with bound_scope_partition("partition-a"):
                 response = await client.get(path)
                 assert response.status_code == 200
+                original_input = next(m for m in response.json()["messages"] if m["id"] == input_id)
+                assert original_input["role"] == input_role
+                assert original_input["content"] == ("Hello" if input_role == "user" else "Automation triggered")
+                snapshot = await conversations._build_conversation_stream_snapshot(conversation_id, principal.user_id)
+                snapshot_input = next(m for m in snapshot["messages"] if m["id"] == input_id)
+                assert snapshot_input == original_input
                 reply = next(m for m in response.json()["messages"] if m["role"] == "assistant")
                 assert reply["content"] == "Historical reply"
                 assert reply["metadata"]["agent_id"] == "historical-agent"

@@ -60,6 +60,39 @@ async def test_pre_send_observer_failure_proves_no_spend_and_closes_owned_client
     assert provider_rejection_proves_no_spend(rejected.value)
 
 
+async def test_native_http_timeout_keeps_category_without_replaying_an_accepted_stream():
+    from framework.llm.litellm_service import _read_provider_stream_chunk
+    from framework.llm.providers.errors import ProviderAcceptedStreamError, interactive_retryable_errors
+    from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+
+    async def timeout(request):
+        raise httpx.ReadTimeout("provider read timed out", request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(timeout))
+    with pytest.raises(interactive_retryable_errors()) as rejected:
+        await open_provider_response(
+            client,
+            lambda transport: transport.build_request("POST", "https://fixture.invalid/messages"),
+            provider="Fixture",
+            stream=True,
+            owns_client=True,
+        )
+    assert client.is_closed
+    assert classify_agent_chat_error(exc=rejected.value)["error_category"] == "provider_timeout"
+    assert not provider_rejection_proves_no_spend(rejected.value)
+
+    async def interrupted():
+        raise rejected.value
+        yield  # pragma: no cover - makes this a provider async iterator
+
+    with pytest.raises(ProviderAcceptedStreamError) as accepted:
+        await _read_provider_stream_chunk(interrupted(), provider_accepted=True)
+    classification = classify_agent_chat_error(exc=accepted.value)
+    assert classification["error_category"] == "charge_unknown"
+    assert classification["retryable"] is False
+    assert not provider_rejection_proves_no_spend(accepted.value)
+
+
 async def test_native_redirect_cannot_create_a_second_dispatch_on_a_shared_client(monkeypatch):
     from framework.llm import http_client
     from framework.llm.providers.errors import ProviderRequestError

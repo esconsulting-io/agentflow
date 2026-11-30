@@ -1,7 +1,9 @@
 {
   "format_version": 2,
   "eval_environment": "tool_selection",
-  "initial_state": {},
+  "initial_state": {
+    "knowledge_bases": []
+  },
   "live_tools": [],
   "interactions": [
     {

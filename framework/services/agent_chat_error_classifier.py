@@ -101,6 +101,7 @@ _CHARGE_UNKNOWN_ERROR_TYPES = frozenset(
         "ProviderBillableUsageMissingError",
         "StreamTokenCountingError",
         "LLMUsageAccountingError",
+        "ProviderAcceptedStreamError",
     }
 )
 _CHARGE_UNKNOWN_USER_MESSAGE = (
@@ -158,28 +159,35 @@ _APPROVAL_ERROR_TYPES = frozenset(_APPROVAL_USER_MESSAGES) | {
 }
 
 _PROVIDER_RATE_LIMIT_TYPES = {
+    "ProviderRateLimitError",
     "RateLimitError",
     "provider_rate_limit",
     "provider_quota_exceeded",
 }
 _PROVIDER_TIMEOUT_TYPES = {
+    "ProviderTimeoutError",
     "Timeout",
     "StreamIdleTimeout",
     "provider_timeout",
 }
 _PROVIDER_UNAVAILABLE_TYPES = {
+    "ProviderConnectionError",
+    "ProviderUnavailableError",
     "APIConnectionError",
     "ServiceUnavailableError",
     "InternalServerError",
     "provider_unavailable",
 }
 _PROVIDER_AUTH_TYPES = {
+    "ProviderAuthenticationError",
     "AuthenticationError",
     "PermissionDeniedError",
     "provider_auth",
     "provider_api_key",
 }
 _PROVIDER_REQUEST_TYPES = {
+    "ProviderRequestError",
+    "ProviderRequestNotSent",
     "BadRequestError",
     "NotFoundError",
     "ContextWindowExceededError",
@@ -378,7 +386,7 @@ def _category_from_error(
     if error_type == "ConversationAccessDenied":
         return "not_found"
 
-    if error_type == "APIError" and status_code == 402:
+    if error_type in {"APIError", "ProviderRequestError"} and status_code == 402:
         return "provider_payment_required"
     if error_type in _PROVIDER_SAFETY_TYPES or (
         error_type in _PROVIDER_ERROR_TYPES

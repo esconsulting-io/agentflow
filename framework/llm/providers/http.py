@@ -11,6 +11,7 @@ from framework.llm.providers.errors import (
     ProviderConnectionError,
     ProviderRequestError,
     ProviderRequestNotSent,
+    ProviderTimeoutError,
     raise_for_provider_status,
 )
 
@@ -83,5 +84,7 @@ async def open_provider_response(
         finally:
             # Preserve rejection/cancellation truth even if cleanup also fails.
             if isinstance(error, httpx.RequestError):
+                if isinstance(error, httpx.TimeoutException):
+                    raise ProviderTimeoutError(f"{provider} request timed out") from error
                 raise ProviderConnectionError(f"{provider} connection failed") from error
             raise error

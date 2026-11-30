@@ -171,7 +171,7 @@ async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(
         job = await _until(requeued, "the failed wake to be requeued", harness)
         assert job["status"] in {"queued", "processing"}
         assert job["error"] == (
-            "Parent wake follow-up failed: ProviderRequestError: We couldn't complete your request. Please try again."
+            "Parent wake follow-up failed: ProviderRequestError: Anthropic rejected the request with HTTP 400"
         )
     finally:
         retry_gate.set()

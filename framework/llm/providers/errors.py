@@ -58,6 +58,10 @@ class ProviderConnectionError(ProviderTransportError):
     pass
 
 
+class ProviderTimeoutError(ProviderConnectionError):
+    pass
+
+
 class ProviderAcceptedStreamError(ProviderTransportError):
     """An accepted generation failed while reading; resending cannot be inferred safe."""
 

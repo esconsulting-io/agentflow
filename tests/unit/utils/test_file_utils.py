@@ -18,6 +18,7 @@ from framework.knowledge.upload_staging import (
     resolve_kb_upload_dir,
     validate_single_file,
 )
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
 @pytest.mark.parametrize("extension", [".jpg", ".jpeg", ".png", ".webp", ".epub", ".msg", ".rtf", ".ppt"])
@@ -52,6 +53,16 @@ async def test_source_zip_extraction_skips_unextractable_members(tmp_path: Path)
     assert [Path(entry.local_path).name for entry in expanded] == ["notes.md"]
     assert expanded[0].source_file == f"{archive_path}!/notes.md"
     assert Path(expanded[0].local_path).read_text() == "# extractable"
+    repeated = await source._extract_zip_files([str(archive_path)])
+    extracted_paths = [Path(entry.local_path) for entry in [*expanded, *repeated]]
+    assert all(path.read_text() == "# extractable" for path in extracted_paths)
+    kb = make_knowledge_base(source_paths=[str(archive_path)])
+    kb._source = source
+    await kb.close()
+    assert all(not path.exists() for path in extracted_paths)
+    assert source._temp_dirs == []
+    assert archive_path.exists()
+    await kb.close()
     # A mistaken ordinary text upload retains the archive error's public type/detail/status across the worker.
     from framework.document_parsing.native_parser import extract_native_source_zip
 

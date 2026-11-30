@@ -206,4 +206,4 @@ async def test_analytics_aggregates_totals_and_topics_in_one_lease_without_count
             await session.execute(
                 text("UPDATE conversations SET owner_user_id='analytics-owner' WHERE owner_user_id IS NULL")
             )
-        await session.commit()
+            await session.commit()

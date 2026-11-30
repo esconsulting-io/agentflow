@@ -1,11 +1,21 @@
+import httpx
 import pytest
 
 from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
 from framework.llm.litellm_service import LLMProtocolError
+from framework.llm.providers.errors import (
+    ProviderAcceptedStreamError,
+    ProviderConnectionError,
+    ProviderRequestNotSent,
+    ProviderTimeoutError,
+    ProviderTransportError,
+    raise_for_provider_status,
+)
 from framework.services.agent_chat_error_classifier import (
     classify_agent_chat_error,
     enrich_error_info,
     error_part_extra_metadata,
+    project_public_error_content,
 )
 from framework.services.artifact_service import ArtifactPresentationContractError
 
@@ -91,6 +101,50 @@ def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> N
         ]
         == "provider_safety_policy"
     )
+
+
+@pytest.mark.parametrize(
+    ("failure", "category", "retryable"),
+    [
+        (401, "provider_auth", False),
+        (403, "provider_auth", False),
+        (429, "provider_rate_limit", True),
+        (503, "provider_unavailable", True),
+        (400, "provider_rejected_request", False),
+        (402, "provider_payment_required", False),
+        (404, "provider_rejected_request", False),
+        (ProviderConnectionError("connection failed"), "provider_unavailable", True),
+        (ProviderTimeoutError("request timed out"), "provider_timeout", True),
+        (ProviderRequestNotSent("invalid local request"), "provider_rejected_request", False),
+        (ProviderAcceptedStreamError("stream interrupted"), "charge_unknown", False),
+    ],
+)
+def test_native_failures_keep_public_category_and_retry_contract_live_and_persisted(failure, category, retryable):
+    """Native HTTP rejections and uncertain accepted streams must survive saved-error reclassification."""
+    if isinstance(failure, int):
+        response = httpx.Response(
+            failure,
+            headers={"retry-after": "2.5"},
+            request=httpx.Request("POST", "https://provider.invalid/messages"),
+        )
+        with pytest.raises(ProviderTransportError) as raised:
+            raise_for_provider_status(response, provider="anthropic")
+        failure = raised.value
+    live = classify_agent_chat_error(exc=failure)
+    saved = enrich_error_info(
+        {"error_type": type(failure).__name__, "error_message": str(failure)},
+        status_code=getattr(failure, "status_code", None),
+    )
+    # Saved/event envelopes retain the classification, not the HTTP response or its status.
+    replayed = project_public_error_content(
+        {"error_type": type(failure).__name__, "error_message": str(failure), **live}
+    )
+    for result in (live, saved, replayed):
+        assert result["error_category"] == category
+        assert result["error_source"] == ("agentflow" if category == "charge_unknown" else "provider")
+        assert result["retryable"] is retryable
+    if category == "provider_rate_limit":
+        assert live["retry_after_seconds"] == 3
 
 
 def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget() -> None:

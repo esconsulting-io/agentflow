@@ -434,6 +434,39 @@ def test_automated_turn_has_a_trigger_receipt_instead_of_impersonating_user_inpu
         assert messages[0]["metadata"] == {"ui_hidden": True, "trigger_type": "automation_run"}
 
 
+@pytest.mark.parametrize(("visibility", "role"), [(None, "user"), ("ui_hidden", "event"), ("fully_hidden", None)])
+def test_evaluation_input_evidence_respects_explicit_hidden_controls(visibility, role):
+    now = datetime(2026, 11, 27, 12)
+    user = _part(
+        part_type="user",
+        seq=0,
+        part_id="judge-input",
+        content="Recorded judge input",
+        started_at=now,
+        extra_metadata={visibility: True} if visibility else {},
+    )
+    run = ConversationRunData(
+        id="judge-run",
+        conversation_id=user.conversation_id,
+        message_id=user.id,
+        root_call_id="judge",
+        status="completed",
+        started_at=now,
+        updated_at=now,
+        metadata={"accepted_request": {"request": {"automated": True}}},
+    )
+    messages = _build_timeline_from_parts(
+        parts=[user],
+        metrics=[],
+        runs=[run],
+        conversation_origin_type="experiment",
+        conversation_origin_metadata={"surface": "internal_eval"},
+    )
+    assert [(message["role"], message["content"]) for message in messages] == (
+        [] if role is None else [(role, "Recorded judge input" if role == "user" else "Automation triggered")]
+    )
+
+
 def test_timeline_emits_live_tool_output_for_pending_panel_tool():
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     root_call_id = "agent_root_live_call"

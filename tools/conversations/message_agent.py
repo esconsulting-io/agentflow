@@ -46,7 +46,7 @@ AgentRecipient = Annotated[ParentRecipient | TaskRecipient | ConversationRecipie
     label="Message Agent",
     concurrency="coordination",
     supports_async=True,
-    auth="internal",
+    auth="service",
     async_execution="native",
     progress_updates=(ProgressPhrase(phase="messaging", status="Messaging the agent..."),),
     description=(

@@ -18,6 +18,7 @@ from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
 from framework.services import agent_message_service
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
@@ -194,7 +195,9 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
 
 
 @pytest.mark.parametrize("blocking", [False, True], ids=["async", "sync"])
-async def test_message_to_working_child_is_incorporated_at_boundary_without_forcing_completion(children, blocking):
+async def test_message_to_working_child_is_incorporated_at_boundary_without_forcing_completion(
+    children, blocking, monkeypatch
+):
     started, release = asyncio.Event(), asyncio.Event()
     child_calls = 0
 
@@ -216,6 +219,9 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
         results = call.last_tool_results()
         if "DefaultSubAgent" in results:
             await started.wait()
+            # Initial worker admission retains its own auth contract; messaging an already-running
+            # Core conversation requires no customer proxy or second background job.
+            configure_test_internal_proxy(monkeypatch, available=False)
             task = json.loads(results["DefaultSubAgent"])["task_id"]
             return [
                 ToolUse(

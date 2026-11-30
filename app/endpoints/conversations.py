@@ -1066,6 +1066,8 @@ def _build_timeline_from_parts(
     memory_recall_viewer_user_id: str | None = None,
     budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
     approval_states: list[ApprovalTimelineState] | None = None,
+    conversation_origin_type: str | None = None,
+    conversation_origin_metadata: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Build UI-ready messages from conversation_parts rows.
 
@@ -1080,6 +1082,8 @@ def _build_timeline_from_parts(
         memory_recall_viewer_user_id=memory_recall_viewer_user_id,
         budget_warnings_by_part_id=budget_warnings_by_part_id,
         approval_states=approval_states,
+        conversation_origin_type=conversation_origin_type,
+        conversation_origin_metadata=conversation_origin_metadata,
     ).build()
 
 
@@ -1602,6 +1606,8 @@ async def _build_conversation_stream_snapshot(
         if incremental
         else attachments,
         conversation_metadata=conversation.metadata,
+        conversation_origin_type=conversation.origin_type,
+        conversation_origin_metadata=conversation.origin_metadata,
         runs=timeline_runs,
         memory_recall_viewer_user_id=user_id,
         budget_warnings_by_part_id=budget_warnings,
@@ -3488,6 +3494,8 @@ async def get_conversation_timeline(
         metrics=timeline.metrics,
         attachments=timeline.attachments,
         conversation_metadata=conversation.metadata,
+        conversation_origin_type=conversation.origin_type,
+        conversation_origin_metadata=conversation.origin_metadata,
         runs=timeline.runs,
         memory_recall_viewer_user_id=current_user.user_id,
         budget_warnings_by_part_id=budget_warnings,

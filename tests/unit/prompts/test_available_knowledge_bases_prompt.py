@@ -120,11 +120,12 @@ async def test_eval_environment_catalog_renders_environment_kbs_without_live_dat
     assert "read_kb_document" in doc_access
 
 
-async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_context) -> None:
+@pytest.mark.parametrize("eval_environment", ["generic", "demo", "tool_selection"])
+async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_context, eval_environment: str) -> None:
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases([])
 
-    with eval_environment_prompt_catalog_scope("generic"), pytest.raises(PromptBlockEmpty):
+    with eval_environment_prompt_catalog_scope(eval_environment), pytest.raises(PromptBlockEmpty):
         await render()
 
     with pytest.raises(PromptBlockEmpty):
