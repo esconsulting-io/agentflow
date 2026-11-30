@@ -28,6 +28,7 @@ async def continue_sub_agent(
     session: AsyncSession,
     message: str,
     runtime: ToolRuntimeContext,
+    input_part: ConversationPartData | None = None,
 ) -> ConversationPartData:
     """Preserve the prior terminal attempt; atomically enqueue a fresh, bounded run.
 
@@ -74,7 +75,7 @@ async def continue_sub_agent(
         "tool_call_id": call_id,
         "parent_call_id": parent_call_id,
         "root_call_id": runtime.execution.root_call_id,
-        "message_id": f"dq_{call_id}",
+        "message_id": input_part.id if input_part is not None else f"dq_{call_id}",
         "raw_args": json.dumps(tool_args),
         "scoped_history": history,
         "continued_from_task_id": previous_task_id,
@@ -90,11 +91,29 @@ async def continue_sub_agent(
     # The request and the delegated message take the block's first two seqs; the run owns the rest.
     resumed_config["initial_seq"] = seq + 2
     resumed_config["seq_block_end"] = seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+    next_input = (
+        input_part.model_copy(update={"parent_call_id": call_id, "root_call_id": runtime.execution.root_call_id})
+        if input_part is not None
+        else ConversationPartData(
+            id=f"dq_{call_id}",
+            conversation_id=conversation_id,
+            parent_call_id=call_id,
+            root_call_id=runtime.execution.root_call_id,
+            part_type="user",
+            content=message,
+            extra_metadata={
+                "message_kind": "parent_agent_message",
+            },
+            seq=seq + 1,
+            started_at=as_utc_naive(started_at),
+        )
+    )
     existing = await create_job_in_session(
         session,
         job_id=task_id,
         user_id=runtime.identity.user_id,
         items=[{"tool_call_id": call_id, "tool_name": config["tool_name"], "input": tool_args}],
+        conversation_input=next_input,
         metadata=JobMetadata(
             operation="sub_agent_async",
             config=resumed_config,
@@ -113,7 +132,10 @@ async def continue_sub_agent(
         ),
         {"current_task_id": task_id, "task_id": job.conversation_task_id},
     )
-    await db.create_conversation_part(
+    # This is the server's admission of the next conversation input, not model-generated output.
+    # Ownership, recipient state and the stable address are locked by ordinary message admission above.
+    await db._insert_conversation_part_in_session(
+        session,
         ConversationPartData(
             id=build_execution_part_id(conversation_id, call_id),
             call_id=call_id,
@@ -129,21 +151,6 @@ async def continue_sub_agent(
             started_at=as_utc_naive(started_at),
             extra_metadata={"continued_from_task_id": previous_task_id},
         ),
-        session=session,
+        commit=False,
     )
-    return await db.create_conversation_part(
-        ConversationPartData(
-            id=f"dq_{call_id}",
-            conversation_id=conversation_id,
-            parent_call_id=call_id,
-            root_call_id=runtime.execution.root_call_id,
-            part_type="user",
-            content=message,
-            extra_metadata={
-                "message_kind": "parent_agent_message",
-            },
-            seq=seq + 1,
-            started_at=as_utc_naive(started_at),
-        ),
-        session=session,
-    )
+    return await db.create_conversation_part(next_input, session=session)

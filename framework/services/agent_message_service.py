@@ -16,6 +16,7 @@ from framework.batch.wake_throttle import (
     interim_wake_slot,
 )
 from framework.context.tool_context import get_agent_name, get_auth_principal
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
@@ -34,6 +35,7 @@ from framework.services.sub_agent_messaging_service import (
     MISSING_CONTEXT,
     TASK_NOT_RUNNING,
     AgentMessage,
+    delegated_conversation_is_stopped,
     deliver_to_parent,
     deliver_to_sub_agent,
     load_own_background_job,
@@ -307,9 +309,16 @@ async def send_task_message(
     runtime: ToolRuntimeContext,
     tool_name: str,
     blocking: bool = False,
+    input_part: ConversationPartData | None = None,
 ) -> dict[str, Any]:
     """Deliver to an owned delegated task, continuing a finished attempt through its existing contract."""
     scope = require_runtime_scope(runtime, tool_name)
+    if input_part is not None and (
+        input_part.part_type != "user"
+        or input_part.conversation_id != scope.conversation_id
+        or input_part.content != message
+    ):
+        raise ValueError("Conversation input does not match its message and recipient conversation")
     hint = await load_owned_sub_agent_job(task_id, runtime, tool_name=tool_name)
     from framework.batch.subtree_cancellation import require_background_source_not_stopped
     from framework.database.migration_models import BatchJob
@@ -338,8 +347,41 @@ async def send_task_message(
             session=session,
             for_update=True,
         )
+        if await delegated_conversation_is_stopped(session, job.conversation_task_id, scope):
+            raise_task_error(
+                tool_name, TASK_NOT_RUNNING, "This conversation was stopped; nothing was sent.", task_id=task_id
+            )
+        if input_part is not None:
+            from framework.database.migration_models import ConversationPart
+
+            existing = (
+                await session.execute(
+                    sa.select(ConversationPart.parent_call_id, ConversationPart.content).where(
+                        ConversationPart.id == input_part.id, ConversationPart.conversation_id == job.conversation_id
+                    )
+                )
+            ).one_or_none()
+            if existing is not None:
+                recipient_matches = await session.scalar(
+                    sa.select(
+                        sa.exists().where(
+                            BatchJob.created_by_user_id == scope.user_id,
+                            BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
+                            BatchJob.job_metadata["operation"].astext == "sub_agent_async",
+                            BatchJob.job_metadata["config"]["conversation_id"].astext == job.conversation_id,
+                            BatchJob.job_metadata["config"]["tool_call_id"].astext == existing.parent_call_id,
+                            sa.func.coalesce(BatchJob.job_metadata["config"]["delegation_task_id"].astext, BatchJob.id)
+                            == job.conversation_task_id,
+                        )
+                    )
+                )
+                if existing.content != message or not recipient_matches:
+                    raise ValueError("Conversation input conflicts with its durable identity")
+                return {"sent": True, "task_id": job.conversation_task_id, "status": job.status}
         if job.raw_status in {"completed", "failed"} or (job.is_running and job.config.get("input_closed") is True):
-            part = await continue_sub_agent(job, message=message, runtime=runtime, session=session)
+            part = await continue_sub_agent(
+                job, message=message, runtime=runtime, session=session, input_part=input_part
+            )
             receipt = {
                 "sent": True,
                 "task_id": job.conversation_task_id,
@@ -355,6 +397,7 @@ async def send_task_message(
                 runtime=runtime,
                 session=session,
                 started_at=eval_environment_now(runtime.client.eval_environment),
+                input_part=input_part,
             )
             receipt = {
                 "sent": True,

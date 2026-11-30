@@ -37,32 +37,12 @@ async def test_omitted_when_internal_proxy_unavailable(monkeypatch):
         await background_delegation_mod.render()
 
 
-async def test_present_when_tenant_user_proxy_and_tool_bound(monkeypatch):
-    configure_test_internal_proxy(monkeypatch)
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
-    set_tools(["get_agent_progress", "message_agent", "stop_agent"])
-    result = await background_delegation_mod.render()
-    assert "blocking by default" in result
-    assert "get_agent_progress" in result
-    assert "message_agent(recipient={'type': 'task', 'task_id': ...}, message=...)" in result
-    assert (
-        "Cancel a task only if requested by the user, duplicate, obsolete, explicitly superseded, or clearly stalled: "
-        "get_agent_progress shows stale: true or idle_seconds well beyond the expected duration of current_step. "
-        "Do not redispatch a task while an active child is already handling it." in result
-    )
-    assert "background work is the only outstanding work" in result
-    assert "do not call sleep, schedule a heartbeat, or re-dispatch" in result
-    assert "result is persisted and a completion follow-up wakes you automatically" in result
-    assert "if the user returns before that follow-up appears" in result
-
-
 async def test_messaging_and_cancel_sentences_require_their_tools(monkeypatch):
     configure_test_internal_proxy(monkeypatch)
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
 
     set_tools(["get_agent_progress"])
     progress_only = await background_delegation_mod.render()
-    assert "Before interrupting, use get_agent_progress." in progress_only
     assert "message_agent" not in progress_only
     assert "Cancel a task" not in progress_only
 

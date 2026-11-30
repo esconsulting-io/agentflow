@@ -809,13 +809,17 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                     await asyncio.wait_for(scenario.completion_dispatch_may_start.wait(), SETTLE_TIMEOUT_SECONDS)
                 return await persist_receipt(ownership, request)
 
-            # Manager delivery selection already happened; the nested child can finish Research.
-            # Hold Research's delivery before it starts another parent turn. Its already-published
-            # completion receipt does not supersede the failed human input.
+            # Finish the leaf and deliver its input while Research is still working. This scenario
+            # retries only after all delegated work has finished, not while a new turn is queued.
+            # Hold Research's root delivery so it cannot supersede the failed human input.
             monkeypatch.setattr(background_follow_up_jobs, "_persist_completion_receipt", hold_root_completion)
             scenario.finish_owned_work = True
-            scenario.parent_may_finish.set()
             scenario.descendant_may_finish.set()
+            await harness.wait_for_status(before_children[0], {"completed"})
+            await harness.wait_for_status(
+                background_follow_up_jobs.background_follow_up_job_id(before_children[0]), {"completed"}
+            )
+            scenario.parent_may_finish.set()
             try:
                 await harness.wait_for_status(target.task_id, {"completed"})
             except AssertionError as exc:
@@ -870,7 +874,6 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 extra_metadata=receipt.extra_metadata,
             )
             research_calls = [call for call in harness.provider.calls if call.agent == "ResearchAgent"]
-            assert len(research_calls) == 4
             assert all(call.tool_names and call.tool_choice != {"type": "none"} for call in research_calls)
             child_call = (await harness.job(target.task_id))["metadata"]["config"]["tool_call_id"]
             assert [

@@ -236,8 +236,9 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             assert "terminal_outcome" not in progress
 
         if terminal_status == "cancelled":
-            with pytest.raises(ToolError, match=f"task is already {terminal_status}"):
+            with pytest.raises(ToolError) as rejected:
                 await message_sub_agent(job_id, "Continue", runtime=runtime)
+            assert rejected.value.error_type == "TASK_NOT_RUNNING"
             assert await get_status(successor_id) is None
             assert (await get_status(job_id))["status"] == terminal_status
             return

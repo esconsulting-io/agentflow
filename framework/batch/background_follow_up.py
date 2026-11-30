@@ -158,6 +158,12 @@ _CANCELLED_SUB_AGENT_RESULT_GUIDANCE = (
 )
 
 
+def _completion_status(result: Any, success: bool) -> str:
+    if isinstance(result, dict) and result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE:
+        return "incomplete"
+    return "cancelled" if is_cancelled_background_result(result) else ("completed" if success else "failed")
+
+
 def background_completion_prompt(
     *,
     role: str,
@@ -169,11 +175,7 @@ def background_completion_prompt(
     recipient_task_id: str | None = None,
 ) -> str:
     """The hidden receipt that asks the root agent to report one finished background call."""
-    incomplete = isinstance(result, dict) and result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
-    if incomplete:
-        status = "incomplete"
-    else:
-        status = "cancelled" if is_cancelled_background_result(result) else ("completed" if success else "failed")
+    status = _completion_status(result, success)
     result_guidance = (
         _CANCELLED_SUB_AGENT_RESULT_GUIDANCE
         if status == "cancelled" and role == "sub-agent"
@@ -194,7 +196,7 @@ def background_completion_prompt(
         "Do not re-run work that already succeeded or is still running. "
         "Do not dump raw JSON."
     )
-    if incomplete and role == "sub-agent":
+    if status == "incomplete" and role == "sub-agent":
         prompt += (
             " This attempt exhausted its execution budget; the task is NOT complete. "
             "Use message_agent with a task recipient and this task_id to continue from its saved history. "
@@ -274,12 +276,12 @@ async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, jo
 def manager_completion_notice(
     *, role: str, tool_name: str, tool_call_id: str, job_id: str, result: Any, success: bool
 ) -> str:
-    """The injected notice a waiting manager reads; unlike the root, its history lacks the child's output."""
+    """Ordinary completion input, including the result missing from a delegated recipient's scoped history."""
     from html import escape as html_escape
 
     from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 
-    status = "cancelled" if is_cancelled_background_result(result) else ("completed" if success else "failed")
+    status = _completion_status(result, success)
     result_block = named_context_block(
         "background_result",
         data_provenance_disclosure(
@@ -288,9 +290,9 @@ def manager_completion_notice(
         ),
         attrs={"tool_name": tool_name, "call_id": tool_call_id, "task_id": job_id, "status": status},
     )
-    result_guidance = _CANCELLED_SUB_AGENT_RESULT_GUIDANCE if status == "cancelled" and role == "sub-agent" else ""
     return (
-        f"A non-blocking {role} call you initiated has finished with status {status}.\n\n{result_block}\n\n"
-        f"{result_guidance}"
-        "Continue your assignment with this result. Do not re-run work that already succeeded."
+        background_completion_prompt(
+            role=role, tool_name=tool_name, tool_call_id=tool_call_id, job_id=job_id, result=result, success=success
+        )
+        + f"\n\n{result_block}"
     )

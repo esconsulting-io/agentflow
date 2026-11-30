@@ -263,6 +263,7 @@ async def enqueue_subtree_cancellation_job_in_session(
     user_id: str,
     conversation_id: str,
     parent_call_id: str,
+    close_conversation: bool = False,
     root_scope: RootCancellationScope | None = None,
     scope_source: BackgroundCancellationSource
     | AdmissionCancellationSource
@@ -271,7 +272,7 @@ async def enqueue_subtree_cancellation_job_in_session(
     | None = None,
     retry_of_job_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Commit a Stop intent with the caller's transaction; returns the job id and its dispatch payload."""
+    """Commit descendant cleanup; an explicit Stop also closes the retained conversation's input."""
     from framework.batch.job_store import JobMetadata, create_job_in_session
 
     if root_scope is not None and root_scope.root_call_id != parent_call_id:
@@ -284,6 +285,8 @@ async def enqueue_subtree_cancellation_job_in_session(
     }
     if scope_source is not None:
         config["scope_source"] = scope_source.model_dump()
+    if close_conversation:
+        config["close_conversation"] = True
     job_id = f"subtree_cancel_{uuid.uuid4().hex}"
     await create_job_in_session(
         session,
@@ -581,6 +584,16 @@ _SUBTREE_SQL = """
         WHERE metadata->'config'->>'conversation_id' = :conversation_id
           AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
           AND metadata->>'operation' IN ('sub_agent_async', 'tool_async', 'decision')
+        UNION
+        SELECT successor.metadata->'config'->>'tool_call_id', predecessor.metadata->'config'->>'tool_call_id'
+        FROM batch_jobs successor JOIN batch_jobs predecessor
+          ON predecessor.id = successor.metadata->'config'->>'continued_from_task_id'
+        WHERE successor.created_by_user_id = :user_id AND predecessor.created_by_user_id = :user_id
+          AND successor.metadata->>'tenant_id' = :tenant_id AND predecessor.metadata->>'tenant_id' = :tenant_id
+          AND successor.metadata->'config'->>'conversation_id' = :conversation_id
+          AND predecessor.metadata->'config'->>'conversation_id' = :conversation_id
+          AND successor.metadata->>'operation' = 'sub_agent_async'
+          AND predecessor.metadata->>'operation' = 'sub_agent_async'
     ), execution_descendants AS (
         SELECT call_id FROM edges WHERE parent_call_id = ANY(CAST(:scope_root_call_ids AS text[]))
         UNION
@@ -594,7 +607,7 @@ _SUBTREE_SQL = """
           AND metadata->>'operation' IN ('sub_agent_async', 'tool_async', 'decision')
     ), deliveries AS (
         SELECT id, 'batch_' || id AS call_id, status, completed_at FROM batch_jobs
-        WHERE :root_scoped AND metadata->>'tenant_id' = :tenant_id
+        WHERE metadata->>'tenant_id' = :tenant_id
           AND metadata->'config'->>'conversation_id' = :conversation_id
           AND metadata->'config'->>'child_job_id' IN (SELECT id FROM descendants)
           AND ((metadata->>'operation' = 'child_message_wake' AND created_by_user_id = :user_id)
@@ -664,6 +677,34 @@ _SURVIVORS_SQL = (
         )
 """
 )
+
+
+async def has_unfinished_background_descendants(
+    session: Any, *, conversation_id: str, parent_call_id: str, tenant_id: str, user_id: str
+) -> bool:
+    """Find unfinished descendant work; the completed recipient's own result is already settled."""
+    return bool(
+        await session.scalar(
+            sa.text(
+                _SUBTREE_SQL
+                + """
+                SELECT EXISTS (SELECT 1 FROM descendants WHERE status IN ('queued', 'processing'))
+                    OR EXISTS (SELECT 1 FROM deliveries WHERE status IN ('queued', 'processing'))
+                    OR EXISTS (
+                        SELECT 1 FROM conversation_parts WHERE conversation_id=:conversation_id
+                          AND call_id IN (SELECT call_id FROM execution_descendants)
+                          AND part_type IN ('sub_agent_request', 'tool_request') AND status IN ('queued', 'running')
+                    )
+                """
+            ),
+            {
+                "conversation_id": conversation_id,
+                "scope_root_call_ids": [parent_call_id],
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+            },
+        )
+    )
 
 
 async def _fence_subtree(params: dict[str, Any], root_scope: RootCancellationScope | None) -> list[str]:
@@ -779,7 +820,6 @@ def _subtree_params(
         "scope_root_call_ids": [parent_call_id],
         "tenant_id": tenant_id,
         "user_id": user_id,
-        "root_scoped": root_scope is not None,
         "reason": "User stopped background work" if root_scope is not None else "Parent sub-agent stopped or failed",
         "since": since,
         "retained_admission_id": retained_source.admission_id

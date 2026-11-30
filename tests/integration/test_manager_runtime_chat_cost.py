@@ -15,7 +15,6 @@ from sqlalchemy import event
 
 from app.endpoints import execution as execution_routes, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch.job_store import _UNFINISHED_CHILDREN_SQL
 from framework.database.connection import get_database
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -69,5 +68,4 @@ async def test_root_chat_with_child_agents_runs_no_manager_wait_and_sends_no_del
     assert state.child_name in {tool.get("name") for tool in state.provider_calls[0]["tools"]}
     assert not any("delegation_position" in str(request["input"]) for request in state.provider_calls)
     marker = "FROM batch_jobs child"
-    assert marker in _UNFINISHED_CHILDREN_SQL.text
     assert not any(marker in statement for statement in statements)

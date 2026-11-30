@@ -70,7 +70,7 @@ class HeldChild:
         return ["finished"]
 
 
-async def _dispatch(start: Callable[..., Any], child: HeldChild) -> tuple[BackgroundChildren, str]:
+async def _dispatch(start: Callable[..., Any], child: Callable[[ProviderCall], Any]) -> tuple[BackgroundChildren, str]:
     harness: BackgroundChildren = await start(child)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
@@ -198,8 +198,29 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
 async def test_a_failed_child_delivers_one_failed_notice_with_its_error(children) -> None:
     """A failed child is reported as failed, with its task identity and provider error."""
     child = HeldChild(fail_after_message=True)
+
+    async def script(call: ProviderCall):
+        if call.agent == "MainAgent" and "- status: failed" in call.all_text():
+            import sqlalchemy as sa
+
+            from framework.database.connection import get_async_session
+
+            async with get_async_session() as session:
+                cleanup_id = await session.scalar(
+                    sa.text(
+                        "SELECT id FROM batch_jobs WHERE metadata->>'operation'='subtree_cancellation' "
+                        "AND metadata->'config'->>'conversation_id'=:cid "
+                        "AND metadata->'config'->>'parent_call_id'=:call"
+                    ),
+                    {"cid": harness.conversation_id, "call": await harness.call_id_of(task_id)},
+                )
+            # Failure cleanup must not cancel the parent's in-flight error delivery.
+            assert isinstance(cleanup_id, str)
+            await harness.wait_for_status(cleanup_id, {"completed"})
+        return await child(call)
+
     try:
-        harness, task_id = await _dispatch(children, child)
+        harness, task_id = await _dispatch(children, script)
 
         async with harness.parent_turn() as runtime:
             outcome = (

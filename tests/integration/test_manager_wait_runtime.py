@@ -1,7 +1,7 @@
-"""A background manager stays open for its own background children, through Stop and claim recovery.
+"""A background manager receives child notices as ordinary turns, through Stop and claim recovery.
 
 Real PostgreSQL, Redis, batch worker, outbox, wake jobs, capacity and cancellation registry; only the provider SDK
-is substituted. The worker has one capacity slot, so the leaves can only run while their waiting manager frees it.
+is substituted. The worker has one capacity slot, so the leaves can only run while their idle manager has released it.
 """
 
 from __future__ import annotations
@@ -26,10 +26,8 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.agent_models import AgentConfig
-from framework.services.background_follow_up_jobs import background_follow_up_job_id
 from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
@@ -311,17 +309,18 @@ def notice_count(tree: ManagerTree, finding: str) -> int:
     return sum(finding in text and finding not in previous for previous, text in zip(["", *texts], texts, strict=False))
 
 
-async def test_waiting_manager_frees_its_slot_and_reads_each_child_notice_once(manager_tree):
+async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(manager_tree):
     """Fails if a waiting manager keeps its slot, a nested notice wakes the root, or a notice repeats."""
     tree = manager_tree
-    root_follow_up = background_follow_up_job_id(tree.manager_job)
     tree.open_gates()
 
     async def finished() -> bool:
-        return (await statuses(tree.manager_job, root_follow_up)) == {
-            tree.manager_job: "completed",
-            root_follow_up: "completed",
-        }
+        children = await child_jobs(tree)
+        return (
+            len(children) == 2
+            and set(children.values()) == {"completed"}
+            and "MANAGER_FINAL total=33" in await manager_output(tree)
+        )
 
     await drive(tree, finished)
     await drain_background_tasks(timeout=15)
@@ -330,28 +329,108 @@ async def test_waiting_manager_frees_its_slot_and_reads_each_child_notice_once(m
     assert sorted(children.values()) == ["completed", "completed"]
     delivered = await notices(tree)
     # Each leaf notice reached the manager's own scope; only the manager's completion reached the root.
-    assert delivered == {
-        **{f"msg_bg_{child}": tree.manager_call for child in children},
-        f"msg_bg_{tree.manager_job}": None,
-    }
+    manager_calls = {tree.manager_call, *await manager_successor_calls(tree)}
+    assert {f"msg_bg_{child}" for child in children}.issubset(delivered)
+    assert all(delivered[f"msg_bg_{child}"] in manager_calls for child in children)
+    assert delivered.get(f"msg_bg_{tree.manager_job}") is None
     assert sorted(tree.leaf_tasks) == sorted(FINDINGS)
     for finding in FINDINGS.values():
         assert notice_count(tree, finding) == 1
     assert "MANAGER_FINAL total=33" in await manager_output(tree)
+    from framework.services.sub_agent_messaging_service import load_owned_sub_agent_job
+    from framework.tools.runtime_context import build_tool_runtime_context
+
+    manager = await (await get_database()).get_agent_by_name(tree.state.child_name)
+    assert manager is not None
+    successors = await manager_successor_calls(tree)
+    assert successors
+    with bound_scope_partition(tree.state.partition):
+        for call_id in successors:
+            runtime = build_tool_runtime_context(
+                call_id=f"inspect_{call_id}",
+                parent_call_id=call_id,
+                root_call_id=ROOT,
+                conversation_id=tree.state.cid,
+                tenant_id=tree.state.tenant,
+                user_id=tree.state.owner,
+                agent_id=manager.id,
+                request_context=RuntimeContext(
+                    memory_enabled=False, background_task_id=job_store.sub_agent_async_job_id(tree.state.cid, call_id)
+                ),
+            )
+            for child_id in children:
+                child = await load_owned_sub_agent_job(child_id, runtime, tool_name="get_agent_progress")
+                assert child.conversation_task_id == child_id
     assert tree.capacity.active_count == 0
+
+    # Retrying a durable notice accepts a continuation of the same recipient, never another child.
+    from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
+
+    child_id = next(iter(children))
+    part_id = f"msg_bg_{child_id}"
+    async with get_async_session() as session:
+        source_config = await session.scalar(
+            sa.text("SELECT metadata->'config' FROM batch_jobs WHERE id=:id"), {"id": child_id}
+        )
+        content = await session.scalar(sa.text("SELECT content FROM conversation_parts WHERE id=:id"), {"id": part_id})
+
+    async def retry_notice():
+        return await deliver_to_delegated_manager(
+            source_job_id=child_id,
+            source_call_id=source_config["tool_call_id"],
+            conversation_id=tree.state.cid,
+            part_id=part_id,
+            content=content,
+            message_kind="background_completion",
+            tenant_id=tree.state.tenant,
+            user_id=tree.state.owner,
+        )
+
+    with bound_scope_partition(tree.state.partition):
+        assert await retry_notice() is ManagerDelivery.DELIVERED
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                sa.text("UPDATE conversation_parts SET parent_call_id=:call WHERE id=:id"),
+                {"call": source_config["tool_call_id"], "id": part_id},
+            )
+        try:
+            with pytest.raises(ValueError, match="conflicts with its durable identity"):
+                await retry_notice()
+        finally:
+            async with get_async_session() as session, session.begin():
+                await session.execute(
+                    sa.text("UPDATE conversation_parts SET parent_call_id=:call WHERE id=:id"),
+                    {"call": delivered[part_id], "id": part_id},
+                )
+
+
+async def manager_successor_calls(tree: ManagerTree) -> list[str]:
+    async with get_async_session() as session:
+        rows = await session.execute(
+            sa.text(
+                "SELECT metadata->'config'->>'tool_call_id' FROM batch_jobs "
+                "WHERE metadata->'config'->>'delegation_task_id'=:id"
+            ),
+            {"id": tree.manager_job},
+        )
+    return list(rows.scalars())
 
 
 async def manager_output(tree: ManagerTree) -> str:
-    """The manager's terminal output as its root sees it."""
+    """All completed manager turns, retaining the original invocation's historical result."""
+    calls = [tree.manager_call, *await manager_successor_calls(tree)]
     async with get_async_session() as session:
-        output = await session.scalar(
-            sa.text("SELECT output_data FROM conversation_parts WHERE id=:id"),
-            {"id": build_execution_response_part_id(build_execution_part_id(tree.state.cid, tree.manager_call))},
+        outputs = await session.execute(
+            sa.text(
+                "SELECT output_data FROM conversation_parts WHERE conversation_id=:cid "
+                "AND call_id=ANY(CAST(:calls AS text[])) AND part_type='sub_agent_response' ORDER BY seq"
+            ),
+            {"cid": tree.state.cid, "calls": calls},
         )
-    return json.dumps(output)
+    return json.dumps(list(outputs.scalars()))
 
 
-async def test_stopping_a_waiting_manager_stops_its_subtree_and_settles_the_wait(manager_tree):
+async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tree):
     """Fails if Stop leaves a waiting manager parked, a leaf running, or a notice waking anyone."""
     tree = manager_tree
     worker = await drive(
@@ -361,12 +440,12 @@ async def test_stopping_a_waiting_manager_stops_its_subtree_and_settles_the_wait
     )
     try:
         result = await stop(tree.state, tree.manager_job)
-        assert (result["stopped"], result["status"]) == (True, "cancelled")
+        assert (result["stopped"], result["status"]) == (True, "cancellation_requested")
 
         async def settled() -> bool:
             children = await child_jobs(tree)
             return (
-                await job_status(tree.manager_job) == "cancelled"
+                await job_status(tree.manager_job) == "completed"
                 and set(children.values()) == {"cancelled"}
                 and await subtree_jobs(tree.state, tree.manager_call) == ["completed"]
             )
@@ -377,7 +456,7 @@ async def test_stopping_a_waiting_manager_stops_its_subtree_and_settles_the_wait
     await drain_background_tasks(timeout=15)
 
     assert len(tree.manager_inputs) == 2
-    assert await notices(tree) == {}
+    assert all(owner is None for owner in (await notices(tree)).values())
     assert tree.capacity.active_count == 0
 
 
@@ -389,65 +468,6 @@ async def manager_claim(tree: ManagerTree) -> tuple[str, int]:
             )
         ).one()
     return row.status, row.claim_generation
-
-
-async def test_waiting_manager_survives_a_lost_worker_and_resumes_without_redispatch(manager_tree):
-    """Fails if a reclaimed manager reruns its brief, calls its model with no new input, or reads a notice twice."""
-    tree = manager_tree
-    # Room for both gated leaves plus the reclaimed manager, so it can resume before any leaf answers.
-    tree.capacity = BatchJobBackgroundCapacity(3)
-    worker = BatchJobWorker(tenant=tree.state.tenant, background_capacity=tree.capacity)
-    try:
-        await drive(tree, lambda: manager_waiting(tree), worker=worker)
-        # The manager's worker dies mid-wait: its task ends without settling the job.
-        manager_task = worker._async_job_tasks[tree.manager_job]
-        manager_task.cancel()
-        await asyncio.gather(manager_task, return_exceptions=True)
-        assert await manager_claim(tree) == ("processing", 1)
-        async with get_async_session() as session:
-            await session.execute(
-                sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=:id"),
-                {"id": tree.manager_job},
-            )
-            await session.commit()
-
-        async def reclaimed_and_waiting() -> bool:
-            return await manager_claim(tree) == ("processing", 2) and tree.capacity.active_count == 2
-
-        await drive(tree, reclaimed_and_waiting, worker=worker)
-        assert len(tree.manager_inputs) == 2
-
-        tree.open_gates("LEAF_TASK_A")
-
-        async def read_first_notice() -> bool:
-            return len(tree.manager_inputs) == 3 and tree.capacity.active_count == 1
-
-        await drive(tree, read_first_notice, worker=worker)
-        tree.open_gates("LEAF_TASK_B")
-
-        async def finished() -> bool:
-            return await job_status(tree.manager_job) == "completed"
-
-        await drive(tree, finished, worker=worker)
-    finally:
-        await worker.shutdown_background_tasks()
-    await drain_background_tasks(timeout=15)
-
-    children = await child_jobs(tree)
-    assert sorted(children.values()) == ["completed", "completed"]
-    assert sorted(tree.leaf_tasks) == sorted(FINDINGS)
-    # One resumed model call per notice; each request carries the full history, so it adds exactly one new notice.
-    texts = [provider_user_text(call) for call in tree.manager_inputs[1:]]
-    assert [
-        [finding for finding in FINDINGS.values() if finding in text and finding not in previous]
-        for previous, text in zip(texts, texts[1:], strict=False)
-    ] == [["finding A=11"], ["finding B=22"]]
-    for finding in FINDINGS.values():
-        assert notice_count(tree, finding) == 1
-    assert "MANAGER_FINAL total=33" in await manager_output(tree)
-    assert {part: owner for part, owner in (await notices(tree)).items() if owner is not None} == {
-        f"msg_bg_{child}": tree.manager_call for child in children
-    }
 
 
 @pytest.mark.parametrize("committed_final", [True, False], ids=["committed-final", "interrupted-fragment"])

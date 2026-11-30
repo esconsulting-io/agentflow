@@ -16,7 +16,7 @@ import json
 import os
 import socket
 import time
-from typing import Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -53,6 +53,9 @@ from framework.streaming.conversation_stream_notifications import notify_convers
 from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.validation import require_non_empty_str
 
+if TYPE_CHECKING:
+    from framework.database.base import ConversationPartData
+
 logger = get_logger()
 ASYNC_JOB_OPERATIONS = {
     BACKGROUND_FOLLOW_UP_OPERATION,
@@ -72,43 +75,6 @@ ASYNC_JOB_OPERATIONS = {
 }
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "submission_unknown"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
-
-_UNFINISHED_CHILDREN_SQL = sa.text("""
-    SELECT EXISTS (
-        SELECT 1 FROM batch_jobs child
-        WHERE child.metadata->'config'->>'conversation_id' = :conversation_id
-          AND child.metadata->'config'->>'parent_call_id' = :parent_call_id
-          AND child.metadata->>'operation' IN ('sub_agent_async', 'tool_async')
-          AND (
-              child.status IN ('queued', 'processing')
-              OR EXISTS (
-                  SELECT 1 FROM persistence_outbox notice
-                  WHERE notice.handler IN ('trigger_background_follow_up', 'trigger_child_message_wake')
-                    AND notice.next_retry_at < 'infinity'::timestamptz
-                    AND notice.payload->>'conversation_id' = :conversation_id
-                    AND notice.payload->>'job_id' = child.id
-              )
-              OR EXISTS (
-                  SELECT 1 FROM batch_jobs delivery
-                  WHERE delivery.status IN ('queued', 'processing')
-                    AND delivery.metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')
-                    AND delivery.metadata->'config'->>'conversation_id' = :conversation_id
-                    AND delivery.metadata->'config'->>'child_job_id' = child.id
-              )
-          )
-    )
-""")
-
-
-async def has_unfinished_children_in_session(session: Any, *, conversation_id: str, parent_call_id: str) -> bool:
-    """Check whether a parent still owns a running child or a live completion notice."""
-    return bool(
-        await session.scalar(
-            _UNFINISHED_CHILDREN_SQL,
-            {"conversation_id": conversation_id, "parent_call_id": parent_call_id},
-        )
-    )
-
 
 SELF_MANAGED_JOB_MARKER = "request_task"
 FAIL_ON_STALE_RECOVERY_POLICY = "fail"
@@ -705,6 +671,7 @@ async def create_job_in_session(
     metadata: JobMetadata,
     run_after: datetime | None = None,
     retry_failed: bool = False,
+    conversation_input: ConversationPartData | None = None,
 ) -> dict[str, Any] | None:
     """Insert a job row using the caller's transaction."""
     item_list = list(items)
@@ -718,7 +685,37 @@ async def create_job_in_session(
         if not isinstance(config, dict) or not isinstance(config.get("run_id"), str) or not config["run_id"]:
             raise ValueError("An evaluation_run job requires config.run_id")
 
-    if metadata.operation in {"sub_agent_async", "tool_async"} or (
+    if conversation_input is not None:
+        from framework.services.response_write_fences import fence_run_admission_in_session
+
+        config = metadata_payload["config"]
+        previous = (
+            await session.execute(
+                sa.text("SELECT id, created_by_user_id, status, metadata FROM batch_jobs WHERE id=:id FOR UPDATE"),
+                {"id": config.get("continued_from_task_id")},
+            )
+        ).first()
+        if previous is None or metadata.operation != "sub_agent_async":
+            raise ValueError("Conversation input requires its existing delegated recipient")
+        previous_config = previous.metadata["config"]
+        if (
+            previous.created_by_user_id != user_id
+            or previous.metadata["tenant_id"] != metadata.tenant_id
+            or metadata.tenant_id != get_current_tenant()
+            or previous.metadata["operation"] != metadata.operation
+            or any(previous_config[key] != config[key] for key in ("agent_id", "conversation_id", "tool_name"))
+            or previous_config.get("delegation_task_id", previous.id) != config["delegation_task_id"]
+            or not (previous.status in {"completed", "failed"} or previous_config.get("input_closed") is True)
+            or conversation_input.part_type != "user"
+            or conversation_input.id != config["message_id"]
+            or conversation_input.conversation_id != config["conversation_id"]
+            or conversation_input.content != config["continuation_message"]
+            or conversation_input.parent_call_id != config["tool_call_id"]
+            or conversation_input.root_call_id != config["root_call_id"]
+        ):
+            raise ValueError("Conversation input does not match its owned recipient and next turn")
+        await fence_run_admission_in_session(session, conversation_input.conversation_id)
+    elif metadata.operation in {"sub_agent_async", "tool_async"} or (
         metadata.operation == "decision" and metadata_payload["config"].get("conversation_id") is not None
     ):
         from framework.services.conversation_root_turn_service import check_current_root_turn, current_root_turn
@@ -2351,12 +2348,27 @@ async def _cancel_background_source_in_session(
     tenant_id = require_non_empty_str(metadata.get("tenant_id"), "tenant_id")
     if completed_at is not None:
         await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=owner)
+    parent_call_id = config["tool_call_id"]
+    if config.get("delegation_task_id") is not None:
+        parent_call_id = await session.scalar(
+            sa.text("""SELECT metadata->'config'->>'tool_call_id' FROM batch_jobs
+                WHERE id=:task_id AND created_by_user_id=:user_id AND metadata->>'tenant_id'=:tenant_id
+                  AND metadata->'config'->>'conversation_id'=:conversation_id"""),
+            {
+                "task_id": config["delegation_task_id"],
+                "user_id": owner,
+                "tenant_id": tenant_id,
+                "conversation_id": conversation_id,
+            },
+        )
+        if parent_call_id is None:
+            raise ValueError("Cancelled delegated conversation address is missing")
     subtree_job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
         session,
         tenant_id=tenant_id,
         user_id=owner,
         conversation_id=conversation_id,
-        parent_call_id=config["tool_call_id"],
+        parent_call_id=parent_call_id,
     )
     return subtree_job_id, request_payload, tenant_id, owner
 

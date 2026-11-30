@@ -4809,30 +4809,18 @@ class Agent(PromptMixin, Executable):
         ts = run_state.turn_state
         conversation_part_ids_appended_as_continuations: set[str] = set(run_state.initial_input_part_ids)
         if run_state.resumed_final_answer is not None:
-            # The lost worker had finished a turn and was waiting; wait again before any model call.
-            take_turn = False
-            async for event, resumed in self._await_background_children(
+            pending, pending_error = await self._has_pending_continuation_parts(
                 context=context,
                 run_state=run_state,
-                appended_part_ids=conversation_part_ids_appended_as_continuations,
-            ):
-                if event is not None:
-                    yield event
-                elif resumed:
-                    take_turn = True
-            if not take_turn:
-                pending, pending_error = await self._has_pending_continuation_parts(
-                    context=context,
-                    run_state=run_state,
-                    conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
-                )
-                if pending_error is not None:
-                    raise pending_error
-                if not pending:
-                    # Nothing new reached this invocation: its persisted answer is the result. Another model call
-                    # would send a history that ends with an assistant message.
-                    context.final_result_override = run_state.resumed_final_answer
-                    ts.completed = True
+                conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
+            )
+            if pending_error is not None:
+                raise pending_error
+            if not pending:
+                # Nothing new reached this invocation: its persisted answer is the result. Another model call
+                # would send a history that ends with an assistant message.
+                context.final_result_override = run_state.resumed_final_answer
+                ts.completed = True
 
         from framework.services.foreground_continuations import (
             begin_foreground_model_dispatch,
@@ -4862,18 +4850,6 @@ class Agent(PromptMixin, Executable):
             await self._checkpoint_delegated_turn_budget(context, run_state)
 
             if outcome == TurnOutcome.COMPLETED:
-                take_turn = False
-                async for event, resumed in self._await_background_children(
-                    context=context,
-                    run_state=run_state,
-                    appended_part_ids=conversation_part_ids_appended_as_continuations,
-                ):
-                    if event is not None:
-                        yield event
-                    if resumed is not None:
-                        take_turn = resumed
-                if take_turn:
-                    continue
                 # External input can land during the just-finished turn — after
                 # its top-of-turn input check but while the run is still
                 # processing — so it would otherwise be stranded. Re-check once
@@ -5044,58 +5020,6 @@ class Agent(PromptMixin, Executable):
             # marker is committed together with the complete content.
             or (part.status in {None, "completed"} and part.extra_metadata.get("final_response") is True)
         ]
-
-    async def _await_background_children(
-        self,
-        *,
-        context: ExecutionContext,
-        run_state: _RunState,
-        appended_part_ids: set[str],
-    ) -> AsyncIterator[tuple[Event | None, bool | None]]:
-        """Keep a background manager open while its own background children work.
-
-        Yields ``(event, None)`` trace events, then ``(None, take_turn)`` once:
-        true when new input reached this invocation. Roots and blocking
-        sub-agents never wait. Nor does a manager with no turn left to read what
-        its children send; once it finishes, they report to the root.
-        """
-        if (
-            context.parent_call_id is None
-            or context.conversation_id is None
-            or run_state.is_blocking_sub_agent
-            or not run_state.turn_budget.has_turn_available(run_state.turn_state.turn)
-        ):
-            yield None, False
-            return
-        from framework.agents.manager_wait import await_manager_input, has_unfinished_children
-
-        if not await has_unfinished_children(conversation_id=context.conversation_id, parent_call_id=context.call_id):
-            yield None, False
-            return
-        turn = run_state.turn_state.turn
-        wait_phase = TracePhase.start(
-            context, "await_background_children", "Await background children", input_data={"turn": turn}
-        )
-        yield wait_phase.start_event(), None
-        wait_error: BaseException | None = None
-        resumed = False
-        try:
-            resumed = await await_manager_input(context=context, appended_part_ids=appended_part_ids)
-        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - recorded on the phase, re-raised
-            wait_error = exc
-        yield (
-            await _complete_trace_phase(
-                context,
-                wait_phase,
-                result={"turn": turn, "resumed": resumed},
-                success=wait_error is None,
-                exc=wait_error,
-            ),
-            None,
-        )
-        if wait_error is not None:
-            raise wait_error
-        yield None, resumed
 
     @staticmethod
     def _append_conversation_input(

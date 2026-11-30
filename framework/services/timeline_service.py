@@ -994,6 +994,7 @@ class TimelineBuilder:
                 elif (
                     child.part_type == "user"
                     and child.content
+                    and child_extra.get("ui_hidden") is not True
                     and (child_extra.get("injected") or child_extra.get("message_kind") == "parent_agent_message")
                 ):
                     injected_metadata: dict[str, Any] = {

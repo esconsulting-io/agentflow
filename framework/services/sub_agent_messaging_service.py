@@ -206,10 +206,37 @@ def owned_background_jobs(
     config = BatchJob.job_metadata["config"]
     parent = runtime.execution.parent_call_id
     root = runtime.execution.root_call_id
+    calling_attempt = BatchJob.__table__.alias("calling_attempt")
+    delegating_attempt = BatchJob.__table__.alias("delegating_attempt")
+    parent_conversation_id = (
+        sa.select(
+            sa.func.coalesce(calling_attempt.c.metadata["config"]["delegation_task_id"].astext, calling_attempt.c.id)
+        )
+        .where(
+            calling_attempt.c.id == runtime.execution.background_task_id,
+            calling_attempt.c.created_by_user_id == scope.user_id,
+            calling_attempt.c.metadata["operation"].astext == _SUB_AGENT_OPERATION,
+            calling_attempt.c.metadata["tenant_id"].astext == scope.tenant_id,
+            calling_attempt.c.metadata["config"]["conversation_id"].astext == scope.conversation_id,
+            calling_attempt.c.metadata["config"]["tool_call_id"].astext == parent,
+        )
+        .scalar_subquery()
+    )
+    parent_calls = sa.select(delegating_attempt.c.metadata["config"]["tool_call_id"].astext).where(
+        delegating_attempt.c.created_by_user_id == scope.user_id,
+        delegating_attempt.c.metadata["operation"].astext == _SUB_AGENT_OPERATION,
+        delegating_attempt.c.metadata["tenant_id"].astext == scope.tenant_id,
+        delegating_attempt.c.metadata["config"]["conversation_id"].astext == scope.conversation_id,
+        sa.func.coalesce(delegating_attempt.c.metadata["config"]["delegation_task_id"].astext, delegating_attempt.c.id)
+        == parent_conversation_id,
+    )
     parent_scope = (
         config["parent_call_id"].astext == config["root_call_id"].astext
         if parent == root
-        else sa.and_(config["parent_call_id"].astext == parent, config["root_call_id"].astext == root)
+        else sa.or_(
+            sa.and_(config["parent_call_id"].astext == parent, config["root_call_id"].astext == root),
+            config["parent_call_id"].astext.in_(parent_calls),
+        )
     )
     return (
         sa.select(
@@ -501,9 +528,15 @@ async def deliver_to_sub_agent(
     message: str,
     runtime: ToolRuntimeContext,
     started_at: datetime,
+    input_part: ConversationPartData | None = None,
 ) -> ConversationPartData:
     """Save ordinary conversation input in the addressed running scope."""
     db = await get_database()
+    if input_part is not None:
+        return await db.create_conversation_part(
+            input_part.model_copy(update={"parent_call_id": job.tool_call_id, "root_call_id": job.root_call_id}),
+            session=session,
+        )
     parent_agent = await db.get_agent(require_runtime_scope(runtime, "message_agent").agent_id)
     source_agent_name = parent_agent.name if parent_agent is not None else None
 
@@ -700,6 +733,29 @@ async def deliver_to_parent(
     }
 
 
+async def delegated_conversation_is_stopped(session: AsyncSession, task_id: str, scope: RuntimeScope) -> bool:
+    """A retained Stop intent closes input without rewriting a completed turn's result."""
+    anchor = BatchJob.__table__.alias("conversation_anchor")
+    return bool(
+        await session.scalar(
+            sa.select(
+                sa.exists().where(
+                    anchor.c.id == task_id,
+                    anchor.c.created_by_user_id == scope.user_id,
+                    anchor.c.metadata["tenant_id"].astext == scope.tenant_id,
+                    BatchJob.created_by_user_id == scope.user_id,
+                    BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
+                    BatchJob.job_metadata["operation"].astext == "subtree_cancellation",
+                    BatchJob.job_metadata["config"]["close_conversation"].as_boolean().is_(True),
+                    BatchJob.job_metadata["config"]["conversation_id"].astext == scope.conversation_id,
+                    BatchJob.job_metadata["config"]["parent_call_id"].astext
+                    == anchor.c.metadata["config"]["tool_call_id"].astext,
+                )
+            )
+        )
+    )
+
+
 async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any]:
     """Stop a background child the way the UI run-stop path does; ``stopped: false`` only for a finished task.
 
@@ -712,7 +768,50 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any
     """
     raw_status = job.raw_status
     if is_terminal_async_job_status(raw_status):
-        return _already_finished_stop_result(job.task_id, raw_status)
+        from framework.batch.subtree_cancellation import (
+            enqueue_subtree_cancellation_job_in_session,
+            has_unfinished_background_descendants,
+            schedule_subtree_cancellation,
+        )
+
+        async with get_async_session() as session, session.begin():
+            anchor = await session.scalar(
+                sa.select(BatchJob.job_metadata).where(BatchJob.id == job.conversation_task_id).with_for_update()
+            )
+            if anchor is None:
+                raise ValueError("Delegated conversation address is missing")
+            parent_call_id = anchor["config"]["tool_call_id"]
+            unfinished = await has_unfinished_background_descendants(
+                session,
+                conversation_id=job.conversation_id,
+                parent_call_id=parent_call_id,
+                tenant_id=scope.tenant_id,
+                user_id=scope.user_id,
+            )
+            if not unfinished:
+                return _already_finished_stop_result(job.task_id, raw_status)
+            if await delegated_conversation_is_stopped(session, job.conversation_task_id, scope):
+                return {
+                    "task_id": job.conversation_task_id,
+                    "stopped": True,
+                    "status": "cancellation_requested",
+                    "confirmed": False,
+                }
+            stop_id, payload = await enqueue_subtree_cancellation_job_in_session(
+                session,
+                tenant_id=scope.tenant_id,
+                user_id=scope.user_id,
+                conversation_id=job.conversation_id,
+                parent_call_id=parent_call_id,
+                close_conversation=True,
+            )
+        schedule_subtree_cancellation(stop_id, payload, tenant_id=scope.tenant_id, user_id=scope.user_id)
+        return {
+            "task_id": job.conversation_task_id,
+            "stopped": True,
+            "status": "cancellation_requested",
+            "confirmed": False,
+        }
 
     if raw_status == "queued":
         if await mark_cancelled(job.task_id, STOP_REASON):

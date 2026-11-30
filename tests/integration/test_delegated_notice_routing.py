@@ -5,13 +5,10 @@ Real PostgreSQL, Redis, outbox, batch worker and root-turn lease; only the provi
 
 from __future__ import annotations
 
-import json
-
 import pytest
 import sqlalchemy as sa
 
 from framework.batch.background_follow_up import build_background_completion_follow_up_payload
-from framework.batch.job_store import _UNFINISHED_CHILDREN_SQL
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart
@@ -24,7 +21,7 @@ from framework.services.execution_contract import (
 )
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
-from tests.integration.conftest import CompletionIntent, provider_user_text
+from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import queue_follow_up
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 from tests.integration.test_root_background_cancellation import background_child, statuses
@@ -125,26 +122,6 @@ async def test_nested_notice_reaches_its_live_manager_without_waking_the_root(co
     assert state.provider_calls == []
 
 
-async def test_nested_completion_queued_before_its_manager_finished_drains_to_the_root(completion_intent):
-    """Fails if a nested completion whose manager already finished is dropped instead of reaching the root."""
-    state = completion_intent
-    _manager_call, child_job, payload = await nested_completion(state, manager="completed", child="completed")
-
-    follow_up = await queue_follow_up(state, payload)
-    await run_queued_jobs(state)
-
-    assert await notice_owner(state, child_job) == [None]
-    assert (await statuses(follow_up))[follow_up] == "completed"
-    saved = await ConversationService.get_conversation_part(f"msg_bg_{child_job}")
-    assert saved is not None
-    assert "_child_notice_result" not in saved.extra_metadata
-    assert "private descendant finding 23" not in json.dumps(saved.extra_metadata)
-    assert len(state.provider_calls) == 1
-    wire = provider_user_text(state.provider_calls[0])
-    assert child_job in wire
-    assert "private descendant finding 23" not in wire
-
-
 async def test_cancelled_nested_child_of_a_finished_manager_wakes_no_one(completion_intent):
     """Fails if a late cancellation notice restarts a finished manager's conversation at the root."""
     state = completion_intent
@@ -154,24 +131,5 @@ async def test_cancelled_nested_child_of_a_finished_manager_wakes_no_one(complet
     await run_queued_jobs(state)
 
     assert await notice_owner(state, child_job) == []
-    assert (await statuses(follow_up))[follow_up] == "completed"
+    assert (await statuses(follow_up))[follow_up] == "cancelled"
     assert state.provider_calls == []
-
-
-async def test_manager_wait_reads_children_and_their_pending_notices_through_indexes(completion_intent):
-    """Fails if the manager-wait poll scans batch_jobs or the outbox instead of using its indexes."""
-    state = completion_intent
-    manager_call, _manager_job = await background_child(state)
-    await background_child(state, parent_call_id=manager_call, depth=2)
-    async with get_async_session() as session, session.begin():
-        await session.execute(sa.text("SET LOCAL enable_seqscan = off"))
-        plan = await session.scalar(
-            sa.text("EXPLAIN (FORMAT JSON) " + _UNFINISHED_CHILDREN_SQL.text),
-            {"conversation_id": state.cid, "parent_call_id": manager_call},
-        )
-    indexes = {node for node in json.dumps(plan).split('"') if node.startswith("idx_")}
-    assert {
-        "idx_batch_jobs_delegated_children",
-        "idx_batch_jobs_pending_root_wake",
-        "idx_persistence_outbox_pending_root_wake",
-    } <= indexes

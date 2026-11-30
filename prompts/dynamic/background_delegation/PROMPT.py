@@ -56,18 +56,13 @@ _BASE_GUIDANCE = (
     "conversation history and get_agent_progress "
     "to inspect status rather than assuming success. Continue non-overlapping work while the child runs. "
     "Zero active tasks does not prove completion: failed or cancelled required assignments remain unresolved "
-    "until fulfilled or explicitly withdrawn. "
-    "Before interrupting, use get_agent_progress. "
-    "If you are a background sub-agent yourself, ending a turn while your own background children run keeps "
-    "your task open: their results arrive as new input, and you continue until you give your final answer."
+    "until fulfilled or explicitly withdrawn."
 )
 
 _MESSAGING_GUIDANCE = (
-    "Use message_agent(recipient={'type': 'task', 'task_id': ...}, message=...) for new constraints or corrections. "
-    "For a completed automatic task, it starts follow-up "
-    "work with retained history; use the returned task_id for later messages and collect the required result before "
-    "claiming completion. Respect explicit restrictions on new invocations; if they prohibit the follow-up, "
-    "report the assignment as blocked."
+    "Use message_agent(recipient={'type': 'task', 'task_id': ...}, message=...) for instructions or feedback "
+    "in the existing child conversation. Working agents consume input at a safe boundary; idle agents continue "
+    "with their existing history. Keep the same task_id for subsequent messages."
 )
 
 _CANCEL_GUIDANCE = (

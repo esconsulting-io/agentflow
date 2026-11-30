@@ -196,8 +196,21 @@ def test_hydrated_agent_reasoning_and_text_deltas_have_trace_display_names():
 
 
 def test_parent_agent_message_forwards_transcript_metadata():
-    messages = TimelineBuilder(_conversation_with_channel_parts(), metrics=[]).build()
+    parts = _conversation_with_channel_parts()
+    parts.append(
+        _part(
+            part_id="internal_child_notice",
+            part_type="user",
+            seq=6,
+            content="Internal completion delivery",
+            parent_call_id=SUB_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            extra_metadata={"injected": True, "ui_hidden": True, "message_kind": "background_completion"},
+        )
+    )
+    messages = TimelineBuilder(parts, metrics=[]).build()
     events = _nested_events(messages)
+    assert not any(event.get("content") == "Internal completion delivery" for event in events)
 
     parent_reply = next(
         e for e in events if e.get("role") == "injected_user" and e.get("content") == "Prioritize the renewal risk."
