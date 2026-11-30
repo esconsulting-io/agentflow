@@ -193,6 +193,32 @@ async def test_refusals_write_nothing(chat, monkeypatch):
     assert user.id == message_id and user.replaced_at is None
 
 
+@pytest.mark.parametrize("newer_input", ["persisted_user", "accepted_user_missing", "admitted_turn"])
+async def test_retry_refuses_a_newer_human_input_or_turn(chat, monkeypatch, newer_input):
+    client, agent_id, conversation_id = chat
+    message_id, failed = await _failed_turn(client, agent_id, conversation_id, monkeypatch)
+    path = f"/api/v1/agents/{agent_id}/chat"
+    newer_id = f"up_{uuid.uuid4().hex[:12]}"
+    if newer_input == "admitted_turn":
+        newer = await client.post(path, json=_body(conversation_id, newer_id, message="A newer question"))
+        assert newer.status_code == 500, newer.text
+    else:
+        async with get_async_session() as session, session.begin():
+            if newer_input == "accepted_user_missing":
+                await session.execute(sa.text("DELETE FROM conversation_parts WHERE id=:id"), {"id": message_id})
+            await session.execute(
+                sa.text(
+                    "INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content, status) "
+                    "VALUES (:id, :conversation_id, 'user', 900000, 'A newer question', 'completed')"
+                ),
+                {"id": newer_id, "conversation_id": conversation_id},
+            )
+    response = await client.post(path, json=_body(conversation_id, message_id, retry_failed_turn=True))
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["reason"] == "turn_superseded"
+    assert [run.id for run in await _runs(conversation_id, message_id)] == [failed.id]
+
+
 async def test_retry_reuses_the_message_and_settles_its_own_run(chat, monkeypatch):
     client, agent_id, conversation_id = chat
     message_id, failed = await _failed_turn(client, agent_id, conversation_id, monkeypatch)

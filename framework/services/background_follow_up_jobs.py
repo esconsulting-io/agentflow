@@ -24,6 +24,7 @@ from framework.batch.job_store import (
     JobMetadata,
     create_job_in_session,
     is_terminal_async_job_status,
+    job_claim_scope,
     lock_processing_claim_in_session,
 )
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
@@ -218,65 +219,61 @@ async def _validate_completion_source(
         return source.metadata["config"]
 
 
-async def _persist_completion_receipt(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
-    """Persist immutable evidence without waiting for the parent's running turn."""
+async def persist_background_completion_receipt_in_session(
+    session: AsyncSession, *, completion: BackgroundCompletion, config: dict[str, Any], status: str
+) -> None:
+    """Publish ordinary root input with its result, using the caller's source/claim fence."""
     from framework.agents.history_rebuilder import format_tool_response_content
     from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
     from framework.models.enums import CACHED_TOOL_RESULT_KEY
     from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
     from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
     db = await get_database()
-    completion = request.completion
-    async with get_async_session() as session, session.begin():
-        # Stop locks its source run before cancelling delivery jobs. Independent
-        # receipt writers take that same order, then retain their claim through insert.
-        source = await _completion_source_in_session(session, request)
-        await lock_processing_claim_in_session(session, ownership)
-        await fence_current_root_turn(session, request.conversation_id)
-        config = source.metadata["config"]
-        prompt = background_completion_prompt(
-            role=completion.role,
-            tool_name=completion.tool_name,
-            tool_call_id=completion.tool_call_id,
-            job_id=completion.job_id,
-            result=completion.result,
-            success=completion.success,
-            recipient_task_id=config.get("delegation_task_id", completion.job_id),
+    prompt = background_completion_prompt(
+        role=completion.role,
+        tool_name=completion.tool_name,
+        tool_call_id=completion.tool_call_id,
+        job_id=completion.job_id,
+        result=completion.result,
+        success=completion.success,
+        recipient_task_id=config.get("delegation_task_id", completion.job_id),
+    )
+    result_metadata: dict[str, Any] = {}
+    if config["parent_call_id"] == config["root_call_id"]:
+        response = await db.get_conversation_part(
+            build_execution_response_part_id(
+                build_execution_part_id(completion.conversation_id, completion.tool_call_id)
+            ),
+            conversation_id=completion.conversation_id,
+            session=session,
         )
-        result_metadata: dict[str, Any] = {}
-        if config["parent_call_id"] == config["root_call_id"]:
-            response = await db.get_conversation_part(
-                build_execution_response_part_id(
-                    build_execution_part_id(request.conversation_id, completion.tool_call_id)
-                ),
-                conversation_id=request.conversation_id,
-                session=session,
-            )
-            if (
-                response is None
-                or response.replaced_at is not None
-                or response.call_id != completion.tool_call_id
-                or response.tool_name != config["tool_name"]
-                or response.parent_call_id != config["parent_call_id"]
-                or response.root_call_id != config["root_call_id"]
-                or response.status != source.status
-                or response.part_type != ("sub_agent_response" if completion.role == "sub-agent" else "tool_response")
-            ):
-                raise PermissionError("Background completion has no current persisted result")
-            result_metadata[CHILD_NOTICE_RESULT_KEY] = ChildNoticeResult(
-                content=format_tool_response_content(response),
-                tool_call_id=completion.tool_call_id,
-                tool_name=completion.tool_name,
-                cached_summary=isinstance(response.extra_metadata.get(CACHED_TOOL_RESULT_KEY), dict)
-                and bool(response.extra_metadata[CACHED_TOOL_RESULT_KEY]),
-            ).model_dump(exclude_none=True)
-        # Descendant output remains private to its manager; its root receipt
-        # retains the existing completion metadata, not the descendant's result.
+        if (
+            response is None
+            or response.replaced_at is not None
+            or response.call_id != completion.tool_call_id
+            or response.tool_name != config["tool_name"]
+            or response.parent_call_id != config["parent_call_id"]
+            or response.root_call_id != config["root_call_id"]
+            or response.status != status
+            or response.part_type != ("sub_agent_response" if completion.role == "sub-agent" else "tool_response")
+        ):
+            raise PermissionError("Background completion has no current persisted result")
+        result_metadata[CHILD_NOTICE_RESULT_KEY] = ChildNoticeResult(
+            content=format_tool_response_content(response),
+            tool_call_id=completion.tool_call_id,
+            tool_name=completion.tool_name,
+            cached_summary=isinstance(response.extra_metadata.get(CACHED_TOOL_RESULT_KEY), dict)
+            and bool(response.extra_metadata[CACHED_TOOL_RESULT_KEY]),
+        ).model_dump(exclude_none=True)
+    # Descendant output remains private to its manager; its root receipt
+    # retains the existing completion metadata, not the descendant's result.
+    # This is independently authorized conversation input, not output issued
+    # by the child. Its source/claim lock stays held in the caller's transaction.
+    with job_claim_scope(None):
         await persist_child_notice_in_session(
             session,
-            conversation_id=request.conversation_id,
+            conversation_id=completion.conversation_id,
             part_id=background_follow_up_seed_part_id(completion.job_id),
             root_call_id=background_follow_up_call_id(completion.job_id),
             content=prompt,
@@ -291,6 +288,19 @@ async def _persist_completion_receipt(ownership: BatchJobOwnership, request: Bac
                     **result_metadata,
                 },
             ),
+        )
+
+
+async def _persist_completion_receipt(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
+    """Recover a missing receipt; a producer-published receipt is reused unchanged."""
+    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+
+    async with get_async_session() as session, session.begin():
+        source = await _completion_source_in_session(session, request)
+        await lock_processing_claim_in_session(session, ownership)
+        await fence_current_root_turn(session, request.conversation_id)
+        await persist_background_completion_receipt_in_session(
+            session, completion=request.completion, config=source.metadata["config"], status=source.status
         )
     await notify_conversation_stream_changed(request.conversation_id)
 

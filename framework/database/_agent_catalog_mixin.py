@@ -616,8 +616,11 @@ class _AgentCatalogMixin:
                         skip_none=True,
                         allow_none_keys=clear_none_keys,
                     )
-                    db_agent.updated_at = now
-                    logger.debug(f"Updated agent '{db_agent.name}' (ID: {db_agent.id})")
+                    # A cold worker may converge the same definition while a
+                    # parent holds its execution-policy fingerprint.
+                    if session.is_modified(db_agent, include_collections=False):
+                        db_agent.updated_at = now
+                        logger.debug(f"Updated agent '{db_agent.name}' (ID: {db_agent.id})")
                 else:
                     # Create new agent
 

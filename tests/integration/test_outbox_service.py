@@ -677,6 +677,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                         config={
                             "conversation_id": root.conversation_id,
                             "tool_call_id": call_id,
+                            "tool_name": "DefaultSubAgent",
                             "root_call_id": root.call_id,
                             "parent_call_id": root.call_id,
                         },
@@ -898,13 +899,18 @@ async def test_protected_intent_survives_its_real_normal_settlement(
     assert await _get_row(row_id) is None
     db = await get_database()
     async with db.async_session_factory() as session:
-        assert (
-            await session.scalar(
-                sa.text("SELECT COUNT(*) FROM conversation_parts WHERE conversation_id=:id AND part_type='user'"),
+        inputs = (
+            await session.execute(
+                sa.text(
+                    "SELECT id, extra_metadata->>'child_notice_receipt' FROM conversation_parts "
+                    "WHERE conversation_id=:id AND part_type='user'"
+                ),
                 {"id": writer.conversation_id},
             )
-            == 0
-        )
+        ).all()
+        # A real child settlement publishes its ordinary completion input;
+        # replaying the retained output may not invent any other user input.
+        assert inputs == ([(f"msg_bg_{job_id}", "true")] if producer == "claimed" else [])
         if kind == "snapshot":
             assert (
                 await session.scalar(

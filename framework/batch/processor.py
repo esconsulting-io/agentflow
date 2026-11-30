@@ -21,6 +21,7 @@ import uuid
 
 import aiohttp
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agent_request_options import validate_selected_tools
@@ -3729,6 +3730,27 @@ async def _finalize_background_job(
                 )
                 if not terminal_applied:
                     raise BatchJobClaimLost("Background producer lost its claim before terminal commit")
+                if follow_up_payload is not None:
+                    from framework.database.migration_models import BatchJob
+                    from framework.services.background_follow_up_jobs import (
+                        BackgroundCompletion,
+                        persist_background_completion_receipt_in_session,
+                    )
+
+                    metadata = (
+                        await session.execute(select(BatchJob.job_metadata).where(BatchJob.id == job_id))
+                    ).scalar_one()
+                    config = metadata["config"]
+                    if config["parent_call_id"] == config["root_call_id"]:
+                        # Results and their input receipts become visible together.
+                        # A parent that reads the result consumes the same input;
+                        # the delayed delivery job cannot wake it a second time.
+                        await persist_background_completion_receipt_in_session(
+                            session,
+                            completion=BackgroundCompletion.model_validate(follow_up_payload),
+                            config=config,
+                            status=terminal_status,
+                        )
                 if role == "sub-agent" and terminal_status in {"failed", "cancelled"}:
                     # A manager that did not complete must not leave its own background work running.
                     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")

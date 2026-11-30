@@ -244,7 +244,8 @@ def current_job_claim() -> BatchJobOwnership | None:
 
 
 @contextmanager
-def job_claim_scope(ownership: BatchJobOwnership) -> Iterator[None]:
+def job_claim_scope(ownership: BatchJobOwnership | None) -> Iterator[None]:
+    """Bind generated-output authority; independently fenced input uses no issuer."""
     token = _current_job_claim.set(ownership)
     try:
         yield
@@ -3460,6 +3461,18 @@ async def recover_stale_async_jobs(
                             trigger_display=trigger_display,
                             knowledge_base_scope=knowledge_base_scope_from_async_job_config(candidate.config),
                         )
+                        if candidate.config["parent_call_id"] == candidate.config["root_call_id"]:
+                            from framework.services.background_follow_up_jobs import (
+                                BackgroundCompletion,
+                                persist_background_completion_receipt_in_session,
+                            )
+
+                            await persist_background_completion_receipt_in_session(
+                                session,
+                                completion=BackgroundCompletion.model_validate(follow_up_payload),
+                                config=candidate.config,
+                                status=status,
+                            )
                         outbox_id = await enqueue_outbox_in_session(
                             session,
                             HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,

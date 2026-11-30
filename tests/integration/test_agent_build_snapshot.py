@@ -12,6 +12,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
 from framework.registry import tool_registry
 from framework.services.agent_relationship_authority_service import (
+    InactiveSubAgentRelationshipError,
     get_active_sub_agent_relationships,
     require_active_sub_agent_relationships,
 )
@@ -235,6 +236,19 @@ async def test_snapshot_relationship_fingerprints_equal_the_live_recheck(process
         agent = await AgentFactory.create_from_db(root)
         assert set(agent._active_sub_agent_fingerprints) == set(children)
         await require_active_sub_agent_relationships(db, root, set(children), agent._active_sub_agent_fingerprints)
+        # A cold worker converges the same definition while the parent still
+        # holds this snapshot. No configuration changed, so dispatch stays valid.
+        await db.upsert_agent({"agent_id": children[0], "metadata": metadata[0]})
+        await require_active_sub_agent_relationships(db, root, set(children), agent._active_sub_agent_fingerprints)
+        # A real configuration change still refuses the stale runtime.
+        await db.upsert_agent({"agent_id": children[0], "description": "Changed execution policy"})
+        with pytest.raises(InactiveSubAgentRelationshipError, match=children[0]):
+            await require_active_sub_agent_relationships(db, root, set(children), agent._active_sub_agent_fingerprints)
+        cleared = await db.upsert_agent(
+            {"agent_id": children[0], "description": None, "metadata": None}, clear_none_keys={"description"}
+        )
+        assert cleared.description is None
+        assert cleared.metadata == metadata[0]
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:

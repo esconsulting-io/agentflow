@@ -35,6 +35,7 @@ from framework.database.migration_models import ConversationPart, ConversationRu
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
+from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.services.conversation_service import ConversationService
 from framework.services.system_events import SystemEventTriggerType
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
@@ -238,6 +239,7 @@ async def accept_chat_turn(
                 ConversationPart.conversation_id == conversation_id,
                 ConversationPart.part_type == "user",
                 ConversationPart.parent_call_id.is_(None),
+                ConversationPart.extra_metadata[CHILD_NOTICE_RECEIPT_KEY].as_boolean().is_distinct_from(True),
                 ConversationPart.replaced_at.is_(None),
             )
         )
@@ -543,6 +545,7 @@ async def _require_original_user_part(
                 ConversationPart.conversation_id == conversation_id,
                 ConversationPart.part_type == "user",
                 ConversationPart.parent_call_id.is_(None),
+                ConversationPart.extra_metadata[CHILD_NOTICE_RECEIPT_KEY].as_boolean().is_distinct_from(True),
                 ConversationPart.replaced_at.is_(None),
             )
         )
@@ -564,6 +567,7 @@ async def _require_original_user_part(
             ConversationPart.conversation_id == conversation_id,
             ConversationPart.part_type == "user",
             ConversationPart.parent_call_id.is_(None),
+            ConversationPart.extra_metadata[CHILD_NOTICE_RECEIPT_KEY].as_boolean().is_distinct_from(True),
             ConversationPart.replaced_at.is_(None),
             ConversationPart.seq > part.seq,
         )

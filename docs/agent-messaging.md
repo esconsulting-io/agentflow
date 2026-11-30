@@ -41,6 +41,16 @@ failed or stopped state; raw attempts remain available in diagnostics.
 Completion notifications are conversation input. They do not instruct the parent
 to repeat a user-facing answer. A root turn that has already consumed a receipt
 prevents the durable wake job from starting another turn for that same receipt.
+Direct background results and their input receipts publish in one transaction,
+including stale-worker recovery. Delaying delivery cannot create fresh input
+after a parent has already read that result and answered. A pending completion
+receipt does not supersede the human input when deliberately retrying a failed
+turn; a newer human message or an admitted parent turn still does.
+
+Unchanged system-agent convergence retains the configuration timestamp. A cold
+worker therefore cannot invalidate a parent's authorization snapshot by saving
+the same definition. Actual configuration changes and revocations still reject
+stale dispatch.
 
 Tools that publish or consume conversation rows outside the executor's reserved
 sequence range report those sequences through its existing runtime sink. Later

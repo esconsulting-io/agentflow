@@ -810,7 +810,8 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 return await persist_receipt(ownership, request)
 
             # Manager delivery selection already happened; the nested child can finish Research.
-            # Hold only Research's root receipt, before its new input would supersede the failed turn.
+            # Hold Research's delivery before it starts another parent turn. Its already-published
+            # completion receipt does not supersede the failed human input.
             monkeypatch.setattr(background_follow_up_jobs, "_persist_completion_receipt", hold_root_completion)
             scenario.finish_owned_work = True
             scenario.parent_may_finish.set()
@@ -857,6 +858,17 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 for part in completed_parts
                 if part.part_type == "sub_agent_response" and part.call_id in completed_calls
             } == dict.fromkeys(completed_calls, "completed")
+            from framework.batch.background_follow_up import background_follow_up_seed_part_id
+            from framework.services.child_notice_receipts import is_root_receipt
+
+            receipt = next(
+                part for part in completed_parts if part.id == background_follow_up_seed_part_id(target.task_id)
+            )
+            assert is_root_receipt(
+                part_type=receipt.part_type,
+                parent_call_id=receipt.parent_call_id,
+                extra_metadata=receipt.extra_metadata,
+            )
             research_calls = [call for call in harness.provider.calls if call.agent == "ResearchAgent"]
             assert len(research_calls) == 4
             assert all(call.tool_names and call.tool_choice != {"type": "none"} for call in research_calls)

@@ -39,6 +39,58 @@ pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
 _COMPLETION = "A non-blocking sub-agent call you initiated has finished."
 
 
+async def test_parent_consuming_a_result_before_delivery_does_not_get_a_late_acknowledgement(
+    children, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Result publication and its ordinary input receipt must be one transaction.
+
+    A delayed delivery worker must not invent new input after a foreground
+    turn has already read the result and answered the user.
+    """
+    from framework.services import background_follow_up_jobs
+
+    child_finish = asyncio.Event()
+    delivery_started = asyncio.Event()
+    release_delivery = asyncio.Event()
+    persist = background_follow_up_jobs._persist_completion_receipt
+
+    async def delayed_delivery(*args, **kwargs):
+        delivery_started.set()
+        await release_delivery.wait()
+        return await persist(*args, **kwargs)
+
+    monkeypatch.setattr(background_follow_up_jobs, "_persist_completion_receipt", delayed_delivery)
+
+    async def script(call: ProviderCall) -> list[Any]:
+        if call.agent != "MainAgent":
+            await child_finish.wait()
+            return ["CHILD_VERSE: let the brass keys rest."]
+        if "START" in call.last_user_text() and not call.last_tool_results():
+            return [ToolUse("ResearchAgent", {"message": "Write a stanza.", "blocking": False})]
+        if "STATUS" in call.last_user_text():
+            assert "CHILD_VERSE" in str(call.messages)
+            return ["Combined poem: let the brass keys rest."]
+        return ["waiting"]
+
+    harness: BackgroundChildren = await children(script)
+    try:
+        await harness.root_turn("START")
+        (task_id,) = await harness.background_task_ids("ResearchAgent")
+        child_finish.set()
+        await asyncio.wait_for(delivery_started.wait(), timeout=SETTLE_TIMEOUT_SECONDS)
+        assert (await harness.job(task_id))["status"] == "completed"
+        await harness.root_turn("STATUS")
+        root_calls = sum(call.agent == "MainAgent" for call in harness.provider.calls)
+        release_delivery.set()
+        follow_up_id = background_follow_up_jobs.background_follow_up_job_id(task_id)
+        await harness.wait_for_status(follow_up_id, {"completed"})
+        assert sum(call.agent == "MainAgent" for call in harness.provider.calls) == root_calls
+        harness.assert_clean()
+    finally:
+        child_finish.set()
+        release_delivery.set()
+
+
 @pytest_asyncio.fixture
 async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
     async with background_children(monkeypatch) as start:
