@@ -565,6 +565,20 @@ def _env_bool(name: str, *, default: bool) -> bool:
     raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
 
 
+def _env_identifier_list(name: str) -> tuple[str, ...]:
+    """A comma-separated list of distinct lowercase identifiers; unset or blank is the empty list."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return ()
+    values = tuple(item.strip() for item in raw.split(","))
+    for value in values:
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", value):
+            raise ValueError(f"{name} must be a comma-separated list of lowercase identifiers, got {value!r}")
+    if len(set(values)) != len(values):
+        raise ValueError(f"{name} lists a value twice")
+    return values
+
+
 def _runtime_scope_partitioning_activation() -> tuple[bool, bool]:
     enabled = _env_bool("RUNTIME_SCOPE_PARTITIONING_ENABLED", default=False)
     drain_confirmed = _env_bool("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", default=False)
@@ -612,6 +626,12 @@ AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED = _env_bool(
 # that accidentally looks like development must not silently downgrade a
 # customer's callback to cleartext.
 AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL = _env_bool("AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL", default=False)
+# Bundled connection providers (``connection_providers/<id>/``) this deployment offers, as a comma-separated
+# list of provider ids, for example "google_drive,github,notion". Unset or empty offers none. Each enabled
+# provider requires its platform OAuth client settings (and any public settings its manifest declares), named in
+# its manifest, for example CONNECTIONS_GITHUB_CLIENT_ID / CONNECTIONS_GITHUB_CLIENT_SECRET; startup fails when
+# one is missing.
+AGENTFLOW_CONNECTION_PROVIDERS: tuple[str, ...] = _env_identifier_list("AGENTFLOW_CONNECTION_PROVIDERS")
 # Development-only deterministic sales dataset tools for data-bound view verification.
 AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED = _env_bool("AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", default=False)
 AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS = _positive_int_env("AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS", "1800")

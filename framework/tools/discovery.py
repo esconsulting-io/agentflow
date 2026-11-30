@@ -58,8 +58,12 @@ def _import_module(module_name: str, result: ToolDiscoveryResult) -> ModuleType 
 
 def _load_tool_registration_hooks() -> None:
     # Import for registration side effects: cached-result descriptions are
-    # attached before code tools register during discovery.
+    # attached before code tools register during discovery. Enabled connection
+    # providers then register their manifests and tools.
+    from framework.connections.providers import load_enabled_connection_providers
     from framework.tools import result_summarizers as _result_summarizers  # noqa: F401
+
+    load_enabled_connection_providers()
 
 
 def _scan_package(package_name: str, result: ToolDiscoveryResult, package: ModuleType | None = None) -> None:

@@ -7,6 +7,7 @@ HTTP endpoints are faked.
 from __future__ import annotations
 
 from collections.abc import Iterator
+import dataclasses
 import json
 import os
 from typing import Any
@@ -373,8 +374,15 @@ def test_write_and_egress_capabilities_cannot_be_registered() -> None:
     for operation in ("write", "egress"):
         with pytest.raises(ValueError, match="only read capabilities"):
             ConnectionCapability(name="docs.write", scopes=("docs:write",), operation=operation)  # type: ignore[arg-type]
+    spec = provider_manifest("acme_scopes").connection
+    assert spec is not None
+    unscoped = ConnectionCapability(name="docs.read", scopes=(), operation="read")
     with pytest.raises(ValueError, match="at least one scope"):
-        ConnectionCapability(name="docs.read", scopes=(), operation="read")
+        dataclasses.replace(spec, capabilities=(unscoped,))
+    app_permissions = dataclasses.replace(spec.oauth, access_model="app_permissions", base_scopes=())
+    with pytest.raises(ValueError, match="must not declare scopes"):
+        dataclasses.replace(spec, oauth=app_permissions)
+    assert dataclasses.replace(spec, oauth=app_permissions, capabilities=(unscoped,)).capabilities == (unscoped,)
 
 
 def test_requires_is_validated_when_the_tool_is_defined(connection_provider: IntegrationManifest) -> None:

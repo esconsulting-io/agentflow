@@ -12,16 +12,27 @@ import re
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
+from framework.ui_icon_contract import UI_ICON_KEYS
+
 ConnectionAuthMethod = Literal["oauth2_authorization_code"]
 ConnectionOperation = Literal["read", "write", "egress"]
 ConnectionOwnership = Literal["user", "workspace"]
 TokenEndpointAuthMethod = Literal["client_secret_basic", "client_secret_post", "none"]
+TokenRequestFormat = Literal["form", "json"]
+OAuthAccessModel = Literal["oauth_scopes", "app_permissions"]
 
 CONNECTION_AUTH_METHODS: frozenset[str] = frozenset({"oauth2_authorization_code"})
 CONNECTION_OPERATIONS: frozenset[str] = frozenset({"read", "write", "egress"})
 REGISTRABLE_CONNECTION_OPERATIONS: frozenset[str] = frozenset({"read"})
 CONNECTION_OWNERSHIPS: frozenset[str] = frozenset({"user", "workspace"})
 _TOKEN_ENDPOINT_AUTH_METHODS: frozenset[str] = frozenset({"client_secret_basic", "client_secret_post", "none"})
+_TOKEN_REQUEST_FORMATS: frozenset[str] = frozenset({"form", "json"})
+_ACCESS_MODELS: frozenset[str] = frozenset({"oauth_scopes", "app_permissions"})
+_OAUTH_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_PUBLIC_SETTING_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+MAX_RATE_LIMIT_RETRIES = 5
+MAX_RATE_LIMIT_WAIT_SECONDS = 60.0
 
 _CAPABILITY_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
 _ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -67,7 +78,11 @@ def _require_scopes(name: str, value: object, *, allow_empty: bool) -> tuple[str
 
 @dataclass(frozen=True, slots=True)
 class ConnectionCapability:
-    """One capability a tool may request, the OAuth scopes it needs, and whether it reads or writes."""
+    """One capability a tool may request, the OAuth scopes it needs, and whether it reads or writes.
+
+    A provider whose access is fixed by its app's permissions rather than requested scopes (``app_permissions``)
+    declares capabilities without scopes.
+    """
 
     name: str
     scopes: tuple[str, ...]
@@ -76,7 +91,7 @@ class ConnectionCapability:
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _CAPABILITY_RE.fullmatch(self.name):
             raise ValueError(f"connection capability name {self.name!r} must be dotted lowercase snake_case")
-        _require_scopes(f"connection capability {self.name!r} scopes", self.scopes, allow_empty=False)
+        _require_scopes(f"connection capability {self.name!r} scopes", self.scopes, allow_empty=True)
         if self.operation not in CONNECTION_OPERATIONS:
             raise ValueError(f"connection capability {self.name!r} operation must be one of: read, write, egress")
         if self.operation not in REGISTRABLE_CONNECTION_OPERATIONS:
@@ -93,6 +108,12 @@ class OAuthProviderClient:
     The client id and secret are read from the named environment variables when a flow starts or a token is
     refreshed or revoked; they never live in the manifest. ``authorization_params`` are extra fixed parameters
     the provider needs on the authorization request (for example ``access_type=offline``).
+
+    ``access_model`` says how a grant's reach is set: ``oauth_scopes`` requests the capabilities' scopes on the
+    authorization request; ``app_permissions`` sends no scope, because the provider's app registration fixes what
+    every grant may read (GitHub Apps, Notion integrations). ``token_request_format`` is how token, refresh and
+    revocation requests encode their body. ``reauth_error_codes`` are provider-specific OAuth error codes that,
+    like ``invalid_grant``, mean the stored grant is dead.
     """
 
     issuer: str
@@ -102,6 +123,9 @@ class OAuthProviderClient:
     client_id_env: str
     client_secret_env: str | None
     token_endpoint_auth_method: TokenEndpointAuthMethod
+    access_model: OAuthAccessModel
+    token_request_format: TokenRequestFormat
+    reauth_error_codes: tuple[str, ...]
     base_scopes: tuple[str, ...] = ()
     authorization_params: tuple[tuple[str, str], ...] = ()
 
@@ -119,7 +143,19 @@ class OAuthProviderClient:
                 raise ValueError("a public OAuth client (auth method 'none') must not declare client_secret_env")
         else:
             _require_env_var("oauth client_secret_env", self.client_secret_env)
+        if self.access_model not in _ACCESS_MODELS:
+            raise ValueError("oauth access_model must be oauth_scopes or app_permissions")
+        if self.token_request_format not in _TOKEN_REQUEST_FORMATS:
+            raise ValueError("oauth token_request_format must be form or json")
+        if not isinstance(self.reauth_error_codes, tuple) or not all(
+            isinstance(code, str) and _OAUTH_ERROR_CODE_RE.fullmatch(code) for code in self.reauth_error_codes
+        ):
+            raise ValueError("oauth reauth_error_codes must be a tuple of lowercase OAuth error codes")
+        if "invalid_grant" in self.reauth_error_codes:
+            raise ValueError("oauth reauth_error_codes must not repeat invalid_grant, which always means reconnect")
         _require_scopes("oauth base_scopes", self.base_scopes, allow_empty=True)
+        if self.access_model == "app_permissions" and self.base_scopes:
+            raise ValueError("an app_permissions OAuth client requests no scopes and must not declare base_scopes")
         if not isinstance(self.authorization_params, tuple):
             raise ValueError("oauth authorization_params must be a tuple of (name, value) pairs")
         reserved = {
@@ -162,17 +198,80 @@ class ConnectionAccountIdentity:
 
 
 @dataclass(frozen=True, slots=True)
-class ConnectionProviderSpec:
-    """How a provider's accounts are connected and what a connection may reach."""
+class ConnectionRateLimitPolicy:
+    """How the connection client treats a provider's rate-limit responses.
 
+    A response is rate limited when it is HTTP 429, or HTTP 403 carrying ``Retry-After`` or, when
+    ``quota_remaining_header`` is set, that header equal to ``0`` (GitHub's exhausted primary quota). The client
+    waits for ``Retry-After`` (seconds or an HTTP date), else until ``quota_reset_header`` (epoch seconds), else
+    one second doubling per attempt, and retries at most ``max_retries`` times. A wait longer than
+    ``max_wait_seconds`` is not slept: the call fails at once with the time to wait.
+    """
+
+    max_retries: int
+    max_wait_seconds: float
+    quota_remaining_header: str | None
+    quota_reset_header: str | None
+
+    def __post_init__(self) -> None:
+        if type(self.max_retries) is not int or not 0 <= self.max_retries <= MAX_RATE_LIMIT_RETRIES:
+            raise ValueError(f"rate limit max_retries must be an integer between 0 and {MAX_RATE_LIMIT_RETRIES}")
+        if (
+            isinstance(self.max_wait_seconds, bool)
+            or not isinstance(self.max_wait_seconds, int | float)
+            or not 0 < self.max_wait_seconds <= MAX_RATE_LIMIT_WAIT_SECONDS
+        ):
+            raise ValueError(
+                f"rate limit max_wait_seconds must be greater than 0 and at most {MAX_RATE_LIMIT_WAIT_SECONDS}"
+            )
+        if (self.quota_remaining_header is None) != (self.quota_reset_header is None):
+            raise ValueError("rate limit quota_remaining_header and quota_reset_header are declared together")
+        for name in ("quota_remaining_header", "quota_reset_header"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not _HEADER_NAME_RE.fullmatch(value)):
+                raise ValueError(f"rate limit {name} must be an HTTP header name")
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionPublicSetting:
+    """A non-secret operator setting the app needs to drive a provider's own UI, such as the Google Picker.
+
+    ``name`` is the key the app receives; ``env`` names the environment variable that holds the value. A provider
+    is enabled only when every one of its public settings is configured.
+    """
+
+    name: str
+    env: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not _PUBLIC_SETTING_RE.fullmatch(self.name):
+            raise ValueError("connection public setting name must be lowercase snake_case")
+        _require_env_var("connection public setting env", self.env)
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionProviderSpec:
+    """How a provider's accounts are connected and what a connection may reach.
+
+    ``request_headers`` are sent with every API request the connection makes (for example an API version header);
+    a tool may override one per request, never ``Authorization``. ``icon`` is the exact UI icon key the app shows
+    for the provider.
+    """
+
+    icon: str
     auth_methods: tuple[ConnectionAuthMethod, ...]
     ownership: tuple[ConnectionOwnership, ...]
     api_base_urls: tuple[str, ...]
     capabilities: tuple[ConnectionCapability, ...]
     oauth: OAuthProviderClient
     account_identity: ConnectionAccountIdentity
+    request_headers: tuple[tuple[str, str], ...]
+    rate_limit: ConnectionRateLimitPolicy
+    public_settings: tuple[ConnectionPublicSetting, ...]
 
     def __post_init__(self) -> None:
+        if self.icon not in UI_ICON_KEYS:
+            raise ValueError(f"connection icon {self.icon!r} is not a UI icon key")
         if not isinstance(self.auth_methods, tuple) or not self.auth_methods:
             raise ValueError("connection auth_methods must be a non-empty tuple")
         for method in self.auth_methods:
@@ -198,10 +297,42 @@ class ConnectionProviderSpec:
             raise ValueError("connection capabilities contain duplicate names")
         if not isinstance(self.oauth, OAuthProviderClient):
             raise ValueError("connection oauth must be an OAuthProviderClient")
+        for capability in self.capabilities:
+            if self.oauth.access_model == "oauth_scopes" and not capability.scopes:
+                raise ValueError(f"connection capability {capability.name!r} must declare at least one scope")
+            if self.oauth.access_model == "app_permissions" and capability.scopes:
+                raise ValueError(
+                    f"connection capability {capability.name!r} must not declare scopes; the provider's app "
+                    "permissions fix what a grant may read"
+                )
         if not isinstance(self.account_identity, ConnectionAccountIdentity):
             raise ValueError("connection account_identity must be a ConnectionAccountIdentity")
         if not url_is_under_base(self.account_identity.url, self.api_base_urls):
             raise ValueError("connection account identity url must lie under one of the provider's api_base_urls")
+        if not isinstance(self.request_headers, tuple):
+            raise ValueError("connection request_headers must be a tuple of (name, value) pairs")
+        header_names: list[str] = []
+        for pair in self.request_headers:
+            if not isinstance(pair, tuple) or len(pair) != 2:
+                raise ValueError("connection request_headers entries must be (name, value) pairs")
+            header_name, header_value = pair
+            if not isinstance(header_name, str) or not _HEADER_NAME_RE.fullmatch(header_name):
+                raise ValueError(f"connection request header name {header_name!r} is invalid")
+            _require_text(f"connection request header {header_name!r} value", header_value)
+            header_names.append(header_name.lower())
+        if "authorization" in header_names:
+            raise ValueError("connection request_headers must not set Authorization; the connection supplies it")
+        if len(header_names) != len(set(header_names)):
+            raise ValueError("connection request_headers contain a header twice")
+        if not isinstance(self.rate_limit, ConnectionRateLimitPolicy):
+            raise ValueError("connection rate_limit must be a ConnectionRateLimitPolicy")
+        if not isinstance(self.public_settings, tuple) or not all(
+            isinstance(setting, ConnectionPublicSetting) for setting in self.public_settings
+        ):
+            raise ValueError("connection public_settings must be a tuple of ConnectionPublicSetting values")
+        public_names = [setting.name for setting in self.public_settings]
+        if len(public_names) != len(set(public_names)):
+            raise ValueError("connection public_settings contain a name twice")
 
     def capability(self, name: str) -> ConnectionCapability:
         for capability in self.capabilities:
@@ -238,6 +369,8 @@ def url_is_under_base(url: str, base_urls: tuple[str, ...]) -> bool:
 
 __all__ = [
     "CONNECTION_AUTH_METHODS",
+    "MAX_RATE_LIMIT_RETRIES",
+    "MAX_RATE_LIMIT_WAIT_SECONDS",
     "CONNECTION_OPERATIONS",
     "CONNECTION_OWNERSHIPS",
     "REGISTRABLE_CONNECTION_OPERATIONS",
@@ -247,7 +380,11 @@ __all__ = [
     "ConnectionOperation",
     "ConnectionOwnership",
     "ConnectionProviderSpec",
+    "ConnectionPublicSetting",
+    "ConnectionRateLimitPolicy",
+    "OAuthAccessModel",
     "OAuthProviderClient",
     "TokenEndpointAuthMethod",
+    "TokenRequestFormat",
     "url_is_under_base",
 ]

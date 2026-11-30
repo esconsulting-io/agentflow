@@ -41,8 +41,9 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
+from framework.connections.audit import record_connection_lifecycle_event
 from framework.connections.key_provider import EncryptedSecret, get_key_provider
-from framework.connections.manifest import ConnectionProviderSpec, url_is_under_base
+from framework.connections.manifest import ConnectionProviderSpec, TokenRequestFormat, url_is_under_base
 from framework.connections.store import (
     ConnectionRecord,
     OAuthTokenSecret,
@@ -55,7 +56,7 @@ from framework.connections.store import (
 )
 from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
 from framework.database.migration_models import ConnectionOauthState
-from framework.integrations.manifests import IntegrationManifest, get_connection_provider
+from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import (
     apply_token_endpoint_auth,
@@ -77,7 +78,7 @@ _STATE_PURPOSE = b"agentflow:connections:oauth-state"
 
 _local_refresh_locks: dict[str, asyncio.Lock] = {}
 
-RevocationOutcome = Literal["revoked", "not_supported", "failed"]
+RevocationOutcome = Literal["revoked", "not_supported", "not_attempted", "failed"]
 
 
 class ConnectionFlowError(ValueError):
@@ -208,19 +209,23 @@ class _OAuthClient:
     client_id: str
     client_secret: str | None = field(repr=False)
     auth_method: str
+    request_format: TokenRequestFormat
 
-    def authenticate(self, data: dict[str, str]) -> dict[str, str]:
-        """Add client authentication to a token-endpoint form and return the request headers."""
-        data["client_id"] = self.client_id
-        headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+    async def post(self, http: httpx.AsyncClient, url: str, data: dict[str, str]) -> httpx.Response:
+        """Send an authenticated token, refresh or revocation request in the provider's body format."""
+        body = {**data, "client_id": self.client_id}
+        headers = {"Accept": "application/json"}
         apply_token_endpoint_auth(
             auth_method=self.auth_method,
             client_id=self.client_id,
             client_secret=self.client_secret,
-            data=data,
+            data=body,
             headers=headers,
         )
-        return headers
+        if self.request_format == "json":
+            return await http.post(url, json=body, headers=headers)
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        return await http.post(url, data=body, headers=headers)
 
 
 def _oauth_client(spec: ConnectionProviderSpec) -> _OAuthClient:
@@ -229,6 +234,35 @@ def _oauth_client(spec: ConnectionProviderSpec) -> _OAuthClient:
         client_id=_required_env(client.client_id_env),
         client_secret=_required_env(client.client_secret_env) if client.client_secret_env is not None else None,
         auth_method=client.token_endpoint_auth_method,
+        request_format=client.token_request_format,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _TokenRejection:
+    error_code: str
+    definitive: bool
+
+
+def _token_rejection(response: httpx.Response, spec: ConnectionProviderSpec) -> _TokenRejection | None:
+    """The provider's rejection of a refresh, or ``None`` for a token response.
+
+    Some providers (GitHub) report OAuth errors with HTTP 200, so a 200 body carrying ``error`` is a rejection too.
+    A rejection is definitive (the member must reconnect) for ``invalid_grant`` and the manifest's
+    ``reauth_error_codes``.
+    """
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if response.status_code == 200 and error is None:
+        return None
+    if isinstance(error, str) and error in spec.oauth.reauth_error_codes:
+        return _TokenRejection(error_code=error, definitive=True)
+    return _TokenRejection(
+        error_code=safe_oauth_error_code(response),
+        definitive=is_definitive_invalid_grant(response) or error == "invalid_grant",
     )
 
 
@@ -301,11 +335,12 @@ async def start_connection_flow(
         "client_id": oauth_client.client_id,
         "redirect_uri": redirect_uri,
         "state": state,
-        "scope": " ".join(scopes),
         "code_challenge": pkce.code_challenge,
         "code_challenge_method": "S256",
         **dict(spec.oauth.authorization_params),
     }
+    if spec.oauth.access_model == "oauth_scopes":
+        params["scope"] = " ".join(scopes)
     return ConnectionFlowStart(
         authorization_url=f"{spec.oauth.authorization_endpoint}?{urlencode(params)}",
         flow_id=state,
@@ -426,7 +461,12 @@ async def _fetch_account_identity(
         raise ConnectionFlowError("The provider account identity URL is outside the provider's API origins")
     try:
         response = await http.get(
-            identity.url, headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
+            identity.url,
+            headers={
+                "Accept": "application/json",
+                **dict(spec.request_headers),
+                "Authorization": f"Bearer {access_token}",
+            },
         )
     except httpx.HTTPError as exc:
         raise _redacted(f"The provider account request failed: {exc}") from exc
@@ -462,12 +502,12 @@ async def complete_connection_flow(
         "redirect_uri": consumed.redirect_uri,
         "code_verifier": consumed.code_verifier,
     }
-    headers = _oauth_client(spec).authenticate(data)
+    oauth_client = _oauth_client(spec)
     owns_client = http is None
     client = http or oauth_http_client()
     try:
         try:
-            response = await client.post(spec.oauth.token_endpoint, data=data, headers=headers)
+            response = await oauth_client.post(client, spec.oauth.token_endpoint, data)
         except httpx.HTTPError as exc:
             raise _redacted(f"OAuth token exchange request failed: {exc}") from exc
         if response.status_code != 200:
@@ -498,6 +538,19 @@ async def complete_connection_flow(
         ),
         token_expires_at=_token_expiry(token),
         issuer=spec.oauth.issuer,
+    )
+    await record_connection_lifecycle_event(
+        session,
+        record=record,
+        action="connection.connected",
+        before=None,
+        after={
+            "provider_id": record.provider_id,
+            "external_account_id": record.external_account_id,
+            "capabilities": list(record.granted_capabilities),
+            "scopes": list(record.granted_scopes),
+            "offline": record.offline,
+        },
     )
     await session.commit()
     logger.info(
@@ -532,6 +585,22 @@ async def _session_factory() -> SessionFactory:
     return (await get_database()).async_session_factory
 
 
+async def _mark_needs_reauth(session: AsyncSession, *, record: ConnectionRecord, error_code: str) -> bool:
+    """Flip ``record`` to ``needs_reauth`` and audit it, unless another writer replaced its secret meanwhile."""
+    if not await mark_connection_needs_reauth(
+        session, connection_id=record.id, expected_secret_version=record.secret_version, error_code=error_code
+    ):
+        return False
+    await record_connection_lifecycle_event(
+        session,
+        record=record,
+        action="connection.needs_reauth",
+        before={"status": record.status},
+        after={"status": "needs_reauth", "error_code": error_code},
+    )
+    return True
+
+
 async def _refresh_under_lock(
     *, record: ConnectionRecord, force: bool, http: httpx.AsyncClient | None
 ) -> tuple[ConnectionRecord, OAuthTokenSecret]:
@@ -555,29 +624,27 @@ async def _refresh_under_lock(
             return current, decrypt_connection_secret(current)
         secret = decrypt_connection_secret(current)
         if secret.refresh_token is None:
-            if await mark_connection_needs_reauth(
-                session,
-                connection_id=current.id,
-                expected_secret_version=current.secret_version,
-                error_code="expired_without_refresh_token",
-            ):
+            if await _mark_needs_reauth(session, record=current, error_code="expired_without_refresh_token"):
                 await session.commit()
             raise ConnectionReauthRequiredError(current)
         _manifest, spec = _provider(current.provider_id)
-        data = {"grant_type": "refresh_token", "refresh_token": secret.refresh_token}
-        headers = _oauth_client(spec).authenticate(data)
+        oauth_client = _oauth_client(spec)
         owns_client = http is None
         client = http or oauth_http_client()
         try:
             try:
-                response = await client.post(spec.oauth.token_endpoint, data=data, headers=headers)
+                response = await oauth_client.post(
+                    client,
+                    spec.oauth.token_endpoint,
+                    {"grant_type": "refresh_token", "refresh_token": secret.refresh_token},
+                )
             except httpx.HTTPError as exc:
                 raise ConnectionRefreshError(redact_text(f"OAuth token refresh request failed: {exc}")) from exc
         finally:
             if owns_client:
                 await client.aclose()
-        if response.status_code != 200:
-            oauth_error = safe_oauth_error_code(response)
+        rejection = _token_rejection(response, spec)
+        if rejection is not None:
             logger.warning(
                 "Connection provider rejected a token refresh",
                 event="connections.oauth.refresh_rejected",
@@ -585,20 +652,17 @@ async def _refresh_under_lock(
                     "provider_id": current.provider_id,
                     "connection_id": current.id,
                     "http_status": response.status_code,
-                    "oauth_error": oauth_error,
+                    "oauth_error": rejection.error_code,
                 },
             )
-            if is_definitive_invalid_grant(response):
-                if await mark_connection_needs_reauth(
-                    session,
-                    connection_id=current.id,
-                    expected_secret_version=current.secret_version,
-                    error_code=oauth_error,
-                ):
+            if rejection.definitive:
+                if await _mark_needs_reauth(session, record=current, error_code=rejection.error_code):
                     await session.commit()
                     raise ConnectionReauthRequiredError(current)
                 raise ConnectionRefreshError("The connection changed while its token was refreshing")
-            raise ConnectionRefreshError(f"OAuth token refresh failed: HTTP {response.status_code} ({oauth_error})")
+            raise ConnectionRefreshError(
+                f"OAuth token refresh failed: HTTP {response.status_code} ({rejection.error_code})"
+            )
         try:
             token = OAuthToken.model_validate_json(response.content)
         except ValueError as exc:
@@ -620,6 +684,18 @@ async def _refresh_under_lock(
         )
         if updated is None:
             raise ConnectionRefreshError("The connection changed while its token was refreshing")
+        await record_connection_lifecycle_event(
+            session,
+            record=updated,
+            action="connection.refreshed",
+            before={"secret_version": current.secret_version},
+            after={
+                "secret_version": updated.secret_version,
+                "rotated_refresh_token": token.refresh_token is not None,
+                "forced": force,
+                "token_expires_at": updated.token_expires_at,
+            },
+        )
         await session.commit()
     logger.info(
         "Refreshed a connection token",
@@ -703,21 +779,47 @@ async def disconnect_user_connection(
     """Delete a member's connection and its ciphertext, then revoke the grant at the provider. Commits.
 
     The local deletion commits first, so the stored token is gone even when the provider's revocation endpoint is
-    unreachable; ``revocation`` reports what the provider did.
+    unreachable; ``revocation`` reports what the provider did, or ``not_attempted`` when the deployment no longer
+    enables the provider.
     """
     deleted = await delete_user_connection(session, owner_user_id=owner_user_id, connection_id=connection_id)
     if deleted is None:
         return None
-    _manifest, spec = _provider(deleted.provider_id)
-    revocation_endpoint = spec.oauth.revocation_endpoint
+    # A provider the deployment no longer enables has no client to revoke with; the local deletion still runs.
+    manifest = CONNECTION_PROVIDERS.get(deleted.provider_id)
+    spec = manifest.connection if manifest is not None else None
+    revocation_endpoint = spec.oauth.revocation_endpoint if spec is not None else None
     # Resolve the client before committing, so a missing client setting leaves the connection in place.
-    oauth_client = _oauth_client(spec) if revocation_endpoint is not None else None
-    secret = decrypt_connection_secret(deleted)
+    oauth_client = _oauth_client(spec) if spec is not None and revocation_endpoint is not None else None
+    secret = decrypt_connection_secret(deleted) if oauth_client is not None else None
+    await record_connection_lifecycle_event(
+        session,
+        record=deleted,
+        action="connection.disconnected",
+        before={
+            "provider_id": deleted.provider_id,
+            "external_account_id": deleted.external_account_id,
+            "status": deleted.status,
+            "capabilities": list(deleted.granted_capabilities),
+        },
+        after=None,
+    )
     await session.commit()
-    if revocation_endpoint is None or oauth_client is None:
-        outcome: RevocationOutcome = "not_supported"
+    if spec is None:
+        outcome: RevocationOutcome = "not_attempted"
+    elif revocation_endpoint is None or oauth_client is None or secret is None:
+        outcome = "not_supported"
     else:
         outcome = await _revoke(oauth_client, revocation_endpoint=revocation_endpoint, secret=secret, http=http)
+    if outcome == "failed":
+        await record_connection_lifecycle_event(
+            session,
+            record=deleted,
+            action="connection.revocation_failed",
+            before=None,
+            after={"provider_id": deleted.provider_id, "revocation_endpoint": revocation_endpoint},
+        )
+        await session.commit()
     log = logger.info if outcome != "failed" else logger.warning
     log(
         "Disconnected a connection",
@@ -740,12 +842,10 @@ async def _revoke(
         if secret.refresh_token is not None
         else (secret.access_token, "access_token")
     )
-    data = {"token": token, "token_type_hint": hint}
-    headers = oauth_client.authenticate(data)
     owns_client = http is None
     client = http or oauth_http_client()
     try:
-        response = await client.post(revocation_endpoint, data=data, headers=headers)
+        response = await oauth_client.post(client, revocation_endpoint, {"token": token, "token_type_hint": hint})
     except httpx.HTTPError as exc:
         logger.warning(
             "Connection token revocation request failed",

@@ -30,9 +30,15 @@ from framework.connections.oauth_broker import (
     start_connection_flow,
     tenant_from_connection_state,
 )
-from framework.connections.store import MAX_CONNECTIONS_PAGE, ConnectionRecord, list_user_connections
+from framework.connections.providers import connection_provider_public_settings
+from framework.connections.store import (
+    MAX_CONNECTIONS_PAGE,
+    ConnectionRecord,
+    list_user_connections,
+    list_user_connections_needing_attention,
+)
 from framework.database.connection import get_database, tenant_context
-from framework.integrations.manifests import get_connection_provider
+from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.oauth.protocol import OAuthOriginError, validate_url_in_origin_allowlist
@@ -55,12 +61,48 @@ class ConnectionSummary(BaseModel):
     label: str = Field(description="The connected account as the provider names it, for example an email address.")
     external_account_id: str
     is_default: bool = Field(description="Whether tools use this account for its provider.")
-    status: Literal["active", "needs_reauth", "revoked", "disabled"]
+    status: Literal["active", "needs_reauth", "revoked", "disabled", "provider_disabled"] = Field(
+        description=(
+            "provider_disabled: this deployment no longer offers the provider; the account can only be disconnected "
+            "and provider_display_name is the stored provider id."
+        )
+    )
+    actions: list[Literal["reconnect", "disconnect"]] = Field(description="What the member can do with the account.")
     granted_capabilities: list[str]
     granted_scopes: list[str]
     offline: bool = Field(description="Whether the connection holds a refresh token.")
     token_expires_at: datetime | None
     created_at: datetime
+
+
+class ConnectionProviderSummary(BaseModel):
+    provider_id: str
+    display_name: str
+    description: str
+    category: str
+    icon: str = Field(description="UI icon key for the provider.")
+    capabilities: list[str] = Field(description="Capabilities a connection flow can request, all read-only.")
+    public_settings: dict[str, str] = Field(
+        description=(
+            "Non-secret settings the app needs to drive the provider's own UI, for example the Google Picker's "
+            "picker_client_id, picker_app_id and picker_developer_key."
+        )
+    )
+
+
+class ConnectionAttentionItem(BaseModel):
+    connection_id: str
+    provider_id: str
+    provider_display_name: str
+    account_label: str
+    reason: Literal["needs_reauth"] = Field(description="The member must reconnect the account.")
+    error_code: str | None = Field(description="The provider's error code that caused it, when one was given.")
+    since: datetime
+
+
+class ConnectionAttention(BaseModel):
+    count: int
+    items: list[ConnectionAttentionItem]
 
 
 class ConnectionOauthFlowStart(BaseModel):
@@ -90,20 +132,26 @@ class ConnectionOauthFlowCompletion(BaseModel):
 
 class ConnectionDisconnect(BaseModel):
     connection_id: str
-    revocation: Literal["revoked", "not_supported", "failed"] = Field(
-        description="Whether the provider revoked the grant; the stored token is deleted in every case."
+    revocation: Literal["revoked", "not_supported", "not_attempted", "failed"] = Field(
+        description=(
+            "Whether the provider revoked the grant (not_attempted: the deployment no longer offers the provider); "
+            "the stored token is deleted in every case."
+        )
     )
 
 
 def _summary(record: ConnectionRecord) -> ConnectionSummary:
+    offered = record.provider_id in CONNECTION_PROVIDERS
+    reconnectable = offered and record.status != "disabled"
     return ConnectionSummary(
         id=record.id,
         provider_id=record.provider_id,
-        provider_display_name=get_connection_provider(record.provider_id).display_name,
+        provider_display_name=connection_provider_display_name(record.provider_id),
         label=record.label,
         external_account_id=record.external_account_id,
         is_default=record.is_default,
-        status=record.status,
+        status=record.status if offered else "provider_disabled",
+        actions=["reconnect", "disconnect"] if reconnectable else ["disconnect"],
         granted_capabilities=list(record.granted_capabilities),
         granted_scopes=list(record.granted_scopes),
         offline=record.offline,
@@ -172,6 +220,65 @@ async def list_connections(
     async with (await get_database()).async_session_factory() as session:
         records = await list_user_connections(session, owner_user_id=owner_user_id, limit=limit)
     return [_summary(record) for record in records]
+
+
+@router.get(
+    "/connections/providers",
+    response_model=list[ConnectionProviderSummary],
+    summary="List the providers members can connect accounts to",
+    responses=api_error_responses(403),
+)
+async def list_connection_providers(current_user: CurrentUser) -> list[ConnectionProviderSummary]:
+    _require_member(current_user)
+    summaries: list[ConnectionProviderSummary] = []
+    for manifest in sorted(CONNECTION_PROVIDERS.values(), key=lambda item: item.display_name):
+        spec = manifest.connection
+        if spec is None:
+            raise ValueError(f"Provider {manifest.provider_id!r} has no connection section")
+        summaries.append(
+            ConnectionProviderSummary(
+                provider_id=manifest.provider_id,
+                display_name=manifest.display_name,
+                description=manifest.description,
+                category=manifest.category,
+                icon=spec.icon,
+                capabilities=[capability.name for capability in spec.capabilities],
+                public_settings=connection_provider_public_settings(manifest),
+            )
+        )
+    return summaries
+
+
+@router.get(
+    "/connections/attention",
+    response_model=ConnectionAttention,
+    summary="The signed-in member's connections that need attention",
+    responses=api_error_responses(403),
+)
+async def list_connections_needing_attention(
+    current_user: CurrentUser,
+    limit: Annotated[int, Query(ge=1, le=MAX_CONNECTIONS_PAGE)] = 50,
+) -> ConnectionAttention:
+    """The in-app "needs attention" notice: accounts a provider stopped accepting, which the member must reconnect
+    before a chat or automation that uses them fails. An item clears when the member reconnects or disconnects.
+    Accounts of providers the deployment no longer offers cannot be reconnected and are not listed."""
+    owner_user_id = _require_member(current_user)
+    async with (await get_database()).async_session_factory() as session:
+        records = await list_user_connections_needing_attention(session, owner_user_id=owner_user_id, limit=limit)
+    items = [
+        ConnectionAttentionItem(
+            connection_id=record.id,
+            provider_id=record.provider_id,
+            provider_display_name=connection_provider_display_name(record.provider_id),
+            account_label=record.label,
+            reason="needs_reauth",
+            error_code=record.last_error_code,
+            since=record.updated_at,
+        )
+        for record in records
+        if record.provider_id in CONNECTION_PROVIDERS
+    ]
+    return ConnectionAttention(count=len(items), items=items)
 
 
 @router.post(

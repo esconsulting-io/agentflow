@@ -699,6 +699,16 @@ def get_connection_provider(provider_id: str) -> IntegrationManifest:
     return manifest
 
 
+def connection_provider_display_name(provider_id: str) -> str:
+    """The provider's display name, or its id when the deployment no longer enables it.
+
+    Stored connections outlive a provider being turned off; they are still listed (and can be disconnected) under
+    their stored provider id.
+    """
+    manifest = CONNECTION_PROVIDERS.get(provider_id)
+    return manifest.display_name if manifest is not None else provider_id
+
+
 def register_integration_manifest_bindings(
     provider_id: str,
     *,

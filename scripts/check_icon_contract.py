@@ -10,7 +10,18 @@ import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 _ROOT = Path(__file__).resolve().parents[1]
-_PYTHON_ROOTS = ("agents", "app", "artifacts", "config", "content_packs", "examples", "framework", "toolkits", "tools")
+_PYTHON_ROOTS = (
+    "agents",
+    "app",
+    "artifacts",
+    "config",
+    "connection_providers",
+    "content_packs",
+    "examples",
+    "framework",
+    "toolkits",
+    "tools",
+)
 _YAML_ROOTS = ("content_packs", "examples", "knowledge_bases")
 _YAML_NULL = "tag:yaml.org,2002:null"
 

@@ -198,6 +198,7 @@ active requirements with HTTP 409.
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` | Synced per tenant at bootstrap |
 | Entity resolver | `entity_resolvers/*.py` | functions with `@entity_resolver(system)` | Auto at startup |
 | Tool | `tools/<domain>/*.py` | functions with `@tool(auth=..., supports_async=...)`; consumers live in agent manifests/DB assignments | Auto at startup |
+| Connection provider | `connection_providers/<provider_id>/` | `provider.py` (`PROVIDER` connection manifest) + `tools.py` (`@tool(requires=[Connection(...)])`); copy `_template/` | Loaded before tool discovery when listed in `AGENTFLOW_CONNECTION_PROVIDERS`; its client settings are required |
 
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders such as `_template/` in `prompts/`, `artifacts/`, `skills/`, and `knowledge_bases/` are copy-starting-points and are skipped by discovery; `examples/hello_extension/` is a complete runnable extension. Skills support optional kebab-case `tags`; `skills/brand/SKILL.md.j2` is rendered per tenant from the structured brand profile and tenant brand assets.
 

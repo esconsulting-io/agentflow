@@ -18,7 +18,17 @@ import pytest
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-REPO_TOP_LEVEL_NAMES = ("agents", "app", "config", "content_packs", "framework", "main", "prompts", "tools")
+REPO_TOP_LEVEL_NAMES = (
+    "agents",
+    "app",
+    "config",
+    "connection_providers",
+    "content_packs",
+    "framework",
+    "main",
+    "prompts",
+    "tools",
+)
 FRAMEWORK_PACKAGES = sorted(
     f"framework.{path.name}" for path in (REPO_ROOT / "framework").iterdir() if path.is_dir() and any(path.glob("*.py"))
 )

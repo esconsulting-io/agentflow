@@ -162,6 +162,7 @@ include = [
     "app*",
     "artifacts*",
     "config*",
+    "connection_providers*",
     "content_packs*",
     "eval_datasets*",
     "eval_environments*",

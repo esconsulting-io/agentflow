@@ -20,6 +20,7 @@ from framework.connections.manifest import (
     ConnectionAccountIdentity,
     ConnectionCapability,
     ConnectionProviderSpec,
+    ConnectionRateLimitPolicy,
     OAuthProviderClient,
 )
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
@@ -45,6 +46,7 @@ def provider_manifest(provider_id: str, *, api_base_urls: tuple[str, ...] = (API
         capabilities=("docs.read", "docs.metadata"),
         credential_mode="connection",
         connection=ConnectionProviderSpec(
+            icon="document_text",
             auth_methods=("oauth2_authorization_code",),
             ownership=("user",),
             api_base_urls=api_base_urls,
@@ -60,12 +62,20 @@ def provider_manifest(provider_id: str, *, api_base_urls: tuple[str, ...] = (API
                 client_id_env="ACME_DOCS_TEST_CLIENT_ID",
                 client_secret_env="ACME_DOCS_TEST_CLIENT_SECRET",
                 token_endpoint_auth_method="client_secret_basic",
+                access_model="oauth_scopes",
+                token_request_format="form",
+                reauth_error_codes=(),
                 base_scopes=("profile",),
                 authorization_params=(("access_type", "offline"),),
             ),
             account_identity=ConnectionAccountIdentity(
                 url=f"{api_base_urls[0]}/me", id_field="account.id", label_field="account.email"
             ),
+            request_headers=(("X-Acme-Version", "2026-01-01"),),
+            rate_limit=ConnectionRateLimitPolicy(
+                max_retries=2, max_wait_seconds=5.0, quota_remaining_header=None, quota_reset_header=None
+            ),
+            public_settings=(),
         ),
     )
 

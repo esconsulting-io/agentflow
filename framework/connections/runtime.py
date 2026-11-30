@@ -5,7 +5,8 @@ of the tool's ``requires=`` entries in one query and fails the call with ``Conne
 unmet. The bound ``ToolConnections`` serves only the providers the tool declared:
 
 * ``client(provider)`` is an HTTP client that injects and refreshes the account's token, sends requests only to
-  the provider manifest's ``api_base_urls`` over public addresses, never follows redirects, and redacts errors.
+  the provider manifest's ``api_base_urls`` over public addresses, never follows redirects, retries rate-limited
+  responses within the manifest's policy, and redacts errors.
 * ``auth(provider)`` returns the account's current access token for a first-party tool that must hand it to a
   vendor SDK; host and address restrictions do not apply on that path, and each issue is logged.
 
@@ -15,14 +16,17 @@ workers) and is never serialized.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
+import math
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
 
-from framework.connections.manifest import ConnectionProviderSpec, url_is_under_base
+from framework.connections.manifest import ConnectionProviderSpec, ConnectionRateLimitPolicy, url_is_under_base
 from framework.connections.oauth_broker import (
     ConnectionReauthRequiredError,
     ConnectionRefreshError,
@@ -32,11 +36,16 @@ from framework.connections.requirements import Connection, ConnectionRequiredErr
 from framework.connections.store import ConnectionRecord, OAuthTokenSecret, default_user_connections
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
-from framework.integrations.manifests import IntegrationManifest, get_connection_provider
+from framework.integrations.manifests import (
+    CONNECTION_PROVIDERS,
+    IntegrationManifest,
+    connection_provider_display_name,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
 from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
+from framework.utils.datetime_utils import utc_now_aware
 
 if TYPE_CHECKING:
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -44,6 +53,12 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 CONNECTION_EGRESS_DENIED_ERROR_TYPE = "CONNECTION_EGRESS_DENIED"
+CONNECTION_RATE_LIMITED_ERROR_TYPE = "CONNECTION_RATE_LIMITED"
+CONNECTION_PROVIDER_ERROR_TYPE = "CONNECTION_PROVIDER_ERROR"
+_MAX_PROVIDER_ERROR_CHARS = 300
+
+# Rate-limit waits go through this name so tests can observe them without sleeping.
+_sleep = asyncio.sleep
 
 
 def connection_http_transport() -> httpx.AsyncBaseTransport:
@@ -99,12 +114,15 @@ class ConnectionHttpClient:
         return resolved
 
     async def _send(self, method: str, url: str, *, secret: OAuthTokenSecret, kwargs: dict[str, Any]) -> httpx.Response:
-        headers = dict(kwargs.pop("headers", None) or {})
-        if any(name.lower() == "authorization" for name in headers):
+        request_kwargs = dict(kwargs)
+        overrides = dict(request_kwargs.pop("headers", None) or {})
+        if any(name.lower() == "authorization" for name in overrides):
             raise ValueError("Connection requests must not set Authorization; the connection supplies it")
+        headers = httpx.Headers(dict(self._binding.spec.request_headers))
+        headers.update(overrides)
         headers["Authorization"] = f"Bearer {secret.access_token}"
         try:
-            return await self._http.request(method, url, headers=headers, follow_redirects=False, **kwargs)
+            return await self._http.request(method, url, headers=headers, follow_redirects=False, **request_kwargs)
         except httpx.HTTPError as exc:
             raise ToolError(
                 redact_text(f"{self._binding.manifest.display_name} request failed: {exc}"),
@@ -117,22 +135,94 @@ class ConnectionHttpClient:
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         """Send a request with the account's token; a relative ``url`` resolves against the first API base URL.
 
-        A 401 refreshes the token once and retries. Redirect responses are returned as-is, never followed.
+        A 401 refreshes the token once and retries. A rate-limited response is retried after the wait the
+        provider asks for, within the manifest's rate-limit policy; beyond it the call fails with
+        ``CONNECTION_RATE_LIMITED``. Redirect responses are returned as-is, never followed.
         """
         if "follow_redirects" in kwargs or "auth" in kwargs:
             raise ValueError("Connection requests manage redirects and authentication themselves")
         resolved = self._resolve_url(url)
-        secret = await self._secret(force=False)
-        retry_kwargs = dict(kwargs)
-        response = await self._send(method, resolved, secret=secret, kwargs=kwargs)
-        if response.status_code != 401 or not self._binding.record.offline:
-            return response
-        await response.aclose()
-        secret = await self._secret(force=True)
-        return await self._send(method, resolved, secret=secret, kwargs=retry_kwargs)
+        policy = self._binding.spec.rate_limit
+        refreshed = False
+        retries = 0
+        while True:
+            secret = await self._secret(force=False)
+            response = await self._send(method, resolved, secret=secret, kwargs=kwargs)
+            if response.status_code == 401 and self._binding.record.offline and not refreshed:
+                await response.aclose()
+                await self._secret(force=True)
+                refreshed = True
+                continue
+            if not _is_rate_limited(response, policy):
+                return response
+            wait_seconds = _rate_limit_wait_seconds(response, policy, attempt=retries)
+            await response.aclose()
+            if retries >= policy.max_retries or wait_seconds > policy.max_wait_seconds:
+                raise self._rate_limited(wait_seconds=wait_seconds, status_code=response.status_code)
+            logger.info(
+                "Connection request was rate limited; retrying",
+                event="connections.client.rate_limited_retry",
+                data={
+                    "tool_name": self._tool_name,
+                    "provider_id": self._binding.record.provider_id,
+                    "http_status": response.status_code,
+                    "wait_seconds": wait_seconds,
+                    "attempt": retries + 1,
+                },
+            )
+            await _sleep(wait_seconds)
+            retries += 1
+
+    def _rate_limited(self, *, wait_seconds: float, status_code: int) -> ToolError:
+        display_name = self._binding.manifest.display_name
+        return ToolError(
+            f"{display_name} is rate limiting requests; try again in {math.ceil(wait_seconds)} seconds.",
+            tool_name=self._tool_name,
+            details={
+                "provider_id": self._binding.record.provider_id,
+                "http_status": status_code,
+                "retry_after_seconds": math.ceil(wait_seconds),
+            },
+            is_retryable=True,
+            error_type=CONNECTION_RATE_LIMITED_ERROR_TYPE,
+        )
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
         return await self.request("GET", url, **kwargs)
+
+    async def json(self, method: str, url: str, **kwargs: Any) -> Any:
+        """Send a request and return its JSON body; a non-2xx response fails with ``CONNECTION_PROVIDER_ERROR``."""
+        response = await self.request(method, url, **kwargs)
+        self._raise_for_status(response)
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ToolError(
+                f"{self._binding.manifest.display_name} returned a response that is not JSON.",
+                tool_name=self._tool_name,
+                details={"provider_id": self._binding.record.provider_id, "http_status": response.status_code},
+                is_retryable=False,
+                error_type=CONNECTION_PROVIDER_ERROR_TYPE,
+            ) from exc
+
+    async def text(self, method: str, url: str, **kwargs: Any) -> str:
+        """Send a request and return its body as text; a non-2xx response fails with ``CONNECTION_PROVIDER_ERROR``."""
+        response = await self.request(method, url, **kwargs)
+        self._raise_for_status(response)
+        return response.text
+
+    def _raise_for_status(self, response: httpx.Response) -> None:
+        if 200 <= response.status_code < 300:
+            return
+        display_name = self._binding.manifest.display_name
+        reason = _provider_error_message(response)
+        raise ToolError(
+            redact_text(f"{display_name} returned HTTP {response.status_code}" + (f": {reason}" if reason else ".")),
+            tool_name=self._tool_name,
+            details={"provider_id": self._binding.record.provider_id, "http_status": response.status_code},
+            is_retryable=response.status_code >= 500,
+            error_type=CONNECTION_PROVIDER_ERROR_TYPE,
+        )
 
     async def post(self, url: str, **kwargs: Any) -> httpx.Response:
         return await self.request("POST", url, **kwargs)
@@ -141,13 +231,65 @@ class ConnectionHttpClient:
         return await _fresh_secret(self._tool_name, self._binding, force=force)
 
 
+def _provider_error_message(response: httpx.Response) -> str | None:
+    """The provider's own error message (``error.message`` or ``message``), shortened for the model."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    message = error.get("message") if isinstance(error, dict) else payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return message.strip()[:_MAX_PROVIDER_ERROR_CHARS]
+
+
+def _is_rate_limited(response: httpx.Response, policy: ConnectionRateLimitPolicy) -> bool:
+    if response.status_code == 429:
+        return True
+    if response.status_code != 403:
+        return False
+    if "retry-after" in response.headers:
+        return True
+    return policy.quota_remaining_header is not None and response.headers.get(policy.quota_remaining_header) == "0"
+
+
+def _retry_after_seconds(value: str) -> float | None:
+    """RFC 9110 section 10.2.3: delay-seconds or an HTTP date; ``None`` for a value that is neither."""
+    stripped = value.strip()
+    if stripped.isdigit():
+        return float(stripped)
+    try:
+        moment = parsedate_to_datetime(stripped)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        return None
+    return max(0.0, (moment - utc_now_aware()).total_seconds())
+
+
+def _rate_limit_wait_seconds(response: httpx.Response, policy: ConnectionRateLimitPolicy, *, attempt: int) -> float:
+    retry_after = response.headers.get("retry-after")
+    if retry_after is not None:
+        seconds = _retry_after_seconds(retry_after)
+        if seconds is not None:
+            return seconds
+    if policy.quota_reset_header is not None:
+        reset = response.headers.get(policy.quota_reset_header)
+        if reset is not None and reset.strip().isdigit():
+            return max(0.0, int(reset.strip()) - utc_now_aware().timestamp())
+    return float(2**attempt)
+
+
 async def _fresh_secret(tool_name: str, binding: _Binding, *, force: bool) -> OAuthTokenSecret:
     try:
         record, secret = await fresh_connection_secret(binding.record, force=force)
     except ConnectionReauthRequiredError as exc:
         raise ConnectionRequiredError(
             tool_name=tool_name,
-            missing=(_missing(binding.requirement, binding.manifest, reason="needs_reauth", record=exc.record),),
+            missing=(_missing(binding.requirement, reason="needs_reauth", record=exc.record),),
         ) from exc
     except ConnectionRefreshError as exc:
         raise ToolError(
@@ -221,14 +363,13 @@ class ToolConnections:
 
 def _missing(
     requirement: Connection,
-    manifest: IntegrationManifest,
     *,
     reason: Any,
     record: ConnectionRecord | None,
 ) -> MissingConnection:
     return MissingConnection(
         provider_id=requirement.provider,
-        provider_display_name=manifest.display_name,
+        provider_display_name=connection_provider_display_name(requirement.provider),
         owner=requirement.owner,
         capabilities=requirement.capabilities,
         reason=reason,
@@ -251,14 +392,21 @@ async def bind_tool_connections(
             is_retryable=False,
             error_type="MISSING_CONTEXT",
         )
-    manifests = {requirement.provider: get_connection_provider(requirement.provider) for requirement in requirements}
+    # A tool can outlive its provider being turned off; its requirement is then unavailable, never resolved.
+    manifests = {requirement.provider: CONNECTION_PROVIDERS.get(requirement.provider) for requirement in requirements}
+    disabled = tuple(
+        _missing(requirement, reason="provider_disabled", record=None)
+        for requirement in requirements
+        if manifests[requirement.provider] is None
+    )
+    if disabled:
+        raise ConnectionRequiredError(tool_name=tool_name, missing=disabled)
     owner_user_id = runtime.identity.account_user_id
     if owner_user_id is None:
         raise ConnectionRequiredError(
             tool_name=tool_name,
             missing=tuple(
-                _missing(requirement, manifests[requirement.provider], reason="no_personal_account", record=None)
-                for requirement in requirements
+                _missing(requirement, reason="no_personal_account", record=None) for requirement in requirements
             ),
         )
     async with (await get_database()).async_session_factory() as session:
@@ -271,15 +419,17 @@ async def bind_tool_connections(
     bindings: dict[str, _Binding] = {}
     for requirement in requirements:
         manifest = manifests[requirement.provider]
+        if manifest is None:
+            raise ValueError(f"Provider {requirement.provider!r} is not registered")
         record = records.get(requirement.provider)
         if record is None or record.status == "revoked":
-            missing.append(_missing(requirement, manifest, reason="not_connected", record=record))
+            missing.append(_missing(requirement, reason="not_connected", record=record))
         elif record.status == "needs_reauth":
-            missing.append(_missing(requirement, manifest, reason="needs_reauth", record=record))
+            missing.append(_missing(requirement, reason="needs_reauth", record=record))
         elif record.status == "disabled":
-            missing.append(_missing(requirement, manifest, reason="disabled", record=record))
+            missing.append(_missing(requirement, reason="disabled", record=record))
         elif not set(requirement.capabilities) <= set(record.granted_capabilities):
-            missing.append(_missing(requirement, manifest, reason="missing_capabilities", record=record))
+            missing.append(_missing(requirement, reason="missing_capabilities", record=record))
         else:
             spec = manifest.connection
             if spec is None:
@@ -294,6 +444,8 @@ async def bind_tool_connections(
 
 __all__ = [
     "CONNECTION_EGRESS_DENIED_ERROR_TYPE",
+    "CONNECTION_PROVIDER_ERROR_TYPE",
+    "CONNECTION_RATE_LIMITED_ERROR_TYPE",
     "ConnectionAuth",
     "ConnectionHttpClient",
     "ToolConnections",

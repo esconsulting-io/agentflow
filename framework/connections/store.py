@@ -298,6 +298,32 @@ async def list_user_connections(session: AsyncSession, *, owner_user_id: str, li
     return [_record(row) for row in rows]
 
 
+async def list_user_connections_needing_attention(
+    session: AsyncSession, *, owner_user_id: str, limit: int
+) -> list[ConnectionRecord]:
+    """A member's connections that must be reconnected (``needs_reauth``), most recently flagged first."""
+    _require_user_id(owner_user_id)
+    if type(limit) is not int or not 1 <= limit <= MAX_CONNECTIONS_PAGE:
+        raise ValueError(f"limit must be an integer between 1 and {MAX_CONNECTIONS_PAGE}")
+    rows = (
+        (
+            await session.execute(
+                sa.select(ConnectionModel)
+                .where(
+                    ConnectionModel.owner_kind == "user",
+                    ConnectionModel.owner_user_id == owner_user_id,
+                    ConnectionModel.status == "needs_reauth",
+                )
+                .order_by(ConnectionModel.updated_at.desc(), ConnectionModel.id)
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [_record(row) for row in rows]
+
+
 async def default_user_connections(
     session: AsyncSession, *, owner_user_id: str, provider_ids: tuple[str, ...]
 ) -> dict[str, ConnectionRecord]:
@@ -439,6 +465,7 @@ __all__ = [
     "delete_user_connection",
     "get_connection",
     "list_user_connections",
+    "list_user_connections_needing_attention",
     "mark_connection_needs_reauth",
     "replace_connection_secret",
     "save_user_oauth_connection",

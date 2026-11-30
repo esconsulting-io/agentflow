@@ -27,6 +27,7 @@ MissingConnectionReason = Literal[
     "missing_capabilities",
     "disabled",
     "no_personal_account",
+    "provider_disabled",
 ]
 CONNECTION_REQUIRED_ERROR_TYPE = "CONNECTION_REQUIRED"
 
@@ -117,6 +118,7 @@ _REASON_PHRASES: dict[MissingConnectionReason, str] = {
     "missing_capabilities": "Grant your {provider} account the access this needs",
     "disabled": "Your {provider} connection is turned off; ask a workspace admin",
     "no_personal_account": "Sign in to AgentFlow to connect your {provider} account",
+    "provider_disabled": "{provider} is not available in this workspace",
 }
 
 
