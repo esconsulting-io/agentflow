@@ -12,6 +12,12 @@
   waterfall in `framework/services/tenant_llm_service.py` (explicit choice -> tenant Default model -> cheapest enabled
   model with the call's required capabilities -> `TenantModelPolicyError`); framework-owned calls use
   `resolve_task_model(task, require_...)`. No temperature defaults; max tokens are named constants beside each task.
+- **Execution safety**: a tool that changes data declares `@tool(operation="write", targets=(...))`; one that sends
+  data outside the workspace declares `operation="egress"`; `requires=` write/egress member capabilities need at least
+  that operation. Results with an untrusted `content_trust` label (and MCP, custom API and sandboxed tool results) mark
+  the conversation; afterwards attended write/egress calls wait for a confirmation naming their targets, and egress to
+  a target the user did not name, a first-party read did not return, or a directory lookup's `directory_fields` did
+  not return is refused. Host write helpers call `require_write_operation`. See `framework/tools/execution_safety.py`.
 - **Tool result caching**: `@tool(cache="never" | "threshold" | "always")` owns when caching occurs. Every cached
   tool must register exactly one domain summarizer; retrieval/cache-read tools stay `cache="never"`.
 - **Tool argument locks**: a tenant admin fixes an argument of a code-defined tool in

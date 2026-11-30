@@ -24,7 +24,6 @@ from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.exceptions import ToolError
 from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
 from framework.knowledge.document_source import WEB_SOURCE_TYPES, resolve_document_source_type
-from framework.knowledge.kb_search_model_view import UNTRUSTED_REFERENCE_CONTENT
 from framework.knowledge.kb_source_objects import (
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
@@ -36,6 +35,7 @@ from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
+from framework.tools.content_trust import UNTRUSTED_REFERENCE, content_trust_header
 from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
 from framework.tools.result_serialization import READ_PAGE_CHARS
 
@@ -130,7 +130,7 @@ async def read_kb_document_page(
             )
         )
     if web_sourced:
-        header.append(f"**Content trust:** {UNTRUSTED_REFERENCE_CONTENT}")
+        header.append(content_trust_header(UNTRUSTED_REFERENCE))
     # Model-context fitting remains owned by the executor; the source reader only chooses whole lines.
     rendered = render_line_page(header, page)
     if not page.lines or runtime is None or runtime.conversation.conversation_id is None:

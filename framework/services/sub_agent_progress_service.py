@@ -26,9 +26,9 @@ from framework.services.execution_contract import (
     build_execution_response_part_id,
 )
 from framework.services.sub_agent_progress_evidence import closed_task_evidence
+from framework.tools.content_trust import SUB_AGENT_OUTPUT
 from framework.tools.runtime_context import ToolRuntimeContext
 
-SUB_AGENT_OUTPUT_TRUST = "sub_agent_output"
 PROGRESS_RECENT_PARTS = 20
 RECENT_ACTIVITY_LIMIT = 5
 LATEST_MESSAGE_MAX_CHARS = 300
@@ -149,7 +149,7 @@ async def build_progress_snapshot(
                 )
         if raw_status in {"failed", "cancelled"}:
             snapshot.update(await closed_task_evidence(task_id=task_id, job=job, runtime=runtime))
-            snapshot["content_trust"] = SUB_AGENT_OUTPUT_TRUST
+            snapshot["content_trust"] = SUB_AGENT_OUTPUT
         return snapshot
 
     parts_newest_first, counts = await asyncio.gather(
@@ -219,5 +219,5 @@ async def build_progress_snapshot(
         }
     )
     if latest_message or pending_question is not None:
-        snapshot["content_trust"] = SUB_AGENT_OUTPUT_TRUST
+        snapshot["content_trust"] = SUB_AGENT_OUTPUT
     return snapshot

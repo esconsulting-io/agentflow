@@ -24,9 +24,9 @@ from typing import Any
 
 from framework.citations.handles import CitationHandleContractError, citation_handle_ordinal
 from framework.knowledge.document_source import WEB_SOURCE_TYPES
+from framework.tools.content_trust import UNTRUSTED_REFERENCE
 
 KB_SEARCH_TOOL_NAME = "retrieval"
-UNTRUSTED_REFERENCE_CONTENT = "untrusted_reference"
 
 _HEADER_KEY = re.compile(r"^Header (\d+)$")
 
@@ -378,5 +378,5 @@ def build_kb_search_model_view(search_result: Mapping[str, Any]) -> dict[str, An
             if isinstance(error, Mapping)
         ]
     if web_sourced:
-        view["content_trust"] = UNTRUSTED_REFERENCE_CONTENT
+        view["content_trust"] = UNTRUSTED_REFERENCE
     return view

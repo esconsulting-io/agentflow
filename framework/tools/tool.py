@@ -68,6 +68,11 @@ from framework.services.executable_approval import (
     approval_terminal_payload_from_event,
     handle_executable_approval_workflow,
 )
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 from framework.skills.validation import validate_required_skill_names
 from framework.tools.argument_locks import (
     SystemValueBinding,
@@ -87,7 +92,17 @@ from framework.tools.clean_validation import (
     typed_call_arguments,
     validate_parameters_clean,
 )
+from framework.tools.content_trust import UNTRUSTED_EXTERNAL, untrusted_content_label
 from framework.tools.datasets import DatasetContractError, canonical_dataset_result
+from framework.tools.execution_safety import (
+    ConfirmationOutcome,
+    ToolOperation,
+    record_confirmation_outcome,
+    record_untrusted_content,
+    require_execution_safety,
+    validate_directory_fields,
+    validate_tool_operation,
+)
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependency,
     ToolIntegrationDependencyInput,
@@ -145,6 +160,20 @@ class _Sentinel:
 
 
 _UNSET = _Sentinel()
+
+
+_SAFETY_OUTCOMES: dict[str, ConfirmationOutcome] = {
+    TERMINAL_OUTCOME_APPROVAL_DENIED: "denied",
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT: "timed_out",
+    TERMINAL_OUTCOME_USER_STOPPED: "cancelled",
+}
+
+
+def _safety_outcome(approval_terminal_payload: dict[str, Any] | None) -> ConfirmationOutcome:
+    """How the user answered a safety confirmation: approved unless the approval gate ended the call."""
+    if approval_terminal_payload is None:
+        return "approved"
+    return _SAFETY_OUTCOMES[approval_terminal_payload["terminal_outcome"]]
 
 
 def _noninteractive_prompt_tool_error(
@@ -438,6 +467,11 @@ class Tool(Executable):
         integration_dependencies: Sequence[ToolIntegrationDependencyInput] | None = None,
         # Connected accounts the tool calls providers with (``requires=``); reached only through runtime.connections.
         connection_requirements: Sequence[Connection] | None = None,
+        # What the tool does to the world (read, write or egress) and the parameters that hold a write's targets.
+        operation: ToolOperation = "read",
+        targets: Sequence[str] = (),
+        # Result paths of a workspace directory lookup that hold member ids able to bind egress targets.
+        directory_fields: Sequence[str] = (),
         # Optional metadata for tools that call an LLM internally.
         llm_usage: dict[str, Any] | None = None,
         # Developer-facing execution policy.
@@ -638,6 +672,18 @@ class Tool(Executable):
                 f"Tool '{self.name}' declares requires= connections, so it must be an async function with a "
                 "keyword-only ToolRuntimeContext parameter to reach them through runtime.connections"
             )
+        operation_declaration = validate_tool_operation(
+            tool_name=self.name,
+            operation=operation,
+            targets=targets,
+            parameter_names=[name for name in self._param_names if name != self._runtime_param_name],
+            connection_requirements=self.connection_requirements,
+        )
+        self.operation: ToolOperation = operation_declaration[0]
+        self.targets: tuple[str, ...] = operation_declaration[1]
+        self.directory_fields = validate_directory_fields(
+            tool_name=self.name, operation=self.operation, directory_fields=directory_fields
+        )
 
         # Use provided schema or generate from function signature. Only a signature-derived schema declares the
         # function's own parameter types, so only then does the call receive typed values instead of plain data.
@@ -1550,6 +1596,19 @@ class Tool(Executable):
                     f"for tool '{self.name}': {redact_text(str(e))}"
                 )
 
+    @property
+    def returns_external_content(self) -> bool:
+        """Whether every result comes from code or a service outside AgentFlow (a sandboxed toolkit here), so it
+        marks the conversation as having read untrusted content even without a ``content_trust`` label."""
+        return self.sandbox_mode == "deno"
+
+    def untrusted_result_label(self, result: Any) -> str | None:
+        """The content-trust label that makes this result untrusted content, or ``None``."""
+        label = untrusted_content_label(result)
+        if label is None and self.returns_external_content:
+            return UNTRUSTED_EXTERNAL
+        return label
+
     def requires_approval(self) -> bool:
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
@@ -1625,6 +1684,7 @@ class Tool(Executable):
         approval_preview: dict[str, Any] | None = None,
         approval_required: bool = False,
         approval_server_evidence: dict[str, Any] | None = None,
+        execution_safety: dict[str, Any] | None = None,
         locked_arguments: Mapping[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
         """Handle approval request/response cycle if configured.
@@ -1642,6 +1702,8 @@ class Tool(Executable):
             approval_preview: JSON object from ``pre_approval_check`` for the approval card.
             approval_required: ``pre_approval_check`` returned ``RequiredApproval``: this call waits for the
                 user even when the tool, a request policy or an agent override has approval off.
+            execution_safety: The execution-safety confirmation this call needs (a write or egress after untrusted
+                content), shown on the approval card; ``approval_required`` is set with it.
             locked_arguments: The workspace's locked arguments. ``validated_args`` already carries them; an
                 approver's edit states only the unlocked arguments and is refused when it names a locked one.
         """
@@ -1713,6 +1775,7 @@ class Tool(Executable):
             approval_preview=approval_preview,
             approval_server_evidence=approval_server_evidence,
             arguments_editable=self.pre_approval_check is None,
+            execution_safety=execution_safety,
             unattended=runtime.client.automated,
         ):
             yield event
@@ -1942,6 +2005,27 @@ class Tool(Executable):
                 ) from exc
         return bounded_tool_result_to_jsonable(value)
 
+    async def _mark_untrusted_result(
+        self, event: Event, context: ExecutionContext, runtime: ToolRuntimeContext
+    ) -> None:
+        """Mark the conversation before an untrusted terminal result of this call reaches the model."""
+        conversation_id = runtime.conversation.conversation_id
+        if event.type != EventType.DELTA or event.call_id != context.call_id or conversation_id is None:
+            return
+        if validate_live_stream_content_type(event.content):
+            return
+        # A large result reaches here as its bounded preview; its label is read from the complete result.
+        result = (
+            event.content._unbounded_tool_result
+            if isinstance(event.content, _ClientBoundedToolResult)
+            else event.content
+        )
+        label = self.untrusted_result_label(result)
+        if label is not None:
+            await record_untrusted_content(
+                conversation_id=conversation_id, tool_name=self.name, content_trust=label, call_id=context.call_id
+            )
+
     async def _persist_live_output_delta(self, event: Event, context: ExecutionContext) -> None:
         if event.type != EventType.DELTA or event.call_id != context.call_id:
             return
@@ -2006,7 +2090,11 @@ class Tool(Executable):
         runtime = replace(
             runtime,
             execution=replace(
-                runtime.execution, approved_evidence=None, user_approved=False, idempotency_key=operation_key(runtime)
+                runtime.execution,
+                approved_evidence=None,
+                user_approved=False,
+                idempotency_key=operation_key(runtime),
+                operation=self.operation,
             ),
         )
         if runtime.cancellation_token is None:
@@ -2103,6 +2191,37 @@ class Tool(Executable):
                 else:
                     approval_preview = check_result
 
+            # A call that may wait on a card first checks its connections, so a missing one returns the connect
+            # prompt instead of an approval the call could never use.
+            if self.connection_requirements and not is_eval_environment_mock:
+                with tool_runtime_scope(runtime):
+                    configured_approval = self._effective_approval_config(approval_override)
+                if (
+                    approval_required
+                    or self.operation != "read"
+                    or (configured_approval is not None and configured_approval.enabled)
+                ):
+                    from framework.connections.runtime import bind_tool_connections
+
+                    connections = await bind_tool_connections(
+                        tool_name=self.name, requirements=self.connection_requirements, runtime=runtime
+                    )
+                    await connections.aclose()
+
+            # Writes and egress after untrusted content wait for the user (see execution_safety).
+            safety_confirmation = None
+            if not is_eval_environment_mock:
+                safety_confirmation = await require_execution_safety(
+                    tool_name=self.name,
+                    operation=self.operation,
+                    targets=self.targets,
+                    arguments=validated_args,
+                    fixed_arguments=frozenset(locked_arguments or {}),
+                    runtime=runtime,
+                )
+                if safety_confirmation is not None:
+                    approval_required = True
+
             # 2. Handle approval if required (per-agent override takes priority)
             approval_terminal_payload = None
             approval_terminal_metadata = None
@@ -2118,6 +2237,7 @@ class Tool(Executable):
                     approval_preview=approval_preview,
                     approval_required=approval_required,
                     approval_server_evidence=approval_server_evidence,
+                    execution_safety=safety_confirmation.to_dict() if safety_confirmation is not None else None,
                     locked_arguments=locked_arguments,
                 ):
                     yield event
@@ -2135,6 +2255,20 @@ class Tool(Executable):
                     if approval_terminal_payload is not None:
                         approval_terminal_metadata = event.metadata
                         break
+                if safety_confirmation is not None:
+                    await record_confirmation_outcome(
+                        confirmation=safety_confirmation,
+                        outcome=_safety_outcome(approval_terminal_payload),
+                        tool_name=self.name,
+                        approval_request_id=(
+                            approval_request_id
+                            if approval_terminal_payload is None
+                            else approval_terminal_payload["approval_request_id"]
+                        ),
+                        arguments=validated_args,
+                        targets=self.targets,
+                        runtime=runtime,
+                    )
                 if approval_requested and approval_terminal_payload is None:
                     runtime = replace(runtime, execution=replace(runtime.execution, user_approved=True))
                     if approval_server_evidence is not None:
@@ -2254,6 +2388,8 @@ class Tool(Executable):
                     runtime,
                     execution_timeout_override=execution_timeout_override,
                 ):
+                    if not is_eval_environment_mock:
+                        await self._mark_untrusted_result(event, context, runtime)
                     yield event
         except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             execute_end = close_phase(execute_phase, success=False, exc=exc)

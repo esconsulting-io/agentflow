@@ -1,4 +1,8 @@
-"""Read tools for <Provider>. Each tool declares the connection it needs and calls only through it."""
+"""Tools for <Provider>. Each tool declares the connection it needs and calls only through it.
+
+A tool that changes data or sends it outside the workspace also declares ``operation="write"`` or ``"egress"`` and
+the parameters holding its targets (``targets=("channel",)``); its capability is classified the same way.
+"""
 
 from __future__ import annotations
 

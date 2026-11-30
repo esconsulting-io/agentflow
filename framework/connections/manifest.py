@@ -23,7 +23,6 @@ OAuthAccessModel = Literal["oauth_scopes", "app_permissions"]
 
 CONNECTION_AUTH_METHODS: frozenset[str] = frozenset({"oauth2_authorization_code"})
 CONNECTION_OPERATIONS: frozenset[str] = frozenset({"read", "write", "egress"})
-REGISTRABLE_CONNECTION_OPERATIONS: frozenset[str] = frozenset({"read"})
 CONNECTION_OWNERSHIPS: frozenset[str] = frozenset({"user", "workspace"})
 _TOKEN_ENDPOINT_AUTH_METHODS: frozenset[str] = frozenset({"client_secret_basic", "client_secret_post", "none"})
 _TOKEN_REQUEST_FORMATS: frozenset[str] = frozenset({"form", "json"})
@@ -78,7 +77,10 @@ def _require_scopes(name: str, value: object, *, allow_empty: bool) -> tuple[str
 
 @dataclass(frozen=True, slots=True)
 class ConnectionCapability:
-    """One capability a tool may request, the OAuth scopes it needs, and whether it reads or writes.
+    """One capability a tool may request, the OAuth scopes it needs, and what it does: ``read``, ``write``
+    (changes the member's data at the provider) or ``egress`` (sends data outside the workspace). A tool that
+    requires a write or egress capability must declare that operation, which puts its calls under execution
+    safety (``framework.tools.execution_safety``).
 
     A provider whose access is fixed by its app's permissions rather than requested scopes (``app_permissions``)
     declares capabilities without scopes.
@@ -94,11 +96,6 @@ class ConnectionCapability:
         _require_scopes(f"connection capability {self.name!r} scopes", self.scopes, allow_empty=True)
         if self.operation not in CONNECTION_OPERATIONS:
             raise ValueError(f"connection capability {self.name!r} operation must be one of: read, write, egress")
-        if self.operation not in REGISTRABLE_CONNECTION_OPERATIONS:
-            raise ValueError(
-                f"connection capability {self.name!r} is classified {self.operation!r}; only read capabilities can "
-                "be registered until write and egress operations run under injection-resistant execution"
-            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,7 +373,6 @@ __all__ = [
     "MAX_RATE_LIMIT_WAIT_SECONDS",
     "CONNECTION_OPERATIONS",
     "CONNECTION_OWNERSHIPS",
-    "REGISTRABLE_CONNECTION_OPERATIONS",
     "ConnectionAccountIdentity",
     "ConnectionAuthMethod",
     "ConnectionCapability",

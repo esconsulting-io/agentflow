@@ -5948,6 +5948,26 @@ class AgentMcpRun(Base):
     )
 
 
+class ConversationUntrustedContent(Base):
+    """A tool that returned untrusted content into a conversation: one row per tool and content-trust label."""
+
+    __tablename__ = "conversation_untrusted_content"
+
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    tool_name = Column(String(255), primary_key=True)
+    content_trust = Column(String(64), primary_key=True)
+    first_call_id = Column(String(255), nullable=False)
+    first_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "tool_name <> '' AND content_trust <> '' AND first_call_id <> ''",
+            name="check_conversation_untrusted_content_text",
+        ),
+    )
+
+
 class ConnectionModel(Base):
     """One connected provider account: a member's own (``owner_kind='user'``) or a shared workspace account."""
 

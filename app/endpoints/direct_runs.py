@@ -633,6 +633,7 @@ async def run_tool_directly(
                     message_id=message_id,
                     agent_id=tool_assignment_agent_id,
                     request_context=request_context,
+                    arguments_from_user=True,
                 ),
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):

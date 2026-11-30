@@ -32,6 +32,7 @@ from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError
 from framework.models.approval_models import ApprovalConfig
 from framework.tools.auth import ToolAuth
+from framework.tools.execution_safety import ToolOperation
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependencyInput,
     normalize_tool_integration_dependencies,
@@ -126,6 +127,9 @@ def tool(
     automated_runs: bool = True,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
     requires: tuple[Connection, ...] | list[Connection] = (),
+    operation: ToolOperation = "read",
+    targets: tuple[str, ...] = (),
+    directory_fields: tuple[str, ...] = (),
     timeline_source: str | None = None,
     show_prompt_to_user: bool = False,
     show_in_timeline: bool = True,
@@ -184,7 +188,16 @@ def tool(
         requires: ``Connection`` entries naming the provider accounts the tool calls, whose account it acts with,
             and the capabilities it needs. The tool must be async and take a ``ToolRuntimeContext``; before it runs
             the invoking member's default accounts are bound to ``runtime.connections``, and a missing one fails
-            the call with a ``ConnectionRequiredError`` naming what to connect. Only read capabilities exist.
+            the call with a ``ConnectionRequiredError`` naming what to connect.
+        operation: What the tool does to the world: "read", "write" (changes data in a provider or the host) or
+            "egress" (sends data outside the workspace). At least the strongest operation of its ``requires=``
+            capabilities. After the conversation has read untrusted content, a write or egress call in an attended
+            run waits for the user's confirmation (see ``framework.tools.execution_safety``).
+        targets: For a write or egress tool, the parameters that hold what it writes to or sends to (a channel, a
+            recipient, a repository); the confirmation names their values. A read tool declares none.
+        directory_fields: For a first-party lookup of the workspace's own members, the result paths that hold their
+            workspace-issued ids (``users[is_external=false].id``). Those values can bind an egress target even when
+            the result carries an untrusted label for its free-text fields; the rest of the result binds nothing.
         timeline_source: Kind of sources the tool produces for the conversation timeline, for example "emails".
         show_prompt_to_user: Whether user-interaction prompt events from the tool are promoted to the user in the
             timeline.
@@ -251,6 +264,9 @@ def tool(
                     owner_label=f"Tool {tool_name!r}",
                 ),
                 connection_requirements=requires,
+                operation=operation,
+                targets=targets,
+                directory_fields=directory_fields,
                 auth=auth,
                 supports_async=supports_async,
                 async_execution=async_execution,

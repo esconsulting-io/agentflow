@@ -265,6 +265,11 @@ class McpTool(Tool):
             timeout=float(execution_timeout),
         )
 
+    @property
+    def returns_external_content(self) -> bool:
+        """Every result is written by an external service, so it marks the conversation as untrusted content."""
+        return True
+
     @cached_property
     def _openai_parameters_schema(self) -> dict[str, Any]:
         """Expose the remote JSON Schema without losing MCP-owned constraints."""

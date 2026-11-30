@@ -276,6 +276,7 @@ async def handle_executable_approval_workflow(
     approval_preview: dict[str, Any] | None = None,
     approval_server_evidence: dict[str, Any] | None = None,
     arguments_editable: bool = True,
+    execution_safety: dict[str, Any] | None = None,
     unattended: bool,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
@@ -290,6 +291,11 @@ async def handle_executable_approval_workflow(
 
     ``approval_preview`` is a JSON object the executable derived before the wait (for example the resolved
     recipients of a reply). It reaches the approver as ``content.approval_preview`` on APPROVAL_REQUIRED.
+
+    ``execution_safety`` is the confirmation a write or egress call needs after the conversation read untrusted
+    content (``ExecutionSafetyConfirmation.to_dict()``). It reaches the approver as ``content.execution_safety``
+    on APPROVAL_REQUIRED so the card can name the operation, its exact targets and where the untrusted content
+    came from.
 
     ``arguments`` is mutated in place when an approver supplies modified
     arguments.
@@ -457,6 +463,7 @@ async def handle_executable_approval_workflow(
                     "conversation_id": context.conversation_id,
                     "call_id": event_call_id,
                     **({"approval_preview": approval_preview} if approval_preview is not None else {}),
+                    **({"execution_safety": execution_safety} if execution_safety is not None else {}),
                 },
                 metadata=waiting_metadata,
                 seq=context.next_seq(),

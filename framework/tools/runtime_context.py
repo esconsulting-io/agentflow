@@ -33,6 +33,7 @@ from framework.models.memory_policy import MemoryPolicy
 
 if TYPE_CHECKING:
     from framework.connections.runtime import ToolConnections
+    from framework.tools.execution_safety import ToolOperation
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +59,11 @@ class ToolExecutionContext:
     # is not request input and contains no transcript or provider history.
     turn_budget_checkpoint: Mapping[str, int | bool] | None = None
     approved_evidence: ToolApprovalEvidence | None = field(default=None, repr=False)
+    # The running tool's declared operation, set by ``Tool.run``; host write helpers require write or egress.
+    operation: ToolOperation = "read"
+    # The user gave or reviewed this call's arguments directly (a direct tool run, an artifact action), so no
+    # model chose them and execution safety does not ask again.
+    arguments_from_user: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,8 +346,13 @@ def build_tool_runtime_context(
     result_model: str | None = None,
     result_budget_tokens: int | None = None,
     turn_budget_checkpoint: Mapping[str, int | bool] | None = None,
+    arguments_from_user: bool = False,
 ) -> ToolRuntimeContext:
-    """Project agent/request state into the strict tool-facing contract."""
+    """Project agent/request state into the strict tool-facing contract.
+
+    ``arguments_from_user`` marks a call whose arguments the user gave or reviewed directly (a direct tool run, an
+    artifact action) rather than a model choosing them.
+    """
 
     call_id = _exact_id(call_id, "call_id")
     parent_call_id = _optional_exact_id(parent_call_id, "parent_call_id")
@@ -379,6 +390,7 @@ def build_tool_runtime_context(
             turn_budget_checkpoint=(
                 MappingProxyType(dict(turn_budget_checkpoint)) if turn_budget_checkpoint is not None else None
             ),
+            arguments_from_user=arguments_from_user,
         ),
         memory_policy=memory_policy,
         memory_enabled=memory_enabled,

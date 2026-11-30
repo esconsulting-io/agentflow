@@ -28,6 +28,7 @@ from framework.memory.memory_service import (
 from framework.memory.recall import MemoryRecallMatch, MemorySearchUnavailable
 from framework.memory.sleep_time import suppress_memory_creation
 from framework.security.redaction import redact_text
+from framework.tools.content_trust import STORED_USER_DATA
 from framework.tools.runtime_context import require_runtime_user_id
 
 logger = get_logger()
@@ -406,7 +407,7 @@ async def recall_memory(query: MemoryQuery = "", offset: MemoryOffset = 0, *, ru
             "truncated": truncated,
             "stored": stored,
             "next_offset": next_offset,
-            "content_trust": "stored_user_data",
+            "content_trust": STORED_USER_DATA,
         },
         separators=(",", ":"),
         ensure_ascii=False,

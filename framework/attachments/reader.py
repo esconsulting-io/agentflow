@@ -20,6 +20,7 @@ from framework.citations.read_pages import cited_read_page, source_text_sha256
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
+from framework.tools.content_trust import UNTRUSTED_DOCUMENT, content_trust_header
 from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
 
 if TYPE_CHECKING:
@@ -41,7 +42,6 @@ TEXT_FILE_CONTENT_TYPES: dict[str, str] = {
     ".yml": "application/yaml",
 }
 TEXT_FILE_EXTENSIONS = frozenset(TEXT_FILE_CONTENT_TYPES)
-UNTRUSTED_DOCUMENT_CONTENT = "untrusted_document"
 _TEXT_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _TEXT_CACHE: OrderedDict[tuple[str, ...], str] = OrderedDict()
 _TEXT_CACHE_BYTES = 0
@@ -192,7 +192,7 @@ async def read_attachment_page(
     )
     header = [
         f"**Attachment:** {metadata['original_name']} ({metadata['file_type']}) · file_id {metadata['file_id']}",
-        f"**Content trust:** {UNTRUSTED_DOCUMENT_CONTENT}",
+        content_trust_header(UNTRUSTED_DOCUMENT),
     ]
     rendered = render_line_page(header, page)
     if not page.lines or runtime is None or runtime.conversation.conversation_id is None:
@@ -215,7 +215,6 @@ __all__ = [
     "ATTACHMENT_READER_TOOL_NAME",
     "TEXT_FILE_CONTENT_TYPES",
     "TEXT_FILE_EXTENSIONS",
-    "UNTRUSTED_DOCUMENT_CONTENT",
     "fetch_text_attachment_bytes",
     "load_attachment_text",
     "read_attachment_page",

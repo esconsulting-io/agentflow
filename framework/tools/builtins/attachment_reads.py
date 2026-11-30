@@ -21,7 +21,6 @@ from framework.attachments.parsers import PARSER_REGISTRY, ImageParser, MediaPar
 from framework.attachments.reader import (
     ATTACHMENT_READER_TOOL_NAME,
     TEXT_FILE_EXTENSIONS,
-    UNTRUSTED_DOCUMENT_CONTENT,
     load_attachment_text,
     read_attachment_page,
 )
@@ -36,6 +35,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import ConversationAccessDenied, require_conversation_access
+from framework.tools.content_trust import UNTRUSTED_DOCUMENT, content_trust_header
 from framework.tools.line_pages import LINE_PAGE_CONTRACT, MAX_PAGE_LINE_CHARS, MaxLines, StartLine, split_page_lines
 from framework.tools.runtime_context import ToolRuntimeContext
 
@@ -605,7 +605,7 @@ async def search_attachment_text(
             "nested repeats such as (a+)+ or (a|aa)+), or set regex=false to search literal text.",
         ) from None
 
-    notes = [f"**Content trust:** {UNTRUSTED_DOCUMENT_CONTENT}"]
+    notes = [content_trust_header(UNTRUSTED_DOCUMENT)]
     if skipped:
         notes.append(f"Skipped: {'; '.join(skipped)}.")
     if not_searched:

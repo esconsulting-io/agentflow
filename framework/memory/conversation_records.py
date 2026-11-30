@@ -38,6 +38,7 @@ from framework.models.enums import normalize_role
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
+from framework.tools.content_trust import content_trust_label
 
 logger = get_logger()
 
@@ -156,22 +157,9 @@ def _lift_turn_context(content: str) -> tuple[str, datetime | None]:
     return _TURN_CONTEXT_RE.sub("", content).strip(), datetime.fromisoformat(sent_at.group(1)) if sent_at else None
 
 
-def _content_trust(result: Any) -> str | None:
-    """Return a tool result's top-level ``content_trust`` label, if it declares one."""
-    if isinstance(result, str):
-        if '"content_trust"' not in result:
-            return None
-        try:
-            result = json.loads(result)
-        except json.JSONDecodeError:
-            return None
-    trust = result.get("content_trust") if isinstance(result, dict) else None
-    return trust if isinstance(trust, str) and trust else None
-
-
 def _tool_result_label(tool_name: Any, result: Any) -> str:
     label = f"ToolResult:{_tool_name(tool_name)}"
-    trust = _content_trust(result)
+    trust = content_trust_label(result)
     return f"{label} | {trust}" if trust else label
 
 

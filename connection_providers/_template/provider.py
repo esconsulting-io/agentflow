@@ -12,8 +12,9 @@ To add a provider:
 5. Add integration tests that run the tools with only the provider's HTTP boundary faked
    (``tests/integration/connections/test_bundled_providers.py``).
 
-Only ``read`` capabilities can be registered until write and egress operations run under injection-resistant
-execution.
+Classify every capability: ``read``, ``write`` (changes the member's data) or ``egress`` (sends data outside the
+workspace). Tools that require a write or egress capability declare that operation and their targets, and run under
+execution safety (``framework.tools.execution_safety``).
 """
 
 from __future__ import annotations

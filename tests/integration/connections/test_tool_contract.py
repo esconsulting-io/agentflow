@@ -370,10 +370,7 @@ async def test_private_addresses_are_blocked_at_the_socket(
     assert error["error_type"] == "CONNECTION_REQUEST_FAILED"
 
 
-def test_write_and_egress_capabilities_cannot_be_registered() -> None:
-    for operation in ("write", "egress"):
-        with pytest.raises(ValueError, match="only read capabilities"):
-            ConnectionCapability(name="docs.write", scopes=("docs:write",), operation=operation)  # type: ignore[arg-type]
+def test_capability_scopes_follow_the_provider_access_model() -> None:
     spec = provider_manifest("acme_scopes").connection
     assert spec is not None
     unscoped = ConnectionCapability(name="docs.read", scopes=(), operation="read")

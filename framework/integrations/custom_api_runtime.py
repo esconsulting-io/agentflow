@@ -120,6 +120,11 @@ class CustomApiTool(Tool):
             )
             raise self._execution_error(message, validated_args, context, "CUSTOM_API_REQUEST_FAILED") from None
 
+    @property
+    def returns_external_content(self) -> bool:
+        """Every result is written by an external service, so it marks the conversation as untrusted content."""
+        return True
+
     def _execution_error(
         self,
         message: str,

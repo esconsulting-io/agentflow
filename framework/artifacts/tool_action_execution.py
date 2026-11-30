@@ -496,6 +496,7 @@ async def execute_artifact_tool(
                 origin_type="artifact_action",
                 tool_approval_policies={"never": [tool_name]},
             ),
+            arguments_from_user=True,
         )
     except Exception as exc:
         raise ArtifactToolPreparationError("Could not build artifact tool execution context.") from exc

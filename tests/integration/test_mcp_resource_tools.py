@@ -30,6 +30,7 @@ from framework.mcp import client as mcp_client_module
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
 from framework.models.executable import Event, EventType
+from framework.services.conversation_service import ConversationService
 from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -491,7 +492,8 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
         await session.commit()
-    conversation_id = str(uuid.uuid4())
+    # Resource reads are untrusted content, recorded against the conversation that reads them.
+    conversation_id = (await ConversationService.create_conversation(title="mcp resources")).id
     docs = _docs_server(stateless=False)
     network = _McpNetwork(monkeypatch)
     try:
