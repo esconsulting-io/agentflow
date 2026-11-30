@@ -1,4 +1,4 @@
-"""Durable state for ``ask_question(wait_for_answer=false)``.
+"""Durable state for ``ask_question``.
 
 A non-blocking question completes its tool call immediately, so its answer can
 arrive mid-turn, after the turn ended, or after a process restart. The
@@ -154,10 +154,7 @@ def render_question_answer_body(
     answers: dict[str, QuestionAnswer],
 ) -> str:
     """Model-facing body: the user's late answer and how to reconcile it."""
-    lines = [
-        "The user answered the question you asked earlier without waiting for the answer. "
-        "Reconcile it with any assumption you stated; redo dependent work only if the answer changes it.",
-    ]
+    lines = ["The user answered:"]
     for question in questions:
         if question.id not in answers:
             continue

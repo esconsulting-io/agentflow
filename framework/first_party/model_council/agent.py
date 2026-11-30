@@ -4,9 +4,9 @@ Model Council tool.
 
 Intentionally NOT exposed to MainAgent as a callable tool (``parents=[]``). It's
 a private building block invoked directly from ``framework.first_party.model_council.tool``.
-Each council member turn is one invocation of this sub-agent with the member's seated model
-as a per-turn override and the council member's specific persona + debate transcript embedded
-in the message. The agent's own configured model (agent config, else the tenant model
+Each seated member keeps one agent and ordinary conversation history across rounds. Its
+seated model is a per-turn override; new peer contributions arrive as conversation input.
+The agent's own configured model (agent config, else the tenant model
 waterfall) runs the panel's casting, director, synthesis and rapporteur calls. Read-only
 tools (search_web, get_url_context, get_cached_result) are assigned to this agent by
 the contribution descriptor; knowledge-base search tools arrive through KB-capability

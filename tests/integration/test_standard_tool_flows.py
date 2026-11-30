@@ -206,7 +206,7 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
     configured = await AgentFactory.create_from_db(agent._db_agent_id)
     assert {"load_skill", "load_artifact_spec"} <= set(configured.list_tools())
     assert "planning" not in configured.list_tools()
-    assert "update_plan" not in configured.list_tools()
+    assert "update_artifact" in configured.list_tools()
     assert "retrieval" not in configured.list_tools()
     assert "read_kb_document" not in configured.list_tools()
     for name, arguments in [
@@ -1044,7 +1044,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
     planning = await db.get_db_skill(name="planning", include_unavailable=True)
     assert planning is not None
     planning_tool = (await ToolService.list_tools_by_names(["planning"]))[0]
-    updater_tool = (await ToolService.list_tools_by_names(["update_plan"]))[0]
+    updater_tool = (await ToolService.list_tools_by_names(["update_artifact"]))[0]
     await db.assign_tool_to_agent(agent._db_agent_id, planning_tool.id)
     shared_skills = {"report-preparation"} if mutation == "pause" else set()
     shared_artifacts = {"report"} if mutation == "pause" else set()
@@ -1121,25 +1121,15 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
         assert len(captured) == 1
         tools, skills, artifacts = captured[-1]
         assert "planning" not in tools
-        # update_plan edits the draft_plan artifact, which needs the planning playbook: even an independently
-        # selected updater is unavailable while that playbook is missing; its saved choice survives (below).
-        assert "update_plan" not in tools
-        assert ("load_skill" in tools) is bool(shared_skills)
-        assert skills == shared_skills
-        assert artifacts == shared_artifacts
-        explicit = await run_sdk(selected_tools=["planning", "update_plan", "load_skill"])
-        errors = [event.content for event in explicit if event.type == EventType.ERROR]
-        assert len(errors) == 1
-        assert errors[0]["error_message"] == "Required skill is missing or disabled: planning"
-        assert errors[0]["retryable"] is False
-        assert len(captured) == 1
+        # The ordinary editor remains available for independently assigned artifacts.
+        assert ("update_artifact" in tools) is (independent_updater or bool(shared_artifacts))
         # The saved producer selection is durable while it is unavailable at runtime.
         assert "planning" in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
         await restore_playbook()
         events = await run_sdk()
         assert [event.content for event in events if event.type == EventType.ERROR] == []
         tools, skills, artifacts = captured[-1]
-        assert {"planning", "update_plan", "load_skill"} <= tools
+        assert {"planning", "update_artifact", "load_skill"} <= tools
         assert skills == {"planning", *shared_skills}
         assert artifacts == {"draft_plan", *shared_artifacts}
     finally:

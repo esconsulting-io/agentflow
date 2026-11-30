@@ -1705,7 +1705,7 @@ class ConversationRootTurnLease(Base):
 
 
 class NonblockingQuestion(Base):
-    """A root-agent ``ask_question(wait_for_answer=false)`` request and its answer.
+    """A root-agent ``ask_question`` request and its answer.
 
     The asking tool call completes immediately, so the answer can arrive after
     the turn ended or after a restart. The row is addressable by the wire

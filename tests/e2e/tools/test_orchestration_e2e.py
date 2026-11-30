@@ -251,7 +251,7 @@ async def test_ask_question_only_when_blocked_and_the_answer_is_used() -> None:
 
     assert len(asks) == 1 and asks[0].succeeded
     result = _result_payload(asks[0])
-    assert result["status"] == "answered"
+    assert result["status"] == "pending"
     assert "q4" in answer.lower()
     assert plain_asks == []
 

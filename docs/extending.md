@@ -397,7 +397,7 @@ on new agents.
 This is deliberately **not** an inverse index of every skill’s `required_tools`: a tool used in a
 specialized workflow does not require every workflow that mentions it. The table below
 covers the complete bundled catalog. Canvas/podcast/plan creation need these playbooks; standalone
-`update_plan` can update an existing plan using its own schema and does not grant plan creation.
+`update_artifact` edits existing assigned, editable artifacts using the common validated patch contract; it does not grant plan creation.
 The 14 goal tools retain goal-scoped guidance rather than granting it to ordinary runs. Authoring
 skills are role-specific guidance, not prerequisites of generic workspace or review tools. Export,
 web/research, memory/wiki, conversation/attachment/KB retrieval, MCP discovery, delegation, models,
@@ -432,7 +432,7 @@ the conversation tools (`get_cached_result`, `search_current_conversation`,
 `search_past_conversations`, `read_conversation`), attachment tools (`search_attachments`,
 `search_attachment_text`, `read_attachment`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
 parent controls for active children, `message_agent` for active parent/child relationships, MCP resource
-listing/reading when MCP tools are assigned, and `update_plan` when optional `planning` is assigned. Parent
+listing/reading when MCP tools are assigned, and `update_artifact` when optional `planning` is assigned. Parent
 messaging is offered only during noninteractive delegated runs. Catalog responses expose
 possible requirement labels through `required_for`; assignment responses expose actual
 reasons through `required_by` and distinguish managed grants with `automatically_attached`.
@@ -489,7 +489,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Artifact creation by id | `create_artifact` | Required by `save_as_file`, by artifact types that accept attachments, and by saved custom templates; added to active goal runs and runs with a `response_format`. Not preselected or a bundled default. |
 | Delegation | `message_agent`, `get_agent_progress`, `stop_agent`, `wait_for_event` | Active relationship requirements, with existing invocation visibility. |
 | MCP resources | `list_mcp_resources`, `read_mcp_resource` | Assigned MCP source; run-visible MCP tools and current source authority gate actual access. |
-| Planning | `planning`, `update_plan` | Planning is optional and not preselected for new agents. Selecting it includes its Plan output, playbook, and managed updater. |
+| Planning | `planning`, `update_artifact` | Planning is optional and not preselected for new agents. Selecting it includes its Plan output, playbook, and managed updater. |
 | Goal entry/reopen | `start_goal`, `reopen_goal` | Optional explicit assignments; excluded from new-agent and bundled defaults. The app starts/reopens goals through the conversation API. |
 | Active goal lifecycle | `update_goal`, `update_goal_criteria`, `update_goal_journal`, `checkpoint_goal`, `complete_goal`, `cancel_wait`, `search_workflow_events`, `delay`, `wait_until`, `wait_for_any`, `wait_for_artifact_response` | Run additions only while goal mode is active, preserving goal feature/actor/action checks. |
 | Export/workspace | `save_as_file`, `write_file`, `edit_file` | Optional; export recommended for general agents. Uploads do not grant writers; restricted authoring manifests stay restricted. |

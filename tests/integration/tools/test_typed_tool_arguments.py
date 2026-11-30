@@ -42,8 +42,8 @@ from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.goals.lifecycle import checkpoint_goal, complete_goal, start_goal, update_goal_criteria
 from tools.goals.primitives import wait_for_any
-from tools.internal.plan_update import update_plan
 from tools.internal.planning import planning
+from tools.internal.update_artifact import update_artifact
 from tools.settings.edit_settings import edit_settings
 
 pytestmark = [
@@ -320,8 +320,8 @@ async def test_goal_tools_receive_their_criterion_and_evidence_models(tenant: Te
     assert [evidence.source_id for evidence in final.criteria[0].evidence] == ["call_crm_lookup", "msg_owner_reply"]
 
 
-async def test_update_plan_receives_step_update_models(tenant: Tenant) -> None:
-    """Fails when update_plan receives dict step updates instead of ``StepUpdate`` models."""
+async def test_plan_is_updated_through_ordinary_artifact_edits(tenant: Tenant) -> None:
+    """A plan edit must preserve its artifact identity, step IDs and server version."""
     conversation_id = await tenant.create_conversation()
     created = _result(
         await tenant.run(
@@ -334,14 +334,27 @@ async def test_update_plan_receives_step_update_models(tenant: Tenant) -> None:
 
     _result(
         await tenant.run(
-            update_plan.get(),
+            update_artifact.get(),
             {
                 "artifact_id": artifact_id,
-                "updates": [
-                    {"operation": "complete_step", "step_id": "step_1"},
-                    {"operation": "start_step", "step_id": "step_2"},
-                    {"operation": "add_step", "step_content": "Share the score with the CSM"},
-                ],
+                "expected_content_hash": created["content_hash"],
+                "patch": {
+                    "format": "json_patch",
+                    "operations": [
+                        {"op": "replace", "path": "/steps/0/status", "value": "completed"},
+                        {"op": "replace", "path": "/steps/1/status", "value": "in_progress"},
+                        {
+                            "op": "add",
+                            "path": "/steps/-",
+                            "value": {
+                                "id": "step_3",
+                                "content": "Share the score with the CSM",
+                                "status": "pending",
+                                "order": 2,
+                            },
+                        },
+                    ],
+                },
             },
             tenant.runtime(conversation_id),
         )
@@ -350,6 +363,8 @@ async def test_update_plan_receives_step_update_models(tenant: Tenant) -> None:
     async with tenant_context(tenant.name):
         artifact = await ArtifactService.get_artifact(artifact_id)
     assert artifact is not None
+    assert artifact.content["version"] == 2
+    assert [step["id"] for step in artifact.content["steps"]] == ["step_1", "step_2", "step_3"]
     assert [(step["content"], step["status"]) for step in artifact.content["steps"]] == [
         ("Pull ACME's ARR", "completed"),
         ("Compute the health score", "in_progress"),

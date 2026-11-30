@@ -340,15 +340,16 @@ MUTATIONS: tuple[Mutation, ...] = (
         function="_LocalPool.acquire",
     ),
     Mutation(
-        "M125-question-wait-holds-tool-capacity",
+        "M125-question-not-durable",
         "tools/internal/ask_question.py",
-        '    concurrency="coordination",\n',
+        "    await create_nonblocking_question(request, root_call_id=root_call_id)\n",
         "",
-        "A pending user question consumes the operation permit its delegated children need to finish.",
+        "A visible question cannot be answered after its initiating turn ends because it was never saved.",
         (
-            "tests/component/agents/test_delegation_tool_concurrency.py::"
-            "test_user_question_wait_does_not_block_child_work_with_only_one_operation_slot",
+            "tests/integration/test_nonblocking_questions.py::"
+            "test_answer_after_turn_triggers_exactly_one_follow_up_turn",
         ),
+        requires_database=True,
     ),
     Mutation(
         "M126-tool-capacity-uses-ambient-tenant",

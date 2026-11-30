@@ -1,21 +1,4 @@
-"""Whether a run can answer prompts in-turn, resolved through each real entry point.
-
-``ask_question`` and the approval gate are the two places a run can wait on a
-person. Each entry point binds its principal and builds its ``RuntimeContext``
-the way production does, then drives the production tool through ``Tool.run``
-against a disposable tenant database and real Redis:
-
-* **chat / Slack** resolve the human caller as interactive, so a question pauses
-  until it is answered.
-* **async jobs** run under the ``internal_proxy`` principal, and **scheduled
-  handlers** under the tenant service principal. Both are non-interactive, so a
-  question returns ``needs_user_response`` at once.
-* **a run with no principal and no flag** has no known client. It is
-  non-interactive too: it must not wait 300 s for a person who is not there.
-
-Approval-gated tools pause for a decision on every path: an approval is an inbox
-item that any approver can resolve, not an in-turn prompt.
-"""
+"""Questions use durable conversation input; approval interactivity retains its ordinary entry-point policy."""
 
 from __future__ import annotations
 
@@ -29,6 +12,7 @@ from typing import Any
 import uuid
 
 import pytest
+import sqlalchemy as sa
 
 from framework.batch.job_store import (
     TOOL_ASYNC_JOB_ID_PREFIX,
@@ -49,6 +33,7 @@ from framework.context.tool_context import (
     set_full_context,
     set_tenant_context,
 )
+from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
@@ -56,7 +41,6 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
-from framework.services.question_manager import get_question_manager
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import (
     ToolRuntimeContext,
@@ -187,15 +171,6 @@ def _types(events: list[Any]) -> list[EventType]:
     return [event.type for event in events if isinstance(event, Event)]
 
 
-async def _question_is_pending(request_id: str) -> bool:
-    """A non-interactive question registers no waiter, so nothing can answer it."""
-    return await get_question_manager().respond_to_question(
-        request_id=request_id,
-        responder=_USER_ID,
-        answers={"details": "late"},
-    )
-
-
 def _run_question(runtime: ToolRuntimeContext) -> AsyncIterator[Any]:
     return ask_question.get().run(
         input=json.dumps({"questions": [_QUESTION]}),
@@ -206,51 +181,16 @@ def _run_question(runtime: ToolRuntimeContext) -> AsyncIterator[Any]:
     )
 
 
-@pytest.mark.parametrize("entry_point", INTERACTIVE_ENTRY_POINTS)
-async def test_human_chat_question_pauses_until_answered(processing_tenant: str, entry_point: str) -> None:
-    """Fails when a chat or Slack turn stops waiting for the user's answer."""
+@pytest.mark.parametrize("entry_point", (*INTERACTIVE_ENTRY_POINTS, "scheduled_handler", "unbound"))
+async def test_question_requires_an_addressed_conversation(processing_tenant: str, entry_point: str) -> None:
+    """A caller without conversation coordinates must receive an error, never an unanswerable question."""
     call_id = f"call_{uuid.uuid4().hex[:12]}"
     with _entry_point(entry_point, processing_tenant, call_id=call_id) as entry:
-        runtime = entry.runtime()
-        assert runtime.client.interactive is True
-
-        async def _answer(event: Event) -> None:
-            if event.type != EventType.QUESTION_REQUIRED:
-                return
-            assert await get_question_manager().respond_to_question(
-                request_id=event.content["id"],
-                responder=_USER_ID,
-                answers={"details": "Q3"},
-            )
-
-        events = await asyncio.wait_for(_drive("ask_question", _run_question(runtime), on_event=_answer), 30)
-
-    types = _types(events)
-    assert types.index(EventType.QUESTION_REQUIRED) < types.index(EventType.QUESTION_ANSWERED)
-    result = _result(events)
-    assert result["status"] == "answered"
-    assert result["answers"] == {"details": "Q3"}
-
-
-@pytest.mark.parametrize("entry_point", ("scheduled_handler", "unbound"))
-async def test_unattended_question_returns_needs_user_response_without_waiting(
-    processing_tenant: str, entry_point: str
-) -> None:
-    """Fails when a run with no interactive client registers a waiter or blocks on the 300 s timeout."""
-    call_id = f"call_{uuid.uuid4().hex[:12]}"
-    with _entry_point(entry_point, processing_tenant, call_id=call_id) as entry:
-        runtime = entry.runtime()
-        assert runtime.client.interactive is False
-        started = time.monotonic()
-        events = await asyncio.wait_for(_drive("ask_question", _run_question(runtime)), 30)
-        elapsed = time.monotonic() - started
-
-    assert elapsed < _NON_INTERACTIVE_BOUND_SECONDS, elapsed
-    assert EventType.QUESTION_REQUIRED in _types(events)
-    result = _result(events)
-    assert result["status"] == "needs_user_response"
-    [question] = [event for event in events if isinstance(event, Event) and event.type == EventType.QUESTION_REQUIRED]
-    assert not await _question_is_pending(question.content["id"])
+        events = await _drive("ask_question", _run_question(entry.runtime()))
+    errors = [event for event in events if isinstance(event, Event) and event.type == EventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0].content["error_type"] == "VALIDATION_ERROR"
+    assert EventType.QUESTION_REQUIRED not in _types(events)
 
 
 async def test_unbound_context_defaults_to_non_interactive() -> None:
@@ -261,8 +201,8 @@ async def test_unbound_context_defaults_to_non_interactive() -> None:
     assert build_tool_runtime_context(call_id="call_unbound_default").client.interactive is False
 
 
-async def test_async_job_question_returns_at_once_and_flags_the_inbox(processing_tenant: str) -> None:
-    """Fails when a background job waits on a question or leaves no needs-reply inbox marker."""
+async def test_async_job_question_returns_at_once_and_is_durable(processing_tenant: str) -> None:
+    """An already queued question publishes durable input without parking the background worker."""
     call_id = f"call_{uuid.uuid4().hex[:12]}"
     root_id = f"root_{uuid.uuid4().hex[:12]}"
     set_full_context_fixture(None, processing_tenant, _USER_ID)
@@ -334,11 +274,15 @@ async def test_async_job_question_returns_at_once_and_flags_the_inbox(processing
     assert status is not None
     assert status["status"] == "completed", status
     [item] = await get_results(job_id, offset=0, limit=10)
-    assert item["result"]["status"] == "needs_user_response", item
-    markers = await ConversationService.list_markers(conversation.id, user_id=_USER_ID, kind="needs_reply")
-    assert [marker.state for marker in markers] == ["active"], markers
-    assert markers[0].value["background"] is True
-    assert not await _question_is_pending(markers[0].value["request_id"])
+    assert item["result"]["status"] == "pending", item
+    async with get_async_session() as session:
+        rows = (
+            await session.execute(
+                sa.text("SELECT conversation_id, user_id, status FROM nonblocking_questions WHERE call_id=:call_id"),
+                {"call_id": call_id},
+            )
+        ).all()
+    assert [tuple(row) for row in rows] == [(conversation.id, _USER_ID, "pending")]
 
 
 # write_file / edit_file store a new attachment and no longer gate on approval (#1683).

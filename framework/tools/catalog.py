@@ -73,7 +73,7 @@ BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
 # Tools another tool cannot work without. ``resource_dependencies.tool_companions``
 # adds ``load_skill`` for every tool that declares ``@tool(required_skills=...)``.
 TOOL_COMPANIONS: dict[str, tuple[str, ...]] = {
-    "planning": ("update_plan",),
+    "planning": ("read_artifact", "update_artifact"),
     "save_as_file": (ARTIFACT_CREATOR_TOOL_NAME,),
     "retrieval": ("read_kb_document",),
 }

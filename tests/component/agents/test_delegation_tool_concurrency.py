@@ -17,12 +17,10 @@ from framework.context.tool_context import clear_context
 from framework.execution import tool_concurrency as capacity
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.question_manager import QuestionManager
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
-from tools.internal import ask_question as ask_question_module
 
 
 @pytest.fixture(autouse=True)
@@ -150,55 +148,6 @@ async def test_nested_delegations_share_capacity_and_all_results_reach_the_paren
     results = [message for message in context.conversation_history if message["role"] == "tool"]
     assert len(results) == 2
     assert all("three operations completed" in message["content"] for message in results)
-
-
-@pytest.mark.asyncio
-async def test_user_question_wait_does_not_block_child_work_with_only_one_operation_slot(monkeypatch):
-    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 1)
-    monkeypatch.setattr(settings, "TOOL_TENANT_CONCURRENCY_LIMIT", 1)
-    root = str(uuid4())
-
-    async def child() -> str:
-        return "child answered"
-
-    child_tool = Tool(name="child", description="Produce the answer", func=child, auth="internal")
-    manager = QuestionManager()
-    monkeypatch.setattr(ask_question_module, "get_question_manager", lambda: manager)
-    question_id = asyncio.get_running_loop().create_future()
-    user_id = canonical_test_user_id("concurrency-user")
-
-    async def ask():
-        events = []
-        async for event in ask_question_module.ask_question.get().run(
-            json.dumps({"questions": [{"id": "decision", "prompt": "Which option?", "allow_freeform": True}]}),
-            runtime=build_tool_runtime_context(
-                call_id=str(uuid4()),
-                root_call_id=root,
-                tenant_id="tenant-a",
-                user_id=user_id,
-                request_context=RuntimeContext(memory_enabled=False, interactive_client=True),
-            ),
-        ):
-            events.append(event)
-            if event.type == EventType.QUESTION_REQUIRED:
-                question_id.set_result(event.content["id"])
-        return events
-
-    task = asyncio.create_task(ask())
-    try:
-        request_id = await asyncio.wait_for(question_id, timeout=5)
-        events = await asyncio.wait_for(_run_tool(child_tool, root), timeout=5)
-        _assert_success(events)
-        assert next(event.content["result"] for event in events if event.type == EventType.END) == "child answered"
-        assert not task.done()
-        assert await manager.respond_to_question(request_id=request_id, responder=user_id, answers={"decision": "A"})
-        question_events = await asyncio.wait_for(task, timeout=5)
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-    _assert_success(question_events)
-    answered = [event.content for event in question_events if event.type == EventType.QUESTION_ANSWERED]
-    assert answered[0]["answers"] == {"decision": "A"}
 
 
 @pytest.mark.asyncio

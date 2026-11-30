@@ -21,7 +21,7 @@ from framework.artifacts.generation_errors import artifact_content_error_message
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.progress import artifact_result_delta_payload
-from framework.artifacts.specs import ArtifactContentValidationError
+from framework.artifacts.specs import ArtifactContentValidationError, get_content_edit_action
 from framework.database.base import ArtifactContentConflict
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -104,7 +104,10 @@ async def update_artifact(
     )
     if (
         ArtifactService.is_internal_artifact_type(current.artifact_type)
-        or not is_llm_authored_artifact_type(current.artifact_type)
+        or (
+            not is_llm_authored_artifact_type(current.artifact_type)
+            and get_content_edit_action(current.artifact_type) is None
+        )
         or not any(spec.name == current.artifact_type for spec in catalog)
     ):
         raise ToolError(

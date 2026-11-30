@@ -1,7 +1,7 @@
 """
 Model Council — a bounded multi-LLM debate tool.
 
-Convenes N council members (each a fresh ``ModelCouncilAgent`` sub-agent instance with its
+Convenes N council members (each a ``ModelCouncilAgent`` conversation with its
 own persona + seated model) to deliberate on a user question, then either synthesizes
 their transcript into a single well-reasoned answer or has every member vote on fixed
 options and tallies the ballots. Produces a ``model_council`` artifact that the receiving
@@ -36,9 +36,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field
 import json
 import math
-import random
 from typing import Annotated, Any, Literal, get_args
 
 import jiter
@@ -56,7 +56,6 @@ from framework.first_party.model_council.personas import (
     CAST_ASSEMBLED_TEMPLATE,
     CASTING_STATUS,
     COMPLETE_STATUS,
-    COUNCIL_ABSENT_LINES,
     COUNCIL_CANCELLED_STATUS,
     COUNCIL_DEGRADED_STATUS,
     COUNCIL_DEGRADED_SYNTHESIS,
@@ -96,7 +95,7 @@ from framework.first_party.model_council.prompts import (
 )
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import EventType
+from framework.models.executable import EventType, reserve_owned_seq_block
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
@@ -313,9 +312,7 @@ def _failed_turn_count(turns: list[dict[str, Any]]) -> int:
 def _active_turns(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return only the turns whose member actually spoke (``failed`` is falsey).
 
-    A failed member's turn carries a ``COUNCIL_ABSENT_LINES`` placeholder, not a
-    real position — feeding it to synthesis, the rapporteur or the voters would surface an
-    absence as if it were a stance. The all-failed case is short-circuited before
+    Failed turns contain no member contribution. The all-failed case is short-circuited before
     that final step runs (see the degraded path in ``model_council``), so this filter
     is only ever reached with at least one active turn.
     """
@@ -602,6 +599,16 @@ def _extract_error_message(error_event: Any) -> str:
     return str(content or "unknown error")
 
 
+@dataclass
+class MemberConversation:
+    """One council seat's ordinary agent and conversation history for this panel."""
+
+    agent: ModelCouncilAgent = field(default_factory=ModelCouncilAgent)
+    history: list[dict[str, Any]] = field(default_factory=list)
+    transcript_offset: int = 0
+    root_call_id: str | None = None
+
+
 async def _run_member_model_turn(
     model: str,
     message: str,
@@ -610,6 +617,7 @@ async def _run_member_model_turn(
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
+    conversation: MemberConversation,
 ) -> tuple[str, Exception | None]:
     """One council member turn on the member's seated ``model``.
 
@@ -622,21 +630,28 @@ async def _run_member_model_turn(
     ``cancel_call`` propagates into each council member sub-agent's ``_do`` loop instead
     of letting the debate run to completion on a cancelled session.
     """
-    debater = ModelCouncilAgent()
+    debater = conversation.agent
     debater._ensure_initialized()
 
     accumulated_text = ""
     final_end_event = None
     error_event = None
     try:
+        initial_seq, seq_block_end = (
+            await reserve_owned_seq_block(conversation_id) if conversation_id is not None else (None, None)
+        )
         async for event in debater.execute_as_tool(
             message=message,
             conversation_id=conversation_id,
             model=model,
             blocking=True,
             parent_call_id=parent_call_id,
+            root_call_id=conversation.root_call_id,
             message_id=message_id,
-            conversation_history=[],  # stateless; transcript is embedded in the message
+            conversation_history=conversation.history,
+            history_preloaded=True,
+            initial_seq=initial_seq,
+            seq_block_end=seq_block_end,
             verbose=False,
             cancellation_token=cancellation_token,
             request_context=RuntimeContext(
@@ -685,13 +700,14 @@ async def _invoke_member(
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
+    conversation: MemberConversation,
 ) -> tuple[str, bool]:
     """Prepend the persona to ``base_message`` and run the turn on the member's seated model.
 
     Shared by the debate (``_run_member_turn``) and independent
     (``_run_independent_member_turn``) callers. Returns ``(text, failed)``: the council
     member's contribution and ``False``, or, when the model fails or answers with nothing,
-    an absent-line placeholder and ``True``. No other model is tried.
+    an empty contribution and ``True``. No other model is tried.
     """
     message = f"{_persona_prefix(member)}{base_message}"
     text, error = await _run_member_model_turn(
@@ -702,6 +718,7 @@ async def _invoke_member(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        conversation=conversation,
     )
     if text:
         return text, False
@@ -714,7 +731,7 @@ async def _invoke_member(
             "error": redact_text(str(error), max_chars=240) if error else "empty_response",
         },
     )
-    return random.choice(COUNCIL_ABSENT_LINES).format(name=member["name"]), True
+    return "", True
 
 
 async def _run_member_turn(
@@ -730,16 +747,20 @@ async def _run_member_turn(
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
+    conversation: MemberConversation,
 ) -> tuple[str, bool]:
     """Invoke ModelCouncilAgent for a single council member's debate turn."""
     base_message = build_debater_user_prompt(
         question=question,
         cast=cast,
-        transcript=transcript,
+        transcript=(
+            [turn for turn in transcript[conversation.transcript_offset :] if turn["speaker"] != member["name"]]
+        ),
         round_num=round_num,
         total_rounds=total_rounds,
         is_final=is_final_round,
     )
+    conversation.transcript_offset = len(transcript)
     return await _invoke_member(
         member=member,
         base_message=base_message,
@@ -748,6 +769,7 @@ async def _run_member_turn(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        conversation=conversation,
     )
 
 
@@ -759,6 +781,7 @@ async def _run_independent_member_turn(
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
+    conversation: MemberConversation,
 ) -> tuple[str, bool]:
     """Invoke ModelCouncilAgent for a single council member's independent (no cross-talk) analysis."""
     base_message = build_independent_user_prompt(question)
@@ -770,6 +793,7 @@ async def _run_independent_member_turn(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        conversation=conversation,
     )
 
 
@@ -790,6 +814,7 @@ async def _run_visible_member_turn(
     parent_call_id: str | None,
     cancellation_token: Any,
     memory_enabled: bool,
+    conversation: MemberConversation,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """Append one visible council turn and stream the artifact/progress updates."""
     content["turns"].append(
@@ -832,6 +857,7 @@ async def _run_visible_member_turn(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        conversation=conversation,
     )
 
     content["turns"][-1]["argument"] = argument
@@ -896,6 +922,7 @@ async def run_panel_deliberation(
     message_id: str,
     conversation_id: str,
     parent_call_id: str | None,
+    root_call_id: str | None,
     tenant_id: str | None,
     cancellation_token: Any,
     memory_enabled: bool,
@@ -911,6 +938,7 @@ async def run_panel_deliberation(
     # --- 1. Cast the panel --------------------------------------------------
     cast = await _cast_council(llm_service, question, seating, deliberation_style, tenant_id)
 
+    conversations = {member["name"]: MemberConversation(root_call_id=root_call_id) for member in cast}
     content["cast"] = cast
     async for update in _emit_phase(
         artifact_id=artifact_id,
@@ -942,6 +970,7 @@ async def run_panel_deliberation(
             for member in cast:
                 async for update in _run_visible_member_turn(
                     member=member,
+                    conversation=conversations[member["name"]],
                     question=question,
                     cast=cast,
                     content=content,
@@ -990,6 +1019,7 @@ async def run_panel_deliberation(
 
             async for update in _run_visible_member_turn(
                 member=cast_by_name[decision["next_speaker"]],
+                conversation=conversations[decision["next_speaker"]],
                 question=question,
                 cast=cast,
                 content=content,
@@ -1040,6 +1070,7 @@ async def run_panel_deliberation(
         async def _analyze(index: int, member: dict[str, str]) -> tuple[int, str, bool]:
             text, failed = await _run_independent_member_turn(
                 member=member,
+                conversation=conversations[member["name"]],
                 question=question,
                 conversation_id=conversation_id,
                 message_id=message_id,
@@ -1655,6 +1686,7 @@ async def model_council(
             message_id=message_id,
             conversation_id=conversation_id,
             parent_call_id=parent_call_id,
+            root_call_id=runtime.execution.root_call_id,
             tenant_id=tenant_id,
             cancellation_token=cancellation_token,
             memory_enabled=memory_enabled,

@@ -17,7 +17,7 @@ SELECTED_TOOLS_FIELD_DESCRIPTION = (
     "Run-scoped callable selection. Omit or set null to use the agent's full runtime catalog of registered tools and "
     "related sub-agents; pass an empty list to disable every callable for this run; "
     "pass a non-empty list of exact callable names or IDs to request that catalog subset. Selecting planning also "
-    "includes its update_plan lifecycle companion when visible for the run. Unknown or catalog-absent entries are "
+    "includes its update_artifact lifecycle companion when visible for the run. Unknown or catalog-absent entries are "
     "rejected; context-limited callables remain subject to runtime visibility."
 )
 

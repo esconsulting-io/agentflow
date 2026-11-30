@@ -23,6 +23,7 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.services.tool_service import ToolService
+from tools.internal.planning import planning
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -44,8 +45,7 @@ async def state(monkeypatch):
         "search_attachment_text",
         "read_attachment",
         "get_mention_context",
-        "planning",
-        "update_plan",
+        planning.get().name,
         "list_mcp_resources",
         "read_mcp_resource",
         "message_agent",
@@ -70,7 +70,7 @@ async def state(monkeypatch):
                     id=planning_skill_id,
                     name="planning",
                     description="Plan playbook",
-                    required_tools=["planning", "update_plan"],
+                    required_tools=["planning", "update_artifact"],
                 )
             )
         for name in names:
@@ -334,23 +334,21 @@ async def test_planning_is_optional_and_its_updater_follows_assignment_lifecycle
     db, root, _ = state
     await sync_agent_tool_requirements(db, agent_ids=[root])
     assert "planning" not in await assignments(db, root)
-    assert "update_plan" not in await assignments(db, root)
+    assert "update_artifact" not in await assignments(db, root)
     await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
-    updater = (await assignments(db, root))["update_plan"]
+    updater = (await assignments(db, root))["update_artifact"]
     assert updater.is_active is True
-    assert updater.config["_required_by"] == ["Artifact: draft_plan", "Skill: planning", "Tool: planning"]
-    with pytest.raises(RequiredToolError, match="Tool: planning"):
-        await db.unassign_tool_from_agent(root, await tool_id(db, "update_plan"))
+    assert updater.config["_required_by"] == ["Artifacts", "Skill: planning"]
+    with pytest.raises(RequiredToolError, match="Artifacts, Skill: planning"):
+        await db.unassign_tool_from_agent(root, await tool_id(db, "update_artifact"))
     await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
-    assert "update_plan" not in await assignments(db, root)
-    await db.assign_tool_to_agent(root, await tool_id(db, "update_plan"))
+    assert "update_artifact" not in await assignments(db, root)
+    await db.assign_tool_to_agent(root, await tool_id(db, "update_artifact"))
     await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
-    # An explicitly selected updater includes the plan artifact, whose producer is the planning tool.
-    with pytest.raises(RequiredToolError, match="Artifact: draft_plan"):
-        await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
+    # The generic editor has no plan-specific producer dependency.
+    await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
     rows = await assignments(db, root)
-    assert rows["planning"].is_active is True
-    assert rows["update_plan"].assignment_source == "user"
+    assert rows["update_artifact"].assignment_source == "user"
 
 
 async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_implicit_chain(state):
@@ -366,11 +364,11 @@ async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_im
     await db.assign_skill(root, skill_id)
     rows = await assignments(db, root)
     assert rows["planning"].is_active is True
-    assert rows["update_plan"].is_active is True
-    assert rows["update_plan"].config["_required_by"] == ["Artifact: draft_plan", "Skill: planning", "Tool: planning"]
+    assert rows["update_artifact"].is_active is True
+    assert rows["update_artifact"].config["_required_by"] == ["Artifacts", "Skill: planning"]
     await db.unassign_skill(root, skill_id)
     rows = await assignments(db, root)
-    assert {"planning", "update_plan", "load_skill"}.isdisjoint(rows)
+    assert {"planning", "update_artifact", "load_skill"}.isdisjoint(rows)
 
 
 @pytest.mark.parametrize("inactive", [False, True], ids=["active-owner", "inactive-owner"])

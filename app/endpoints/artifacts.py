@@ -108,7 +108,7 @@ class PlanStepOp(UserStepUpdate):
 
     Inherits ``UserStepUpdate`` fields and validation (patterns, lengths, ``extra=forbid``)
     so the op vocabulary has one definition; only the wire casing differs from the
-    snake_case the agent's ``update_plan`` tool uses.
+    snake_case the agent's ``update_artifact`` tool uses.
     """
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")

@@ -526,9 +526,8 @@ def _resolve_selected_tools_for_request(
 
     ``None`` resolves to the full assigned catalog, an empty list resolves to
     no tools, and a non-empty list resolves to the requested assigned subset.
-    Selecting ``planning`` also resolves its assigned ``update_plan`` lifecycle
-    companion. ``tool_choice`` and ``tool_approval_policies`` validate against
-    that same resolved set.
+    Tool selections also include their assigned catalog companions. ``tool_choice`` and
+    ``tool_approval_policies`` validate against that same resolved set.
     """
     try:
         return tool_catalog.resolve_selected_tool_names(request.selected_tools, request_context=request_context)

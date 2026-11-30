@@ -40,7 +40,7 @@ Tool export requires authoring permission. A tool with locked or bound arguments
 | Artifact | Required resources / inclusion |
 | --- | --- |
 | `report` | Report preparation skill and spec loader. Included by report preparation; the sole new-agent artifact default. |
-| `draft_plan` | Planning skill, `planning`, `update_plan`. Included by Planning tool or skill. Tool-produced. |
+| `draft_plan` | Planning skill, `planning`, `update_artifact`. Included by Planning tool or skill. Tool-produced. |
 | `html_canvas` | HTML canvas skill, its template companion, creator, skill and spec loaders. Included by creator or skill. |
 | `motion_html_canvas` | Motion canvas skill, its template companion, creator, skill and spec loaders. Included by creator or skill. |
 | `podcast_episode` | Podcast production skill and spec loader. Included by the skill. Authored inline; the server records its audio after it is saved. |

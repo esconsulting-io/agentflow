@@ -257,8 +257,6 @@ logger = get_logger()
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 # Throttle conversation-row locks during streaming. The terminal checkpoint flushes any remaining text.
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 1.0
-PLANNING_TOOL_NAME = "planning"
-UPDATE_PLAN_TOOL_NAME = "update_plan"
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
 _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
@@ -1552,12 +1550,15 @@ class Agent(PromptMixin, Executable):
                 self._validate_selected_tool_filter_entries(selected_tools)
                 tool_filter = list(selected_tools)
                 selected_tool_names = set(self.tool_manager.get_filtered_tools(tool_filter=tool_filter, format="names"))
-                if (
-                    PLANNING_TOOL_NAME in selected_tool_names
-                    and UPDATE_PLAN_TOOL_NAME not in selected_tool_names
-                    and self.tool_manager.get_tool(UPDATE_PLAN_TOOL_NAME) is not None
-                ):
-                    tool_filter.append(UPDATE_PLAN_TOOL_NAME)
+                from framework.services.resource_dependencies import ResourceGraph, resource_closure
+                from framework.tools.catalog import TOOL_COMPANIONS
+
+                graph: ResourceGraph = {
+                    ("tool", name): {("tool", companion) for companion in companions}
+                    for name, companions in TOOL_COMPANIONS.items()
+                }
+                required = resource_closure({("tool", name) for name in selected_tool_names}, graph)
+                tool_filter.extend(name for _, name in sorted(required) if self.tool_manager.get_tool(name) is not None)
                 tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=tool_filter)
         else:
             tools = self.tool_definitions
@@ -5251,7 +5252,8 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
         conversation_part_ids_appended_as_continuations: set[str],
-    ) -> AsyncIterator[tuple[Event | None, TurnOutcome | None]]:
+        final_turn: bool = False,
+    ) -> AsyncGenerator[tuple[Event | None, TurnOutcome | None], None]:
         """Run one turn: cancellation/injection check → chat → tools-or-done.
 
         Yields ``(event, outcome)`` tuples; on every yield at least one
@@ -5273,7 +5275,8 @@ class Agent(PromptMixin, Executable):
 
         if context.cancellation_token and context.cancellation_token.is_set():
             raise OperationCancelled(context.call_id)
-        ts.turn += 1
+        if not final_turn:
+            ts.turn += 1
         await self._checkpoint_delegated_turn_budget(context, run_state)
 
         should_check_inputs = bool(context.conversation_id) and not run_state.is_blocking_sub_agent
@@ -5400,14 +5403,15 @@ class Agent(PromptMixin, Executable):
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
             turn_params = run_state.params
+            if final_turn:
+                turn_params = dataclasses.replace(turn_params, tool_choice="none")
             if ts.response_guardrail_attempts:
                 turn_params = dataclasses.replace(turn_params, tool_choice="none")
             # Rejected final candidates must not survive a crash as visible
             # checkpoints. Persist only after response-format and blocking
             # guardrail checks approve the candidate.
-            turn_budget_warning_message = self._append_turn_budget_warning_message(
-                context=context,
-                run_state=run_state,
+            turn_budget_warning_message = (
+                None if final_turn else self._append_turn_budget_warning_message(context=context, run_state=run_state)
             )
             turn_stream_started_at = ts.turn_stream_started_at
             if turn_stream_started_at is None:
@@ -5453,6 +5457,7 @@ class Agent(PromptMixin, Executable):
                     streamed_visible_content_to_client=streamed_visible_content_to_client,
                     turn_stream_started_at=turn_stream_started_at,
                     attempt_start_assistant_part_id=attempt_start_assistant_part_id,
+                    forced_final=final_turn,
                 ):
                     yield retry_event, None
                 yield None, TurnOutcome.CONTINUE
@@ -5465,12 +5470,20 @@ class Agent(PromptMixin, Executable):
                     raise
                 ts.artifact_contract_repaired = True
                 await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
-                ts.refund_unproductive_turn()
+                if final_turn:
+                    ts.forced_final_attempts -= 1
+                else:
+                    ts.refund_unproductive_turn()
                 await self._checkpoint_delegated_turn_budget(context, run_state)
                 context.conversation_history.append(
                     _active_turn_system_message(
-                        f"Your reply was not delivered: {exc} Create the artifact with its tool before "
-                        "presenting it, or remove the reference, and reply again."
+                        f"Your reply was not delivered: {exc} "
+                        + (
+                            "Remove the unresolved artifact reference and reply again."
+                            if final_turn
+                            else "Create the artifact with its tool before presenting it, "
+                            "or remove the reference, and reply again."
+                        )
                     )
                 )
                 yield (
@@ -5506,6 +5519,14 @@ class Agent(PromptMixin, Executable):
         if ts.response_guardrail_attempts and turn_result.tool_calls:
             yield _response_guardrail_evaluation_error_event(context), TurnOutcome.FAIL
             return
+
+        if final_turn and turn_result.generation_feedback is not None:
+            yield _generated_content_validation_error_event(context), TurnOutcome.FAIL
+            return
+
+        if final_turn and turn_result.tool_calls:
+            self._record_forced_final_dropped_tool_calls(context, turn_result.tool_calls)
+            turn_result.tool_calls = []
 
         if turn_result.generation_feedback is not None:
             logger.warning(
@@ -5577,9 +5598,10 @@ class Agent(PromptMixin, Executable):
                     )
                 context.conversation_history.append(_active_turn_system_message(assessment.feedback))
                 if assessment.generation_rejected:
-                    ts.refund_unproductive_turn()
+                    if not final_turn:
+                        ts.refund_unproductive_turn()
                     await self._checkpoint_delegated_turn_budget(context, run_state)
-                else:
+                elif not final_turn:
                     run_state.turn_budget.grant_response_guardrail_extension()
                 yield None, TurnOutcome.CONTINUE
                 return
@@ -5589,8 +5611,8 @@ class Agent(PromptMixin, Executable):
                 yield buffered, None
             persist_phase = TracePhase.start(
                 context,
-                "persist_final_response",
-                "Persist final response",
+                "persist_forced_final_response" if final_turn else "persist_final_response",
+                "Persist forced final response" if final_turn else "Persist final response",
                 input_data={
                     "final": True,
                 },
@@ -5602,8 +5624,8 @@ class Agent(PromptMixin, Executable):
                     context=context,
                     run_state=run_state,
                     turn_result=turn_result,
-                    phase_text="final",
-                    phase_reasoning="final_reasoning",
+                    phase_text="final_no_tools" if final_turn else "final",
+                    phase_reasoning="final_no_tools_reasoning" if final_turn else "final_reasoning",
                     is_final=True,
                 )
             except Exception as exc:
@@ -5644,7 +5666,8 @@ class Agent(PromptMixin, Executable):
             # increment back: the next loop iteration re-increments to the
             # same number and the retry reuses this budget slot instead of
             # silently consuming one of the user's ``max_turns``.
-            ts.refund_unproductive_turn()
+            if not final_turn:
+                ts.refund_unproductive_turn()
             await self._checkpoint_delegated_turn_budget(context, run_state)
             backoff_seconds = _empty_response_retry_backoff(ts.empty_response_retries)
             async for retry_event in self._emit_turn_retry_backoff(
@@ -5657,6 +5680,10 @@ class Agent(PromptMixin, Executable):
             ):
                 yield retry_event, None
             yield None, TurnOutcome.CONTINUE
+            return
+
+        if final_turn:
+            yield None, TurnOutcome.FAIL
             return
 
         model_name = run_state.params.model or self.config.llm_config.get("model", "unknown")
@@ -6672,217 +6699,60 @@ class Agent(PromptMixin, Executable):
         retries. Exhaustion leaves the run incomplete rather than publishing an
         unvalidated earlier draft.
         """
-        response_format = run_state.params.response_format
-        response_guardrails = run_state.guardrail_execution_plan.response_blocking
-        has_private_final_candidate = bool(response_format is not None or response_guardrails)
-        # Steer the wrap-up as a temporary trailing message so Responses API
-        # continuations deliver it after any pending tool outputs.
-        forced_final_message = _active_turn_system_message(
-            "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
-            + _forced_final_wrap_up_directive(
-                response_format,
-                run_state.request_context.agent_invocation_mode,
-            )
-        )
-        forced_params = dataclasses.replace(run_state.params, tool_choice="none")
-        # Temporary steering turn; carries no DB part seq.
-        context.conversation_history.append(forced_final_message)
-        temporary_messages = [forced_final_message]
-
-        def _remove_temporary_messages() -> None:
-            history = context.conversation_history
-            for temporary_message in temporary_messages:
-                message_index = next(
-                    (i for i, message in enumerate(history) if message is temporary_message),
-                    None,
-                )
-                if message_index is not None:
-                    history.pop(message_index)
-
-        forced_result: ChatTurnResult | None = None
-        forced_buffered_events: list[Event] = []
         ts = run_state.turn_state
+        response_format = run_state.params.response_format
+        steering = _active_turn_system_message(
+            "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
+            + _forced_final_wrap_up_directive(response_format, run_state.request_context.agent_invocation_mode)
+        )
+        original_messages = {id(message) for message in context.conversation_history}
+        context.conversation_history.append(steering)
+        if ts.forced_final_attempt_limit == 0:
+            ts.forced_final_attempt_limit = (
+                1
+                + _EMPTY_RESPONSE_MAX_RETRIES
+                + run_state.turn_budget.response_guardrail_extension_limit
+                + ts.generation_repairs_remaining
+            )
+        # The final turn uses the ordinary candidate, retry and persistence path.
+        # Only its admission budget and permission to call tools differ.
+        ts.empty_response_retries = ts.forced_final_empty_retries
+        ts.response_guardrail_attempts = ts.forced_final_guardrail_retries
         try:
-            if ts.forced_final_attempt_limit == 0:
-                ts.forced_final_attempt_limit = (
-                    1
-                    + _EMPTY_RESPONSE_MAX_RETRIES
-                    + run_state.turn_budget.response_guardrail_extension_limit
-                    + run_state.turn_state.generation_repairs_remaining
-                )
             while ts.forced_final_attempts < ts.forced_final_attempt_limit:
                 ts.forced_final_attempts += 1
+                outcome = TurnOutcome.CONTINUE
+                terminal_error = False
+                async with contextlib.aclosing(
+                    self._run_turn(
+                        context=context,
+                        run_state=run_state,
+                        conversation_part_ids_appended_as_continuations=set(),
+                        final_turn=True,
+                    )
+                ) as turn_stream:
+                    async for event, turn_outcome in turn_stream:
+                        if event is not None:
+                            terminal_error = terminal_error or event.type == EventType.ERROR
+                            yield event
+                        if turn_outcome is not None:
+                            outcome = turn_outcome
+                ts.forced_final_empty_retries = ts.empty_response_retries
+                ts.forced_final_guardrail_retries = ts.response_guardrail_attempts
                 await self._checkpoint_delegated_turn_budget(context, run_state)
-                forced_result = None
-                forced_buffered_events = []
-                streamed_visible_content_to_client = False
-                attempt_start_assistant_part_id = context.assistant_message_state_part_id
-                if ts.turn_stream_started_at is None:
-                    ts.turn_stream_started_at = time.perf_counter()
-                try:
-                    turn_stream = self._process_chat_turn(
-                        context,
-                        durable_stream=not has_private_final_candidate,
-                        params=forced_params,
-                        request_context=run_state.request_context,
-                        system_messages=run_state.system_messages,
-                        tools=run_state.tools,
-                        injection_invariants=run_state.injection_invariants,
-                        allowed_artifact_types=run_state.allowed_artifact_types,
-                        resolved_tenant_model=run_state.resolved_tenant_model,
-                        context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
-                    )
-                    async with contextlib.aclosing(turn_stream) as owned_stream:
-                        async for event, result in owned_stream:
-                            if event is not None:
-                                if has_private_final_candidate and _is_client_visible_content_delta(event):
-                                    if response_format is None:
-                                        forced_buffered_events.append(event)
-                                else:
-                                    if _is_client_visible_content_delta(event):
-                                        streamed_visible_content_to_client = True
-                                    yield event
-                            if result is not None:
-                                forced_result = result
-                except (StreamIdleTimeout, ResponsesPreOutputEOFError, *interactive_retryable_errors()) as exc:
-                    async for retry_event in self._retry_pre_output_stream(
-                        context=context,
-                        run_state=run_state,
-                        exc=exc,
-                        streamed_visible_content_to_client=streamed_visible_content_to_client,
-                        turn_stream_started_at=ts.turn_stream_started_at,
-                        attempt_start_assistant_part_id=attempt_start_assistant_part_id,
-                        forced_final=True,
-                    ):
-                        yield retry_event
-                    continue
-                except ArtifactPresentationContractError as exc:
-                    if ts.artifact_contract_repaired:
-                        raise
-                    ts.artifact_contract_repaired = True
-                    await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
-                    ts.forced_final_attempts -= 1
-                    await self._checkpoint_delegated_turn_budget(context, run_state)
-                    feedback = _active_turn_system_message(
-                        f"Your reply was not delivered: {exc} Remove the unresolved artifact reference and reply again."
-                    )
-                    context.conversation_history.append(feedback)
-                    temporary_messages.append(feedback)
-                    yield self._turn_status_event(
-                        context,
-                        {
-                            "status": "repairing_artifact_contract",
-                            "error_type": type(exc).__name__,
-                            RESULT_SEGMENT_DISCARD_KEY: context.call_id,
-                        },
-                    )
-                    continue
-                if forced_result is None:
-                    raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
-                completion_event = self._complete_model_turn(context, forced_result, turn=ts.turn)
-                if completion_event is not None:
-                    yield completion_event
-                if forced_result.generation_feedback is not None:
-                    # The turn budget is spent and the wrap-up still failed validation.
-                    yield _generated_content_validation_error_event(context)
+                if outcome is TurnOutcome.COMPLETED:
+                    ts.completed = True
                     return
-                if forced_result.tool_calls:
-                    self._record_forced_final_dropped_tool_calls(context, forced_result.tool_calls)
-                if forced_result.content:
-                    assessment = None
-                    async for assessment_event, assessment_result in self._assess_final_candidate(
-                        context=context,
-                        run_state=run_state,
-                        turn_result=forced_result,
-                        response_format=response_format,
-                        response_guardrails=response_guardrails,
-                        response_guardrail_attempts=ts.forced_final_guardrail_retries,
-                    ):
-                        if assessment_event is not None:
-                            yield assessment_event
-                        if assessment_result is not None:
-                            assessment = assessment_result
-                    if assessment is None:
-                        raise RuntimeError("Final candidate assessment did not return a result")
-                    ts.forced_final_guardrail_retries = assessment.response_guardrail_attempts
-                    if assessment.terminal_event is not None:
-                        yield assessment.terminal_event
+                if outcome is TurnOutcome.FAIL:
+                    if terminal_error:
                         return
-                    if assessment.feedback is not None:
-                        if response_guardrails or assessment.generation_rejected:
-                            rejected_message = {
-                                "role": MessageRole.USER,
-                                "content": "Rewrite this rejected draft according to the validation feedback:\n"
-                                + forced_result.content,
-                                ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
-                            }
-                            context.conversation_history.append(rejected_message)
-                            temporary_messages.append(rejected_message)
-                        feedback_message = _active_turn_system_message(assessment.feedback)
-                        context.conversation_history.append(feedback_message)
-                        temporary_messages.append(feedback_message)
-                        continue
                     break
-                if ts.forced_final_empty_retries < _EMPTY_RESPONSE_MAX_RETRIES:
-                    ts.forced_final_empty_retries += 1
-                    logger.warning(
-                        f"Forced final turn returned empty response, retrying (attempt {ts.forced_final_empty_retries})"
-                    )
-                    yield self._turn_status_event(
-                        context, _empty_response_retry_status_content(ts.forced_final_empty_retries)
-                    )
-                    await asyncio.sleep(_empty_response_retry_backoff(ts.forced_final_empty_retries))
-                    continue
-                break
         finally:
-            _remove_temporary_messages()
-
-        if forced_result is not None and forced_result.content:
-            await self._publish_turn_artifacts(context, forced_result)
-            persist_phase = TracePhase.start(
-                context,
-                "persist_forced_final_response",
-                "Persist forced final response",
-                input_data={"final": True},
-            )
-            yield persist_phase.start_event()
-            final_response_event = (
-                _build_final_response_delta(context, forced_result) if response_format is not None else None
-            )
-            try:
-                await self._persist_final_assistant_turn(
-                    context=context,
-                    run_state=run_state,
-                    turn_result=forced_result,
-                    phase_text="final_no_tools",
-                    phase_reasoning="final_no_tools_reasoning",
-                    is_final=True,
-                )
-            except Exception as exc:
-                yield await _complete_trace_phase(context, persist_phase, success=False, exc=exc)
-                raise
-            for buffered_event in forced_buffered_events:
-                yield buffered_event
-            if final_response_event is not None:
-                yield final_response_event
-            self._record_final_finish_reason(context, forced_result.finish_reason)
-            if forced_result.finish_reason == "length":
-                yield self._response_length_limit_event(context)
-            yield await _complete_trace_phase(
-                context,
-                persist_phase,
-                result={
-                    "content_characters": len(forced_result.content),
-                    "reasoning_characters": len(forced_result.reasoning or ""),
-                },
-            )
-            self._schedule_background_response_guardrails(
-                content=_public_turn_content(forced_result),
-                context=context,
-                run_state=run_state,
-            )
-            run_state.turn_state.completed = True
-            return
+            context.conversation_history[:] = [
+                message
+                for message in context.conversation_history
+                if id(message) in original_messages or not message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY)
+            ]
 
         yield Event.error(
             call_id=context.call_id,

@@ -568,29 +568,29 @@ class TestAgentSelectedToolResolution:
     def test_explicit_empty_selection_disables_all_tools(self):
         assert self.agent.resolve_selected_tool_names([]) == set()
 
-    def test_planning_selection_includes_update_plan_pair(self):
+    def test_planning_selection_includes_update_artifact_pair(self):
         self._register_tool("planning", "planning-tool-id")
-        self._register_tool("update_plan", "update-plan-tool-id")
+        self._register_tool("update_artifact", "update-artifact-tool-id")
 
         resolved_names = self.agent.resolve_selected_tool_names(["planning"])
 
-        assert resolved_names == {"planning", "update_plan"}
+        assert resolved_names == {"planning", "update_artifact"}
 
-    def test_planning_selection_by_id_includes_update_plan_pair(self):
+    def test_planning_selection_by_id_includes_update_artifact_pair(self):
         self._register_tool("planning", "planning-tool-id")
-        self._register_tool("update_plan", "update-plan-tool-id")
+        self._register_tool("update_artifact", "update-artifact-tool-id")
 
         resolved_names = self.agent.resolve_selected_tool_names(["planning-tool-id"])
 
-        assert resolved_names == {"planning", "update_plan"}
+        assert resolved_names == {"planning", "update_artifact"}
 
-    def test_update_plan_selection_does_not_add_planning(self):
+    def test_update_artifact_selection_does_not_add_planning(self):
         self._register_tool("planning", "planning-tool-id")
-        self._register_tool("update_plan", "update-plan-tool-id")
+        self._register_tool("update_artifact", "update-artifact-tool-id")
 
-        resolved_names = self.agent.resolve_selected_tool_names(["update_plan"])
+        resolved_names = self.agent.resolve_selected_tool_names(["update_artifact"])
 
-        assert resolved_names == {"update_plan"}
+        assert resolved_names == {"update_artifact"}
 
     def test_rejects_unknown_selected_tool_entries(self):
         with pytest.raises(ValueError, match="Unknown selected_tools entries for agent 'TestAgent': missing-tool"):

@@ -41,7 +41,7 @@ def test_new_agent_defaults_leave_requirements_to_agent_configuration() -> None:
     assert is_default_for_new_agent("message_sub_agent") is False
     assert is_default_for_new_agent("get_cached_result") is False
     assert is_default_for_new_agent("planning") is False
-    assert is_default_for_new_agent("update_plan") is False
+    assert is_default_for_new_agent("update_artifact") is True
     assert is_default_for_new_agent("retrieval") is False
     assert is_default_for_new_agent("read_kb_document") is False
     assert all(not is_default_for_new_agent(name) for name in GOAL_STATE_TOOL_NAMES)

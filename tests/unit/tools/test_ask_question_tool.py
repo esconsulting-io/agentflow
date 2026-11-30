@@ -7,89 +7,20 @@ fail at least one assertion here.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from types import SimpleNamespace
 
 from jsonschema import ValidationError as JsonSchemaValidationError, validate
 import pytest
 
-from framework.context.tool_context import current_interactive_client
 from framework.models.executable import EventType
-from framework.models.question_models import QuestionItem, QuestionOption, QuestionRequest, QuestionResponse
+from framework.models.question_models import QuestionItem, QuestionOption, QuestionRequest
 from framework.services.agent_chat_runtime import auto_skip_pending_question_requests
 from framework.services.question_manager import QuestionManager
-from framework.tools.runtime_context import RuntimeContext, build_tool_runtime_context
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import ask_question as ask_question_module
 
 pytestmark = [pytest.mark.asyncio]
-
-
-def _choice_questions() -> list[dict]:
-    return [
-        {
-            "id": "q1",
-            "prompt": "Pick one",
-            "options": [
-                {"id": "a", "label": "Option A"},
-                {"id": "b", "label": "Option B"},
-            ],
-        }
-    ]
-
-
-def _freeform_question(**overrides) -> dict:
-    payload = {"id": "details", "prompt": "What details should I use?", "allow_freeform": True}
-    payload.update(overrides)
-    return payload
-
-
-def _result_payload(events) -> dict:
-    return next(
-        event.content
-        for event in events
-        if event.type == EventType.DELTA and isinstance(event.content, dict) and "status" in event.content
-    )
-
-
-async def _run_ask_question(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    response: QuestionResponse,
-    interactive: bool = True,
-    questions: list[dict] | None = None,
-):
-    class StubQuestionManager:
-        def register_request(self, request):
-            future = asyncio.get_running_loop().create_future()
-            future.set_result(
-                QuestionResponse(
-                    request_id=request.id,
-                    responder=response.responder,
-                    answers=response.answers,
-                    timed_out=response.timed_out,
-                    skipped=response.skipped,
-                )
-            )
-            return future
-
-        async def cancel_request(self, _request_id: str) -> bool:
-            return True
-
-    monkeypatch.setattr(ask_question_module, "get_question_manager", lambda: StubQuestionManager())
-    tool = ask_question_module.ask_question.get()
-    return [
-        event
-        async for event in tool.run(
-            runtime=build_tool_runtime_context(
-                call_id="call_question",
-                request_context=RuntimeContext(memory_enabled=True, interactive_client=interactive),
-            ),
-            input=json.dumps({"questions": questions or _choice_questions()}),
-            stream=True,
-            verbose=False,
-        )
-    ]
 
 
 async def test_respond_rejects_empty_answers_skip_resolves_without_them():
@@ -198,38 +129,3 @@ async def test_questions_items_must_be_objects_not_strings(monkeypatch: pytest.M
     assert isinstance(content, dict)
     message = str(content.get("error_message") or content).lower()
     assert "dictionary" in message or "object" in message or "validation" in message
-
-
-async def test_ask_question_closing_after_question_event_cancels_request(monkeypatch: pytest.MonkeyPatch):
-    cancelled_requests: list[str] = []
-
-    class FakeManager:
-        def __init__(self) -> None:
-            self.request_id = ""
-
-        def register_request(self, request):
-            self.request_id = request.id
-            return asyncio.get_running_loop().create_future()
-
-        async def cancel_request(self, request_id: str):
-            cancelled_requests.append(request_id)
-            return True
-
-    manager = FakeManager()
-    monkeypatch.setattr(ask_question_module, "get_question_manager", lambda: manager)
-
-    generator = ask_question_module.ask_question(
-        [_freeform_question()],
-        runtime=build_tool_runtime_context(
-            call_id="call_question",
-            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
-        ),
-    )
-    interactive_token = current_interactive_client.set(True)
-    try:
-        first = await generator.__anext__()
-        assert first.type == EventType.QUESTION_REQUIRED
-        await generator.aclose()
-    finally:
-        current_interactive_client.reset(interactive_token)
-    assert cancelled_requests == [manager.request_id]

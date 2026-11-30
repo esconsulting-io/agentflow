@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, TypeGuard
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_validator
 
 from framework.database.base import ArtifactData
-from framework.exceptions import OptimisticLockError, ToolError
+from framework.exceptions import OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.tools.clean_validation import AppliesWhen, ToolArgumentModel
@@ -78,7 +78,7 @@ def plan_step_id(index: int) -> str:
 def build_plan_steps(contents: list[str]) -> list[dict[str, Any]]:
     """Build the ordered ``draft_plan`` step objects from a list of step bodies.
 
-    Step ids are the deterministic ``step_N`` sequence (``update_plan`` targets them),
+    Step ids are the deterministic ``step_N`` sequence (artifact edits retain them),
     every step starts ``pending``, and ``order`` equals the list index per the contract.
     """
     return [
@@ -90,7 +90,7 @@ def build_plan_steps(contents: list[str]) -> list[dict[str, Any]]:
 def build_plan_content(title: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
     """Assemble a fresh ``draft_plan`` content dict: version, title, and steps.
 
-    The artifact row id is the plan's only identifier (``update_plan`` keys on it), so
+    The artifact row id is the plan's only identifier (``update_artifact`` keys on it), so
     content carries no separate id. Legacy rows may also hold ``plan_uuid``/``original_query``;
     readers tolerate those extra keys, but new plans do not write them.
     """
@@ -229,29 +229,6 @@ _POSITIONAL_OPERATIONS = (PlanOperation.ADD_STEP.value, PlanOperation.MOVE_STEP.
 _CONTENT_OPERATIONS = (PlanOperation.ADD_STEP.value, PlanOperation.UPDATE_STEP.value)
 
 
-class StepUpdate(ToolArgumentModel):
-    """An agent-facing plan update operation."""
-
-    operation: Literal[
-        PlanOperation.ADD_STEP,
-        PlanOperation.UPDATE_STEP,
-        PlanOperation.REMOVE_STEP,
-        PlanOperation.MOVE_STEP,
-        PlanOperation.START_STEP,
-        PlanOperation.COMPLETE_STEP,
-    ]
-    step_id: Annotated[
-        PlanStepId | None,
-        AppliesWhen(
-            "operation",
-            ("update_step", "remove_step", "move_step", "start_step", "complete_step"),
-            required=True,
-        ),
-    ] = None
-    step_content: Annotated[PlanStepContent | None, AppliesWhen("operation", _CONTENT_OPERATIONS, required=True)] = None
-    new_index: Annotated[int | None, AppliesWhen("operation", _POSITIONAL_OPERATIONS)] = None
-
-
 class UserStepUpdate(ToolArgumentModel):
     """A user-facing plan update operation."""
 
@@ -270,8 +247,6 @@ class UserStepUpdate(ToolArgumentModel):
     new_index: Annotated[int | None, AppliesWhen("operation", _POSITIONAL_OPERATIONS)] = None
     status: Annotated[StepStatus | None, AppliesWhen("operation", ("set_status",), required=True)] = None
 
-
-PlanUpdates = Annotated[list[StepUpdate], Field(min_length=1, max_length=MAX_PLAN_UPDATES)]
 
 # (artifact_id, new content, expected version) -> stored artifact, or None if it vanished.
 PersistPlanFn = Callable[[str, dict[str, Any], int], Awaitable[ArtifactData | None]]
@@ -297,27 +272,24 @@ def _set_step_status(steps: list[dict[str, Any]], step_id: str, status: str) -> 
     _find_step(steps, step_id)["status"] = status
 
 
-def _step_content(update: StepUpdate | UserStepUpdate) -> str:
+def _step_content(update: UserStepUpdate) -> str:
     assert update.step_content is not None  # AppliesWhen requires step_content for add_step and update_step
     content = update.step_content.strip()
     if not content:
-        raise ToolError(
-            tool_name="update_plan", message=f"step_content is required for {update.operation.value} operation"
-        )
+        raise UserPlanOpError(f"step_content is required for {update.operation.value} operation")
     return content
 
 
-def _step_id(update: StepUpdate | UserStepUpdate) -> str:
+def _step_id(update: UserStepUpdate) -> str:
     assert update.step_id is not None  # AppliesWhen requires step_id for every operation except add_step
     return update.step_id
 
 
-def _position(update: StepUpdate | UserStepUpdate, *, last: int) -> int:
+def _position(update: UserStepUpdate, *, last: int) -> int:
     assert update.new_index is not None
     if not 0 <= update.new_index <= last:
-        raise ToolError(
-            tool_name="update_plan",
-            message=(
+        raise UserPlanOpError(
+            (
                 f"new_index {update.new_index} is out of range for {update.operation.value}: "
                 f"use a position from 0 to {last}"
             ),
@@ -325,7 +297,7 @@ def _position(update: StepUpdate | UserStepUpdate, *, last: int) -> int:
     return update.new_index
 
 
-def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpdate) -> list[dict[str, Any]]:
+def _apply_update(steps: list[dict[str, Any]], update: UserStepUpdate) -> list[dict[str, Any]]:
     """Apply a single update operation to the steps list. Returns the (possibly new) list.
 
     ``new_index`` (used by ``add_step`` and ``move_step``) is a 0-based target position
@@ -374,25 +346,19 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
     elif op == PlanOperation.MOVE_STEP:
         step_id = _step_id(update)
         if update.new_index is None:
-            raise ToolError(tool_name="update_plan", message="new_index is required for move_step operation")
+            raise UserPlanOpError("new_index is required for move_step operation")
         moved_step = _find_step(steps, step_id)
         steps = [step for step in steps if step["id"] != step_id]
         steps.insert(_position(update, last=len(steps)), moved_step)
         for idx, step in enumerate(steps):
             step["order"] = idx
 
-    elif op == PlanOperation.START_STEP:
-        _set_step_status(steps, _step_id(update), StepStatus.IN_PROGRESS.value)
-
-    elif op == PlanOperation.COMPLETE_STEP:
-        _set_step_status(steps, _step_id(update), StepStatus.COMPLETED.value)
-
     elif op == PlanOperation.SET_STATUS:
-        assert isinstance(update, UserStepUpdate) and update.status is not None  # AppliesWhen requires status
+        assert update.status is not None  # AppliesWhen requires status
         _set_step_status(steps, _step_id(update), update.status.value)
 
     else:
-        raise ToolError(tool_name="update_plan", message=f"Unknown operation: {op}")
+        raise UserPlanOpError(f"Unknown operation: {op}")
 
     return steps
 
@@ -400,7 +366,7 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
 async def apply_plan_step_updates(
     *,
     artifact: ArtifactData,
-    updates: Sequence[StepUpdate | UserStepUpdate],
+    updates: Sequence[UserStepUpdate],
     persist: PersistPlanFn,
     reload_artifact: Callable[[str], Awaitable[ArtifactData | None]],
 ) -> PlanApplyResult:
@@ -409,11 +375,11 @@ async def apply_plan_step_updates(
     non-overlapping writers merge instead of colliding. ``persist(artifact_id, content,
     expected_version)`` performs the version-checked write and returns the stored
     artifact (or None if it vanished). This is the single home for plan op application;
-    the agent ``update_plan`` tool and the user-facing ops endpoint both drive it.
+    the user-facing ops endpoint drives it. Agent edits use ordinary artifact patches.
 
     Raises:
         PlanStepNotFoundError: a targeted step id is absent (e.g. concurrently removed).
-        ToolError: an update is structurally invalid, or the stored plan is malformed.
+        UserPlanOpError: an update is structurally invalid, or the stored plan is malformed.
         PlanArtifactMissingError: the artifact could not be re-read during a retry.
         OptimisticLockError: the optimistic lock could not be satisfied within the retry budget.
     """
@@ -428,14 +394,14 @@ async def apply_plan_step_updates(
             artifact = refreshed
 
         if not isinstance(artifact.content, dict):
-            raise ToolError(tool_name="update_plan", message=f"Plan artifact {artifact_id} has invalid content payload")
+            raise UserPlanOpError(f"Plan artifact {artifact_id} has invalid content payload")
         content = artifact.content
         version = content.get("version")
         if not is_plan_version(version):
-            raise ToolError(tool_name="update_plan", message=f"Plan artifact {artifact_id} has invalid version payload")
+            raise UserPlanOpError(f"Plan artifact {artifact_id} has invalid version payload")
         steps = content.get("steps")
         if not is_plan_steps_payload(steps):
-            raise ToolError(tool_name="update_plan", message=f"Plan artifact {artifact_id} has invalid steps payload")
+            raise UserPlanOpError(f"Plan artifact {artifact_id} has invalid steps payload")
 
         next_steps = [dict(step) for step in steps]
         for update in updates:

@@ -1500,6 +1500,8 @@ class Executable(ABC):
 
         finally:
             finalization_started_at = datetime.now(timezone.utc)
+            if conversation_history is not None and context.conversation_history is not conversation_history:
+                conversation_history[:] = context.conversation_history
             finalization_start_seq = context.seq_counter
 
             trace_phase_tasks = context.trace_phase_persistence_tasks

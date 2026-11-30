@@ -1,4 +1,4 @@
-"""A live MainAgent chat turn that calls ``ask_question`` must pause until the user answers.
+"""A question answer continues the same idle chat through ordinary input.
 
 Requires a running AgentFlow API with a real LLM. The server is ``AGENTFLOW_E2E_BASE_URL`` (default
 ``http://localhost:8000``). Requests authenticate with ``AGENTFLOW_E2E_BEARER_TOKEN`` when set; otherwise the
@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import time
 from typing import Any
 import uuid
 
@@ -22,9 +21,6 @@ pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 _BASE_URL = os.environ.get("AGENTFLOW_E2E_BASE_URL", "http://localhost:8000").rstrip("/")
 _BEARER_TOKEN = os.environ.get("AGENTFLOW_E2E_BEARER_TOKEN")
 _TURN_TIMEOUT_SECONDS = 240.0
-# The user "thinks" this long before answering. A turn that did not pause would
-# have ended, or reported needs_user_response, before the answer arrived.
-_THINK_SECONDS = 3.0
 _ANSWER = "Q3 2026"
 
 
@@ -49,29 +45,25 @@ async def _main_agent_id(client: httpx.AsyncClient) -> str:
     return str(matches[0]["id"])
 
 
-async def test_chat_turn_pauses_on_ask_question_until_the_user_answers() -> None:
-    """Fails when a chat turn stops waiting on ``ask_question`` and returns ``needs_user_response`` instead."""
-    message = (
-        "Before answering, you must call the ask_question tool exactly once with a single free-form question "
-        "(allow_freeform true, no options) asking which fiscal quarter I mean. After I answer, reply in one "
-        "sentence that repeats the quarter I gave."
-    )
-    question_seen_at: float | None = None
-    answered_at: float | None = None
-    root_end_at: float | None = None
-    answer_text = ""
-    conversation_id: str | None = None
-
+async def test_answer_continues_the_same_idle_chat_once() -> None:
     async with httpx.AsyncClient(timeout=httpx.Timeout(_TURN_TIMEOUT_SECONDS, connect=10.0)) as client:
-        try:
-            agent_id = await _main_agent_id(client)
-        except httpx.ConnectError:
-            pytest.fail(f"ask_question E2E requires a running AgentFlow API at {_BASE_URL}")
-        body = {"message": message, "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}", "stream": True}
+        agent_id = await _main_agent_id(client)
+        request_id = None
+        question_id = None
+        conversation_id = None
         async with client.stream(
-            "POST", f"{_BASE_URL}/api/v1/agents/{agent_id}/chat", json=body, headers=_headers()
+            "POST",
+            f"{_BASE_URL}/api/v1/agents/{agent_id}/chat",
+            json={
+                "message": (
+                    "Use ask_question once to ask which fiscal quarter I mean. After I answer, repeat the quarter."
+                ),
+                "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}",
+                "stream": True,
+            },
+            headers=_headers(),
         ) as response:
-            assert response.status_code == 200, (await response.aread()).decode()[:500]
+            assert response.status_code == 200
             async for line in response.aiter_lines():
                 if not line.startswith("data: "):
                     continue
@@ -79,41 +71,45 @@ async def test_chat_turn_pauses_on_ask_question_until_the_user_answers() -> None
                 content = event.get("content")
                 if event.get("type") == "stream_accepted":
                     conversation_id = content["conversation_id"]
-                elif event.get("type") == "question_required" and question_seen_at is None:
-                    question_seen_at = time.monotonic()
+                if event.get("type") == "question_required":
+                    request_id = content["id"]
                     [question] = content["questions"]
-                    await asyncio.sleep(_THINK_SECONDS)
-                    answered_at = time.monotonic()
-                    respond = await client.post(
-                        f"{_BASE_URL}/api/v1/questions/{content['id']}/respond",
-                        json={"answers": {question["id"]: _ANSWER}},
-                        headers=_headers(),
-                    )
-                    assert respond.status_code == 200, respond.text[:500]
-                    assert respond.json()["status"] == "answered"
-                elif (
-                    event.get("type") == "end"
-                    and event.get("parent_call_id") is None
-                    and isinstance(content, dict)
-                    and isinstance(content.get("result"), str)
-                ):
-                    answer_text = content["result"]
-                    root_end_at = time.monotonic()
+                    question_id = question["id"]
+                    assert content["wait_for_answer"] is False
+        assert conversation_id and request_id and question_id
 
-        assert question_seen_at is not None, "MainAgent never asked a question"
-        assert answered_at is not None and root_end_at is not None
-        assert root_end_at > answered_at, "the turn ended before the user answered"
-        assert "Q3" in answer_text
-        assert conversation_id is not None
-        timeline = await client.get(f"{_BASE_URL}/api/v1/conversations/{conversation_id}/timeline", headers=_headers())
-        assert timeline.status_code == 200, timeline.text[:500]
+        async def assistant_replies() -> list[str]:
+            result = await client.get(
+                f"{_BASE_URL}/api/v1/conversations/{conversation_id}/timeline",
+                headers=_headers(),
+            )
+            assert result.status_code == 200, result.text[:500]
+            return [
+                message["content"]
+                for message in result.json()["messages"]
+                if message.get("role") == "assistant"
+                and isinstance(message.get("content"), str)
+                and message["content"].strip()
+            ]
 
-    results = [
-        _json_object(event["content"])
-        for timeline_message in timeline.json()["messages"]
-        for event in timeline_message.get("unifiedEvents", [])
-        if event["type"] == "end" and event.get("call_name") == "ask_question"
-    ]
-    assert len(results) == 1, results
-    assert results[0]["status"] == "answered"
-    assert list(results[0]["answers"].values()) == [_ANSWER]
+        before = await assistant_replies()
+        answered = await client.post(
+            f"{_BASE_URL}/api/v1/questions/{request_id}/respond",
+            json={"answers": {question_id: _ANSWER}},
+            headers=_headers(),
+        )
+        assert answered.status_code == 200, answered.text[:500]
+        deadline = asyncio.get_running_loop().time() + _TURN_TIMEOUT_SECONDS
+        while True:
+            replies = await assistant_replies()
+            metadata = await client.get(
+                f"{_BASE_URL}/api/v1/conversations/{conversation_id}",
+                headers=_headers(),
+            )
+            assert metadata.status_code == 200
+            if len(replies) > len(before) and not metadata.json()["has_active_generation"]:
+                break
+            assert asyncio.get_running_loop().time() < deadline, "The answer never received a reply"
+            await asyncio.sleep(1)
+        assert len(replies) == len(before) + 1
+        assert "Q3" in replies[-1]

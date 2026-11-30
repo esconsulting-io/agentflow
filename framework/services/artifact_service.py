@@ -69,7 +69,6 @@ from framework.database.base import (
     InternalArtifactPersistenceProjection,
 )
 from framework.database.connection import get_async_session, get_database
-from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -1896,8 +1895,6 @@ class ArtifactService:
             )
         except plans.PlanArtifactMissingError:
             return None
-        except ToolError as exc:
-            raise plans.UserPlanOpError(exc.message) from exc
 
         return result.updated_artifact
 

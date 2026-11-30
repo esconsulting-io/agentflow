@@ -1,11 +1,12 @@
 ---
-description: Create and maintain a user-visible multi-step plan with planning and update_plan. Use for work that benefits from tracking ordered steps and their progress.
+description: Create and maintain a user-visible multi-step plan with planning and update_artifact. Use for work that benefits from tracking ordered steps and their progress.
 agents: []
 tags:
   - planning
 required_tools:
   - planning
-  - update_plan
+  - read_artifact
+  - update_artifact
 required_artifacts:
   - draft_plan
 ---
@@ -21,7 +22,7 @@ The calling agent authors the steps directly; the tool persists a `draft_plan`
 artifact. Present it using `<artifact ref="ID" />` with the ID returned in
 `artifact_ids`. Do not invent an artifact ID or start a second plan to update one.
 
-Use `update_plan` with that artifact ID and the returned step IDs to record
+Read the plan with `read_artifact`, then use `update_artifact` with its content hash and a focused JSON patch to record
 progress. Mark the current step in progress before doing it, complete it only
 when its outcome is verified, and record blockers accurately. Revise remaining
 steps when new information changes the work. Keep updates brief and useful.

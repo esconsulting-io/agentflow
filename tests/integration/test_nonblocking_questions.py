@@ -9,7 +9,6 @@ by the real outbox handler and batch-job processor.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -27,7 +26,6 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
@@ -131,10 +129,8 @@ async def _respond(user_id: str, request_id: str, answers: dict[str, Any]) -> ht
         return await client.post(f"/api/v1/questions/{request_id}/respond", json={"answers": answers})
 
 
-def _ask_call(*, wait_for_answer: bool) -> SimpleNamespace:
+def _ask_call() -> SimpleNamespace:
     arguments: dict[str, Any] = {"questions": [_QUESTION]}
-    if not wait_for_answer:
-        arguments["wait_for_answer"] = False
     return SimpleNamespace(
         id=f"call_{uuid4().hex[:10]}",
         function=SimpleNamespace(name="ask_question", arguments=json.dumps(arguments)),
@@ -225,7 +221,7 @@ async def _process_follow_up_job(chat: SimpleNamespace, request_id: str) -> None
 async def test_nonblocking_ask_returns_pending_and_the_turn_completes(chat):
     llm = MockLLMService(
         responses=[None, _ASSUMPTION_REPLY],
-        tool_calls_responses=[[_ask_call(wait_for_answer=False)], []],
+        tool_calls_responses=[[_ask_call()], []],
     )
     events = await _run_root_turn(chat, _agent(llm), prompt="Export my report")
 
@@ -241,7 +237,7 @@ async def test_nonblocking_ask_returns_pending_and_the_turn_completes(chat):
     assert len(tool_messages) == 1
     assert json.loads(tool_messages[0]["content"]) == {
         "status": "pending",
-        "message": "State your assumption, continue, and adjust when the answer arrives.",
+        "message": "The answer will arrive in this conversation.",
     }
     assert len(llm.calls_made) == 2
     assert [row["status"] for row in await _question_rows(chat.id)] == ["pending"]
@@ -274,7 +270,7 @@ def _timeline_question_events(parts: list[Any]) -> list[dict[str, Any]]:
 async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(chat, monkeypatch: pytest.MonkeyPatch):
     llm = MockLLMService(
         responses=[None, _ASSUMPTION_REPLY, _RECONCILED_REPLY],
-        tool_calls_responses=[[_ask_call(wait_for_answer=False)], [], []],
+        tool_calls_responses=[[_ask_call()], [], []],
     )
     agent = _agent(llm)
     events = await _run_root_turn(chat, agent, prompt="Export my report")
@@ -330,7 +326,7 @@ async def test_answer_during_active_run_is_delivered_mid_turn_without_follow_up(
 
     llm = _AnswersWhileFinalTurnStreams(
         responses=[None, _ASSUMPTION_REPLY, _RECONCILED_REPLY],
-        tool_calls_responses=[[_ask_call(wait_for_answer=False)], [], []],
+        tool_calls_responses=[[_ask_call()], [], []],
     )
     events = await _run_root_turn(chat, _agent(llm), prompt="Export my report")
     root_call_id = events[0].root_call_id
@@ -402,51 +398,16 @@ async def _ask_directly(chat: SimpleNamespace, *, interactive: bool = True) -> s
         request_context=RuntimeContext(memory_enabled=True, interactive_client=interactive),
     )
     with tool_runtime_scope(runtime):
-        items = [item async for item in ask_question_module.ask_question([_QUESTION], False, runtime=runtime)]
+        items = [item async for item in ask_question_module.ask_question([_QUESTION], runtime=runtime)]
     return items[0].content["id"]
 
 
-async def test_non_interactive_client_cannot_skip_waiting(chat):
-    with pytest.raises(ToolError, match="interactive client") as raised:
-        await _ask_directly(chat, interactive=False)
-    assert raised.value.error_type == "VALIDATION_ERROR"
-    assert await _question_rows(chat.id) == []
-
-
-@pytest.mark.parametrize("answers, status", [({"format": "pdf"}, "answered"), ({}, "skipped")])
-async def test_blocking_question_still_waits_for_the_live_answer(chat, answers, status):
-    runtime = build_tool_runtime_context(
-        call_id=f"call_{uuid4().hex[:8]}",
-        parent_call_id="root_call",
-        root_call_id="root_call",
-        conversation_id=chat.id,
-        user_id=chat.user_id,
-        request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
-    )
-    first_event: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-
-    async def _ask() -> list[Any]:
-        items = []
-        with tool_runtime_scope(runtime):
-            async for item in ask_question_module.ask_question([_QUESTION], runtime=runtime):
-                items.append(item)
-                if not first_event.done():
-                    first_event.set_result(item)
-        return items
-
-    task = asyncio.create_task(_ask())
-    required = await asyncio.wait_for(first_event, timeout=10)
-    assert required.type is EventType.QUESTION_REQUIRED
-    assert "wait_for_answer" not in required.content
-    assert not task.done()
-
-    response = await _respond(chat.user_id, required.content["id"], answers)
-    assert response.status_code == 200
-    assert response.json()["status"] == status
-    items = await asyncio.wait_for(task, timeout=10)
-    assert items[-1]["status"] == status
-    assert items[-1]["answers"] == answers
-    assert await _question_rows(chat.id) == []
+async def test_question_is_durable_without_a_live_client(chat):
+    request_id = await _ask_directly(chat, interactive=False)
+    rows = await _question_rows(chat.id)
+    assert len(rows) == 1
+    assert rows[0]["id"] == request_id
+    assert rows[0]["status"] == "pending"
 
 
 async def test_rail_query_returns_only_root_deliverable_events_past_the_turn(chat):

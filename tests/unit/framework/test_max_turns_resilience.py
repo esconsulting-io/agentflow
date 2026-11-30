@@ -325,7 +325,7 @@ async def test_structured_forced_final_fails_closed_without_streaming_invalid_co
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
     assert not any(event.type == EventType.DELTA for event in events)
-    error = next(event for event in events if event.type == EventType.ERROR)
+    [error] = [event for event in events if event.type == EventType.ERROR]
     assert error.content["error_type"] == "ResponseFormatValidationError"
     assert captured_persist == []
     assert calls == [(False, "none")] * 3

@@ -38,7 +38,7 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import RuntimeContext
-from framework.first_party.model_council.tool import _run_member_model_turn
+from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
 from framework.llm.model_registry import (
     REASONING_EFFORT_ORDER,
     get_model_catalog_ids,
@@ -667,25 +667,43 @@ async def test_a_council_member_runs_on_the_model_the_council_assigns_it(
     await _bootstrapped(monkeypatch)
     llm = MockLLMService(responses=["A grounded argument."])
     ServiceRegistry.register("llm_service", llm)
-    set_full_context_fixture(
-        bearer_token=None,
-        tenant_id=os.environ["TENANT"],
-        user_id=canonical_test_user_id(f"council-{uuid4().hex}"),
-    )
+    owner = canonical_test_user_id(f"council-{uuid4().hex}")
+    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=owner)
+    conversation = await ConversationService.create_conversation(title="Council member history", owner_user_id=owner)
+    root_id = f"council_root_{uuid4().hex}"
     try:
-        for member_model in (_CHOSEN_MODEL, _PARENT_RUN_MODEL):
-            llm.calls_made.clear()
-            text, error = await _run_member_model_turn(
-                model=member_model,
-                message="Persona: Ada Lovelace.\n\nShould we ship on Friday?",
-                conversation_id=None,
-                message_id=None,
-                parent_call_id=None,
-                cancellation_token=None,
-                memory_enabled=False,
-            )
-            assert (text, error) == ("A grounded argument.", None)
-            assert {call["model"] for call in llm.calls_made} == {member_model}
+        async with standalone_conversation_writer(
+            conversation_id=conversation.id,
+            call_id=root_id,
+            parent_call_id=None,
+            user_id=owner,
+            message_id=None,
+            agent_id=None,
+        ) as run:
+            assert run is not None
+            for member_model in (_CHOSEN_MODEL, _PARENT_RUN_MODEL):
+                member = MemberConversation(root_call_id=root_id)
+                llm.calls_made.clear()
+                for message in (
+                    "Persona: Ada Lovelace. Should we ship on Friday?",
+                    "Consider a staged rollout instead.",
+                ):
+                    text, error = await _run_member_model_turn(
+                        conversation=member,
+                        model=member_model,
+                        message=message,
+                        conversation_id=conversation.id,
+                        message_id=None,
+                        parent_call_id=root_id,
+                        cancellation_token=None,
+                        memory_enabled=False,
+                    )
+                    assert (text, error) == ("A grounded argument.", None)
+                assert {call["model"] for call in llm.calls_made} == {member_model}
+                assert [message["role"] for message in member.history] == ["user", "assistant", "user", "assistant"]
+                second_request = llm.calls_made[-1]["messages"]
+                assert sum(message.get("content") == "A grounded argument." for message in second_request) == 1
+            assert await settle_conversation_run(run_id=run.id, status="completed") is None
     finally:
         clear_context()
 

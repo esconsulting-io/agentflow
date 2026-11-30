@@ -19,7 +19,6 @@ from framework.artifacts.plans import (
     PLAN_DELTA_CONTENT_PREVIEW_CHARS,
     DraftPlanContent,
     PlanStepNotFoundError,
-    StepUpdate,
     UserPlanOpError,
     UserStepUpdate,
     describe_user_plan_step_delta,
@@ -2408,21 +2407,6 @@ async def test_apply_plan_ops_rejects_non_plan_artifact(monkeypatch: pytest.Monk
         await ArtifactService.apply_plan_ops_for_user(
             artifact_id="art_1",
             updates=[UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_1", status=StepStatus.COMPLETED)],
-            updated_by_part_id="user_1",
-            user_id="user_1",
-        )
-
-
-async def test_apply_plan_ops_rejects_agent_only_operation(monkeypatch: pytest.MonkeyPatch) -> None:
-    db = _FakeContentDatabase(
-        _content_artifact("draft_plan", _plan_content([_plan_step("step_1", "Gather ARR", "pending", 0)]))
-    )
-    _patch_artifact_service_database(monkeypatch, db)
-
-    with pytest.raises(UserPlanOpError, match="not available for user plan edits"):
-        await ArtifactService.apply_plan_ops_for_user(
-            artifact_id="art_1",
-            updates=[StepUpdate(operation=PlanOperation.START_STEP, step_id="step_1")],
             updated_by_part_id="user_1",
             user_id="user_1",
         )

@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from pydantic import Field, StringConstraints
 
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.plans import (
     MAX_PLAN_STEP_CONTENT_CHARS,
     MAX_PLAN_STEPS,
@@ -55,11 +56,11 @@ async def planning(
     Create a user-visible plan for a task with several distinct steps that you will carry out.
 
     You author the plan directly: pass a short title and the ordered step bodies. The
-    plan persists as a living artifact that you present and advance with `update_plan`
+    plan persists as a living artifact that you present and advance with `update_artifact`
     (which keys on the sole ID returned in `artifact_ids`). Returns {artifact_ids, version,
     title, steps}; steps get ids step_1, step_2, ... in order. Do not plan trivial or
     single-step work, plain questions, or a task you can finish in one or two tool calls.
-    To change an existing plan use `update_plan`; do not create a second plan. Inside goal
+    To change an existing plan use `update_artifact`; do not create a second plan. Inside goal
     work, use the goal journal and criteria instead of a plan.
 
     Args:
@@ -67,7 +68,7 @@ async def planning(
             "Onboard ACME to health scores". Bad: a paragraph restating the request.
         steps: Ordered list of short, actionable step descriptions in execution order
             (e.g. "Pull ACME's ARR and renewal date", "Compute the health score"). Each
-            becomes a `step_N` step so `update_plan` can target it. 1-20 steps; 3-10 for a
+            becomes a `step_N` step so `update_artifact` can target it. 1-20 steps; 3-10 for a
             typical task.
 
     Returns:
@@ -102,6 +103,7 @@ async def planning(
     yield {
         "artifact_ids": [artifact.id],
         "version": PLAN_VERSION,
+        "content_hash": canonical_json_hash(artifact.content),
         "title": title,
         "steps": content["steps"],
     }

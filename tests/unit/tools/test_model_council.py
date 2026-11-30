@@ -62,6 +62,9 @@ def _seated_models(monkeypatch: pytest.MonkeyPatch) -> None:
         return PanelModelSeating(members=members, moderator=_MODERATOR, moderator_config={})
 
     monkeypatch.setattr("framework.first_party.model_council.tool.resolve_panel_models", seat)
+    monkeypatch.setattr(
+        "framework.first_party.model_council.tool.reserve_owned_seq_block", AsyncMock(return_value=(1, 1001))
+    )
 
 
 def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
@@ -241,8 +244,62 @@ async def test_happy_path_council_size_2_rounds_1():
     assert any("STYLE BEHAVIOR: withhold easy agreement" in message for message in member_messages)
 
 
+async def test_member_rounds_keep_one_conversation_and_deliver_only_new_peer_contributions():
+    from framework.first_party.model_council.tool import MemberConversation, _run_member_turn
+    from framework.models.executable import Event, EventType
+
+    member = _cast_member("Socrates", "risk", _SEATS[0], "skeptical")
+    peer = _cast_member("Hypatia", "delivery", _SEATS[1], "pragmatic")
+    conversation = MemberConversation()
+    calls = []
+
+    async def execute(agent, **kwargs):
+        calls.append((agent, kwargs["conversation_history"], kwargs["message"]))
+        # The agent execution boundary owns adding model and tool messages.
+        kwargs["conversation_history"].extend(
+            [
+                {"role": "user", "content": kwargs["message"]},
+                {"role": "assistant", "content": "Consider the failure modes."},
+            ]
+        )
+        yield Event(type=EventType.END, call_id="member", content={"result": "Consider the failure modes."})
+
+    first = {"round": 1, "speaker": "Hypatia", "pov": "delivery", "argument": "Ship a small trial."}
+    own = {"round": 1, "speaker": "Socrates", "pov": "risk", "argument": "Consider the failure modes."}
+    newer = {"round": 2, "speaker": "Hypatia", "pov": "delivery", "argument": "Include a rollback."}
+    with (
+        patch.object(type(conversation.agent), "execute_as_tool", new=execute),
+        patch.object(type(conversation.agent), "_ensure_initialized", new=lambda _self: None),
+    ):
+        for index, transcript in enumerate(([first], [first, own, newer]), 1):
+            reply, failed = await _run_member_turn(
+                member,
+                "Should we ship?",
+                [member, peer],
+                transcript,
+                index,
+                2,
+                index == 2,
+                _CONV_ID,
+                _MSG_ID,
+                _CALL_ID,
+                None,
+                False,
+                conversation,
+            )
+            assert (reply, failed) == ("Consider the failure modes.", False)
+
+    assert calls[0][0] is calls[1][0] is conversation.agent
+    assert calls[0][1] is calls[1][1] is conversation.history
+    assert len(conversation.history) == 4
+    assert "Ship a small trial." in calls[0][2]
+    assert "Ship a small trial." not in calls[1][2]
+    assert "Consider the failure modes." not in calls[1][2]
+    assert "Include a rollback." in calls[1][2]
+
+
 async def test_member_turn_fallback_ignores_reasoning_deltas():
-    from framework.first_party.model_council.tool import _run_member_model_turn
+    from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
     from framework.models.executable import Event, EventMetadata, EventType
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
@@ -267,6 +324,7 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
             parent_call_id=_CALL_ID,
             cancellation_token=None,
             memory_enabled=False,
+            conversation=MemberConversation(),
         )
 
     assert error is None
@@ -275,7 +333,7 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
 
 async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_switch():
     from framework.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
-    from framework.first_party.model_council.tool import _run_member_model_turn
+    from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
     from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
     from framework.models.executable import Event, EventType
     from framework.plugins.contracts import ScopeRef
@@ -306,6 +364,7 @@ async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_swit
                 parent_call_id=_CALL_ID,
                 cancellation_token=None,
                 memory_enabled=False,
+                conversation=MemberConversation(),
             )
     finally:
         clear_context()
@@ -1232,8 +1291,7 @@ async def test_member_turn_error_does_not_kill_debate():
 
 
 async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
-    """A member that exhausts its fallback chain must not feed its COUNCIL_ABSENT
-    placeholder into the prose synthesizer as if it were a real position."""
+    """A failed member has no fabricated dialogue in the artifact or synthesis."""
     from framework.first_party.model_council.prompts import build_synthesis_prompt as _real_build
 
     casting = {
@@ -1242,6 +1300,12 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
             _cast_member("Hypatia", "b", "openai/gpt-5.5", "pragmatic"),
         ]
     }
+    saved_content: dict[str, Any] = {}
+
+    async def save_content(artifact_id, content, updated_by_part_id):  # noqa: ARG001
+        saved_content.update(content)
+        return _make_artifact(content)
+
     captured_transcripts: list[list[dict[str, Any]]] = []
 
     def _capture_synthesis_prompt(question, cast, transcript, judgment_type):
@@ -1253,7 +1317,7 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         if member_name == "Hypatia":
-            # Hypatia's every attempt fails — she'll exhaust her chain.
+            # The seated provider fails; no member contribution exists.
             yield Event(
                 type=EventType.ERROR,
                 call_id="sub",
@@ -1272,7 +1336,7 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_content", new=save_content),
         patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "framework.first_party.model_council.tool.ServiceRegistry.get",
@@ -1283,6 +1347,10 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
         patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
+
+    failed_turn = next(turn for turn in saved_content["turns"] if turn["speaker"] == "Hypatia")
+    assert failed_turn["failed"] is True
+    assert failed_turn["argument"] == ""
 
     final = results[-1]
     assert final["turns_failed"] == 1

@@ -14,7 +14,6 @@ import pytest
 from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.decorators.tool import parse_tool_docstring
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
-from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.registry import tool_registry
 from framework.services.execution_contract import (
@@ -33,7 +32,6 @@ from framework.tools.result_cache import CachedResultRef
 from framework.tools.result_summarizers import cache_large_result, register_cached_tool
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 @pytest.mark.parametrize("concurrency", ["unbounded", None, False])
@@ -806,76 +804,6 @@ async def test_async_generator_skips_none_raw_chunks():
     assert "ok" in delta_contents
 
 
-async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from tools.internal import ask_question as ask_question_module
-
-    class StubQuestionManager:
-        def register_request(self, request):
-            response_future = asyncio.get_running_loop().create_future()
-
-            async def _resolve():
-                await asyncio.sleep(0.1)
-                response_future.set_result(
-                    ask_question_module.QuestionResponse(
-                        request_id=request.id,
-                        responder="unit-test",
-                        answers={"q1": "a"},
-                    )
-                )
-
-            asyncio.create_task(_resolve())
-            return response_future
-
-        async def cancel_request(self, _request_id: str) -> bool:
-            return True
-
-    monkeypatch.setattr(
-        ask_question_module,
-        "get_question_manager",
-        lambda: StubQuestionManager(),
-    )
-
-    ask_question_tool = ask_question_module.ask_question.get()
-    original_timeout = ask_question_tool.timeout
-    ask_question_tool.timeout = 0.05
-    payload = {
-        "questions": [
-            {
-                "id": "q1",
-                "prompt": "Pick one",
-                "options": [
-                    {"id": "a", "label": "Option A"},
-                    {"id": "b", "label": "Option B"},
-                ],
-            }
-        ]
-    }
-
-    try:
-        events = []
-        started_at = time.monotonic()
-        async for event in ask_question_tool.run(
-            runtime=build_tool_runtime_context(
-                call_id="test_tool_run_1381",
-                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
-            ),
-            input=json.dumps(payload),
-            stream=True,
-            verbose=False,
-        ):
-            events.append(event)
-        elapsed = time.monotonic() - started_at
-    finally:
-        ask_question_tool.timeout = original_timeout
-
-    assert elapsed >= 0.09
-    assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
-    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
-    assert not any(e.type == EventType.ERROR for e in events)
-
-
 async def test_user_interaction_generator_timeout_resumes_after_interaction_completion():
     async def interaction_then_hangs_after_answer():
         yield Event(
@@ -918,68 +846,6 @@ async def test_user_interaction_generator_timeout_resumes_after_interaction_comp
     assert isinstance(content, dict)
     assert content.get("error_type") == "TIMEOUT"
     assert "timed out" in str(content.get("error_message", "")).lower()
-
-
-async def test_ask_question_tool_populates_request_owner_from_request_context(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from tools.internal import ask_question as ask_question_module
-
-    captured_user_ids: list[str | None] = []
-
-    class StubQuestionManager:
-        def register_request(self, request):
-            captured_user_ids.append(request.user_id)
-            response_future = asyncio.get_running_loop().create_future()
-            response_future.set_result(
-                ask_question_module.QuestionResponse(
-                    request_id=request.id,
-                    responder="unit-test",
-                    answers={"q1": "a"},
-                )
-            )
-            return response_future
-
-        async def cancel_request(self, _request_id: str) -> bool:
-            return True
-
-    monkeypatch.setattr(
-        ask_question_module,
-        "get_question_manager",
-        lambda: StubQuestionManager(),
-    )
-
-    ask_question_tool = ask_question_module.ask_question.get()
-    payload = {
-        "questions": [
-            {
-                "id": "q1",
-                "prompt": "Pick one",
-                "options": [
-                    {"id": "a", "label": "Option A"},
-                    {"id": "b", "label": "Option B"},
-                ],
-            }
-        ]
-    }
-
-    set_full_context_fixture(
-        bearer_token=None,
-        tenant_id="test-tenant",
-        user_id=canonical_test_user_id("auth0|owner-user"),
-    )
-    try:
-        async for _ in ask_question_tool.run(
-            runtime=build_tool_runtime_context(call_id="test_tool_run_1483"),
-            input=json.dumps(payload),
-            stream=True,
-            verbose=False,
-        ):
-            pass
-    finally:
-        clear_context()
-
-    assert captured_user_ids == [canonical_test_user_id("auth0|owner-user")]
 
 
 def test_inline_local_refs_unresolved_ref_raises_malformed_schema():

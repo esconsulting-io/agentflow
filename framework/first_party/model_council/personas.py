@@ -104,20 +104,6 @@ JUDGMENT_TYPE_LABELS: dict[str, str] = {
 # specific phase transitions.
 # ---------------------------------------------------------------------------
 
-# Rendered when a council member's model fails its turn — their argument text
-# in the transcript uses one of these lines instead of a bland error message.
-# ``{name}`` is substituted at format time.
-COUNCIL_ABSENT_LINES: list[str] = [
-    "{name} vanished into a footnote and missed the bell.",
-    "{name} is still wrestling a chalkboard full of symbols.",
-    "{name}'s abacus demanded a recess; their voice waits for the next round.",
-    "{name} disappeared into the margin of a proof.",
-    "A cloud of chalk dust briefly swallowed {name}'s conclusion.",
-    "{name} is consulting an aggressively annotated scroll.",
-    "{name} got trapped between premise two and premise three.",
-    "{name} is still arguing with the symposium in their head.",
-]
-
 CAST_ASSEMBLED_TEMPLATE: str = "The chalk-dusted Council takes the stage: {names}"
 CASTING_STATUS: str = "Casting the Council..."
 ROUND_OPENING_STATUS: str = "Opening gambits are leaving chalk marks..."
