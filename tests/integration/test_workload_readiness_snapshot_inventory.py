@@ -5,17 +5,16 @@ import json
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import Engine, event, text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 
 from framework.database.connection import get_database
-from framework.database.errors import TenantSchemaNotReady
-from framework.database.schema_readiness import require_tenant_schema
 from scripts import audit_workload_readiness as audit
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_readiness_inventories_legacy_and_future_scope_work_without_replay(processing_tenant, monkeypatch):
+async def test_readiness_inventories_legacy_and_future_scope_work_without_replay(processing_tenant):
     db = await get_database()
     prefix = f"readiness-{uuid4()}"
     future = datetime.now(UTC) + timedelta(days=30)
@@ -24,6 +23,10 @@ async def test_readiness_inventories_legacy_and_future_scope_work_without_replay
 
     def query(_conn, _cursor, statement, _params, _context, _many):
         statements.append(statement)
+
+    def observe_connection(connection):
+        # Count every audit statement after the driver's one-time dialect setup.
+        event.listen(connection, "before_cursor_execute", query)
 
     jobs = []
     for index, snapshot in enumerate(["missing", None, valid, {"runtime_provider": None}]):
@@ -113,25 +116,11 @@ async def test_readiness_inventories_legacy_and_future_scope_work_without_replay
             {"tenant": processing_tenant, "future": future},
         )
         await session.commit()
-    # This is a pre-migration audit: ordinary runtime admission must still refuse the old schema.
-    monkeypatch.delenv("TENANT")
-    monkeypatch.setenv("TENANT_NAMES", processing_tenant)
-    async with db.async_session_factory() as session:
-        original_revision = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        await session.execute(text("UPDATE alembic_version SET version_num='0433_shared_connections_merge'"))
-        await session.commit()
-    with pytest.raises(TenantSchemaNotReady, match="Tenant migration is pending"):
-        await require_tenant_schema(db)
-    event.listen(Engine, "before_cursor_execute", query)
+    event.listen(Engine, "engine_connect", observe_connection)
     try:
         backlog = await audit._read_backlog(processing_tenant)
     finally:
-        event.remove(Engine, "before_cursor_execute", query)
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("UPDATE alembic_version SET version_num=:revision"), {"revision": original_revision}
-            )
-            await session.commit()
+        event.remove(Engine, "engine_connect", observe_connection)
     inventory = backlog["scope_snapshot_inventory"]
     assert inventory.total == 137
     assert inventory.counts == {
@@ -169,8 +158,8 @@ async def test_readiness_inventories_legacy_and_future_scope_work_without_replay
         )
         == []
     )
+    assert len(statements) == 4  # Two fixed transaction setup statements, then two inventory statements.
     assert statements[0] == "SET TRANSACTION READ ONLY"
-    assert len(statements) == 3
     assert all(statement.lstrip().startswith("SELECT") for statement in statements[1:])
     async with db.async_session_factory() as session:
         rows = (

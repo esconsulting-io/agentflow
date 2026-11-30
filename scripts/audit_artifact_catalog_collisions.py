@@ -14,34 +14,28 @@ import json
 import sqlalchemy as sa
 
 from framework.artifacts.defaults import ArtifactDefault, load_artifact_defaults
-from framework.database.connection import close_database, get_database, tenant_context
+from framework.database.operator import readonly_tenant_connection
 from framework.extensions.loader import load_configured_extensions
 from framework.tenant_discovery import normalize_tenant_name, resolve_business_tenants
 
 
 async def audit_tenant(tenant: str, defaults: Sequence[ArtifactDefault]) -> dict:
     """Inspect all matching rows, including private, unavailable and archived definitions."""
-    async with tenant_context(tenant):
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            try:
-                await session.execute(sa.text("SET TRANSACTION READ ONLY"))
-                result = await session.execute(
-                    sa.text(
-                        """
-                        SELECT a.name, a.id::text AS existing_id, d.id AS default_id
-                        FROM artifacts AS a
-                        JOIN unnest(CAST(:names AS text[]), CAST(:ids AS text[])) AS d(name, id)
-                          ON a.name = d.name
-                        WHERE a.id::text <> d.id
-                        ORDER BY a.name, a.id
-                        """
-                    ),
-                    {"names": [d.name for d in defaults], "ids": [d.id for d in defaults]},
-                )
-                return {"tenant": tenant, "collisions": [dict(row) for row in result.mappings()], "error": None}
-            finally:
-                await session.rollback()
+    async with readonly_tenant_connection(tenant) as connection:
+        result = await connection.execute(
+            sa.text(
+                """
+                SELECT a.name, a.id::text AS existing_id, d.id AS default_id
+                FROM artifacts AS a
+                JOIN unnest(CAST(:names AS text[]), CAST(:ids AS text[])) AS d(name, id)
+                  ON a.name = d.name
+                WHERE a.id::text <> d.id
+                ORDER BY a.name, a.id
+                """
+            ),
+            {"names": [d.name for d in defaults], "ids": [d.id for d in defaults]},
+        )
+        return {"tenant": tenant, "collisions": [dict(row) for row in result.mappings()], "error": None}
 
 
 async def audit_catalogs(tenants: Sequence[str], defaults: Sequence[ArtifactDefault]) -> list[dict]:
@@ -51,8 +45,6 @@ async def audit_catalogs(tenants: Sequence[str], defaults: Sequence[ArtifactDefa
             reports.append(await audit_tenant(tenant, defaults))
         except Exception:  # noqa: BLE001 - report failure without connection details or private data
             reports.append({"tenant": tenant, "collisions": [], "error": "catalog_read_failed"})
-        finally:
-            await close_database()
     return reports
 
 

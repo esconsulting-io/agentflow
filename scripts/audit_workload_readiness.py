@@ -11,14 +11,15 @@ from typing import Any, Literal
 
 import sqlalchemy as sa
 
-from framework.database.connection import close_database, create_database_instance, parse_database_url, tenant_context
+from framework.database.connection import close_database
+from framework.database.operator import readonly_tenant_connection
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.extensions.loader import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 from framework.integrations.native_provisioners import native_integration_provisioner_registry
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service
-from framework.tenant_discovery import build_tenant_database_url, resolve_business_tenants
+from framework.tenant_discovery import resolve_business_tenants
 
 BacklogPolicy = Literal["report-only", "require-empty", "reviewed-existing"]
 
@@ -122,53 +123,41 @@ def _isoformat(value: object) -> str | None:
 
 
 async def _read_backlog(tenant: str) -> dict[str, Any]:
-    async with tenant_context(tenant):
-        # A pre-migration diagnostic must inspect the serving schema, before target runtime admission is possible.
-        config = parse_database_url(build_tenant_database_url(tenant)).model_copy(
-            update={"pool_size": 1, "max_overflow": 0}
+    async with readonly_tenant_connection(tenant) as connection:
+        result = await connection.execute(
+            sa.text(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM scheduled_jobs
+                     WHERE active = true AND next_run_at <= NOW()) AS due_scheduled_jobs,
+                    (SELECT MIN(next_run_at) FROM scheduled_jobs
+                     WHERE active = true AND next_run_at <= NOW()) AS oldest_scheduled_job_at,
+                    (SELECT COUNT(*) FROM scheduled_job_executions
+                     WHERE status IN ('queued', 'running')) AS active_scheduled_executions,
+                    (SELECT COUNT(*) FROM persistence_outbox
+                     WHERE next_retry_at <= NOW()) AS claimable_outbox_entries,
+                    (SELECT MIN(next_retry_at) FROM persistence_outbox
+                     WHERE next_retry_at <= NOW()) AS oldest_outbox_entry_at,
+                    (SELECT COUNT(*) FROM scheduled_jobs
+                     WHERE active = true AND next_run_at > NOW()) AS future_scheduled_jobs
+                """
+            )
         )
-        database = create_database_instance(config)
-        try:
-            await database.initialize()
-            async with database.async_session_factory() as session:
-                await session.execute(sa.text("SET TRANSACTION READ ONLY"))
-                result = await session.execute(
-                    sa.text(
-                        """
-                        SELECT
-                            (SELECT COUNT(*) FROM scheduled_jobs
-                             WHERE active = true AND next_run_at <= NOW()) AS due_scheduled_jobs,
-                            (SELECT MIN(next_run_at) FROM scheduled_jobs
-                             WHERE active = true AND next_run_at <= NOW()) AS oldest_scheduled_job_at,
-                            (SELECT COUNT(*) FROM scheduled_job_executions
-                             WHERE status IN ('queued', 'running')) AS active_scheduled_executions,
-                            (SELECT COUNT(*) FROM persistence_outbox
-                             WHERE next_retry_at <= NOW()) AS claimable_outbox_entries,
-                            (SELECT MIN(next_retry_at) FROM persistence_outbox
-                             WHERE next_retry_at <= NOW()) AS oldest_outbox_entry_at,
-                            (SELECT COUNT(*) FROM scheduled_jobs
-                             WHERE active = true AND next_run_at > NOW()) AS future_scheduled_jobs
-                        """
-                    )
-                )
-                backlog = dict(result.mappings().one())
-                inventory = ScopeSnapshotInventory()
-                # One streamed statement, bounded memory; no item/argument/content payloads selected.
-                rows = await session.stream(
-                    _SCOPE_INVENTORY_SQL,
-                    {
-                        "independent_operations": list(_SCOPE_INDEPENDENT_BATCH_OPERATIONS),
-                        "scope_handlers": list(_SCOPE_OUTBOX_HANDLERS),
-                    },
-                    execution_options={"yield_per": 128},
-                )
-                async for row in rows.mappings():
-                    inventory.observe(row)
-                backlog["scope_snapshot_inventory"] = inventory
-                return backlog
-
-        finally:
-            await database.close()
+        backlog = dict(result.mappings().one())
+        inventory = ScopeSnapshotInventory()
+        # One streamed statement, bounded memory; no item/argument/content payloads selected.
+        rows = await connection.stream(
+            _SCOPE_INVENTORY_SQL,
+            {
+                "independent_operations": list(_SCOPE_INDEPENDENT_BATCH_OPERATIONS),
+                "scope_handlers": list(_SCOPE_OUTBOX_HANDLERS),
+            },
+            execution_options={"yield_per": 128},
+        )
+        async for row in rows.mappings():
+            inventory.observe(row)
+        backlog["scope_snapshot_inventory"] = inventory
+        return backlog
 
 
 async def audit_tenant(
@@ -229,9 +218,8 @@ async def audit_workloads(
                 )
             )
         finally:
-            # This one-off audit visits every tenant sequentially. Dispose each
-            # tenant engine before opening the next so idle pools cannot consume
-            # the remaining Aurora connection slots during pre-promotion checks.
+            # Optional credential/native probes can use runtime pools. Release
+            # those too; the operator SQL connection owns its own disposal.
             await close_database()
     return reports
 

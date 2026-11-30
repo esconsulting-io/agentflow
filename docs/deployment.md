@@ -581,6 +581,14 @@ through the tenant provisioner. An empty discovered inventory fails the deployme
 database from discovery while retaining its data, its owner can run `ALTER DATABASE "acme" RESET agentflow.tenant`
 and remove it from any explicit inventory.
 
+Pre-migration workload and artifact-catalog SQL audits use an operator-owned, read-only connection to the selected
+tenant database. They do not provision, bootstrap, register, or admit runtime work. Each tenant is inspected
+sequentially with one non-pooled connection, bounded statements, and guaranteed disposal. Ordinary runtime access
+still requires the current migration lineage. Optional workload-audit provider/native authentication probes remain
+runtime checks for a migrated database; the pre-migration deployment audit does not request those probes.
+Operator connections honor `DB_PGBOUNCER_MODE` using the existing driver and dialect cache settings. Timeouts are
+transaction-local; they do not require additional PgBouncer startup-parameter tracking.
+
 ### Retrying partial tenant provisioning
 
 Provisioning creates the tenant database before S3 effects and records a versioned `agentflow.provisioning`
