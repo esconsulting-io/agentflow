@@ -191,15 +191,11 @@ class ConversationTitleService:
                 reasoning=background_reasoning_for_model(resolved_model.model),
                 tenant_id=tenant_id,
                 service_tier=get_background_service_tier(),
-                # The conversation owns by-agent rollup; the synthetic call id
-                # gives title generation a request-snapshot join key. It must be
-                # unique per title-generation EVENT, not per conversation:
-                # conversations are re-titled repeatedly (titleRegenerationInterval),
-                # and the snapshot read path returns the most recent snapshot for a
-                # call_id, so a per-conversation key would let every re-title shadow
-                # earlier ones on the join. Include the human-message sequence so
-                # repeated identical messages remain distinct generation events;
-                # retries of the same event retain the same snapshot key.
+                # The conversation owns by-agent rollup; the synthetic call id names
+                # one title-generation EVENT on its usage row. Conversations are
+                # re-titled repeatedly (titleRegenerationInterval), so the id includes
+                # the human-message sequence; retries of the same event keep it.
+                # Title generation runs outside any turn, so it records no request snapshot.
                 context=LLMUsageContext(
                     conversation_id=conversation_id,
                     call_id=f"title_{conversation_id}_{hashlib.sha256(title_event_seed.encode()).hexdigest()[:12]}",

@@ -330,6 +330,15 @@ async def record_llm_request_snapshot(
         raise ValueError("record_llm_request_snapshot requires a non-empty usage_event_key")
     call_id = getattr(context, "call_id", None)
     conversation_id = getattr(context, "conversation_id", None)
+    # The writer modules import the LLM service, which imports this module.
+    from framework.batch.job_store import current_job_claim
+    from framework.services.conversation_root_turn_service import current_root_turn
+
+    if conversation_id is not None and current_root_turn() is None and current_job_claim() is None:
+        # A conversation snapshot is written by the turn or claimed job that owns the conversation's
+        # writer. Calls made outside any turn (title generation, topic labelling) own no writer and
+        # record their usage event only.
+        return False
     delegated = getattr(context, "parent_call_id", None) is not None
 
     try:

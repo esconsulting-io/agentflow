@@ -385,6 +385,30 @@ class TestRecordLlmRequestSnapshotHandler:
             assert snapshot.fidelity == "unknown"
 
     @pytest.mark.asyncio
+    async def test_conversation_call_outside_any_turn_records_no_snapshot(self):
+        from framework.services.conversation_service import ConversationService
+        from tests.fixtures.principals import canonical_test_user_id
+
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=canonical_test_user_id("auth0|snapshot-title"), title="Untitled"
+        )
+        captured = await record_llm_request_snapshot(
+            tenant_id=get_current_tenant(),
+            context=SimpleNamespace(call_id=f"title_{conversation.id}_abc", conversation_id=conversation.id),
+            usage_event_key="usage_title_outside_turn",
+            messages=[{"role": "system", "content": "Title this."}, {"role": "user", "content": "Hello"}],
+            tools=None,
+            params={"model": "openai/gpt-5.4-nano"},
+        )
+
+        assert captured is False
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            outbox = (await session.execute(sa.text("SELECT COUNT(*) FROM persistence_outbox"))).scalar_one()
+        assert outbox == 0
+        assert await _fetch_snapshots() == []
+
+    @pytest.mark.asyncio
     async def test_legacy_delegated_marker_is_read_as_explicit_scope(self):
         await _insert_usage_event(
             usage_event_key="usage_legacy_scope",

@@ -12,7 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.services import llm_request_snapshot_service as snapshot_service
+from framework.services import conversation_root_turn_service, llm_request_snapshot_service as snapshot_service
+
+
+@pytest.fixture(autouse=True)
+def _inside_a_root_turn(monkeypatch):
+    # Every capture here is made by the turn that owns the conversation's writer.
+    monkeypatch.setattr(conversation_root_turn_service, "current_root_turn", lambda: object())
 
 
 @pytest.fixture
