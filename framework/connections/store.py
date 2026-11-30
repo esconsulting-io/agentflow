@@ -12,10 +12,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
-from typing import Any, Literal
+from typing import Any, Literal, cast
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.connections.key_provider import ConnectionSecretContext, EncryptedSecret, get_key_provider
@@ -25,8 +26,11 @@ from framework.utils.datetime_utils import utc_now_aware
 
 ConnectionOwnerKind = Literal["user", "workspace"]
 ConnectionStatus = Literal["active", "needs_reauth", "revoked", "disabled"]
+ConnectionCredentialSource = Literal["stored", "platform"]
+WorkspaceSecretAuthMethod = Literal["api_key", "personal_access_token"]
 
 MAX_CONNECTIONS_PAGE = 200
+MAX_WORKSPACE_PROVIDERS = 1000
 
 
 class ConnectionStoreError(RuntimeError):
@@ -69,7 +73,12 @@ class OAuthTokenSecret:
 
 @dataclass(frozen=True, slots=True)
 class ConnectionRecord:
-    """A stored connection. ``secret_ciphertext`` stays encrypted; ``decrypt_connection_secret`` opens it."""
+    """A stored connection. ``secret_ciphertext`` stays encrypted; ``decrypt_connection_secret`` opens it.
+
+    A ``platform`` credential source is a workspace API-key connection that refers to the deployment's own key for
+    the provider; it holds no ciphertext. ``secret_hints`` are non-secret last-four hints per credential field.
+    ``shared_with`` is null for a workspace connection every agent may use.
+    """
 
     id: str
     provider_id: str
@@ -90,8 +99,13 @@ class ConnectionRecord:
     created_by: str
     created_at: datetime
     updated_at: datetime
-    key_id: str
-    secret_ciphertext: str = field(repr=False)
+    key_id: str | None
+    credential_source: ConnectionCredentialSource
+    secret_hints: dict[str, str] | None
+    shared_with: tuple[str, ...] | None
+    last_checked_at: datetime | None
+    last_error_message: str | None
+    secret_ciphertext: str | None = field(repr=False)
 
 
 def _record(row: Any) -> ConnectionRecord:
@@ -116,6 +130,11 @@ def _record(row: Any) -> ConnectionRecord:
         created_at=row.created_at,
         updated_at=row.updated_at,
         key_id=row.key_id,
+        credential_source=row.credential_source,
+        secret_hints=dict(row.secret_hints) if row.secret_hints is not None else None,
+        shared_with=tuple(row.shared_with) if row.shared_with is not None else None,
+        last_checked_at=row.last_checked_at,
+        last_error_message=row.last_error_message,
         secret_ciphertext=row.secret_ciphertext,
     )
 
@@ -140,22 +159,32 @@ def _secret_context(
 
 
 def _encrypt(secret: OAuthTokenSecret, context: ConnectionSecretContext) -> EncryptedSecret:
-    return get_key_provider().encrypt(secret.to_bytes(), associated_data=context.associated_data())
+    return _seal(secret.to_bytes(), context)
 
 
-def decrypt_connection_secret(record: ConnectionRecord) -> OAuthTokenSecret:
-    """Open a connection's token material; raises ``ConnectionSecretDecryptionError`` if its binding is wrong."""
+def _seal(plaintext: bytes, context: ConnectionSecretContext) -> EncryptedSecret:
+    return get_key_provider().encrypt(plaintext, associated_data=context.associated_data())
+
+
+def open_connection_secret(record: ConnectionRecord) -> bytes:
+    """A stored connection's secret bytes; raises ``ConnectionSecretDecryptionError`` if its binding is wrong."""
+    if record.credential_source != "stored" or record.secret_ciphertext is None or record.key_id is None:
+        raise ConnectionStoreError(f"Connection {record.id} refers to a platform credential and stores no secret")
     context = _secret_context(
         connection_id=record.id,
         provider_id=record.provider_id,
         owner_kind=record.owner_kind,
         owner_user_id=record.owner_user_id,
     )
-    raw = get_key_provider().decrypt(
+    return get_key_provider().decrypt(
         EncryptedSecret(key_id=record.key_id, ciphertext=record.secret_ciphertext),
         associated_data=context.associated_data(),
     )
-    return OAuthTokenSecret.from_bytes(raw)
+
+
+def decrypt_connection_secret(record: ConnectionRecord) -> OAuthTokenSecret:
+    """Open an OAuth connection's token material; raises ``ConnectionSecretDecryptionError`` if its binding is wrong."""
+    return OAuthTokenSecret.from_bytes(open_connection_secret(record))
 
 
 def _require_user_id(owner_user_id: str) -> str:
@@ -471,21 +500,321 @@ async def delete_user_connection(
     return deleted
 
 
+WORKSPACE_STORED_ACCOUNT = "workspace"
+"""``external_account_id`` of a workspace's own stored secret for a provider (an API key or a configuration token)."""
+WORKSPACE_PLATFORM_ACCOUNT = "platform"
+"""``external_account_id`` of the reference to the deployment's own key for a provider."""
+
+
+async def _lock_workspace_provider(session: AsyncSession, provider_id: str) -> None:
+    await session.execute(
+        sa.text("SELECT pg_advisory_xact_lock(hashtext(:identity))"),
+        {"identity": f"connections:workspace:{provider_id}"},
+    )
+
+
+def _require_provider_ids(provider_ids: tuple[str, ...]) -> None:
+    if not isinstance(provider_ids, tuple) or len(provider_ids) > MAX_WORKSPACE_PROVIDERS:
+        raise ValueError(f"provider_ids must be a tuple of at most {MAX_WORKSPACE_PROVIDERS} provider ids")
+
+
+async def workspace_connections(session: AsyncSession, *, provider_ids: tuple[str, ...]) -> list[ConnectionRecord]:
+    """Every workspace connection of the named providers, in one query, ordered by provider then account."""
+    _require_provider_ids(provider_ids)
+    if not provider_ids:
+        return []
+    rows = (
+        (
+            await session.execute(
+                sa.select(ConnectionModel)
+                .where(ConnectionModel.owner_kind == "workspace", ConnectionModel.provider_id.in_(provider_ids))
+                .order_by(ConnectionModel.provider_id, ConnectionModel.external_account_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [_record(row) for row in rows]
+
+
+async def default_workspace_connections(
+    session: AsyncSession, *, provider_ids: tuple[str, ...]
+) -> dict[str, ConnectionRecord]:
+    """The workspace's default connection for each named provider, in one query (at most one row per provider)."""
+    _require_provider_ids(provider_ids)
+    if not provider_ids:
+        return {}
+    rows = (
+        (
+            await session.execute(
+                sa.select(ConnectionModel).where(
+                    ConnectionModel.owner_kind == "workspace",
+                    ConnectionModel.provider_id.in_(provider_ids),
+                    ConnectionModel.is_default.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {record.provider_id: record for record in (_record(row) for row in rows)}
+
+
+async def stored_workspace_connection(
+    session: AsyncSession, *, provider_id: str, lock: bool = False
+) -> ConnectionRecord | None:
+    """The workspace's own stored secret for a provider; ``lock`` serializes writers of that provider."""
+    if lock:
+        await _lock_workspace_provider(session, provider_id)
+    query = sa.select(ConnectionModel).where(
+        ConnectionModel.owner_kind == "workspace",
+        ConnectionModel.provider_id == provider_id,
+        ConnectionModel.external_account_id == WORKSPACE_STORED_ACCOUNT,
+    )
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    row = (await session.execute(query)).scalar_one_or_none()
+    return _record(row) if row is not None else None
+
+
+async def _set_workspace_default(session: AsyncSession, *, provider_id: str, connection_id: uuid.UUID) -> None:
+    now = utc_now_aware()
+    await session.execute(
+        sa.update(ConnectionModel)
+        .where(
+            ConnectionModel.owner_kind == "workspace",
+            ConnectionModel.provider_id == provider_id,
+            ConnectionModel.is_default.is_(True),
+            ConnectionModel.id != connection_id,
+        )
+        .values(is_default=False, updated_at=now)
+    )
+    await session.execute(
+        sa.update(ConnectionModel).where(ConnectionModel.id == connection_id).values(is_default=True, updated_at=now)
+    )
+
+
+async def save_workspace_secret(
+    session: AsyncSession,
+    *,
+    provider_id: str,
+    auth_method: WorkspaceSecretAuthMethod,
+    label: str,
+    secret: bytes,
+    secret_hints: dict[str, str] | None,
+    saved_by: str,
+) -> ConnectionRecord:
+    """Store or replace the workspace's own secret for a provider and make it the provider's default.
+
+    The secret is sealed to its row; replacing it bumps ``secret_version`` and clears any recorded check result.
+    Callers commit.
+    """
+    _require_user_id(saved_by)
+    if not label:
+        raise ValueError("A workspace connection requires a label")
+    existing = await stored_workspace_connection(session, provider_id=provider_id, lock=True)
+    now = utc_now_aware()
+    connection_id = existing.id if existing is not None else str(uuid.uuid4())
+    context = _secret_context(
+        connection_id=connection_id, provider_id=provider_id, owner_kind="workspace", owner_user_id=None
+    )
+    sealed = _seal(secret, context)
+    hints = secret_hints if secret_hints is not None else sa.null()
+    if existing is not None:
+        if existing.auth_method != auth_method:
+            raise ConnectionStoreError(
+                f"Workspace connection to {provider_id!r} uses {existing.auth_method}, not {auth_method}"
+            )
+        await session.execute(
+            sa.update(ConnectionModel)
+            .where(ConnectionModel.id == uuid.UUID(connection_id))
+            .values(
+                label=label,
+                secret_ciphertext=sealed.ciphertext,
+                key_id=sealed.key_id,
+                secret_hints=hints,
+                secret_version=ConnectionModel.secret_version + 1,
+                status="active",
+                last_error_code=None,
+                last_error_message=None,
+                last_checked_at=None,
+                updated_at=now,
+            )
+        )
+    else:
+        await session.execute(
+            sa.insert(ConnectionModel).values(
+                id=uuid.UUID(connection_id),
+                provider_id=provider_id,
+                auth_method=auth_method,
+                owner_kind="workspace",
+                owner_user_id=None,
+                external_account_id=WORKSPACE_STORED_ACCOUNT,
+                label=label,
+                is_default=False,
+                granted_capabilities=[],
+                granted_scopes=[],
+                shared_with=sa.null(),
+                credential_source="stored",
+                secret_ciphertext=sealed.ciphertext,
+                key_id=sealed.key_id,
+                secret_hints=hints,
+                secret_version=1,
+                offline=False,
+                status="active",
+                created_by=saved_by,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    await _set_workspace_default(session, provider_id=provider_id, connection_id=uuid.UUID(connection_id))
+    saved = await get_connection(session, connection_id=connection_id)
+    if saved is None:
+        raise ConnectionStoreError(f"Workspace connection to {provider_id!r} was not saved")
+    return saved
+
+
+async def delete_stored_workspace_connection(session: AsyncSession, *, provider_id: str) -> ConnectionRecord | None:
+    """Delete the workspace's own secret for a provider, ciphertext included; the platform key, if the deployment
+    offers one, becomes the default. Callers commit."""
+    existing = await stored_workspace_connection(session, provider_id=provider_id, lock=True)
+    if existing is None:
+        return None
+    await session.execute(sa.delete(ConnectionModel).where(ConnectionModel.id == uuid.UUID(existing.id)))
+    if existing.is_default:
+        await session.execute(
+            sa.update(ConnectionModel)
+            .where(
+                ConnectionModel.owner_kind == "workspace",
+                ConnectionModel.provider_id == provider_id,
+                ConnectionModel.external_account_id == WORKSPACE_PLATFORM_ACCOUNT,
+            )
+            .values(is_default=True, updated_at=utc_now_aware())
+        )
+    return existing
+
+
+async def converge_platform_connections(
+    session: AsyncSession, *, offered: tuple[str, ...], withdrawn: tuple[str, ...], created_by: str
+) -> tuple[list[str], list[str]]:
+    """Add a platform-key connection for every ``offered`` provider that has none, and delete those of
+    ``withdrawn`` providers. A new platform connection is the default only when the provider has no default; a
+    platform connection an admin disabled stays as it is whether its provider is offered or withdrawn. Returns the
+    provider ids added and removed. Callers commit.
+    """
+    _require_provider_ids(offered)
+    _require_provider_ids(withdrawn)
+    if set(offered) & set(withdrawn):
+        raise ValueError("A provider cannot be both offered and withdrawn")
+    added: list[str] = []
+    removed: list[str] = []
+    now = utc_now_aware()
+    for provider_id in offered:
+        await _lock_workspace_provider(session, provider_id)
+        inserted = (
+            await session.execute(
+                sa.text(
+                    """
+                    INSERT INTO connections (
+                        id, provider_id, auth_method, owner_kind, owner_user_id, external_account_id, label,
+                        is_default, granted_capabilities, granted_scopes, shared_with, credential_source,
+                        secret_ciphertext, key_id, secret_hints, secret_version, offline, status, created_by,
+                        created_at, updated_at
+                    )
+                    SELECT
+                        CAST(:id AS uuid), CAST(:provider_id AS VARCHAR), 'api_key', 'workspace', NULL, :account,
+                        'Platform key',
+                        NOT EXISTS (
+                            SELECT 1 FROM connections
+                            WHERE owner_kind = 'workspace' AND is_default
+                              AND provider_id = CAST(:provider_id AS VARCHAR)
+                        ),
+                        '[]'::jsonb, '[]'::jsonb, NULL, 'platform', NULL, NULL, NULL, 1, false, 'active',
+                        :created_by, :now, :now
+                    ON CONFLICT (provider_id, external_account_id) WHERE owner_kind = 'workspace' DO NOTHING
+                    RETURNING provider_id
+                    """
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "provider_id": provider_id,
+                    "account": WORKSPACE_PLATFORM_ACCOUNT,
+                    "created_by": created_by,
+                    "now": now,
+                },
+            )
+        ).scalar_one_or_none()
+        if inserted is not None:
+            added.append(provider_id)
+    if withdrawn:
+        rows = await session.execute(
+            sa.delete(ConnectionModel)
+            .where(
+                ConnectionModel.owner_kind == "workspace",
+                ConnectionModel.provider_id.in_(withdrawn),
+                ConnectionModel.credential_source == "platform",
+                ConnectionModel.status != "disabled",
+            )
+            .returning(ConnectionModel.provider_id)
+        )
+        removed.extend(rows.scalars())
+    return added, removed
+
+
+async def record_workspace_connection_check(
+    session: AsyncSession,
+    *,
+    connection_id: str,
+    error_code: str | None,
+    error_message: str | None,
+    checked_at: datetime,
+    status: ConnectionStatus = "active",
+) -> bool:
+    """Record a workspace connection's latest check (a connection test, or a stage of a credential rotation)."""
+    if error_message is not None and error_code is None:
+        raise ValueError("A check error message requires an error code")
+    result = await session.execute(
+        sa.update(ConnectionModel)
+        .where(ConnectionModel.id == uuid.UUID(connection_id), ConnectionModel.owner_kind == "workspace")
+        .values(
+            status=status,
+            last_error_code=error_code,
+            last_error_message=error_message,
+            last_checked_at=checked_at,
+            updated_at=utc_now_aware(),
+        )
+    )
+    return cast(CursorResult[Any], result).rowcount == 1
+
+
 __all__ = [
     "MAX_CONNECTIONS_PAGE",
+    "MAX_WORKSPACE_PROVIDERS",
+    "WORKSPACE_PLATFORM_ACCOUNT",
+    "WORKSPACE_STORED_ACCOUNT",
+    "ConnectionCredentialSource",
     "ConnectionOwnerKind",
     "ConnectionRecord",
     "ConnectionStatus",
     "ConnectionStoreError",
     "OAuthTokenSecret",
+    "WorkspaceSecretAuthMethod",
+    "converge_platform_connections",
     "decrypt_connection_secret",
     "default_user_connections",
+    "default_workspace_connections",
+    "delete_stored_workspace_connection",
     "delete_user_connection",
     "get_connection",
     "held_user_capabilities",
     "list_user_connections",
     "list_user_connections_needing_attention",
     "mark_connection_needs_reauth",
+    "open_connection_secret",
+    "record_workspace_connection_check",
     "replace_connection_secret",
     "save_user_oauth_connection",
+    "save_workspace_secret",
+    "stored_workspace_connection",
+    "workspace_connections",
 ]

@@ -8,12 +8,16 @@ from urllib.parse import urljoin
 
 import aiohttp
 
+from framework.connections.workspace_keys import (
+    CUSTOM_API_KEY_FIELD,
+    WorkspaceApiKeyUnavailable,
+    resolve_tenant_workspace_api_key,
+)
 from framework.context.tool_context import get_auth_principal
 from framework.evals.context import guard_business_egress
 from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
 from framework.integrations.custom_api_models import custom_api_storage_integration_id, validate_custom_api_test_config
 from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
-from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 
 if TYPE_CHECKING:
     from framework.integrations.custom_api_service import CustomApiRuntimeDefinition
@@ -32,14 +36,13 @@ async def resolve_custom_api_key(definition: CustomApiRuntimeDefinition, tenant_
         raise CustomApiScopeDeniedError("Custom API integration is not available in this execution scope.")
     if definition.auth_type == "none":
         return None
-    key = await get_tenant_external_api_key_service().resolve_stored_credential(
-        tenant_id=tenant_id,
-        integration_id=custom_api_storage_integration_id(definition.id),
-        field_id="api_key",
-    )
-    if not key:
-        raise ValueError("Custom API credential is not configured")
-    return key
+    try:
+        api_key = await resolve_tenant_workspace_api_key(
+            tenant_id, provider_id=custom_api_storage_integration_id(definition.id)
+        )
+    except WorkspaceApiKeyUnavailable as exc:
+        raise ValueError("Custom API credential is not configured") from exc
+    return api_key.value(CUSTOM_API_KEY_FIELD)
 
 
 class CustomApiScopeDeniedError(ValueError):

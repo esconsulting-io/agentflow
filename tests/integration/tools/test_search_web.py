@@ -46,11 +46,15 @@ from framework.models.executable import Event, EventType
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_config_service import set_tenant_web_search_provider
-from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
+from tests.fixtures.workspace_keys import (
+    connection_encryption_key,
+    converge_platform_keys,
+    delete_workspace_key,
+    store_workspace_key,
+)
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import search_web as search_web_module
 from tools.research.search_web import search_web, search_web_text
@@ -136,13 +140,8 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
 @pytest.fixture(scope="module", autouse=True)
 def _tenant_credential_encryption() -> Any:
     """Give tenant credential storage a test-owned encryption key."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("ENCRYPTION_KEY", _TEST_ENCRYPTION_KEY)
-        get_encryption_service.cache_clear()
-        key_service = get_tenant_external_api_key_service()
-        patch.setattr(key_service, "_encryption", None)
+    with connection_encryption_key(_TEST_ENCRYPTION_KEY):
         yield
-    get_encryption_service.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -159,20 +158,15 @@ ConfigureWebSearch = Callable[..., Awaitable[dict[str, str]]]
 @pytest_asyncio.fixture(loop_scope="module")
 async def configure_web_search(tenants: tuple[str, str]) -> AsyncIterator[ConfigureWebSearch]:
     """Store exactly the given providers' tenant keys and the provider selection; reset both tenants afterwards."""
-    service = get_tenant_external_api_key_service()
 
     async def configure(tenant: str, providers: tuple[str, ...], *, selected: str | None = None) -> dict[str, str]:
         keys = {provider: f"{provider}-test-{uuid.uuid4().hex}" for provider in providers}
         for provider in _PROVIDERS:
             if provider in keys:
-                await service.save_integration_credentials(
-                    tenant_id=tenant,
-                    integration_id=provider,
-                    credentials={"api_key": keys[provider]},
-                    user_id=_USER_ID,
-                )
+                await store_workspace_key(tenant, provider, {"api_key": keys[provider]})
             else:
-                await service.delete_integration(tenant_id=tenant, integration_id=provider, user_id=_USER_ID)
+                await delete_workspace_key(tenant, provider)
+        await converge_platform_keys(tenant)
         async with tenant_context(tenant):
             await set_tenant_web_search_provider(selected, updated_by=_USER_ID)
         return keys
@@ -788,6 +782,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
     keys = await configure_web_search(tenants[1], tenant_providers)
     for provider in platform_providers:
         monkeypatch.setenv(_PLATFORM_ENV_VARS[provider], f"{provider}-platform-key")
+    await converge_platform_keys(tenants[1])
     monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", default)
     provider_http.reply(200, _recorded("search_postgresql_release.json", expected_provider))
 
@@ -876,6 +871,7 @@ async def test_search_web_reports_an_unresolvable_provider_as_a_configuration_er
     await configure_web_search(tenants[1], tenant_providers, selected=selected)
     for provider in platform_providers:
         monkeypatch.setenv(_PLATFORM_ENV_VARS[provider], f"{provider}-platform-key")
+    await converge_platform_keys(tenants[1])
     monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", default)
 
     error = _error(await _run_search_web(tenants[1], {"query": _unique_query("latest PostgreSQL release")}))
@@ -943,18 +939,12 @@ async def test_search_web_live_perplexity_returns_resolvable_citations(tenants: 
     if not _LIVE_PERPLEXITY_KEY:
         pytest.fail("The real_api search_web case requires PERPLEXITY_API_KEY")
     tenant = tenants[0]
-    service = get_tenant_external_api_key_service()
-    await service.save_integration_credentials(
-        tenant_id=tenant,
-        integration_id="perplexity",
-        credentials={"api_key": _LIVE_PERPLEXITY_KEY},
-        user_id=_USER_ID,
-    )
+    await store_workspace_key(tenant, "perplexity", {"api_key": _LIVE_PERPLEXITY_KEY})
     try:
         query = f"What is the latest stable release of PostgreSQL? ({uuid.uuid4().hex[:6]})"
         result = _final_result(await _run_search_web(tenant, {"query": query, "limit": 3}))
     finally:
-        await service.delete_integration(tenant_id=tenant, integration_id="perplexity", user_id=_USER_ID)
+        await delete_workspace_key(tenant, "perplexity")
 
     assert result == _search_result(query, result["sources"])
     assert 1 <= len(result["sources"]) <= 3

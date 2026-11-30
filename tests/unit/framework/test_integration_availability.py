@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.connections.workspace_keys import IntegrationFieldStatus, IntegrationStatus
 from framework.context.tool_context import ensure_request_cache, get_auth_principal, set_auth_principal
 from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope, guard_business_egress
-from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.integrations import availability, shared_provider
 from framework.integrations.availability import (
@@ -22,9 +22,8 @@ from framework.integrations.availability import (
     get_integration_availability,
     get_required_integration_ids_for_agent,
     register_integration_availability_resolver,
-    resolve_required_integration_api_key,
 )
-from framework.integrations.manifests import INTEGRATION_MANIFESTS
+from framework.integrations.manifests import INTEGRATION_MANIFESTS, INTEGRATION_SPECS
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
@@ -32,11 +31,6 @@ from framework.integrations.shared_provider import (
     SharedIntegrationGrantRequest,
     SharedIntegrationGrantResult,
     SharedIntegrationProviderRegistry,
-)
-from framework.services.tenant_external_api_key_service import (
-    INTEGRATION_SPECS,
-    IntegrationFieldStatus,
-    IntegrationStatus,
 )
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -53,24 +47,18 @@ def _clear_custom_resolvers() -> Iterator[None]:
         clear_integration_availability_resolvers()
 
 
-def _status_for(
-    integration_id: str,
-    *,
-    tenant_fields: set[str] | None = None,
-    platform_fields: set[str] | None = None,
-) -> IntegrationStatus:
+def _status_for(integration_id: str, *, source: str = "none") -> IntegrationStatus:
+    """The key state ``list_integration_statuses`` reports when the provider's default key comes from ``source``."""
     spec = INTEGRATION_SPECS[integration_id]
-    tenant_fields = tenant_fields or set()
-    platform_fields = platform_fields or set()
     fields = tuple(
         IntegrationFieldStatus(
             field_id=field.field_id,
             key_id=field.key_id,
             display_name=field.display_name,
             description=field.description,
-            tenant_configured=field.field_id in tenant_fields,
-            platform_configured=field.field_id in platform_fields,
-            last_four="1234" if field.field_id in tenant_fields else None,
+            tenant_configured=source == "tenant",
+            platform_configured=source == "platform",
+            last_four="1234" if source == "tenant" else None,
         )
         for field in spec.fields
     )
@@ -79,8 +67,10 @@ def _status_for(
         display_name=spec.display_name,
         category=spec.category,
         description=spec.description,
-        status="configured" if tenant_fields or platform_fields else "unconfigured",
-        is_active=bool(tenant_fields),
+        configured=source != "none",
+        source=source,
+        status="configured" if source == "tenant" else "unconfigured",
+        is_active=source == "tenant",
         last_tested_at=None,
         last_test_error=None,
         fields=fields,
@@ -88,10 +78,9 @@ def _status_for(
 
 
 def _install_status_service(monkeypatch: pytest.MonkeyPatch, statuses: list[IntegrationStatus]) -> AsyncMock:
-    service = AsyncMock()
-    service.list_integration_status = AsyncMock(return_value=statuses)
-    monkeypatch.setattr(availability, "get_tenant_external_api_key_service", lambda: service)
-    return service
+    load = AsyncMock(return_value=statuses)
+    monkeypatch.setattr(availability, "_load_integration_statuses", load)
+    return load
 
 
 def _install_test_native_manifest(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -165,44 +154,6 @@ def _install_shared_slack_availability(
         authenticated_principal_fixture(user_id=canonical_test_user_id("user-1"), tenant_name="tenant-a")
     )
     return slack_service, requested_capabilities
-
-
-async def test_get_integration_availability_uses_platform_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    service = _install_status_service(monkeypatch, [_status_for("perplexity", platform_fields={"api_key"})])
-
-    result = await get_integration_availability("perplexity", tenant_id="tenant-a")
-
-    assert result.configured is True
-    assert result.source == "platform"
-    assert result.reason is None
-    service.list_integration_status.assert_awaited_once_with("tenant-a")
-
-
-async def test_get_integration_availability_counts_optional_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_status_service(
-        monkeypatch,
-        [_status_for("reddit", platform_fields={"client_id", "client_secret"})],
-    )
-
-    result = await get_integration_availability("reddit", tenant_id="tenant-a")
-
-    assert result.configured is True
-    assert result.source == "platform"
-
-
-async def test_filter_required_integration_tools_hides_partial_required_credentials(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
-    _install_status_service(monkeypatch, [_status_for("reddit", tenant_fields={"client_id"})])
-    tool = SimpleNamespace(
-        name="search_company_reddit",
-        integration_dependencies=(ToolIntegrationDependency(provider_id="reddit", capability="social_discussions"),),
-    )
-
-    filtered = await filter_required_integration_tools([tool], tenant_id="tenant-a")
-
-    assert filtered == []
 
 
 async def test_slack_availability_is_batched_once_across_agent_and_tool_gates(
@@ -327,7 +278,7 @@ async def test_filter_required_integration_tools_keeps_native_declared_dependenc
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert [tool.name for tool in filtered] == ["search_slack_messages"]
-    service.list_integration_status.assert_not_awaited()
+    service.assert_not_awaited()
 
 
 async def test_filter_required_integration_tools_honors_custom_native_resolver(
@@ -488,7 +439,7 @@ async def test_tool_availability_snapshot_loads_external_status_once_per_request
         monkeypatch,
         [
             _status_for("perplexity"),
-            _status_for("newsapi", tenant_fields={"api_key"}),
+            _status_for("newsapi", source="tenant"),
         ],
     )
     tools = [
@@ -520,7 +471,7 @@ async def test_tool_availability_snapshot_loads_external_status_once_per_request
     assert company_news.available is True
     assert snapshot.for_tool("search_web").missing_required_provider_ids == ("perplexity",)
     assert snapshot.for_tool("get_url_context").missing_required_provider_ids == ()
-    service.list_integration_status.assert_awaited_once_with("tenant-a")
+    service.assert_awaited_once_with("tenant-a")
 
 
 async def test_tool_availability_snapshot_batches_managed_provider_once_per_request(
@@ -595,7 +546,7 @@ async def test_tool_availability_snapshot_cancels_shared_external_status_load(
     load_started = asyncio.Event()
     load_cancelled = asyncio.Event()
 
-    async def list_integration_status(_tenant_id: str | None) -> list[IntegrationStatus]:
+    async def load_integration_statuses(_tenant_id: str | None) -> list[IntegrationStatus]:
         load_started.set()
         try:
             await asyncio.Future()
@@ -603,8 +554,7 @@ async def test_tool_availability_snapshot_cancels_shared_external_status_load(
             load_cancelled.set()
             raise
 
-    service = SimpleNamespace(list_integration_status=list_integration_status)
-    monkeypatch.setattr(availability, "get_tenant_external_api_key_service", lambda: service)
+    monkeypatch.setattr(availability, "_load_integration_statuses", load_integration_statuses)
     tool = SimpleNamespace(
         name="search_web",
         integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
@@ -692,44 +642,6 @@ async def test_agent_integration_dependencies_keep_unbound_agent() -> None:
         await agent_available_for_integrations("ResearchAgent", parent_agent_name="MainAgent", tenant_id="tenant-a")
         is True
     )
-
-
-async def test_resolve_required_integration_api_key_raises_tool_error_when_unconfigured(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_status_service(monkeypatch, [_status_for("perplexity")])
-    resolver = AsyncMock(return_value="should-not-be-used")
-    monkeypatch.setattr(availability, "resolve_external_api_key", resolver)
-
-    with pytest.raises(ToolError) as excinfo:
-        await resolve_required_integration_api_key(
-            "perplexity",
-            integration_id="perplexity",
-            tool_name="search_web",
-            tenant_id="tenant-a",
-        )
-
-    assert excinfo.value.error_type == "INTEGRATION_NOT_CONFIGURED"
-    assert excinfo.value.tool_name == "search_web"
-    resolver.assert_not_awaited()
-
-
-async def test_resolve_required_integration_api_key_returns_resolved_key_when_configured(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_status_service(monkeypatch, [_status_for("perplexity", platform_fields={"api_key"})])
-    resolver = AsyncMock(return_value="platform-pplx")
-    monkeypatch.setattr(availability, "resolve_external_api_key", resolver)
-
-    api_key = await resolve_required_integration_api_key(
-        "perplexity",
-        integration_id="perplexity",
-        tool_name="search_web",
-        tenant_id="tenant-a",
-    )
-
-    assert api_key == "platform-pplx"
-    resolver.assert_awaited_once_with("perplexity", tenant_id="tenant-a")
 
 
 @pytest.mark.parametrize(

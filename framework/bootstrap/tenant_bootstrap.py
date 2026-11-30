@@ -28,6 +28,7 @@ from framework.bootstrap.composition import composed_agent_relationships, valida
 from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
 from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
+from framework.connections.workspace_keys import converge_platform_api_keys
 from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.database.connection import get_current_tenant
 from framework.extensions.contributions import extension_contribution_registry
@@ -789,6 +790,20 @@ async def _sync_knowledge_bases(db: PostgreSQLDatabase, tenant: str) -> dict[str
     return await sync_system_kb_catalog(db, specs=await load_tenant_system_kb_specs(tenant), tenant=tenant)
 
 
+async def _sync_platform_api_keys(db: PostgreSQLDatabase, tenant: str) -> tuple[list[str], list[str]]:
+    """Offer the workspace each API-key provider's platform key exactly while this deployment configures it."""
+    async with db.async_session_factory() as session:
+        added, removed = await converge_platform_api_keys(session)
+        await session.commit()
+    if added or removed:
+        logger.info(
+            "Converged platform keys",
+            event="tenant_bootstrap.platform_keys",
+            data={"tenant": tenant, "added": added, "removed": removed},
+        )
+    return added, removed
+
+
 async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
@@ -810,6 +825,7 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
         ("budget policies", lambda: _initialize_budget_policies(db)),
         ("relationships", lambda: _sync_relationships(db)),
         ("tools", lambda: tool_registry.sync_system_tools_to_db(db)),
+        ("platform keys", lambda: _sync_platform_api_keys(db, tenant)),
         ("resource catalog", lambda: _sync_resource_catalog(db, tenant)),
         ("knowledge bases", lambda: _sync_knowledge_bases(db, tenant)),
         ("guardrails", lambda: _sync_guardrail_catalog(db, tenant)),

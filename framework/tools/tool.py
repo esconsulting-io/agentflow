@@ -93,6 +93,7 @@ from framework.tools.integration_dependencies import (
     ToolIntegrationDependencyInput,
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
+    workspace_connection_dependencies,
 )
 from framework.tools.operation_receipts import ToolSideEffects, operation_key, tool_operation_receipt
 from framework.tools.parameter_type_hints import build_parameter_type_hints
@@ -343,6 +344,15 @@ class _AsyncCloseable(Protocol):
     def aclose(self) -> Awaitable[None]: ...
 
 
+async def _closing_connections(stream: AsyncIterator[Any], connections: Any) -> AsyncGenerator[Any, None]:
+    """Yield a streaming tool's items, closing its bound connections once the stream ends or is abandoned."""
+    try:
+        async for item in stream:
+            yield item
+    finally:
+        await connections.aclose()
+
+
 def _is_async_iterable_result(result: Any) -> TypeGuard[AsyncIterable[Any]]:
     return hasattr(result, "__aiter__")
 
@@ -578,15 +588,24 @@ class Tool(Executable):
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
         set_client_dependencies(self, client_dependencies or ())
-        self.integration_dependencies: tuple[ToolIntegrationDependency, ...] = normalize_tool_integration_dependencies(
-            integration_dependencies,
-            owner_label=f"Tool {name!r}",
-        )
-        self.toolkit_integration_dependencies: tuple[IntegrationToolDependency, ...] = ()
         self.connection_requirements: tuple[Connection, ...] = normalize_connection_requirements(
             connection_requirements,
             owner_label=f"Tool {name!r}",
         )
+        declared_dependencies = normalize_tool_integration_dependencies(
+            integration_dependencies,
+            owner_label=f"Tool {name!r}",
+        )
+        workspace_dependencies = workspace_connection_dependencies(self.connection_requirements)
+        if declared_dependencies and workspace_dependencies:
+            raise MalformedSchemaError(
+                f"Tool '{name}' declares workspace connections in requires=, which express its integration "
+                "dependencies; it must not also declare integration_dependencies"
+            )
+        self.integration_dependencies: tuple[ToolIntegrationDependency, ...] = (
+            declared_dependencies or workspace_dependencies
+        )
+        self.toolkit_integration_dependencies: tuple[IntegrationToolDependency, ...] = ()
 
         # Declarative progress copy — normalized to ``ProgressPhrase`` once at
         # construction. The decorator may pass tuples/dicts for convenience.
@@ -613,7 +632,8 @@ class Tool(Executable):
             self._is_async = False
 
         self._analyze_function_signature()
-        if self.connection_requirements and (not self._is_async or self._runtime_param_name is None):
+        streams = self.func is not None and inspect.isasyncgenfunction(self.func)
+        if self.connection_requirements and (not (self._is_async or streams) or self._runtime_param_name is None):
             raise MalformedSchemaError(
                 f"Tool '{self.name}' declares requires= connections, so it must be an async function with a "
                 "keyword-only ToolRuntimeContext parameter to reach them through runtime.connections"
@@ -1485,6 +1505,8 @@ class Tool(Executable):
                 tool_name=self.name, requirements=self.connection_requirements, runtime=runtime
             )
             call_args[cast(str, self._runtime_param_name)] = replace(runtime, connections=connections)
+            if inspect.isasyncgenfunction(func):
+                return _closing_connections(func(**call_args), connections)
             try:
                 return await func(**call_args)
             finally:

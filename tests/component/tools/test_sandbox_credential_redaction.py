@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import pytest
 
+from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.context.tool_context import current_tenant_id
-from framework.integrations.availability import IntegrationAvailability
 from framework.models.executable import EventType
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.streaming.event_json import event_to_public_dict
@@ -18,6 +18,18 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 
 # Deliberately fictional values, including URL and JSON escaping characters.
+
+
+def _workspace_key(fields: dict[str, str]) -> WorkspaceApiKey:
+    """The key a workspace connection resolves to, as the store returns it."""
+    return WorkspaceApiKey(
+        provider_id="test_provider",
+        connection_id="00000000-0000-4000-8000-000000000001",
+        source="tenant",
+        fields=fields,
+    )
+
+
 _SECRET = 'FICTIONAL-NONCREDENTIAL +/="value'
 _SOURCE = """
 import { integration } from '@agentflow/sandbox';
@@ -45,11 +57,9 @@ async def echo_tool(monkeypatch):
         auth_query_param="uat_key",
     )
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
-    keys = SimpleNamespace(resolve_stored_credential=AsyncMock(return_value=_SECRET))
+    keys = AsyncMock(return_value=_workspace_key({"api_key": _SECRET}))
     monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
-    monkeypatch.setattr(
-        "framework.integrations.custom_api_connection.get_tenant_external_api_key_service", lambda: keys
-    )
+    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
 
     async def provider(url, *, method, headers, body, allowed_hosts):
         assert method == "GET"
@@ -165,7 +175,7 @@ export async function echo_probe() {
   return { echoed: connection.api_key, note: 'public-response-label' };
 }
 """
-    keys.resolve_stored_credential.side_effect = ["public-response-label", _SECRET]
+    keys.side_effect = [_workspace_key({"api_key": "public-response-label"}), _workspace_key({"api_key": _SECRET})]
     for current_tenant, expected_note in (
         (tenant_id, "[REDACTED]"),
         (f"qa-redaction-{uuid4()}", "public-response-label"),
@@ -182,7 +192,7 @@ export async function echo_probe() {
 @pytest.mark.parametrize("secret", [_SECRET, "result"])
 async def test_warm_worker_retained_credentials_stay_redacted_in_later_results_and_errors(echo_tool, secret):
     tool, _definition, keys, tenant_id = echo_tool
-    keys.resolve_stored_credential.return_value = secret
+    keys.return_value = _workspace_key({"api_key": secret})
     tool.function_code = """
 import { integration } from '@agentflow/sandbox';
 let retained;
@@ -202,7 +212,7 @@ export async function echo_probe(mode) {
         else:
             errors = [event.content for event in events if event.type == EventType.ERROR]
             assert errors and "Provider echoed [REDACTED]" in errors[0]["error_message"]
-    keys.resolve_stored_credential.assert_awaited_once()
+    keys.assert_awaited_once()
 
 
 async def test_no_auth_preserves_response_values_without_resolving_a_key(echo_tool):
@@ -218,27 +228,21 @@ export async function echo_probe() {
     runtime = build_tool_runtime_context(call_id=str(uuid4()), tenant_id=tenant_id)
     events = [event async for event in tool.run(input={}, runtime=runtime)]
     assert events[-1].content["result"] == {"auth_type": "none", "token": "public-response-label"}
-    keys.resolve_stored_credential.assert_not_awaited()
+    keys.assert_not_awaited()
 
 
 async def test_direct_credential_echo_uses_manifest_secret_fields(echo_tool, monkeypatch):
     tool, _definition, _keys, tenant_id = echo_tool
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.get_integration_availability",
+        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
         AsyncMock(
-            return_value=IntegrationAvailability(
-                integration_id="reddit", configured=True, source="tenant", status="configured"
+            return_value=_workspace_key(
+                {
+                    "client_id": "FICTIONAL-CLIENT-ID",
+                    "client_secret": _SECRET,
+                    "user_agent": "public-response-label",
+                }
             )
-        ),
-    )
-    monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_integration_credentials",
-        AsyncMock(
-            return_value={
-                "client_id": "FICTIONAL-CLIENT-ID",
-                "client_secret": _SECRET,
-                "user_agent": "public-response-label",
-            }
         ),
     )
     tool.runtime_configuration["integration_dependencies"] = [{"integration_id": "reddit", "mode": "required"}]

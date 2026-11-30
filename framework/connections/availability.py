@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.requirements import ConnectionRequirementOwner, MissingConnectionReason
+from framework.connections.requirements import MissingConnectionOwner, MissingConnectionReason
 from framework.connections.store import ConnectionRecord, default_user_connections
 from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
 
@@ -48,7 +48,7 @@ class ConnectionAvailability:
 
     provider_id: str
     provider_display_name: str
-    owner: ConnectionRequirementOwner
+    owner: MissingConnectionOwner
     capabilities: tuple[str, ...]
     tool_names: tuple[str, ...]
     reason: MissingConnectionReason | None
@@ -62,7 +62,7 @@ class ConnectionAvailability:
 
 @dataclass(slots=True)
 class _ProviderNeed:
-    owner: ConnectionRequirementOwner
+    owner: MissingConnectionOwner
     capabilities: set[str]
     tool_names: set[str]
 
@@ -71,9 +71,9 @@ def _needs_by_provider(tools: Iterable[Tool]) -> dict[str, _ProviderNeed]:
     needs: dict[str, _ProviderNeed] = {}
     for tool in tools:
         for requirement in tool.connection_requirements:
-            need = needs.setdefault(
-                requirement.provider, _ProviderNeed(owner=requirement.owner, capabilities=set(), tool_names=set())
-            )
+            if requirement.owner != "user":
+                continue
+            need = needs.setdefault(requirement.key, _ProviderNeed(owner="user", capabilities=set(), tool_names=set()))
             need.capabilities.update(requirement.capabilities)
             need.tool_names.add(tool.name)
     return needs
@@ -92,7 +92,10 @@ def _capability_order(provider_id: str, capabilities: set[str]) -> tuple[str, ..
 async def agent_connection_availability(
     session: AsyncSession, *, owner_user_id: str, tools: Iterable[Tool]
 ) -> list[ConnectionAvailability]:
-    """Availability of every provider account ``tools`` require, ordered by provider id.
+    """Availability of every member account ``tools`` require, ordered by provider id.
+
+    Workspace keys (``owner="workspace"`` requirements) are an admin's setup, not a member's connection, and are
+    not reported here.
 
     Requirements are merged per provider: the member's default account must hold every capability any of the
     tools needs. A provider the deployment no longer offers is reported as ``provider_disabled`` without reading

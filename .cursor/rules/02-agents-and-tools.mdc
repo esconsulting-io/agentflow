@@ -185,13 +185,14 @@ When a tool should remain inline below a domain-specific row count, pass a stric
 `minimum_items=` to `register_cached_tool`; threshold-mode size checks still apply independently.
 Retrieval and `get_cached_result` remain `cache="never"` so cache reads are never recursively cached.
 
-External-API-key-aware tools (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
-OpenCorporates, YouTube) resolve credentials through
-`framework/services/tenant_external_api_key_service.py` so a tenant-supplied override stored via
-`/api/v1/llm/config` (provider type `external`) takes precedence over the process-level `*_API_KEY` env vars;
-tools fall back to the platform key when no tenant override is set.
-`search_web` picks one web search provider per tenant: the tenant's selection, else its only provider with a
-tenant key, else the deployment default `WEB_SEARCH_PROVIDER`, else the only provider with a platform key; a named
+External-API-key tools (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
+OpenCorporates, YouTube) declare `requires=[Connection(<provider>, capabilities=[...], owner="workspace")]` and read
+`runtime.connections.api_key(<provider>)`. The key is the provider's default workspace connection
+(`framework/connections/workspace_keys.py`): the workspace's own saved key, else a `platform` connection that refers to
+the deployment's `*_API_KEY` env vars and exists only while the deployment configures them. A missing key fails the
+call with `CONFIGURATION_ERROR` naming the integration; there is no implicit env fallback.
+`search_web` declares `Connection(capabilities=["web_search"], owner="workspace")` and picks one web search provider
+per tenant: the tenant's selection, else its only provider with a tenant key, else the deployment default `WEB_SEARCH_PROVIDER`, else the only provider with a platform key; a named
 provider without a key is a configuration error, never a switch to another provider.
 
 For tools whose result should be cached + rendered as an artifact, set `cache="threshold"` or `cache="always"`,
@@ -648,9 +649,6 @@ Service modules include:
 - `access_control_service.py` — access control
 - `slack_context_service.py` — Slack context integration
 - `tenant_llm_service.py` — per-tenant LLM configuration
-- `tenant_external_api_key_service.py` — per-tenant external (non-LLM) tool API key overrides;
-  falls through to the platform environment key only when no tenant row exists, and **fails closed**
-  (raises `RuntimeError`) when an existing tenant row cannot be decrypted or yields an empty value
 - `question_manager.py` — question workflows
 - `artifact_service.py` — artifact management
 - `brand_profile_service.py`, `brand_template_renderer.py`, `website_to_brand.py` — tenant brand profile extraction,

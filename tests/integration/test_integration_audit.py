@@ -6,7 +6,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.database.connection import get_database
+from framework.connections.key_provider import get_key_provider
+from framework.connections.store import open_connection_secret, stored_workspace_connection
+from framework.connections.workspace_keys import delete_workspace_api_key, save_workspace_api_key
+from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Agent
 from framework.integrations import manifests
 from framework.integrations.manifests import IntegrationManifest
@@ -23,8 +26,6 @@ from framework.integrations.native_provisioning import (
     NativeIntegrationInstallUnconfirmed,
     NativeIntegrationProvisioningService,
 )
-from framework.services import tenant_external_api_key_service as credentials
-from framework.utils.encryption import EncryptionService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -33,16 +34,33 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_first_party_credentials_roll_back_with_audit_and_keep_secrets_out(processing_tenant, monkeypatch):
     db = await get_database()
     monkeypatch.setenv("ENCRYPTION_KEY", "ef" * 32)
-    keys = credentials.TenantExternalApiKeyService()
-    keys._encryption = EncryptionService()
+    get_key_provider.cache_clear()
     principal = authenticated_principal_fixture(user_id="credential-owner", tenant_name=processing_tenant)
-    args = {
-        "tenant_id": processing_tenant,
-        "integration_id": "perplexity",
-        "user_id": principal.user_id,
-        "audit_principal": principal,
-    }
     refuse = True
+
+    async def save(api_key: str, *, audit_principal=principal) -> None:
+        async with tenant_context(processing_tenant), db.async_session_factory() as session:
+            await save_workspace_api_key(
+                session,
+                provider_id="perplexity",
+                fields={"api_key": api_key},
+                saved_by=audit_principal.user_id,
+                audit_principal=audit_principal,
+            )
+            await session.commit()
+
+    async def delete() -> bool:
+        async with tenant_context(processing_tenant), db.async_session_factory() as session:
+            deleted = await delete_workspace_api_key(session, provider_id="perplexity", audit_principal=principal)
+            await session.commit()
+        return deleted
+
+    async def stored_value() -> str | None:
+        async with tenant_context(processing_tenant), db.async_session_factory() as session:
+            record = await stored_workspace_connection(session, provider_id="perplexity")
+        if record is None:
+            return None
+        return json.loads(open_connection_secret(record))["fields"]["api_key"]
 
     def fail_audit(_conn, _cursor, sql, *_):
         if refuse and "INSERT INTO admin_audit_events" in sql:
@@ -51,29 +69,19 @@ async def test_first_party_credentials_roll_back_with_audit_and_keep_secrets_out
     event.listen(db.engine.sync_engine, "before_cursor_execute", fail_audit)
     try:
         with pytest.raises(RuntimeError, match="Audit unavailable"):
-            await keys.save_integration_credentials(**args, credentials={"api_key": "first-party-original-secret"})
-        assert (
-            await keys.resolve_stored_credential(
-                tenant_id=processing_tenant, integration_id="perplexity", field_id="api_key"
-            )
-            is None
-        )
+            await save("first-party-original-secret")
+        assert await stored_value() is None
         refuse = False
-        await keys.save_integration_credentials(**args, credentials={"api_key": "first-party-original-secret"})
+        await save("first-party-original-secret")
         refuse = True
         with pytest.raises(RuntimeError, match="Audit unavailable"):
-            await keys.save_integration_credentials(**args, credentials={"api_key": "first-party-replacement-secret"})
+            await save("first-party-replacement-secret")
         with pytest.raises(RuntimeError, match="Audit unavailable"):
-            await keys.delete_integration(**args)
-        assert (
-            await keys.resolve_stored_credential(
-                tenant_id=processing_tenant, integration_id="perplexity", field_id="api_key"
-            )
-            == "first-party-original-secret"
-        )
+            await delete()
+        assert await stored_value() == "first-party-original-secret"
         refuse = False
-        await keys.save_integration_credentials(**args, credentials={"api_key": "first-party-replacement-secret"})
-        assert await keys.delete_integration(**args)
+        await save("first-party-replacement-secret")
+        assert await delete()
         async with db.async_session_factory() as session:
             rows = (
                 (
@@ -97,12 +105,13 @@ async def test_first_party_credentials_roll_back_with_audit_and_keep_secrets_out
         rendered = json.dumps([dict(r) for r in rows])
         assert "first-party-" not in rendered and "last_four" not in rendered and "fingerprint" not in rendered
         assert rows[1]["before"] == {"configured": True, "field_ids": ["api_key"]}
+        other_tenant = authenticated_principal_fixture(user_id="credential-owner", tenant_name="another-tenant")
         with pytest.raises(ValueError, match="does not match"):
-            await keys.save_integration_credentials(
-                **{**args, "tenant_id": "another-tenant"}, credentials={"api_key": "rejected"}
-            )
+            await save("rejected", audit_principal=other_tenant)
+        assert await stored_value() is None
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", fail_audit)
+        get_key_provider.cache_clear()
 
 
 async def test_native_install_intent_precedes_owner_and_unconfirmed_outcomes_preserve_committed_writes(

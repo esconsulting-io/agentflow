@@ -11,7 +11,6 @@ from framework.base_client import BaseClientSingleton, client
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
-from framework.integrations.availability import resolve_required_integration_api_key
 from framework.integrations.manifests import integration_error_details
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -72,10 +71,14 @@ class YouTubeClient:
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def search_videos(self, *, tool_name: str, query: str, limit: int, order: str) -> list[dict[str, Any]]:
-        """Serve a tenant's repeated or concurrent identical search once per TTL_REALTIME (each costs 101 units)."""
-        # A cached public result still requires the workspace's current integration configuration.
-        api_key = await _resolve_api_key(tool_name)
+    async def search_videos(
+        self, *, tool_name: str, api_key: str, query: str, limit: int, order: str
+    ) -> list[dict[str, Any]]:
+        """Serve a tenant's repeated or concurrent identical search once per TTL_REALTIME (each costs 101 units).
+
+        ``api_key`` is the workspace key the calling tool's connection resolved, so a cached public result is
+        served only to a workspace whose key is still usable.
+        """
         tenant_id = get_tenant_id() or get_current_tenant()
         if tenant_id is None:
             return await self._search_videos(
@@ -151,8 +154,7 @@ class YouTubeClient:
             enriched.append(row)
         return enriched
 
-    async def list_videos(self, *, tool_name: str, video_ids: list[str]) -> dict[str, Any]:
-        api_key = await _resolve_api_key(tool_name)
+    async def list_videos(self, *, tool_name: str, api_key: str, video_ids: list[str]) -> dict[str, Any]:
         params = {
             "part": "snippet,contentDetails,statistics",
             "id": ",".join(video_ids),
@@ -228,27 +230,6 @@ class _TransientYouTubeFailure(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
-
-
-async def _resolve_api_key(tool_name: str) -> str:
-    try:
-        return await resolve_required_integration_api_key(
-            "youtube",
-            integration_id=YOUTUBE_INTEGRATION_ID,
-            tool_name=tool_name,
-            tenant_id=get_tenant_id() or get_current_tenant(),
-        )
-    except ToolError as exc:
-        if exc.error_type == "INTEGRATION_NOT_CONFIGURED":
-            raise ToolError(
-                "No YouTube API key is configured for this workspace; tell the user an admin can add one in "
-                "Integrations settings. Do not retry.",
-                tool_name=tool_name,
-                error_type="CONFIGURATION_ERROR",
-                is_retryable=False,
-                details=integration_error_details(YOUTUBE_INTEGRATION_ID),
-            ) from exc
-        raise
 
 
 def _google_error(response: httpx.Response) -> dict[str, Any] | None:

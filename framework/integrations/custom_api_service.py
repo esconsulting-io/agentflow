@@ -12,8 +12,17 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.connections.store import delete_stored_workspace_connection
+from framework.connections.workspace_keys import (
+    CUSTOM_API_KEY_FIELD,
+    INTEGRATION_STATUS_CONFIGURED,
+    INTEGRATION_STATUS_UNCONFIGURED,
+    StoredKeyState,
+    save_workspace_api_key,
+    stored_key_states,
+)
 from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import CustomApiIntegrationModel, TenantIntegrationModel
+from framework.database.migration_models import CustomApiIntegrationModel
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import PrincipalKind
 from framework.integrations.custom_api_models import (
@@ -30,13 +39,8 @@ from framework.integrations.custom_api_models import (
     validate_custom_api_slug,
     validate_custom_api_test_config,
 )
+from framework.integrations.manifests import INTEGRATION_SPECS
 from framework.services.admin_audit_log_service import record_audit_event_in_session
-from framework.services.tenant_external_api_key_service import (
-    INTEGRATION_SPECS,
-    INTEGRATION_STATUS_CONFIGURED,
-    INTEGRATION_STATUS_UNCONFIGURED,
-    get_tenant_external_api_key_service,
-)
 from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tools.tool import reject_reserved_tool_parameters
 from framework.utils.datetime_utils import utc_now_naive
@@ -173,20 +177,9 @@ class CustomApiIntegrationService:
             if not definitions:
                 return []
             ids = [str(item.id) for item in definitions]
-            storage_ids = [custom_api_storage_integration_id(item_id) for item_id in ids]
-            credential_rows = (
-                (
-                    await session.execute(
-                        sa.select(TenantIntegrationModel).where(
-                            TenantIntegrationModel.integration_id.in_(storage_ids),
-                            TenantIntegrationModel.deleted_at.is_(None),
-                        )
-                    )
-                )
-                .scalars()
-                .all()
+            key_states = await stored_key_states(
+                session, provider_ids=tuple(custom_api_storage_integration_id(item_id) for item_id in ids)
             )
-            credentials_by_id = {row.integration_id: row for row in credential_rows}
             tool_rows = (
                 await session.execute(
                     sa.text(
@@ -216,7 +209,7 @@ class CustomApiIntegrationService:
             return [
                 self._record(
                     definition,
-                    credentials_by_id.get(custom_api_storage_integration_id(str(definition.id))),
+                    key_states.get(custom_api_storage_integration_id(str(definition.id))),
                     bindings[str(definition.id)],
                 )
                 for definition in definitions
@@ -316,13 +309,12 @@ class CustomApiIntegrationService:
             session.add(row)
             await session.flush()
             if api_key is not None:
-                await get_tenant_external_api_key_service().save_credentials(
-                    tenant_id=tenant_id,
-                    integration_id=custom_api_storage_integration_id(integration_id),
-                    credentials={"api_key": api_key},
-                    valid_field_ids={"api_key"},
-                    user_id=user_id,
-                    session=session,
+                await save_workspace_api_key(
+                    session,
+                    provider_id=custom_api_storage_integration_id(integration_id),
+                    fields={CUSTOM_API_KEY_FIELD: api_key},
+                    saved_by=user_id,
+                    audit_principal=None,
                 )
             await self._replace_operations(
                 session=session,
@@ -503,13 +495,12 @@ class CustomApiIntegrationService:
                 return False
             if cast(str, row.auth_type) == "none":
                 raise ValueError("This custom API integration uses no authentication")
-            await get_tenant_external_api_key_service().save_credentials(
-                tenant_id=tenant_id,
-                integration_id=custom_api_storage_integration_id(integration_id),
-                credentials={"api_key": api_key},
-                valid_field_ids={"api_key"},
-                user_id=user_id,
-                session=session,
+            await save_workspace_api_key(
+                session,
+                provider_id=custom_api_storage_integration_id(integration_id),
+                fields={CUSTOM_API_KEY_FIELD: api_key},
+                saved_by=user_id,
+                audit_principal=None,
             )
             await _audit_change(
                 session,
@@ -567,13 +558,8 @@ class CustomApiIntegrationService:
                 )
                 .values(is_active=False, deleted_at=sa.func.now(), updated_by_user_id=user_id)
             )
-            await session.execute(
-                sa.update(TenantIntegrationModel)
-                .where(
-                    TenantIntegrationModel.integration_id == custom_api_storage_integration_id(integration_id),
-                    TenantIntegrationModel.deleted_at.is_(None),
-                )
-                .values(is_active=False, deleted_at=sa.func.now(), updated_by_user_id=user_id)
+            await delete_stored_workspace_connection(
+                session, provider_id=custom_api_storage_integration_id(integration_id)
             )
             await session.execute(
                 sa.text(
@@ -800,19 +786,11 @@ class CustomApiIntegrationService:
     @staticmethod
     def _record(
         row: CustomApiIntegrationModel,
-        credential: TenantIntegrationModel | None,
+        key: StoredKeyState | None,
         bindings: list[tuple[str, str | None]],
     ) -> CustomApiIntegrationRecord:
-        metadata = credential.credentials_metadata if credential is not None else {}
-        api_key_metadata = metadata.get("api_key") if isinstance(metadata, dict) else None
         auth_type = cast(str, row.auth_type)
-        credential_is_active = bool(cast(Any, credential).is_active) if credential is not None else False
-        configured = auth_type == "none" or (
-            credential is not None
-            and credential_is_active
-            and isinstance(api_key_metadata, dict)
-            and bool(api_key_metadata.get("last_four"))
-        )
+        configured = auth_type == "none" or (key is not None and key.configured)
         return CustomApiIntegrationRecord(
             id=str(row.id),
             slug=row.slug,
@@ -827,14 +805,14 @@ class CustomApiIntegrationService:
             test_method=row.test_method,
             test_path=row.test_path,
             configured=configured,
-            last_four=api_key_metadata.get("last_four") if isinstance(api_key_metadata, dict) else None,
+            last_four=key.last_four if key is not None else None,
             status=(
-                credential.status
-                if credential is not None
+                key.status
+                if key is not None
                 else (INTEGRATION_STATUS_CONFIGURED if auth_type == "none" else INTEGRATION_STATUS_UNCONFIGURED)
             ),
-            last_tested_at=credential.last_tested_at if credential is not None else None,
-            last_test_error=credential.last_test_error if credential is not None else None,
+            last_tested_at=key.last_tested_at if key is not None else None,
+            last_test_error=key.last_test_error if key is not None else None,
             tool_bindings=tuple(bindings),
         )
 

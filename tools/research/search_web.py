@@ -9,10 +9,11 @@ from pydantic import Field
 
 from framework import ToolRuntimeContext, tool
 from framework.citations.assignment import assign_web_search_citations
+from framework.connections.requirements import Connection
+from framework.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
-from framework.integrations.availability import resolve_required_integration_api_key
 from framework.integrations.manifests import integration_error_details
 from framework.integrations.web_search import (
     WEB_SEARCH_CAPABILITY,
@@ -236,7 +237,7 @@ def _raise_provider_status_error(provider: WebSearchProvider, status: int, raw: 
     show_in_panel=False,
     evictable=True,
     timeout=SEARCH_WEB_TIMEOUT_SECONDS,
-    integration_dependencies=({"capability": WEB_SEARCH_CAPABILITY},),
+    requires=[Connection(capabilities=[WEB_SEARCH_CAPABILITY], owner="workspace")],
 )
 async def search_web(
     query: SearchWebQuery,
@@ -258,8 +259,11 @@ async def search_web(
             error_type="MISSING_CONTEXT",
             is_retryable=False,
         )
+    if runtime.connections is None:
+        raise ValueError("search_web runs with its workspace connection bound")
+    api_key = runtime.connections.selected_api_key(WEB_SEARCH_CAPABILITY)
+    provider = WEB_SEARCH_PROVIDERS[api_key.provider_id]
     tenant_id = _get_search_tenant_id()
-    provider = await _resolve_web_search_provider(tenant_id)
     yield ToolProgress.model_validate(
         {
             "phase": "requesting",
@@ -269,7 +273,9 @@ async def search_web(
         }
     )
     published_after = _published_after(recency)
-    sources = await _search(provider, tenant_id, query, limit=limit, published_after=published_after)
+    sources = await _search(
+        provider, tenant_id, query, api_key.value("api_key"), limit=limit, published_after=published_after
+    )
     result = _build_search_web_result(provider, query, sources, recency=recency, published_after=published_after)
     await assign_web_search_citations(result, conversation_id=conversation_id)
     yield ToolProgress.model_validate(
@@ -293,7 +299,8 @@ async def search_web_text(
     num_results = _require_num_results(num_results)
     tenant_id = _get_search_tenant_id()
     provider = await _resolve_web_search_provider(tenant_id)
-    sources = await _search(provider, tenant_id, query, limit=num_results, published_after=None)
+    api_key = await _workspace_api_key(provider, tenant_id)
+    sources = await _search(provider, tenant_id, query, api_key, limit=num_results, published_after=None)
     return _build_search_web_result(provider, query, sources, recency=None, published_after=None)
 
 
@@ -355,10 +362,28 @@ async def _resolve_web_search_provider(tenant_id: str | None) -> WebSearchProvid
     return WEB_SEARCH_PROVIDERS[provider_id]
 
 
+async def _workspace_api_key(provider: WebSearchProvider, tenant_id: str | None) -> str:
+    """The workspace key of the provider ``search_web_text`` searches with."""
+    if tenant_id is None:
+        raise _configuration_error(
+            "Web search needs a workspace; no tenant is bound to this search.",
+            details=integration_error_details(provider.provider_id),
+        )
+    try:
+        api_key = await resolve_tenant_workspace_api_key(tenant_id, provider_id=provider.provider_id)
+    except WorkspaceApiKeyUnavailable as exc:
+        raise _configuration_error(
+            f"{str(exc).removesuffix('.')}; tell the user an admin can add one in Integrations settings. Do not retry.",
+            details=integration_error_details(provider.provider_id),
+        ) from exc
+    return api_key.value("api_key")
+
+
 async def _search(
     provider: WebSearchProvider,
     tenant_id: str | None,
     query: str,
+    api_key: str,
     *,
     limit: int,
     published_after: date | None,
@@ -369,12 +394,6 @@ async def _search(
     published-after date, so a response is never reused across tenants or providers. A search without a tenant
     bypasses both.
     """
-    api_key = await resolve_required_integration_api_key(
-        provider.provider_id,
-        integration_id=provider.provider_id,
-        tool_name=TOOL_NAME,
-        tenant_id=tenant_id,
-    )
     logger.info(
         f"{provider.display_name} search requested",
         event="search_web.request",

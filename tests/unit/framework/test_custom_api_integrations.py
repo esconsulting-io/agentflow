@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.integrations import custom_api_runtime
+from framework.connections.workspace_keys import WorkspaceApiKey
+from framework.integrations import custom_api_connection, custom_api_runtime
 from framework.integrations.custom_api_models import (
     build_custom_api_operation_configuration,
     validate_custom_api_auth_header,
@@ -17,7 +18,6 @@ from framework.integrations.custom_api_service import (
     CustomApiRuntimeDefinition,
     get_custom_api_integration_service,
 )
-from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 
 INTEGRATION_ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
@@ -142,12 +142,15 @@ async def test_custom_api_runtime_injects_tenant_key_into_fixed_header_and_hides
         "get_runtime_definition",
         AsyncMock(return_value=definition),
     )
-    credential_resolver = AsyncMock(return_value=secret)
-    monkeypatch.setattr(
-        get_tenant_external_api_key_service(),
-        "resolve_stored_credential",
-        credential_resolver,
+    credential_resolver = AsyncMock(
+        return_value=WorkspaceApiKey(
+            provider_id=f"custom_api:{INTEGRATION_ID}",
+            connection_id="0f1f7c5e-5a1b-4c87-9d6e-0d6a2b8f1a11",
+            source="tenant",
+            fields={"api_key": secret},
+        )
     )
+    monkeypatch.setattr(custom_api_connection, "resolve_tenant_workspace_api_key", credential_resolver)
     monkeypatch.setattr(custom_api_runtime, "assert_url_fetch_allowed", AsyncMock())
     monkeypatch.setattr(custom_api_runtime.aiohttp, "TCPConnector", lambda **_kwargs: SimpleNamespace())
     monkeypatch.setattr(

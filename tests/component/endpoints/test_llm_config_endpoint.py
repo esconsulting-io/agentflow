@@ -329,16 +329,15 @@ def test_resolve_llm_api_key_supports_external_providers(monkeypatch):
     client = TestClient(app)
 
     tenant_service = AsyncMock()
-    external_service = AsyncMock()
-    external_service.resolve_api_key = AsyncMock(return_value="tenant-pplx")
+    workspace_key = AsyncMock(return_value="tenant-reddit-secret")
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
+    monkeypatch.setattr(llm, "resolve_external_api_key", workspace_key)
 
-    response = client.get("/internal/llm/config/resolve-key/perplexity")
+    response = client.get("/internal/llm/config/resolve-key/reddit_client_secret")
 
     assert response.status_code == 200
-    assert response.json() == {"api_key": "tenant-pplx"}
-    external_service.resolve_api_key.assert_awaited_once_with("tenant-a", "perplexity")
+    assert response.json() == {"api_key": "tenant-reddit-secret"}
+    workspace_key.assert_awaited_once_with("reddit_client_secret", tenant_id="tenant-a")
     tenant_service.get_api_key.assert_not_called()
 
 
@@ -676,9 +675,7 @@ def test_delete_llm_configuration_allows_machine_principal(monkeypatch):
 
     tenant_service = AsyncMock()
     tenant_service.delete_tenant_key = AsyncMock(return_value=True)
-    external_service = MagicMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
 
     response = client.delete("/llm/config/config-123")
 
@@ -689,9 +686,6 @@ def test_delete_llm_configuration_allows_machine_principal(monkeypatch):
         config_uuid="config-123",
         user_id=_MACHINE_USER_ID,
     )
-    # Decoupling: deleting an LLM config no longer touches the external
-    # integrations cache (external credentials live in tenant_integrations now).
-    external_service.invalidate_tenant_cache.assert_not_called()
 
 
 def test_save_llm_configuration_rejects_non_admin_user_principal():
@@ -982,9 +976,7 @@ def test_save_llm_configuration_rejects_external_provider(monkeypatch):
     client = TestClient(app)
 
     tenant_service = AsyncMock()
-    external_service = AsyncMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
 
     response = client.post(
         "/llm/config",
@@ -997,7 +989,6 @@ def test_save_llm_configuration_rejects_external_provider(monkeypatch):
     assert response.status_code == 400
     assert response.json() == {"detail": "External providers are configured via /api/v1/integrations"}
     tenant_service.get_tenant_configurations.assert_not_called()
-    external_service.save_tenant_key.assert_not_called()
 
 
 def test_save_llm_configuration_rejects_external_provider_before_model_preferences(monkeypatch):
@@ -1009,7 +1000,6 @@ def test_save_llm_configuration_rejects_external_provider_before_model_preferenc
     client = TestClient(app)
 
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: AsyncMock())
-    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: AsyncMock())
 
     response = client.post(
         "/llm/config",
@@ -1393,9 +1383,7 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
             "continue to work."
         )
     )
-    external_service = MagicMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
 
     response = client.delete("/llm/config/config-123")
 
@@ -1406,7 +1394,6 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
             "continue to work."
         )
     }
-    external_service.invalidate_tenant_cache.assert_not_called()
 
 
 @pytest.fixture

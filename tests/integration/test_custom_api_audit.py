@@ -7,11 +7,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
+from framework.connections.key_provider import get_key_provider
+from framework.connections.workspace_keys import resolve_tenant_workspace_api_key
 from framework.database.connection import get_database
 from framework.integrations import custom_api_service as custom
 from framework.integrations.custom_api_models import custom_api_storage_integration_id
-from framework.services import tenant_external_api_key_service as credentials
-from framework.utils.encryption import EncryptionService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -20,9 +20,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_custom_api_lifecycle_audit_rollback_credentials_and_concurrent_revision(processing_tenant, monkeypatch):
     db = await get_database()
     monkeypatch.setenv("ENCRYPTION_KEY", "cd" * 32)
-    keys = credentials.TenantExternalApiKeyService()
-    keys._encryption = EncryptionService()
-    monkeypatch.setattr(custom, "get_tenant_external_api_key_service", lambda: keys)
+    get_key_provider.cache_clear()
     service = custom.CustomApiIntegrationService()
     owner = authenticated_principal_fixture(
         user_id="custom-audit-owner", principal_type="machine", tenant_name=processing_tenant
@@ -89,13 +87,10 @@ async def test_custom_api_lifecycle_audit_rollback_credentials_and_concurrent_re
             assert current.revision == 1 and current.display_name == "Private name" and current.is_active
             assert current.tool_bindings == ()
             assert (
-                await keys.resolve_stored_credential(
-                    tenant_id=processing_tenant,
-                    integration_id=custom_api_storage_integration_id(created.id),
-                    field_id="api_key",
+                await resolve_tenant_workspace_api_key(
+                    processing_tenant, provider_id=custom_api_storage_integration_id(created.id)
                 )
-                == "private-key-original"
-            )
+            ).value("api_key") == "private-key-original"
         refusing = False
         results = await asyncio.gather(
             service.update_integration(**update),
@@ -108,13 +103,10 @@ async def test_custom_api_lifecycle_audit_rollback_credentials_and_concurrent_re
         assert replaced.revision == 3
         await service.save_api_key(**target, api_key="private-key-replacement")
         assert (
-            await keys.resolve_stored_credential(
-                tenant_id=processing_tenant,
-                integration_id=custom_api_storage_integration_id(created.id),
-                field_id="api_key",
+            await resolve_tenant_workspace_api_key(
+                processing_tenant, provider_id=custom_api_storage_integration_id(created.id)
             )
-            == "private-key-replacement"
-        )
+        ).value("api_key") == "private-key-replacement"
         assert await service.delete_integration(**target)
         assert await service.get_integration(processing_tenant, created.id) is None
         assert not await service.save_api_key(**target, api_key="private-key-after-deletion")

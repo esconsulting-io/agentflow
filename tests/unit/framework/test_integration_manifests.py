@@ -21,7 +21,6 @@ from framework.integrations.manifests import (
     register_integration_manifest_bindings,
     validate_integration_manifest_agent_bindings,
 )
-from framework.services import tenant_external_api_key_service as external_key_service
 
 
 def _valid_field() -> IntegrationField:
@@ -50,7 +49,6 @@ def test_manifest_registry_preserves_existing_api_key_integration_ids() -> None:
         "alpaca",
     }
     assert INTEGRATION_SPECS is INTEGRATION_MANIFESTS
-    assert external_key_service.INTEGRATION_SPECS is INTEGRATION_MANIFESTS
 
 
 def test_manifest_registry_derives_legacy_external_key_provider_catalog() -> None:
@@ -72,7 +70,6 @@ def test_manifest_registry_derives_legacy_external_key_provider_catalog() -> Non
     }
     assert set(EXTERNAL_API_KEY_PROVIDERS) == expected_key_ids
     assert "slack_agent" not in EXTERNAL_API_KEY_PROVIDERS
-    assert external_key_service.EXTERNAL_API_KEY_PROVIDERS is EXTERNAL_API_KEY_PROVIDERS
 
     for manifest in INTEGRATION_MANIFESTS.values():
         if not manifest.uses_external_api_keys:

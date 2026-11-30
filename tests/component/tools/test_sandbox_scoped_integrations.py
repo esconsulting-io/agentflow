@@ -7,12 +7,23 @@ from uuid import uuid4
 
 import pytest
 
+from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.context.tool_context import current_tenant_id, get_auth_principal, set_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.models.executable import EventType
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+
+
+def _workspace_key(fields: dict[str, str]) -> WorkspaceApiKey:
+    """The key a workspace connection resolves to, as the store returns it."""
+    return WorkspaceApiKey(
+        provider_id="test_provider",
+        connection_id="00000000-0000-4000-8000-000000000001",
+        source="tenant",
+        fields=fields,
+    )
 
 
 @pytest.mark.parametrize("use_slug", [True, False])
@@ -37,11 +48,9 @@ async def test_secure_tool_keeps_selected_integration_scope_in_worker(monkeypatc
         auth_query_param=None,
     )
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
-    keys = SimpleNamespace(resolve_stored_credential=AsyncMock(return_value="synthetic-test-key"))
+    keys = AsyncMock(return_value=_workspace_key({"api_key": "synthetic-test-key"}))
     monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
-    monkeypatch.setattr(
-        "framework.integrations.custom_api_connection.get_tenant_external_api_key_service", lambda: keys
-    )
+    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     source = f"""
 import {{ integration }} from '@agentflow/sandbox';
 export async function scoped_read() {{
@@ -117,9 +126,7 @@ export async function scoped_read() {{
                         "ToolError(Tool: scoped_read): Custom API integration is not available in this execution scope."
                     ),
                 }
-            assert keys.resolve_stored_credential.await_count == (
-                1 if auth_type == "api_key" and scope_type == "account" else 0
-            )
+            assert keys.await_count == (1 if auth_type == "api_key" and scope_type == "account" else 0)
     finally:
         set_auth_principal(previous_principal)
         current_tenant_id.reset(tenant_token)

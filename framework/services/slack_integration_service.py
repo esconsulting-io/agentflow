@@ -915,7 +915,7 @@ class SlackIntegrationService:
                     return result.scalar_one_or_none()
             except ProgrammingError as exc:
                 if sqlstate(exc) == PG_UNDEFINED_TABLE:
-                    logger.debug(f"tenant_integrations table not found. No Slack app settings for {tenant}.")
+                    logger.debug(f"slack_bots table not found. No Slack app settings for {tenant}.")
                     return None
                 raise
 

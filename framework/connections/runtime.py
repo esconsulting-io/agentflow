@@ -9,6 +9,8 @@ unmet. The bound ``ToolConnections`` serves only the providers the tool declared
   responses within the manifest's policy, and redacts errors.
 * ``auth(provider)`` returns the account's current access token for a first-party tool that must hand it to a
   vendor SDK; host and address restrictions do not apply on that path, and each issue is logged.
+* ``api_key(provider)`` and ``selected_api_key(capability)`` return the workspace key of a ``owner="workspace"``
+  requirement, for a first-party tool that sends it itself; each issue is logged.
 
 The bound object is rebuilt from the call's principal for every execution (including queued tools and sub-agent
 workers) and is never serialized.
@@ -35,12 +37,18 @@ from framework.connections.oauth_broker import (
 )
 from framework.connections.requirements import Connection, ConnectionRequiredError, MissingConnection
 from framework.connections.store import ConnectionRecord, OAuthTokenSecret, default_user_connections
+from framework.connections.workspace_keys import (
+    WorkspaceApiKey,
+    WorkspaceApiKeyUnavailable,
+    resolve_workspace_api_keys,
+)
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
 from framework.integrations.manifests import (
     CONNECTION_PROVIDERS,
     IntegrationManifest,
     connection_provider_display_name,
+    integration_error_details,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
@@ -307,10 +315,48 @@ async def _fresh_secret(tool_name: str, binding: _Binding, *, force: bool) -> OA
 class ToolConnections:
     """The connections one tool call may use: exactly the providers its ``requires=`` declares."""
 
-    def __init__(self, *, tool_name: str, bindings: Mapping[str, _Binding]) -> None:
+    def __init__(
+        self,
+        *,
+        tool_name: str,
+        bindings: Mapping[str, _Binding],
+        api_keys: Mapping[str, WorkspaceApiKey],
+    ) -> None:
         self._tool_name = tool_name
         self._bindings = dict(bindings)
+        self._api_keys = dict(api_keys)
         self._http: httpx.AsyncClient | None = None
+
+    def _issue_api_key(self, key: str) -> WorkspaceApiKey:
+        api_key = self._api_keys.get(key)
+        if api_key is None:
+            declared = ", ".join(sorted(self._api_keys)) or "none"
+            raise ToolError(
+                f"{self._tool_name} did not declare a workspace connection to {key!r} (declared: {declared}).",
+                tool_name=self._tool_name,
+                details={"provider_id": key},
+                is_retryable=False,
+                error_type=CONNECTION_EGRESS_DENIED_ERROR_TYPE,
+            )
+        logger.info(
+            "Issued a workspace key to a tool",
+            event="connections.workspace_key_issued",
+            data={
+                "tool_name": self._tool_name,
+                "provider_id": api_key.provider_id,
+                "connection_id": api_key.connection_id,
+                "source": api_key.source,
+            },
+        )
+        return api_key
+
+    def api_key(self, provider: str) -> WorkspaceApiKey:
+        """The workspace key of a declared ``Connection(provider, owner="workspace")``."""
+        return self._issue_api_key(provider)
+
+    def selected_api_key(self, capability: str) -> WorkspaceApiKey:
+        """The key of the provider the workspace chose for a declared ``Connection(capabilities=[capability])``."""
+        return self._issue_api_key(f"capability:{capability}")
 
     def _binding(self, provider: str) -> _Binding:
         binding = self._bindings.get(provider)
@@ -369,9 +415,9 @@ def _missing(
     record: ConnectionRecord | None,
 ) -> MissingConnection:
     return MissingConnection(
-        provider_id=requirement.provider,
-        provider_display_name=connection_provider_display_name(requirement.provider),
-        owner=requirement.owner,
+        provider_id=requirement.key,
+        provider_display_name=connection_provider_display_name(requirement.key),
+        owner="user",
         capabilities=requirement.capabilities,
         reason=reason,
         connection_id=record.id if record is not None else None,
@@ -379,10 +425,66 @@ def _missing(
     )
 
 
+def _configuration_error(tool_name: str, message: str, *, details: dict[str, str]) -> ToolError:
+    return ToolError(
+        message,
+        tool_name=tool_name,
+        details=details,
+        is_retryable=False,
+        error_type="CONFIGURATION_ERROR",
+    )
+
+
+async def _selected_provider(tool_name: str, capability: str) -> str:
+    """The provider the workspace uses for a selectable capability (only ``web_search`` exists)."""
+    from framework.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
+    from framework.services.tenant_config_service import get_tenant_web_search_provider
+
+    if capability != "web_search":
+        raise ValueError(f"No provider selection exists for capability {capability!r}")
+    tenant = get_current_tenant()
+    try:
+        return await resolve_web_search_provider(await get_tenant_web_search_provider(), tenant_id=tenant)
+    except WebSearchProviderUnresolved as exc:
+        details = (
+            integration_error_details(exc.integration_id)
+            if exc.integration_id is not None
+            else {"capability": capability}
+        )
+        raise _configuration_error(tool_name, str(exc), details=details) from exc
+
+
+async def _bind_workspace_keys(tool_name: str, requirements: tuple[Connection, ...]) -> dict[str, WorkspaceApiKey]:
+    provider_by_key: dict[str, str] = {}
+    for requirement in requirements:
+        if requirement.provider is not None:
+            provider_by_key[requirement.key] = requirement.provider
+        else:
+            provider_by_key[requirement.key] = await _selected_provider(tool_name, requirement.capabilities[0])
+    async with (await get_database()).async_session_factory() as session:
+        resolved = await resolve_workspace_api_keys(
+            session, provider_ids=tuple(dict.fromkeys(provider_by_key.values()))
+        )
+    keys: dict[str, WorkspaceApiKey] = {}
+    for key, provider_id in provider_by_key.items():
+        result = resolved[provider_id]
+        if isinstance(result, WorkspaceApiKeyUnavailable):
+            raise _configuration_error(
+                tool_name,
+                f"{str(result).removesuffix('.')}; tell the user an admin can add one in Integrations settings. "
+                "Do not retry.",
+                details=integration_error_details(provider_id),
+            )
+        keys[key] = result
+    return keys
+
+
 async def bind_tool_connections(
     *, tool_name: str, requirements: tuple[Connection, ...], runtime: ToolRuntimeContext
 ) -> ToolConnections:
-    """Resolve the invoking member's default account for each requirement, or raise ``ConnectionRequiredError``."""
+    """Resolve every requirement: the invoking member's default account for each ``owner="user"`` one, or raise
+    ``ConnectionRequiredError``; then the workspace key for each ``owner="workspace"`` one, or raise a
+    ``CONFIGURATION_ERROR``."""
     if not requirements:
         raise ValueError("bind_tool_connections requires at least one requirement")
     tenant = get_current_tenant()
@@ -393,14 +495,24 @@ async def bind_tool_connections(
             is_retryable=False,
             error_type="MISSING_CONTEXT",
         )
+    member_requirements = tuple(requirement for requirement in requirements if requirement.owner == "user")
+    workspace_requirements = tuple(requirement for requirement in requirements if requirement.owner == "workspace")
+    bindings = await _bind_member_accounts(tool_name, member_requirements, runtime) if member_requirements else {}
+    api_keys = await _bind_workspace_keys(tool_name, workspace_requirements) if workspace_requirements else {}
+    return ToolConnections(tool_name=tool_name, bindings=bindings, api_keys=api_keys)
+
+
+async def _bind_member_accounts(
+    tool_name: str, requirements: tuple[Connection, ...], runtime: ToolRuntimeContext
+) -> dict[str, _Binding]:
     # A tool can outlive its provider being turned off; its requirement is then unavailable, never resolved.
-    manifests = {requirement.provider: CONNECTION_PROVIDERS.get(requirement.provider) for requirement in requirements}
+    manifests = {requirement.key: CONNECTION_PROVIDERS.get(requirement.key) for requirement in requirements}
     disabled = tuple(
         _missing(
             requirement, reason=unmet_reason(requirement.capabilities, None, provider_registered=False), record=None
         )
         for requirement in requirements
-        if manifests[requirement.provider] is None
+        if manifests[requirement.key] is None
     )
     if disabled:
         raise ConnectionRequiredError(tool_name=tool_name, missing=disabled)
@@ -416,28 +528,26 @@ async def bind_tool_connections(
         records = await default_user_connections(
             session,
             owner_user_id=owner_user_id,
-            provider_ids=tuple(requirement.provider for requirement in requirements),
+            provider_ids=tuple(requirement.key for requirement in requirements),
         )
     missing: list[MissingConnection] = []
     bindings: dict[str, _Binding] = {}
     for requirement in requirements:
-        manifest = manifests[requirement.provider]
+        manifest = manifests[requirement.key]
         if manifest is None:
-            raise ValueError(f"Provider {requirement.provider!r} is not registered")
-        record = records.get(requirement.provider)
+            raise ValueError(f"Provider {requirement.key!r} is not registered")
+        record = records.get(requirement.key)
         reason = unmet_reason(requirement.capabilities, record, provider_registered=True)
         if reason is not None or record is None:
             missing.append(_missing(requirement, reason=reason, record=record))
         else:
             spec = manifest.connection
             if spec is None:
-                raise ValueError(f"Provider {requirement.provider!r} has no connection section")
-            bindings[requirement.provider] = _Binding(
-                requirement=requirement, manifest=manifest, spec=spec, record=record
-            )
+                raise ValueError(f"Provider {requirement.key!r} has no connection section")
+            bindings[requirement.key] = _Binding(requirement=requirement, manifest=manifest, spec=spec, record=record)
     if missing:
         raise ConnectionRequiredError(tool_name=tool_name, missing=tuple(missing))
-    return ToolConnections(tool_name=tool_name, bindings=bindings)
+    return bindings
 
 
 __all__ = [

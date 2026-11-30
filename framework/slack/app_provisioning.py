@@ -23,20 +23,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from framework.agents.display_name import resolve_agent_display_name
+from framework.connections.store import (
+    ConnectionRecord,
+    ConnectionStatus,
+    open_connection_secret,
+    record_workspace_connection_check,
+    save_workspace_secret,
+    stored_workspace_connection,
+)
 from framework.database._sqlstate import sqlstate
 from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import Agent, SlackBot, SlackInstallation, TenantIntegrationModel
+from framework.database.migration_models import Agent, SlackBot, SlackInstallation
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
 from framework.services.tenant_config_service import get_agent_display_name_overrides
-from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.slack.provisioning_models import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
 from framework.slack.user_links import slack_user_link_redirect_uris
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
 AUTHORIZATION_INTEGRATION_ID = "slack_app_provisioner"
-AUTHORIZATION_FIELD = "authorization"
+_ROTATION_PENDING = "rotation_pending"
+_ROTATION_UNKNOWN = "rotation_unknown"
 _HTTP_TIMEOUT = 10
 MAX_SLACK_ICON_BYTES = 5 * 1024 * 1024
 
@@ -270,39 +278,32 @@ class SlackAppProvisioningService:
                         raise SlackProvisioningConflictError("Slack setup is already in progress.") from None
                     raise
 
-    async def _authorization_row(self, session: AsyncSession, *, lock: bool = False):
-        query = sa.select(TenantIntegrationModel).where(
-            TenantIntegrationModel.integration_id == AUTHORIZATION_INTEGRATION_ID,
-            TenantIntegrationModel.deleted_at.is_(None),
-        )
+    async def _authorization_row(self, session: AsyncSession, *, lock: bool = False) -> ConnectionRecord | None:
+        """The stored app-configuration authorization; ``lock`` claims it or fails at once when another request
+        holds it."""
         if lock:
             acquired = await session.scalar(
-                sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": AUTHORIZATION_INTEGRATION_ID},
+                sa.text("SELECT pg_try_advisory_xact_lock(hashtext(:identity))"),
+                {"identity": f"connections:workspace:{AUTHORIZATION_INTEGRATION_ID}"},
             )
             if not acquired:
                 raise SlackProvisioningConflictError("Slack creation authorization is being updated.")
-            query = query.with_for_update(nowait=True).execution_options(populate_existing=True)
-        return (await session.execute(query)).scalar_one_or_none()
+        return await stored_workspace_connection(session, provider_id=AUTHORIZATION_INTEGRATION_ID, lock=lock)
 
-    def _authorization(self, row: TenantIntegrationModel) -> SlackAuthorizationState:
-        stored = cast(Any, row)
-        if stored.status != "configured" or not stored.is_active:
+    def _authorization(self, record: ConnectionRecord) -> SlackAuthorizationState:
+        if record.status != "active" or record.last_error_code is not None:
             raise SlackProvisioningNotConfiguredError("Replace Slack creation authorization before continuing.")
-        ciphertext = stored.encrypted_credentials.get(AUTHORIZATION_FIELD)
-        if not isinstance(ciphertext, str):
-            raise SlackProvisioningNotConfiguredError("Slack creation authorization is not configured.")
         try:
-            return SlackAuthorizationState.model_validate_json(get_encryption_service().decrypt(ciphertext))
+            return SlackAuthorizationState.model_validate_json(open_connection_secret(record))
         except (ValueError, ValidationError):
             raise SlackProvisioningNotConfiguredError("Stored Slack creation authorization is invalid.") from None
 
     async def get_authorization_status(self, *, tenant_id: str) -> SlackProvisionerStatus:
         async with self._session(tenant_id) as session:
-            row = await self._authorization_row(session)
-            if row is None:
+            record = await self._authorization_row(session)
+            if record is None:
                 return SlackProvisionerStatus(configured=False)
-            state = self._authorization(row)
+            state = self._authorization(record)
             return SlackProvisionerStatus(
                 configured=True,
                 slack_team_id=state.slack_team_id,
@@ -310,21 +311,30 @@ class SlackAppProvisioningService:
                 access_token_last_four=state.access_token[-4:],
             )
 
-    async def _require_rotation_claim(self, session, claim):
+    async def _require_rotation_claim(self, session, claim: datetime | None) -> ConnectionRecord | None:
+        """The authorization row as this request's rotation left it; a ``None`` claim (the first authorization)
+        requires that none was stored meanwhile."""
         current = await self._authorization_row(session, lock=True)
-        if current is None or current.last_tested_at != claim or str(current.status) != "rotation_pending":
+        if claim is None:
+            if current is not None:
+                raise SlackProvisioningConflictError(
+                    "Slack creation authorization was replaced by another setup request."
+                )
+            return None
+        if current is None or current.last_checked_at != claim or current.last_error_code != _ROTATION_PENDING:
             raise SlackProvisioningConflictError("Slack creation authorization was replaced by another setup request.")
         return current
 
-    async def _store_authorization(self, session, *, tenant_id, user_id, state, claim):
+    async def _store_authorization(self, session, *, user_id, state, claim):
         await self._require_rotation_claim(session, claim)
-        await get_tenant_external_api_key_service().save_credentials(
-            tenant_id=tenant_id,
-            integration_id=AUTHORIZATION_INTEGRATION_ID,
-            credentials={AUTHORIZATION_FIELD: state.model_dump_json()},
-            valid_field_ids={AUTHORIZATION_FIELD},
-            user_id=user_id,
-            session=session,
+        await save_workspace_secret(
+            session,
+            provider_id=AUTHORIZATION_INTEGRATION_ID,
+            auth_method="personal_access_token",
+            label="Slack app configuration",
+            secret=state.model_dump_json().encode("utf-8"),
+            secret_hints=None,
+            saved_by=user_id,
         )
         await session.commit()
 
@@ -345,24 +355,43 @@ class SlackAppProvisioningService:
             expires_at=expires_at,
         )
 
-    async def _set_rotation_status(self, session, row, user_id, status, *, claim=None):
-        if claim is not None:
-            row = await self._require_rotation_claim(session, claim)
-        if row is None:
-            row = TenantIntegrationModel(
-                integration_id=AUTHORIZATION_INTEGRATION_ID,
-                encrypted_credentials={},
-                credentials_metadata={},
-                created_by_user_id=user_id,
-                updated_by_user_id=user_id,
-            )
-            session.add(row)
-        row = cast(Any, row)
-        row.status = status
-        row.last_tested_at = utc_now_aware()
-        row.updated_by_user_id = user_id
+    async def _claim_rotation(self, session, record: ConnectionRecord | None) -> datetime | None:
+        """Mark a stored authorization as rotating and release the lock; the first authorization has nothing to
+        mark."""
+        if record is None:
+            await session.commit()
+            return None
+        claim = utc_now_aware()
+        await record_workspace_connection_check(
+            session,
+            connection_id=record.id,
+            error_code=_ROTATION_PENDING,
+            error_message=None,
+            checked_at=claim,
+            status=record.status,
+        )
         await session.commit()
-        return row
+        return claim
+
+    async def _settle_rotation(
+        self, session, claim: datetime | None, *, status: ConnectionStatus, error_code: str | None
+    ) -> None:
+        """Leave a claimed authorization in ``status``/``error_code`` once its rotation did not store a new one."""
+        if claim is None:
+            await session.commit()
+            return
+        current = await self._require_rotation_claim(session, claim)
+        if current is None:
+            raise SlackProvisioningConflictError("Slack creation authorization was replaced by another setup request.")
+        await record_workspace_connection_check(
+            session,
+            connection_id=current.id,
+            error_code=error_code,
+            error_message=None,
+            checked_at=utc_now_aware(),
+            status=status,
+        )
+        await session.commit()
 
     async def configure_authorization(
         self, *, tenant_id: str, refresh_token: str, user_id: str
@@ -370,50 +399,48 @@ class SlackAppProvisioningService:
         if not refresh_token or refresh_token != refresh_token.strip():
             raise ValueError("Provide a non-empty Slack configuration refresh token without padding.")
         async with self._session(tenant_id) as session:
-            row = await self._authorization_row(session, lock=True)
-            stored = cast(Any, row)
+            record = await self._authorization_row(session, lock=True)
             if (
-                stored is not None
-                and str(stored.status) == "rotation_pending"
-                and stored.last_tested_at is not None
-                and stored.last_tested_at > utc_now_aware() - timedelta(seconds=3 * _HTTP_TIMEOUT)
+                record is not None
+                and record.last_error_code == _ROTATION_PENDING
+                and record.last_checked_at is not None
+                and record.last_checked_at > utc_now_aware() - timedelta(seconds=3 * _HTTP_TIMEOUT)
             ):
                 raise SlackProvisioningConflictError("Slack creation authorization is being updated.")
-            previous_status = row.status if row is not None else "unconfigured"
-            row = await self._set_rotation_status(session, row, user_id, "rotation_pending")
-            claim = row.last_tested_at
+            previous = (record.status, record.last_error_code) if record is not None else None
+            claim = await self._claim_rotation(session, record)
             try:
                 state = await self._rotate(refresh_token)
             except _SlackRejectedError:
-                await self._set_rotation_status(session, row, user_id, previous_status, claim=claim)
+                if previous is not None:
+                    await self._settle_rotation(session, claim, status=previous[0], error_code=previous[1])
                 raise
             except BaseException:
-                await asyncio.shield(self._set_rotation_status(session, row, user_id, "rotation_unknown", claim=claim))
+                await asyncio.shield(
+                    self._settle_rotation(session, claim, status="needs_reauth", error_code=_ROTATION_UNKNOWN)
+                )
                 raise
-            await self._store_authorization(session, tenant_id=tenant_id, user_id=user_id, state=state, claim=claim)
+            await self._store_authorization(session, user_id=user_id, state=state, claim=claim)
         return await self.get_authorization_status(tenant_id=tenant_id)
 
     async def _access_token(self, *, tenant_id: str, user_id: str) -> str:
         async with self._session(tenant_id) as session:
-            row = await self._authorization_row(session, lock=True)
-            if row is None:
+            record = await self._authorization_row(session, lock=True)
+            if record is None:
                 raise SlackProvisioningNotConfiguredError("Connect Slack app creation authorization first.")
-            state = self._authorization(row)
+            state = self._authorization(record)
             if state.expires_at <= utc_now_aware() + timedelta(minutes=5):
-                row = await self._set_rotation_status(session, row, user_id, "rotation_pending")
-                claim = row.last_tested_at
+                claim = await self._claim_rotation(session, record)
                 try:
                     updated = await self._rotate(state.refresh_token)
                     if updated.slack_team_id != state.slack_team_id or updated.slack_user_id != state.slack_user_id:
                         raise SlackProvisioningError("Slack creation authorization changed workspace or owner.")
                 except BaseException:
                     await asyncio.shield(
-                        self._set_rotation_status(session, row, user_id, "rotation_unknown", claim=claim)
+                        self._settle_rotation(session, claim, status="needs_reauth", error_code=_ROTATION_UNKNOWN)
                     )
                     raise
-                await self._store_authorization(
-                    session, tenant_id=tenant_id, user_id=user_id, state=updated, claim=claim
-                )
+                await self._store_authorization(session, user_id=user_id, state=updated, claim=claim)
                 return updated.access_token
             return state.access_token
 

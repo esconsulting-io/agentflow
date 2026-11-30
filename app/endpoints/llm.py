@@ -47,7 +47,9 @@ from config.settings import (
 )
 from framework.agents.conversation_memory import MemoryConfig
 from framework.billing.provider_billing_identity import byo_billing_scope_id
+from framework.connections.workspace_keys import resolve_external_api_key
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+from framework.integrations.manifests import is_external_api_key_provider
 from framework.llm import provider_model_access
 from framework.llm.council_models import CouncilModels
 from framework.llm.helper_models import AgentFlowLLMHelper
@@ -115,10 +117,6 @@ from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS, classify_agent_chat_error
 from framework.services.image_generation_service import (
     available_image_generation_models,
-)
-from framework.services.tenant_external_api_key_service import (
-    get_tenant_external_api_key_service,
-    is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
     ModelAccessReferenced,
@@ -1319,9 +1317,9 @@ def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse
 async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     tenant_service = get_tenant_llm_service()
     configs, policy, helper_models = await tenant_service.get_model_configuration_snapshot(tenant_id)
-    # External providers are managed via /api/v1/integrations and live in
-    # ``tenant_integrations``. Keep only LLM-provider rows so stale external
-    # rows left in ``llm_configurations`` never surface here.
+    # External providers are managed via /api/v1/integrations as workspace
+    # connections. Keep only LLM-provider rows so stale external rows left in
+    # ``llm_configurations`` never surface here.
     llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
     catalog_model_ids = set(get_model_catalog_ids(agent_invocable=True))
     persisted_enabled_model_ids = set(policy.enabled_models)
@@ -2274,9 +2272,7 @@ async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipa
     try:
         normalized_provider = provider.strip().lower()
         if is_external_api_key_provider(normalized_provider):
-            api_key = await get_tenant_external_api_key_service().resolve_api_key(
-                current_user.tenant_name, normalized_provider
-            )
+            api_key = await resolve_external_api_key(normalized_provider, tenant_id=current_user.tenant_name)
         else:
             api_key = await get_tenant_llm_service().get_api_key(current_user.tenant_name, normalized_provider)
         return {"api_key": api_key}

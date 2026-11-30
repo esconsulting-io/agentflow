@@ -326,8 +326,9 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
     [("api_key", "X-Key", None), ("bearer", None, None), ("api_key_query", None, "access_key")],
 )
 async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_type, header, query):
-    from framework.services import tenant_external_api_key_service as credentials
-    from framework.utils.encryption import EncryptionService
+    from framework.connections import workspace_keys
+    from framework.connections.key_provider import get_key_provider
+    from framework.database.connection import tenant_context
 
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
@@ -336,11 +337,9 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
         return database
 
     monkeypatch.setattr(custom_api_service, "get_database", local_database)
-    monkeypatch.setattr(credentials, "get_database", local_database)
+    monkeypatch.setattr(workspace_keys, "get_database", local_database)
     monkeypatch.setenv("ENCRYPTION_KEY", "ab" * 32)
-    keys = credentials.TenantExternalApiKeyService()
-    keys._encryption = EncryptionService()
-    monkeypatch.setattr(custom_api_service, "get_tenant_external_api_key_service", lambda: keys)
+    get_key_provider.cache_clear()
     service = custom_api_service.CustomApiIntegrationService()
     slug = "auth_" + uuid4().hex
     integration_id = None
@@ -363,52 +362,49 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
             user_id="test-user",
         )
         integration_id = created.id
+        provider_id = f"custom_api:{created.id}"
         assert created.configured
+        assert created.last_four == "-key"
         assert created.test_path == "/me" and created.test_method == "HEAD"
         assert created.auth_query_param == query
         definition = await service.get_runtime_definition("probe-test", slug)
         assert definition is not None and definition.id == created.id
         assert definition.auth_header_name == ("Authorization" if auth_type == "bearer" else header)
-        assert (
-            await keys.resolve_stored_credential(
-                tenant_id="probe-test", integration_id=f"custom_api:{created.id}", field_id="api_key"
-            )
-            == "dummy-encrypted-key"
-        )
-        assert await keys.set_integration_probe_result(
-            tenant_id="probe-test",
-            integration_id=f"custom_api:{created.id}",
-            status="connected",
-            last_test_error=None,
-        )
+        key = await workspace_keys.resolve_tenant_workspace_api_key("probe-test", provider_id=provider_id)
+        assert key.value("api_key") == "dummy-encrypted-key"
+        async with tenant_context("probe-test"), database.async_session_factory() as session:
+            assert await workspace_keys.record_stored_key_check(session, provider_id=provider_id, error=None)
+            await session.commit()
+        probed = await service.get_integration("probe-test", created.id)
+        assert probed is not None
+        assert (probed.status, probed.last_test_error) == ("connected", None)
+        assert probed.last_tested_at is not None
         async with database.async_session_factory() as session:
-            probe = (
-                await session.execute(
-                    text(
-                        "SELECT status, last_tested_at, last_test_error FROM tenant_integrations "
-                        "WHERE integration_id = :id"
-                    ),
-                    {"id": f"custom_api:{created.id}"},
-                )
-            ).one()
-            assert probe.status == "connected"
-            assert probe.last_tested_at is not None
-            assert probe.last_test_error is None
             ciphertext = (
                 await session.execute(
                     text(
-                        "SELECT encrypted_credentials->>'api_key' FROM tenant_integrations WHERE integration_id = :id"
+                        "SELECT secret_ciphertext FROM connections WHERE owner_kind = 'workspace' AND provider_id = :id"
                     ),
-                    {"id": f"custom_api:{created.id}"},
+                    {"id": provider_id},
                 )
             ).scalar_one()
             assert "dummy-encrypted-key" not in ciphertext
+        assert await service.delete_integration(
+            actor_principal_kind="human", tenant_id="probe-test", integration_id=created.id, user_id="test-user"
+        )
+        integration_id = None
+        async with database.async_session_factory() as session:
+            remaining = await session.execute(
+                text("SELECT count(*) FROM connections WHERE provider_id = :id"), {"id": provider_id}
+            )
+            assert remaining.scalar_one() == 0
     finally:
         if integration_id:
             await service.delete_integration(
                 actor_principal_kind="human", tenant_id="probe-test", integration_id=integration_id, user_id="test-user"
             )
         await database.close()
+        get_key_provider.cache_clear()
 
 
 async def test_tool_save_rejects_missing_and_unconfigured_integration_references(monkeypatch):

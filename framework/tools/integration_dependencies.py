@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
 
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.manifests import integration_providers_for_capability
-from framework.services.tenant_external_api_key_service import INTEGRATION_SPECS
+from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
+
+if TYPE_CHECKING:
+    from framework.connections.requirements import Connection
 
 ToolIntegrationDependencyVisibility: TypeAlias = Literal["catalog", "runtime"]
 TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_CATALOG: ToolIntegrationDependencyVisibility = "catalog"
@@ -207,6 +209,19 @@ def normalize_tool_integration_dependencies(
         seen.add(dedupe_key)
         normalized.append(dependency)
     return tuple(normalized)
+
+
+def workspace_connection_dependencies(requirements: Iterable[Connection]) -> tuple[ToolIntegrationDependency, ...]:
+    """The integration dependencies a tool's ``owner="workspace"`` requirements express, one per capability.
+
+    They feed the same catalog, availability and Integrations-page projections as declared dependencies.
+    """
+    return tuple(
+        ToolIntegrationDependency(provider_id=requirement.provider, capability=capability)
+        for requirement in requirements
+        if requirement.owner == "workspace"
+        for capability in requirement.capabilities
+    )
 
 
 def catalog_visible_integration_dependencies(

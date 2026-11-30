@@ -306,16 +306,13 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
 - `/api/v1/admin/usage/summary` aggregates LLM usage events, legacy execution metrics, and live budget counters for admin dashboards.
 
 ## LLM & External API Key Configuration
-- `/api/v1/llm/config` is a single CRUD endpoint that handles both BYO LLM provider keys and tenant-scoped external
-  tool API keys (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit (`reddit_client_id` / `reddit_client_secret` /
-  `reddit_user_agent`), TheirStack, TechnologyChecker, OpenCorporates, YouTube). The request
-  `provider` field is normalized; external providers route through
-  `framework/services/tenant_external_api_key_service.py`, while LLM providers continue through
-  `framework/services/tenant_llm_service.py`. Configuration responses include `provider_type` of `"llm"` or
-  `"external"`.
-- External provider keys are encrypted at rest in the tenant database and resolved at tool call time, falling back
-  to the platform `*_API_KEY` env vars only when no tenant override is configured. Cache invalidation runs on save
-  and delete via `invalidate_tenant_cache`.
+- `/api/v1/llm/config` manages BYO LLM provider keys through `framework/services/tenant_llm_service.py`; it rejects
+  external tool providers (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
+  OpenCorporates, YouTube) and reports them with `provider_type="external"`. Their keys are workspace connections
+  managed through `/api/v1/integrations` and read by the internal `/config/resolve-key/{provider}` route from the same
+  store (`framework/connections/workspace_keys.py`).
+- A workspace key is AES-256-GCM sealed to its connection row; a `platform` connection holds no secret and refers to
+  the deployment's `*_API_KEY` env vars, which tenant bootstrap keeps in step with the deployment.
 - `/api/v1/llm/config/model-options` and `/api/v1/llm/config/test-key` cover BYO LLM model discovery and key
   validation; external API key entries do not appear in BYO model option responses.
 - Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`, and

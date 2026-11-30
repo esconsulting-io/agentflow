@@ -4,10 +4,9 @@ Code-managed providers (Slack, Snowflake, Perplexity, and others) and
 tenant-defined HTTP APIs share this catalog. Custom APIs project reviewed
 operations into the existing tool and agent-assignment rails.
 
-Storage lives in the dedicated ``tenant_integrations`` table and is mediated by
-:mod:`framework.services.tenant_external_api_key_service`. The platform
-environment keys remain the fallback when a tenant has not configured an
-integration field.
+API keys are workspace connections (:mod:`framework.connections.workspace_keys`):
+the workspace's own saved key, or the deployment's platform key while the
+workspace has none and the deployment supplies one.
 
 Every route requires a tenant-admin principal (same guard as the LLM-config
 endpoints). Secret values are never echoed back; only non-secret descriptors
@@ -18,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime
 import json
 from typing import Annotated, Any, Literal, cast
@@ -33,11 +33,25 @@ from app.endpoints.request_context import set_request_tool_context, set_resolved
 from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.agents.display_name import resolve_tool_display_name
+from framework.connections.key_provider import ConnectionSecretDecryptionError
+from framework.connections.workspace_keys import (
+    INTEGRATION_STATUS_CONFIGURED,
+    INTEGRATION_STATUS_ERROR,
+    INTEGRATION_STATUS_UNCONFIGURED,
+    IntegrationStatus,
+    WorkspaceApiKeyUnavailable,
+    delete_workspace_api_key,
+    list_integration_statuses,
+    record_stored_key_check,
+    resolve_workspace_api_key,
+    save_workspace_api_key,
+)
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.connection import get_database, tenant_context
 from framework.exceptions import ToolError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
-from framework.integrations.credential_resolver import get_credential_resolver
+from framework.integrations.custom_api_models import custom_api_storage_integration_id
 from framework.integrations.custom_api_service import (
     CustomApiIntegrationRecord,
     CustomApiRevisionConflict,
@@ -60,20 +74,23 @@ from framework.integrations.shared_actions import execute_shared_integration_act
 from framework.logging.enhanced_logger import get_logger
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
-from framework.services.tenant_external_api_key_service import (
-    INTEGRATION_STATUS_CONFIGURED,
-    INTEGRATION_STATUS_CONNECTED,
-    INTEGRATION_STATUS_ERROR,
-    INTEGRATION_STATUS_UNCONFIGURED,
-    IntegrationStatus,
-    get_tenant_external_api_key_service,
-)
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 logger = get_logger()
 
 IntegrationSource = Literal["tenant", "platform", "default", "managed_secret", "shared", "none"]
 _INTEGRATION_SOURCES: frozenset[str] = frozenset({"tenant", "platform", "default", "managed_secret", "shared", "none"})
+
+
+@asynccontextmanager
+async def _tenant_session(tenant_id: str):
+    async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+        yield session
+
+
+async def _integration_statuses(tenant_id: str) -> list[IntegrationStatus]:
+    async with _tenant_session(tenant_id) as session:
+        return await list_integration_statuses(session)
 
 
 def _is_custom_integration_id(value: str) -> bool:
@@ -328,41 +345,10 @@ def _integration_source(
     *,
     native_state: NativeIntegrationState | None = None,
 ) -> IntegrationSource:
-    """Roll per-field sources into one integration-level source.
-
-    ``tenant`` when any field is tenant-configured, else ``platform`` when every
-    field has a platform fallback or an explicit non-secret default. Native
-    providers use their managed credential availability source.
-    """
+    """The source of the credential the integration uses: native providers report their managed credential."""
     if native_state is not None:
         return native_state.availability.source
-    if any(field.tenant_configured for field in status.fields):
-        return "tenant"
-    spec = INTEGRATION_SPECS[status.integration_id]
-    if spec.credential_mode == "managed_key_pair":
-        return "none"
-    fields_by_id = {field.field_id: field for field in spec.fields}
-    if status.fields and all(
-        field.platform_configured
-        or (fields_by_id.get(field.field_id) is not None and fields_by_id[field.field_id].default is not None)
-        for field in status.fields
-    ):
-        return "platform"
-    return "none"
-
-
-def _integration_configured(status: IntegrationStatus) -> bool:
-    """True when every field resolves (tenant override, platform fallback, or spec default)."""
-    if not status.fields:
-        return False
-    spec = INTEGRATION_SPECS[status.integration_id]
-    fields_by_id = {field.field_id: field for field in spec.fields}
-    return all(
-        field.tenant_configured
-        or field.platform_configured
-        or (fields_by_id.get(field.field_id) is not None and fields_by_id[field.field_id].default is not None)
-        for field in status.fields
-    )
+    return status.source
 
 
 def _coerce_integration_source(source: str) -> IntegrationSource:
@@ -488,7 +474,7 @@ def _integration_response(
         )
         for field in status.fields
     ]
-    configured = _integration_configured(status)
+    configured = status.configured
     source = _integration_source(status, native_state=native_state)
     availability = _availability_response(configured=configured, source=source)
     provisioning = None
@@ -619,11 +605,11 @@ def _require_external_api_key_integration(integration_id: str) -> IntegrationMan
 
 async def _integration_status_or_404(tenant_id: str, integration_id: str) -> IntegrationStatus:
     _require_known_integration(integration_id)
-    statuses = await get_tenant_external_api_key_service().list_integration_status(tenant_id)
+    statuses = await _integration_statuses(tenant_id)
     for status in statuses:
         if status.integration_id == integration_id:
             return status
-    # ``list_integration_status`` always returns a row per spec; a miss here
+    # ``list_integration_statuses`` always returns a row per spec; a miss here
     # means the spec drifted from the service and must surface, not 404.
     raise HTTPException(status_code=500, detail=f"Integration {integration_id!r} status could not be resolved.")
 
@@ -776,7 +762,7 @@ async def list_integrations(
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     statuses, custom_integrations = await asyncio.gather(
-        get_tenant_external_api_key_service().list_integration_status(current_user.tenant_name),
+        _integration_statuses(current_user.tenant_name),
         get_custom_api_integration_service().list_integrations(current_user.tenant_name),
     )
     native_states = await _native_states_for_statuses(statuses, current_user.tenant_name)
@@ -941,13 +927,15 @@ async def save_integration(
         )
 
     try:
-        await get_tenant_external_api_key_service().save_integration_credentials(
-            tenant_id=current_user.tenant_name,
-            integration_id=integration_id,
-            credentials=credentials,
-            user_id=current_user.user_id,
-            audit_principal=current_user,
-        )
+        async with _tenant_session(current_user.tenant_name) as session:
+            await save_workspace_api_key(
+                session,
+                provider_id=integration_id,
+                fields=credentials,
+                saved_by=current_user.user_id,
+                audit_principal=current_user,
+            )
+            await session.commit()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
 
@@ -1037,12 +1025,11 @@ async def test_integration(
         from framework.integrations.custom_api_connection import test_custom_api_connection
 
         ok, error = await test_custom_api_connection(current_user.tenant_name, integration_id)
-        await get_tenant_external_api_key_service().set_integration_probe_result(
-            tenant_id=current_user.tenant_name,
-            integration_id=f"custom_api:{custom.id}",
-            status=INTEGRATION_STATUS_CONNECTED if ok else INTEGRATION_STATUS_ERROR,
-            last_test_error=error,
-        )
+        async with _tenant_session(current_user.tenant_name) as session:
+            await record_stored_key_check(
+                session, provider_id=custom_api_storage_integration_id(custom.id), error=None if ok else error
+            )
+            await session.commit()
         return IntegrationTestResponse(ok=ok, error=error)
     spec = _require_known_integration(integration_id)
     tenant_id = current_user.tenant_name
@@ -1058,82 +1045,93 @@ async def test_integration(
     ok = True
     error: str | None = None
     try:
-        credential_resolver = get_credential_resolver()
-        credentials: dict[str, str] = {}
-        unresolved: list[str] = []
-        for field in spec.fields:
-            if unsaved_credentials is not None and field.field_id in unsaved_credentials:
-                credentials[field.field_id] = unsaved_credentials[field.field_id]
-                continue
-            resolved = await credential_resolver.resolve_api_key(field.key_id, tenant_id)
-            if resolved.secret_value:
-                credentials[field.field_id] = resolved.secret_value
-            elif field.default is not None:
-                # Optional fields (e.g. reddit user_agent) carry a runtime
-                # default the consuming tool falls back to; the probe uses it too.
-                credentials[field.field_id] = field.default
-            elif field.required:
-                unresolved.append(field.field_id)
-
-        if unresolved:
-            ok = False
-            error = f"No credential resolves for field(s): {', '.join(sorted(unresolved))}"
-        else:
-            probe_result = await run_integration_probe(integration_id, credentials)
-            ok = probe_result.ok
-            # The probe layer already sanitizes every error string (see
-            # framework.integrations.probes); the result carries no credential.
-            error = probe_result.error
-    except RuntimeError as exc:
-        # Fail-closed decrypt errors surface here; never echo key material.
+        credentials = await _probe_credentials(spec, tenant_id, unsaved_credentials)
+    except WorkspaceApiKeyUnavailable as exc:
+        # The workspace has a key it cannot use (unreadable, incomplete or turned off); report why, never the key.
+        credentials = None
         ok = False
-        error = redact_text(str(exc))
+        error = str(exc)
+        logger.warning(
+            f"Integration test found an unusable key for {tenant_id}/{integration_id}",
+            event="integration.test.key_unusable",
+            data={"integration_id": integration_id, "reason": exc.reason},
+        )
+    except (ConnectionSecretDecryptionError, ValueError) as exc:
+        # A stored key that cannot be opened fails closed; never echo key material.
+        credentials = None
+        ok = False
+        error = "The stored key could not be read; enter it again."
         logger.warning(
             f"Integration test failed to resolve credentials for {tenant_id}/{integration_id}",
             event="integration.test.resolve_failed",
-            data={"integration_id": integration_id},
-        )
-    except (KeyError, ValueError) as exc:
-        # Probe input/registry drift: a probe read a field the spec did not
-        # supply (KeyError) or no probe exists for a spec id (ValueError from
-        # run_integration_probe). Fail closed with a sanitized, generic error
-        # rather than letting it surface as a raw 500. The message is redacted
-        # for defense in depth even though it carries no credential material.
-        ok = False
-        error = "Integration probe could not run due to an internal configuration error."
-        logger.warning(
-            f"Integration test probe drift for {tenant_id}/{integration_id}",
-            event="integration.test.probe_drift",
             data={"integration_id": integration_id, "error_type": type(exc).__name__},
         )
+    if credentials is not None:
+        unresolved = sorted(
+            field.field_id for field in spec.fields if field.required and field.field_id not in credentials
+        )
+        if unresolved:
+            ok = False
+            error = f"No credential resolves for field(s): {', '.join(unresolved)}"
+        else:
+            try:
+                probe_result = await run_integration_probe(integration_id, credentials)
+                ok = probe_result.ok
+                # The probe layer already sanitizes every error string (see
+                # framework.integrations.probes); the result carries no credential.
+                error = probe_result.error
+            except (KeyError, ValueError) as exc:
+                # Probe input/registry drift: a probe read a field the spec did not supply (KeyError) or no probe
+                # exists for a spec id (ValueError). Fail closed with a sanitized, generic error rather than a raw
+                # 500.
+                ok = False
+                error = "Integration probe could not run due to an internal configuration error."
+                logger.warning(
+                    f"Integration test probe drift for {tenant_id}/{integration_id}",
+                    event="integration.test.probe_drift",
+                    data={"integration_id": integration_id, "error_type": type(exc).__name__},
+                )
 
     if unsaved_credentials is not None:
         return IntegrationTestResponse(ok=ok, error=error)
 
-    persisted_status = INTEGRATION_STATUS_CONNECTED if ok else INTEGRATION_STATUS_ERROR
-    try:
-        persisted = await get_tenant_external_api_key_service().set_integration_probe_result(
-            tenant_id=tenant_id,
-            integration_id=integration_id,
-            status=persisted_status,
-            last_test_error=error,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
+    async with _tenant_session(tenant_id) as session:
+        persisted = await record_stored_key_check(session, provider_id=integration_id, error=None if ok else error)
+        await session.commit()
     if not persisted:
-        # No active tenant integration row exists (e.g. resolution succeeded via
-        # platform env keys only), so the probe result was not recorded. The
-        # GET/LIST status will still read 'unconfigured' with no last_tested_at;
-        # surface the divergence rather than letting it pass silently.
+        # The workspace stores no key of its own (the platform key, or none, served the probe), so the result is
+        # not recorded; GET/LIST keep reporting the stored-key status.
         logger.warning(
-            f"Integration test probe result not persisted for {tenant_id}/{integration_id}; "
-            "no active tenant integration row to record it on.",
+            f"Integration test probe result not persisted for {tenant_id}/{integration_id}; the workspace stores "
+            "no key of its own.",
             event="integration.test.probe_not_persisted",
-            data={"integration_id": integration_id, "probe_status": persisted_status},
+            data={"integration_id": integration_id, "probe_ok": ok},
         )
 
     return IntegrationTestResponse(ok=ok, error=error)
+
+
+async def _probe_credentials(
+    spec: IntegrationManifest, tenant_id: str, unsaved_credentials: dict[str, str] | None
+) -> dict[str, str]:
+    """The values a connection test sends: unsaved values first, then the provider's default key, then field
+    defaults. A field none of them supplies is absent."""
+    async with _tenant_session(tenant_id) as session:
+        try:
+            resolved = dict((await resolve_workspace_api_key(session, provider_id=spec.provider_id)).fields)
+        except WorkspaceApiKeyUnavailable as exc:
+            if exc.reason != "not_configured":
+                raise
+            resolved = {}
+    credentials: dict[str, str] = {}
+    for field in spec.fields:
+        if unsaved_credentials is not None and field.field_id in unsaved_credentials:
+            credentials[field.field_id] = unsaved_credentials[field.field_id]
+        elif field.field_id in resolved:
+            credentials[field.field_id] = resolved[field.field_id]
+        elif field.default is not None:
+            credentials[field.field_id] = field.default
+    return credentials
 
 
 @router.post(
@@ -1298,7 +1296,7 @@ async def delete_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> SuccessResponse:
-    """Soft-delete a tenant integration's stored credentials."""
+    """Delete the workspace's own key for an integration; the platform key, if offered, becomes the default."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
@@ -1317,15 +1315,9 @@ async def delete_integration(
         await _invalidate_integration_caches("custom API integration delete")
         return SuccessResponse(success=True)
     _require_external_api_key_integration(integration_id)
-    try:
-        deleted = await get_tenant_external_api_key_service().delete_integration(
-            tenant_id=current_user.tenant_name,
-            integration_id=integration_id,
-            user_id=current_user.user_id,
-            audit_principal=current_user,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    async with _tenant_session(current_user.tenant_name) as session:
+        deleted = await delete_workspace_api_key(session, provider_id=integration_id, audit_principal=current_user)
+        await session.commit()
     if deleted:
         await invalidate_agent_runtime_cache(
             "integration credential delete",

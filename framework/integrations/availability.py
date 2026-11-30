@@ -8,22 +8,17 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from framework.connections.workspace_keys import IntegrationStatus, integration_statuses, list_integration_statuses
 from framework.context.tool_context import ensure_request_cache, get_auth_principal, get_effective_user_subject
-from framework.database.connection import get_current_tenant
+from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.evals.context import active_eval_attempt, active_eval_tool_catalog
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.manifests import integration_error_details, integration_providers_for_capability
+from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
 from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
-)
-from framework.services.tenant_external_api_key_service import (
-    INTEGRATION_SPECS,
-    IntegrationStatus,
-    get_tenant_external_api_key_service,
-    resolve_external_api_key,
 )
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
@@ -162,33 +157,6 @@ def clear_integration_availability_resolvers() -> None:
     _CUSTOM_DEPENDENCY_AVAILABILITY_RESOLVERS.clear()
 
 
-def _status_source(status: IntegrationStatus) -> str:
-    if any(field.tenant_configured for field in status.fields):
-        return "tenant"
-    spec = INTEGRATION_SPECS[status.integration_id]
-    fields_by_id = {field.field_id: field for field in status.fields}
-    if spec.fields and all(
-        (fields_by_id.get(spec_field.field_id) and fields_by_id[spec_field.field_id].platform_configured)
-        or spec_field.default is not None
-        for spec_field in spec.fields
-    ):
-        return "platform"
-    return "none"
-
-
-def _status_configured(status: IntegrationStatus) -> bool:
-    spec = INTEGRATION_SPECS[status.integration_id]
-    fields_by_id = {field.field_id: field for field in status.fields}
-    for spec_field in spec.fields:
-        field_status = fields_by_id.get(spec_field.field_id)
-        if field_status is None:
-            return False
-        if field_status.tenant_configured or field_status.platform_configured or spec_field.default is not None:
-            continue
-        return False
-    return True
-
-
 async def get_integration_availability(
     integration_id: str,
     *,
@@ -239,7 +207,7 @@ async def _resolve_integration_availability(
     if not spec.uses_external_api_keys:
         # Native/provider-specific integrations are provisioned through their
         # own rails unless they register a resolver above. Do not hide declared
-        # tools merely because they do not have tenant_external_api_key fields.
+        # tools merely because they have no workspace API key.
         return IntegrationAvailability(
             integration_id=integration_id,
             configured=True,
@@ -274,8 +242,16 @@ async def _integration_display_name(integration_id: str, tenant_id: str | None) 
 async def _get_external_integration_statuses(tenant_id: str | None) -> list[IntegrationStatus]:
     return await resolve_request_cached_integration_availability(
         ("external_statuses", tenant_id or ""),
-        lambda: get_tenant_external_api_key_service().list_integration_status(tenant_id),
+        lambda: _load_integration_statuses(tenant_id),
     )
+
+
+async def _load_integration_statuses(tenant_id: str | None) -> list[IntegrationStatus]:
+    """The workspace's key state per manifest; without a tenant there is no workspace, so no key is configured."""
+    if tenant_id is None:
+        return integration_statuses([])
+    async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+        return await list_integration_statuses(session)
 
 
 def _integration_availability_from_statuses(
@@ -285,14 +261,12 @@ def _integration_availability_from_statuses(
     for status in statuses:
         if status.integration_id != integration_id:
             continue
-        configured = _status_configured(status)
-        source = _status_source(status)
         return IntegrationAvailability(
             integration_id=integration_id,
-            configured=configured,
-            source=source,
+            configured=status.configured,
+            source=status.source,
             status=status.status,
-            reason=None if configured else f"{status.display_name} integration is not configured.",
+            reason=None if status.configured else f"{status.display_name} integration is not configured.",
         )
     raise ValueError(f"Integration {integration_id!r} status could not be resolved.")
 
@@ -661,37 +635,6 @@ async def agent_available_for_integrations(
     return all(availability.configured for availability in availability_by_id.values())
 
 
-async def resolve_required_integration_api_key(
-    provider: str,
-    *,
-    integration_id: str,
-    tool_name: str,
-    tenant_id: str | None = None,
-) -> str:
-    """Resolve a provider key or raise INTEGRATION_NOT_CONFIGURED whose details name the integration."""
-    details = integration_error_details(integration_id)
-    availability = await get_integration_availability(integration_id, tenant_id=tenant_id)
-    if not availability.configured:
-        raise ToolError(
-            availability.reason or f"{details['integration_display_name']} integration is not configured.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="INTEGRATION_NOT_CONFIGURED",
-            details=details,
-        )
-
-    api_key = await resolve_external_api_key(provider, tenant_id=tenant_id)
-    if api_key:
-        return api_key
-    raise ToolError(
-        f"{details['integration_display_name']} integration is not configured.",
-        tool_name=tool_name,
-        is_retryable=False,
-        error_type="INTEGRATION_NOT_CONFIGURED",
-        details=details,
-    )
-
-
 __all__ = [
     "agent_available_for_integrations",
     "build_tool_integration_availability_snapshot",
@@ -705,7 +648,6 @@ __all__ = [
     "get_integration_dependency_availability",
     "toolkit_integration_dependencies",
     "register_integration_availability_resolver",
-    "resolve_required_integration_api_key",
     "resolve_request_cached_integration_availability",
     "ToolIntegrationAvailabilitySnapshot",
 ]

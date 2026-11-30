@@ -11,16 +11,13 @@ from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
 
 from config.settings import settings
+from framework.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
 from framework.exceptions import ToolError
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.manifests import integration_error_details
+from framework.integrations.manifests import INTEGRATION_SPECS, integration_error_details
 from framework.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_external_api_key_service import (
-    INTEGRATION_SPECS,
-    resolve_integration_credentials,
-)
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
 
 
@@ -260,31 +257,31 @@ class SandboxHostBridge:
             )
 
         details = integration_error_details(integration_id)
-        availability = await get_integration_availability(integration_id, tenant_id=tenant_id)
-        if not availability.configured:
-            raise ToolError(
-                availability.reason or f"{details['integration_display_name']} integration is not configured.",
-                tool_name=self._context.tool_name,
-                is_retryable=False,
-                error_type="INTEGRATION_NOT_CONFIGURED",
-                details=details,
-            )
-
-        credentials = await resolve_integration_credentials(integration_id, tenant_id=tenant_id)
         spec = INTEGRATION_SPECS[integration_id]
-        missing_required = [
-            field.field_id for field in spec.fields if field.required and field.field_id not in credentials
-        ]
-        if missing_required:
+        if not spec.uses_external_api_keys:
+            availability = await get_integration_availability(integration_id, tenant_id=tenant_id)
+            if not availability.configured:
+                raise ToolError(
+                    availability.reason or f"{details['integration_display_name']} integration is not configured.",
+                    tool_name=self._context.tool_name,
+                    is_retryable=False,
+                    error_type="INTEGRATION_NOT_CONFIGURED",
+                    details=details,
+                )
+            return {}
+
+        try:
+            api_key = await resolve_tenant_workspace_api_key(tenant_id, provider_id=integration_id)
+        except WorkspaceApiKeyUnavailable as exc:
             raise ToolError(
-                f"{details['integration_display_name']} integration is not configured.",
+                str(exc),
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
                 details=details,
-            )
+            ) from None
         resolved = {
-            field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials
+            field.field_id: api_key.fields[field.field_id] for field in spec.fields if field.field_id in api_key.fields
         }
         self._resolved_secrets.update(
             resolved[field.field_id] for field in spec.fields if field.secret and field.field_id in resolved

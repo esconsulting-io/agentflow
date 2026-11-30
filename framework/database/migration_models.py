@@ -3776,7 +3776,7 @@ class LLMConfigurationModel(Base):
 
 
 class TenantIntegrationModel(Base):
-    """First-party external integration credentials for a tenant.
+    """Integration credentials as stored before workspace connections; no code reads or writes this table.
 
     One row per integration (e.g. ``perplexity``, ``reddit``). Multi-field
     integrations (Reddit's client id / secret / user agent) group their fields
@@ -3822,8 +3822,8 @@ class TenantIntegrationModel(Base):
 class CustomApiIntegrationModel(Base):
     """Tenant-defined HTTP API integration metadata.
 
-    Secrets and probe state remain in ``tenant_integrations`` under the
-    ``custom_api:<uuid>`` integration id. Reviewed operations are projected
+    The key and its connection-test state are a workspace connection under the
+    ``custom_api:<uuid>`` provider id. Reviewed operations are projected
     into ordinary ``tools`` rows so ``agent_tools`` remains runtime authority.
     """
 
@@ -5964,8 +5964,10 @@ class ConnectionModel(Base):
     granted_capabilities = Column(JSONB, nullable=False)
     granted_scopes = Column(JSONB, nullable=False)
     shared_with = Column(JSONB, nullable=True)
-    secret_ciphertext = Column(Text, nullable=False)
-    key_id = Column(String(64), nullable=False)
+    credential_source = Column(String(16), nullable=False, server_default=sa.text("'stored'"))
+    secret_ciphertext = Column(Text, nullable=True)
+    key_id = Column(String(64), nullable=True)
+    secret_hints = Column(JSONB, nullable=True)
     secret_version = Column(Integer, nullable=False)
     offline = Column(Boolean, nullable=False)
     token_expires_at = Column(DateTime(timezone=True), nullable=True)
@@ -5973,6 +5975,7 @@ class ConnectionModel(Base):
     status = Column(String(16), nullable=False)
     last_checked_at = Column(DateTime(timezone=True), nullable=True)
     last_error_code = Column(String(64), nullable=True)
+    last_error_message = Column(Text, nullable=True)
     last_used_at = Column(DateTime(timezone=True), nullable=True)
     created_by = Column(String(255), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -5986,8 +5989,19 @@ class ConnectionModel(Base):
         CheckConstraint(
             "(owner_kind = 'user' AND owner_user_id IS NOT NULL AND owner_user_id = btrim(owner_user_id) "
             "AND owner_user_id <> '' AND shared_with IS NULL) OR "
-            "(owner_kind = 'workspace' AND owner_user_id IS NULL AND jsonb_typeof(shared_with) = 'array')",
+            "(owner_kind = 'workspace' AND owner_user_id IS NULL "
+            "AND (shared_with IS NULL OR jsonb_typeof(shared_with) = 'array'))",
             name="check_connections_owner",
+        ),
+        CheckConstraint(
+            "(credential_source = 'stored' AND secret_ciphertext IS NOT NULL AND key_id IS NOT NULL) OR "
+            "(credential_source = 'platform' AND secret_ciphertext IS NULL AND key_id IS NULL "
+            "AND auth_method = 'api_key' AND owner_kind = 'workspace')",
+            name="check_connections_credential_source",
+        ),
+        CheckConstraint(
+            "secret_hints IS NULL OR jsonb_typeof(secret_hints) = 'object'",
+            name="check_connections_secret_hints",
         ),
         CheckConstraint(
             "status IN ('active', 'needs_reauth', 'revoked', 'disabled')",

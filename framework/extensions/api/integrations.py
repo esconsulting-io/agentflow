@@ -1,5 +1,6 @@
 """Requester-scoped integration availability and credentials for trusted installation code."""
 
+from framework.connections.workspace_keys import resolve_external_api_key
 from framework.integrations.availability import (
     IntegrationAvailability,
     register_integration_availability_resolver,
@@ -16,7 +17,6 @@ from framework.integrations.shared_provider import (
     require_shared_integration_provider,
     validate_shared_integration_grant_result,
 )
-from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 
 __all__ = [

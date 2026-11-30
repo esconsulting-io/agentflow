@@ -17,16 +17,16 @@ from sqlalchemy import event, select, text
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import tool_versions, tools
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.database.connection import get_database
+from framework.connections.key_provider import get_key_provider
+from framework.connections.workspace_keys import resolve_tenant_workspace_api_key, save_workspace_api_key
+from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import AdminAuditEvent, ToolDefinitionVersion
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
-from framework.services.tenant_external_api_key_service import TenantExternalApiKeyService
 from framework.services.tool_service import ToolService
 from framework.tools.history import tool_definition_document
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
-from framework.utils.encryption import EncryptionService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -83,15 +83,16 @@ async def test_tool_history_restores_source_without_rewinding_policy_credentials
     monkeypatch.setenv("ENCRYPTION_KEY", "ab" * 32)
     agent_id = str(uuid4())
     await db.create_agent(AgentConfig(id=agent_id, name="HistoryAgent" + uuid4().hex, is_system_agent=False))
-    keys = TenantExternalApiKeyService()
-    keys._encryption = EncryptionService()
-    await keys.save_integration_credentials(
-        tenant_id=owner.tenant_name,
-        integration_id="perplexity",
-        credentials={"api_key": "host-only-secret"},
-        user_id=owner.user_id,
-        audit_principal=owner,
-    )
+    get_key_provider.cache_clear()
+    async with tenant_context(owner.tenant_name), db.async_session_factory() as session:
+        await save_workspace_api_key(
+            session,
+            provider_id="perplexity",
+            fields={"api_key": "host-only-secret"},
+            saved_by=owner.user_id,
+            audit_principal=owner,
+        )
+        await session.commit()
     tool = await create(client, agent_id=agent_id)
     endpoint = f"/api/v1/tools/{tool['id']}"
     original = await ToolService.get_tool(tool["id"])
@@ -158,12 +159,9 @@ async def test_tool_history_restores_source_without_rewinding_policy_credentials
     assert [a["id"] for a in payload["agents"]] == [agent_id]
     current = await ToolService.get_tool(tool["id"])
     assert current is not None and current.function_code == original.function_code
-    assert (
-        await keys.resolve_stored_credential(
-            tenant_id=owner.tenant_name, integration_id="perplexity", field_id="api_key"
-        )
-        == "host-only-secret"
-    )
+    assert (await resolve_tenant_workspace_api_key(owner.tenant_name, provider_id="perplexity")).value(
+        "api_key"
+    ) == "host-only-secret"
     history = (await client.get(endpoint + "/versions/2")).json()
     assert "fixed-private-sample" not in json.dumps(history)
     assert "host-only-secret" not in json.dumps(history)

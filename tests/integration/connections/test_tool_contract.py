@@ -391,8 +391,8 @@ def test_requires_is_validated_when_the_tool_is_defined(connection_provider: Int
         Connection("not_a_provider", capabilities=["docs.read"], owner="user")
     with pytest.raises(ValueError, match="not declared"):
         Connection(provider_id, capabilities=["docs.delete"], owner="user")
-    with pytest.raises(ValueError, match="not supported"):
-        Connection(provider_id, capabilities=["docs.read"], owner="workspace")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Workspace connections are API-key integrations"):
+        Connection(provider_id, capabilities=["docs.read"], owner="workspace")
 
     requirement = Connection(provider_id, capabilities=["docs.read"], owner="user")
     with pytest.raises(InvalidDefinitionError, match="async function"):

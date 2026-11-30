@@ -95,14 +95,14 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
 ) -> None:
     """Fails when an eval environment mocks a tool it does not name exactly, lets a mocked tool reach its
     external endpoint, persists a tool call more than once, or leaks mock state to a sibling question."""
+    # A live search_web resolves this platform key (bootstrap offers it to the tenant) and sends its request through
+    # this client; the mock must do neither.
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "eval-test-perplexity-key")
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-
-    # A live search_web resolves this key and sends its request through this client; the mock must do neither.
-    monkeypatch.setenv("PERPLEXITY_API_KEY", "eval-test-perplexity-key")
     web_search_requests: list[httpx.Request] = []
 
     def record_web_search_request(request: httpx.Request) -> httpx.Response:

@@ -1,7 +1,6 @@
 """Prior extension import path for the Slack channel implementation."""
 
 from framework.slack.app_provisioning import (
-    AUTHORIZATION_FIELD,
     AUTHORIZATION_INTEGRATION_ID,
     MAX_SLACK_ICON_BYTES,
     SlackAppCreationUncertainError,
@@ -17,7 +16,6 @@ from framework.slack.app_provisioning import (
 )
 
 __all__ = [
-    "AUTHORIZATION_FIELD",
     "AUTHORIZATION_INTEGRATION_ID",
     "MAX_SLACK_ICON_BYTES",
     "SlackAppCreationUncertainError",

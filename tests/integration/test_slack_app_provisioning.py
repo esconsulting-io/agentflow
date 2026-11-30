@@ -17,12 +17,13 @@ import pytest
 import sqlalchemy as sa
 
 from config.settings import settings
+from framework.connections.key_provider import get_key_provider
+from framework.connections.store import open_connection_secret, stored_workspace_connection
 from framework.database.connection import get_async_session
-from framework.database.migration_models import Agent, SlackBot, SlackInstallation, TenantIntegrationModel
+from framework.database.migration_models import Agent, ConnectionModel, SlackBot, SlackInstallation
 from framework.services.slack_integration_service import SlackIntegrationService
 from framework.services.tenant_config_service import set_agent_display_name_override
 from framework.slack.app_provisioning import (
-    AUTHORIZATION_FIELD,
     AUTHORIZATION_INTEGRATION_ID,
     SlackAppCreationUncertainError,
     SlackAppProvisioningService,
@@ -32,7 +33,6 @@ from framework.slack.app_provisioning import (
     SlackProvisioningNotConfiguredError,
 )
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -82,25 +82,32 @@ def rotation_response(*, expiry=None, suffix="1"):
     }
 
 
+async def _delete_authorization() -> None:
+    async with get_async_session() as session:
+        await session.execute(
+            sa.delete(ConnectionModel).where(
+                ConnectionModel.owner_kind == "workspace", ConnectionModel.provider_id == AUTHORIZATION_INTEGRATION_ID
+            )
+        )
+        await session.commit()
+
+
+async def _stored_authorization() -> tuple[SlackAuthorizationState, str]:
+    """The stored authorization and its sealed ciphertext."""
+    async with get_async_session() as session:
+        record = await stored_workspace_connection(session, provider_id=AUTHORIZATION_INTEGRATION_ID)
+    assert record is not None
+    return SlackAuthorizationState.model_validate_json(open_connection_secret(record)), str(record.secret_ciphertext)
+
+
 @pytest.fixture(autouse=True)
 async def isolated_authorization(owned_tenant, monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
-    get_encryption_service.cache_clear()
-    async with get_async_session() as session:
-        await session.execute(
-            sa.delete(TenantIntegrationModel).where(
-                TenantIntegrationModel.integration_id == AUTHORIZATION_INTEGRATION_ID
-            )
-        )
-        await session.commit()
+    get_key_provider.cache_clear()
+    await _delete_authorization()
     yield
-    async with get_async_session() as session:
-        await session.execute(
-            sa.delete(TenantIntegrationModel).where(
-                TenantIntegrationModel.integration_id == AUTHORIZATION_INTEGRATION_ID
-            )
-        )
-        await session.commit()
+    await _delete_authorization()
+    get_key_provider.cache_clear()
 
 
 async def test_refresh_persists_before_create_and_configuration_resumes_same_app(owned_tenant, monkeypatch):
@@ -144,13 +151,10 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
         elif method == "apps.manifest.create":
             if methods[method] == 1:
                 return httpx.Response(429, json={"ok": False, "error": "ratelimited"})
+            state, ciphertext = await _stored_authorization()
+            assert state.refresh_token == "opaque-refresh-secret-2"
+            assert "opaque-refresh-secret" not in ciphertext
             async with get_async_session() as session:
-                row = (await session.execute(sa.select(TenantIntegrationModel))).scalar_one()
-                state = SlackAuthorizationState.model_validate_json(
-                    get_encryption_service().decrypt(row.encrypted_credentials[AUTHORIZATION_FIELD])
-                )
-                assert state.refresh_token == "opaque-refresh-secret-2"
-                assert "opaque-refresh-secret" not in json.dumps(row.encrypted_credentials)
                 bot = await session.get(SlackBot, bot_id)
                 assert bot.credentials_metadata["provisioning"]["stage"] == "creating"
             return httpx.Response(
@@ -405,9 +409,12 @@ async def test_explicit_replacement_fences_stale_rotation_completion(owned_tenan
             )
         async with get_async_session() as session:
             await session.execute(
-                sa.update(TenantIntegrationModel)
-                .where(TenantIntegrationModel.integration_id == AUTHORIZATION_INTEGRATION_ID)
-                .values(last_tested_at=utc_now_aware() - timedelta(minutes=1))
+                sa.update(ConnectionModel)
+                .where(
+                    ConnectionModel.owner_kind == "workspace",
+                    ConnectionModel.provider_id == AUTHORIZATION_INTEGRATION_ID,
+                )
+                .values(last_checked_at=utc_now_aware() - timedelta(minutes=1))
             )
             await session.commit()
         await service.configure_authorization(
@@ -417,13 +424,8 @@ async def test_explicit_replacement_fences_stale_rotation_completion(owned_tenan
         release.set()
     with pytest.raises(SlackProvisioningConflictError, match="replaced by another setup request"):
         await stale
-    async with get_async_session() as session:
-        row = (await session.execute(sa.select(TenantIntegrationModel))).scalar_one()
-        state = SlackAuthorizationState.model_validate_json(
-            get_encryption_service().decrypt(row.encrypted_credentials[AUTHORIZATION_FIELD])
-        )
-        assert (state.access_token, state.refresh_token) == ("opaque-access-secret-3", "opaque-refresh-secret-3")
-        assert row.updated_by_user_id == "other-admin"
+    state, _ciphertext = await _stored_authorization()
+    assert (state.access_token, state.refresh_token) == ("opaque-access-secret-3", "opaque-refresh-secret-3")
     assert rotations == 3
 
 

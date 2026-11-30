@@ -42,6 +42,7 @@ from framework.services.website_to_brand import (
     WebsiteSuggestion,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.workspace_keys import converge_platform_keys
 
 pytestmark = [
     pytest.mark.integration,
@@ -304,10 +305,11 @@ _PARALLEL_UNCONFIGURED = (
 
 @pytest.fixture
 def platform_web_search_keys(monkeypatch):
-    """Configure exactly the given web search providers through platform environment keys, with no default."""
+    """Configure exactly the given web search providers through platform environment keys, with no default, and
+    converge the tenant's platform-key connections as tenant bootstrap does."""
     monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", None)
 
-    def configure(*providers: str) -> None:
+    async def configure(*providers: str) -> None:
         for provider, env_var in (
             ("perplexity", "PERPLEXITY_API_KEY"),
             ("exa", "EXA_API_KEY"),
@@ -317,6 +319,7 @@ def platform_web_search_keys(monkeypatch):
                 monkeypatch.setenv(env_var, f"{provider}-platform-key")
             else:
                 monkeypatch.delenv(env_var, raising=False)
+        await converge_platform_keys(TENANT)
 
     return configure
 
@@ -328,7 +331,7 @@ def _web_search_setting(stored, resolved, error):
 async def test_web_search_provider_selection_round_trips_and_reports_the_resolved_provider(
     admin_client, platform_web_search_keys
 ):
-    platform_web_search_keys("exa")
+    await platform_web_search_keys("exa")
     async with admin_client as client:
         unset = await client.get("/api/v1/tenant/web-search-provider")
         selected = await client.put("/api/v1/tenant/web-search-provider", json={"web_search_provider": "parallel"})
@@ -377,7 +380,7 @@ async def test_web_search_provider_selection_round_trips_and_reports_the_resolve
 async def test_web_search_provider_get_reports_the_platform_resolution(
     admin_client, platform_web_search_keys, monkeypatch, providers, default, expected
 ):
-    platform_web_search_keys(*providers)
+    await platform_web_search_keys(*providers)
     monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", default)
     async with admin_client as client:
         response = await client.get("/api/v1/tenant/web-search-provider")
@@ -387,7 +390,7 @@ async def test_web_search_provider_get_reports_the_platform_resolution(
 
 @pytest.mark.parametrize("body", [{"web_search_provider": "bing"}, {"web_search_provider": "Exa"}, {"provider": "exa"}])
 async def test_web_search_provider_rejects_unknown_values(admin_client, platform_web_search_keys, body):
-    platform_web_search_keys()
+    await platform_web_search_keys()
     async with admin_client as client:
         rejected = await client.put("/api/v1/tenant/web-search-provider", json=body)
         stored = await client.get("/api/v1/tenant/web-search-provider")

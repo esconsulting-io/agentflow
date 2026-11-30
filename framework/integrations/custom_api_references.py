@@ -5,8 +5,10 @@ from typing import Any, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.connections.store import WORKSPACE_STORED_ACCOUNT
+from framework.connections.workspace_keys import CUSTOM_API_KEY_FIELD
 from framework.database.connection import get_database
-from framework.database.migration_models import CustomApiIntegrationModel, TenantIntegrationModel
+from framework.database.migration_models import ConnectionModel, CustomApiIntegrationModel
 from framework.integrations.manifests import INTEGRATION_SPECS
 
 
@@ -32,16 +34,21 @@ async def validate_custom_api_references(
             await validate_custom_api_references(dependencies, session=owned_session)
         return
 
-    # One query for every referenced name/UUID and its credential metadata.
+    # One query for every referenced name/UUID and whether its stored key is usable.
     rows = (
         await session.execute(
-            sa.select(CustomApiIntegrationModel, TenantIntegrationModel.encrypted_credentials)
+            sa.select(CustomApiIntegrationModel, ConnectionModel.id.is_not(None))
             .outerjoin(
-                TenantIntegrationModel,
+                ConnectionModel,
                 sa.and_(
-                    TenantIntegrationModel.integration_id
+                    ConnectionModel.owner_kind == "workspace",
+                    ConnectionModel.provider_id
                     == sa.literal("custom_api:") + sa.cast(CustomApiIntegrationModel.id, sa.String),
-                    TenantIntegrationModel.deleted_at.is_(None),
+                    ConnectionModel.external_account_id == WORKSPACE_STORED_ACCOUNT,
+                    ConnectionModel.credential_source == "stored",
+                    ConnectionModel.status == "active",
+                    ConnectionModel.shared_with.is_(None),
+                    ConnectionModel.secret_hints.has_key(CUSTOM_API_KEY_FIELD),
                 ),
             )
             .where(
@@ -54,23 +61,19 @@ async def validate_custom_api_references(
         )
     ).all()
     by_reference = {}
-    for definition, encrypted in rows:
-        by_reference[definition.slug] = (definition, encrypted)
-        by_reference[str(definition.id)] = (definition, encrypted)
+    for definition, key_stored in rows:
+        by_reference[definition.slug] = (definition, key_stored)
+        by_reference[str(definition.id)] = (definition, key_stored)
     for reference, required in references.items():
         match = by_reference.get(reference)
         if match is None:
             raise CustomApiReferenceError(
                 f"Integration reference {reference!r} does not exist in this tenant. Create it in Integrations first."
             )
-        definition, encrypted = match
+        definition, key_stored = match
         if not definition.is_active:
             raise CustomApiReferenceError(f"Integration reference {reference!r} is inactive.")
-        if (
-            required
-            and definition.auth_type != "none"
-            and not (isinstance(encrypted, dict) and encrypted.get("api_key"))
-        ):
+        if required and definition.auth_type != "none" and not key_stored:
             raise CustomApiReferenceError(
                 f"Integration reference {reference!r} is not configured. Save its credentials in Integrations first."
             )

@@ -31,19 +31,29 @@ from youtube_transcript_api import (
 )
 
 from framework.base_client import depends_on_client
+from framework.connections.requirements import Connection
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.content_trust import UNTRUSTED_WEB
+from framework.tools.runtime_context import ToolRuntimeContext
 from tools.youtube.client_singleton import (
     MAX_YOUTUBE_SEARCH_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
+    YOUTUBE_INTEGRATION_ID,
     YOUTUBE_VIDEO_ID_RE,
     YOUTUBE_WATCH_URL,
     get_youtube_client,
 )
 
 logger = get_logger()
+
+
+def _api_key(runtime: ToolRuntimeContext) -> str:
+    if runtime.connections is None:
+        raise ValueError("YouTube tools run with their workspace connection bound")
+    return runtime.connections.api_key(YOUTUBE_INTEGRATION_ID).value("api_key")
+
 
 MAX_YOUTUBE_QUERY_CHARS = 200
 MAX_YOUTUBE_VIDEO_REF_CHARS = 500
@@ -188,17 +198,25 @@ YouTubeLanguages = Annotated[
     icon_color="red",
     tags=["youtube", "search", "videos"],
     group="YouTube",
-    integration_dependencies=({"provider_id": "youtube", "capability": "video_search"},),
+    requires=[Connection(YOUTUBE_INTEGRATION_ID, capabilities=["video_search"], owner="workspace")],
 )
 @depends_on_client("youtube")
 async def search_youtube_videos(
     query: YouTubeQuery,
     limit: YouTubeSearchLimit = 10,
     order: YouTubeOrder = "relevance",
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Search YouTube; ``SEARCH_YOUTUBE_VIDEOS_DESCRIPTION`` is the model-facing contract."""
     client = await get_youtube_client()
-    results = await client.search_videos(tool_name="search_youtube_videos", query=query, limit=limit, order=order)
+    results = await client.search_videos(
+        tool_name="search_youtube_videos",
+        api_key=_api_key(runtime),
+        query=query,
+        limit=limit,
+        order=order,
+    )
     return {"results": results, "content_trust": UNTRUSTED_WEB}
 
 
@@ -210,13 +228,13 @@ async def search_youtube_videos(
     icon_color="red",
     tags=["youtube", "videos", "details"],
     group="YouTube",
-    integration_dependencies=({"provider_id": "youtube", "capability": "video_details"},),
+    requires=[Connection(YOUTUBE_INTEGRATION_ID, capabilities=["video_details"], owner="workspace")],
 )
 @depends_on_client("youtube")
-async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
+async def list_youtube_videos(video_ids: YouTubeVideoIds, *, runtime: ToolRuntimeContext) -> dict[str, Any]:
     """Look up known video IDs; ``LIST_YOUTUBE_VIDEOS_DESCRIPTION`` is the model-facing contract."""
     client = await get_youtube_client()
-    result = await client.list_videos(tool_name="list_youtube_videos", video_ids=video_ids)
+    result = await client.list_videos(tool_name="list_youtube_videos", api_key=_api_key(runtime), video_ids=video_ids)
     return {**result, "content_trust": UNTRUSTED_WEB}
 
 

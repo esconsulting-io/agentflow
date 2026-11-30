@@ -265,7 +265,7 @@ async def test_preview_rejects_credential_rpc_before_tenant_credential_resolutio
 
     client, _, _, conversation_id = draft_preview
     resolver = AsyncMock(side_effect=AssertionError("A preview must never resolve a tenant credential"))
-    monkeypatch.setattr(host_bridge, "resolve_integration_credentials", resolver)
+    monkeypatch.setattr(host_bridge, "resolve_tenant_workspace_api_key", resolver)
     draft = await make_draft(
         conversation_id,
         prefix="import { integration } from '@agentflow/sandbox';",

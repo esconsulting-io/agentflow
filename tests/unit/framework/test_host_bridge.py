@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.exceptions import ToolError
-from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
@@ -27,6 +27,16 @@ def legacy_saved_tool_capability(monkeypatch):
         yield
 
     monkeypatch.setattr("framework.tools.sandbox.host_bridge.raw_credential_admission", admitted)
+
+
+def _workspace_key(fields: dict[str, str]) -> WorkspaceApiKey:
+    """The key a workspace connection resolves to, as the store returns it."""
+    return WorkspaceApiKey(
+        provider_id="test_provider",
+        connection_id="00000000-0000-4000-8000-000000000001",
+        source="tenant",
+        fields=fields,
+    )
 
 
 async def test_host_bridge_rejects_missing_tenant_context() -> None:
@@ -75,19 +85,8 @@ async def test_host_bridge_does_not_inherit_static_registry_without_config_deps(
 ) -> None:
     """A sandbox tool must not inherit first-party integration deps by tool-name collision."""
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.get_integration_availability",
-        AsyncMock(
-            return_value=IntegrationAvailability(
-                integration_id="perplexity",
-                configured=True,
-                source="tenant",
-                status="configured",
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_integration_credentials",
-        AsyncMock(return_value={"api_key": "secret"}),
+        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        AsyncMock(return_value=_workspace_key({"api_key": "secret"})),
     )
 
     bridge = SandboxHostBridge.from_tool_configuration(
@@ -118,19 +117,8 @@ async def test_from_tool_configuration_allows_only_declared_integration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.get_integration_availability",
-        AsyncMock(
-            return_value=IntegrationAvailability(
-                integration_id="alpaca",
-                configured=True,
-                source="tenant",
-                status="configured",
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_integration_credentials",
-        AsyncMock(return_value={"api_key_id": "key-id", "secret_key": "secret"}),
+        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        AsyncMock(return_value=_workspace_key({"api_key_id": "key-id", "secret_key": "secret"})),
     )
 
     bridge = SandboxHostBridge.from_tool_configuration(
@@ -148,19 +136,8 @@ async def test_from_tool_configuration_allows_only_declared_integration(
 
 async def test_host_bridge_returns_declared_integration_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.get_integration_availability",
-        AsyncMock(
-            return_value=IntegrationAvailability(
-                integration_id="alpaca",
-                configured=True,
-                source="tenant",
-                status="configured",
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_integration_credentials",
-        AsyncMock(return_value={"api_key_id": "key-id", "secret_key": "secret"}),
+        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        AsyncMock(return_value=_workspace_key({"api_key_id": "key-id", "secret_key": "secret"})),
     )
 
     bridge = SandboxHostBridge(
@@ -183,19 +160,8 @@ async def test_host_bridge_handle_dispatches_to_running_event_loop_from_worker_t
 ) -> None:
     """Sandbox worker threads must not call asyncio.run() against loop-bound DB pools."""
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.get_integration_availability",
-        AsyncMock(
-            return_value=IntegrationAvailability(
-                integration_id="alpaca",
-                configured=True,
-                source="tenant",
-                status="configured",
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_integration_credentials",
-        AsyncMock(return_value={"api_key_id": "key-id", "secret_key": "secret"}),
+        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        AsyncMock(return_value=_workspace_key({"api_key_id": "key-id", "secret_key": "secret"})),
     )
 
     loop = asyncio.get_running_loop()
@@ -233,11 +199,9 @@ async def test_declared_custom_api_resolves_only_its_tenant_credentials(
             )
         )
     )
-    keys = SimpleNamespace(resolve_stored_credential=AsyncMock(return_value="private-test-key"))
+    keys = AsyncMock(return_value=_workspace_key({"api_key": "private-test-key"}))
     monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
-    monkeypatch.setattr(
-        "framework.integrations.custom_api_connection.get_tenant_external_api_key_service", lambda: keys
-    )
+    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
         {
@@ -253,11 +217,7 @@ async def test_declared_custom_api_resolves_only_its_tenant_credentials(
         "api_key": "private-test-key",
     }
     service.get_runtime_definition.assert_awaited_once_with("tenant-1", reference)
-    keys.resolve_stored_credential.assert_awaited_once_with(
-        tenant_id="tenant-1",
-        integration_id=f"custom_api:{integration_id}",
-        field_id="api_key",
-    )
+    keys.assert_awaited_once_with("tenant-1", provider_id=f"custom_api:{integration_id}")
 
 
 @pytest.mark.parametrize("reference", ["3612cdfe-9e6c-4396-97ef-499012fc1974", "customer_api"])
@@ -282,11 +242,9 @@ async def test_custom_api_bridge_enforces_canonical_scope_before_credentials(
             )
         )
     )
-    keys = SimpleNamespace(resolve_stored_credential=AsyncMock(return_value="private-test-key"))
+    keys = AsyncMock(return_value=_workspace_key({"api_key": "private-test-key"}))
     monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
-    monkeypatch.setattr(
-        "framework.integrations.custom_api_connection.get_tenant_external_api_key_service", lambda: keys
-    )
+    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
         {"integration_dependencies": [{"integration_id": reference, "mode": "required"}]},
@@ -319,7 +277,7 @@ async def test_custom_api_bridge_enforces_canonical_scope_before_credentials(
         with pytest.raises(ToolError) as raised:
             await bridge.handle_async("integration.credential", {"integration_id": reference})
         assert raised.value.error_type == "INTEGRATION_SCOPE_DISABLED"
-        keys.resolve_stored_credential.assert_not_awaited()
+        keys.assert_not_awaited()
         service.get_runtime_definition.assert_awaited_once_with("tenant-1", reference)
 
         # The same tenant integration remains usable when the signed decision allows it.
@@ -328,9 +286,9 @@ async def test_custom_api_bridge_enforces_canonical_scope_before_credentials(
         result = await bridge.handle_async("integration.credential", {"integration_id": reference})
         assert result["base_url"] == "https://api.example.com"
         if auth_type == "none":
-            keys.resolve_stored_credential.assert_not_awaited()
+            keys.assert_not_awaited()
         else:
-            keys.resolve_stored_credential.assert_awaited_once()
+            keys.assert_awaited_once()
     finally:
         set_auth_principal(previous)
 
@@ -342,11 +300,9 @@ async def test_custom_api_bridge_fails_before_secret_lookup(monkeypatch: pytest.
     integration_id = "3612cdfe-9e6c-4396-97ef-499012fc1974"
     definition = None if active is None else SimpleNamespace(is_active=active)
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
-    keys = SimpleNamespace(resolve_stored_credential=AsyncMock())
+    keys = AsyncMock()
     monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
-    monkeypatch.setattr(
-        "framework.integrations.custom_api_connection.get_tenant_external_api_key_service", lambda: keys
-    )
+    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
         {
@@ -356,6 +312,6 @@ async def test_custom_api_bridge_fails_before_secret_lookup(monkeypatch: pytest.
     )
     with pytest.raises(ToolError):
         await bridge.handle_async("integration.credential", {"integration_id": integration_id})
-    keys.resolve_stored_credential.assert_not_called()
+    keys.assert_not_called()
     if not declared:
         service.get_runtime_definition.assert_not_called()

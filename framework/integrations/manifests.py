@@ -2,9 +2,9 @@
 
 The manifest is the durable catalog for integration-facing provider metadata:
 provider ids, auth schemes, credential fields, platform environment fallbacks,
-probe bindings, capabilities, and future tool binding slots. Tenant-specific
-credential storage remains in ``tenant_integrations`` and runtime key resolution
-remains in ``framework.services.tenant_external_api_key_service``.
+probe bindings, capabilities, and future tool binding slots. A workspace's keys
+for API-key manifests are workspace connections
+(``framework.connections.workspace_keys``).
 """
 
 from __future__ import annotations
@@ -96,8 +96,8 @@ class ExternalApiKeyProvider:
 class IntegrationField:
     """One credential field exposed by an integration manifest.
 
-    ``key_id`` is the runtime resolver key used by existing tools. ``field_id``
-    is the credential slot stored under a row in ``tenant_integrations``.
+    ``key_id`` is the provider key id ``/llm/config`` and its resolve-key route
+    accept. ``field_id`` names the value within the workspace connection's key.
     ``display_name`` names the value (for example "API key"), ``description``
     says in one sentence where an admin gets it, and ``default`` is the value
     used when an optional field is not configured.

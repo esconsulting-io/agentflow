@@ -27,11 +27,10 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.executable import Event, EventType
-from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
+from tests.fixtures.workspace_keys import connection_encryption_key, delete_workspace_key, store_workspace_key
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.youtube.client_singleton import YOUTUBE_INTEGRATION_ID, YouTubeClient, get_youtube_client
 from tools.youtube.youtube_tools import list_youtube_videos, search_youtube_videos
@@ -107,13 +106,8 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
 @pytest.fixture(scope="module", autouse=True)
 def _tenant_credential_encryption() -> Any:
     """Give tenant credential storage a test-owned encryption key."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("ENCRYPTION_KEY", _TEST_ENCRYPTION_KEY)
-        get_encryption_service.cache_clear()
-        key_service = get_tenant_external_api_key_service()
-        patch.setattr(key_service, "_encryption", None)
+    with connection_encryption_key(_TEST_ENCRYPTION_KEY):
         yield
-    get_encryption_service.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -123,18 +117,11 @@ def _no_platform_youtube_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _store_key(tenant: str, key: str) -> None:
-    await get_tenant_external_api_key_service().save_integration_credentials(
-        tenant_id=tenant,
-        integration_id=YOUTUBE_INTEGRATION_ID,
-        credentials={"api_key": key},
-        user_id=_USER_ID,
-    )
+    await store_workspace_key(tenant, YOUTUBE_INTEGRATION_ID, {"api_key": key})
 
 
 async def _delete_key(tenant: str) -> None:
-    await get_tenant_external_api_key_service().delete_integration(
-        tenant_id=tenant, integration_id=YOUTUBE_INTEGRATION_ID, user_id=_USER_ID
-    )
+    await delete_workspace_key(tenant, YOUTUBE_INTEGRATION_ID)
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -340,7 +327,7 @@ async def test_list_youtube_videos_without_a_key_is_a_configuration_error(
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "CONFIGURATION_ERROR",
         False,
-        "No YouTube API key is configured for this workspace; tell the user an admin can add one in Integrations "
+        "No YouTube Data API key is configured for this workspace; tell the user an admin can add one in Integrations "
         "settings. Do not retry.",
     )
     assert error["error_info"]["tool_name"] == "list_youtube_videos"

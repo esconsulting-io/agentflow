@@ -17,6 +17,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSkills, AgentSubagents, AgentTools, SkillModel, ToolModel
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.workspace_keys import converge_platform_keys
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -615,6 +616,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
         },
     )
     monkeypatch.setenv("PERPLEXITY_API_KEY", "fixture-only-not-a-provider-key")
+    await converge_platform_keys(processing_tenant)
     monkeypatch.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
     registry = DatabaseBackedRegistry()
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
@@ -623,7 +625,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
     statements, checkouts = [], []
 
     def query(_conn, _cursor, statement, _params, _context, _many):
-        if "FROM tenant_integrations" in statement:
+        if "FROM connections" in statement:
             assert engine.pool.checkedout() == 1, "Metadata lease must be returned before integration enrichment"
         statements.append(statement)
 
@@ -642,7 +644,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
         main = next(agent for agent in payload if agent["id"] == main_id)
         assert main["sub_agent_count"] == count
         assert len(statements) == 4
-        assert sum("FROM tenant_integrations" in statement for statement in statements) == 1
+        assert sum("FROM connections" in statement for statement in statements) == 1
         assert len(checkouts) == 3
         assert engine.pool.checkedout() == 0
     finally:

@@ -84,6 +84,7 @@ def _stub_bootstrap_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
     monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap.tool_registry, "sync_system_tools_to_db", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_platform_api_keys", AsyncMock(return_value=([], [])))
     monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
     monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))

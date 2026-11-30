@@ -20,6 +20,7 @@ from sqlalchemy import text
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.integrations import availability as integration_availability
 from framework.llm.model_registry import (
     get_model_provider,
     get_supported_model_ids,
@@ -29,7 +30,6 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.models.agent_models import AgentConfig
 from framework.registry import TenantToolState
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.tenant_external_api_key_service import TenantExternalApiKeyService
 from framework.services.tenant_llm_service import (
     TenantLLMService,
     chat_model_waterfall,
@@ -231,14 +231,14 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
     for env_var in ("GOOGLE_API_KEY", "PERPLEXITY_API_KEY", "EXA_API_KEY", "PARALLEL_API_KEY"):
         monkeypatch.delenv(env_var, raising=False)
     status_reads = 0
-    load_rows = TenantExternalApiKeyService._load_integration_rows
+    load_statuses = integration_availability.list_integration_statuses
 
-    async def counted_load_rows(self: TenantExternalApiKeyService, tenant_id: str):
+    async def counted_load_statuses(session):
         nonlocal status_reads
         status_reads += 1
-        return await load_rows(self, tenant_id)
+        return await load_statuses(session)
 
-    monkeypatch.setattr(TenantExternalApiKeyService, "_load_integration_rows", counted_load_rows)
+    monkeypatch.setattr(integration_availability, "list_integration_statuses", counted_load_statuses)
 
     listed = await client.get("/api/v1/tools", params={"include_unavailable": True})
 
