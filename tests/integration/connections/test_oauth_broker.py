@@ -176,6 +176,58 @@ async def test_broader_granted_scopes_do_not_add_unrequested_capabilities(
     assert summary["granted_scopes"] == ["profile", "docs:read", "docs:meta"]
 
 
+async def _authorize_scopes(
+    browser: _Browser, provider: IntegrationManifest, capabilities: list[str]
+) -> tuple[str, str]:
+    response = await browser.client.post(
+        "/connections/oauth-flows",
+        json={"provider_id": provider.provider_id, "capabilities": capabilities, "completion_url": COMPLETION_URL},
+    )
+    assert response.status_code == 201, response.text
+    flow = response.json()
+    return flow["flow_id"], parse_qs(urlsplit(flow["authorization_url"]).query)["scope"][0]
+
+
+async def test_reconnecting_for_more_access_keeps_what_the_account_already_held(
+    connection_provider: IntegrationManifest, fake_provider: FakeProvider, browsers: dict[str, _Browser]
+) -> None:
+    member = browsers["member"]
+    first = await _connect(member, connection_provider, "code-read")
+    assert first["granted_capabilities"] == ["docs.read"]
+
+    flow_id, scope = await _authorize_scopes(member, connection_provider, ["docs.metadata"])
+    assert scope == "profile docs:read docs:meta"
+    reconnected = await _complete(member, flow_id, "code-meta")
+
+    assert reconnected.status_code == 200, reconnected.text
+    assert reconnected.json()["id"] == first["id"]
+    assert reconnected.json()["granted_capabilities"] == ["docs.metadata", "docs.read"]
+
+    fake_provider.account_id, fake_provider.account_email = "acct-2", "second@example.com"
+    flow_id, scope = await _authorize_scopes(member, connection_provider, ["docs.metadata"])
+    assert scope == "profile docs:read docs:meta"
+    second = await _complete(member, flow_id, "code-second")
+
+    assert second.status_code == 200, second.text
+    assert second.json()["id"] != first["id"]
+    assert second.json()["granted_capabilities"] == ["docs.metadata"]
+
+
+async def test_a_reconnect_drops_held_access_its_grant_no_longer_covers(
+    connection_provider: IntegrationManifest, fake_provider: FakeProvider, browsers: dict[str, _Browser]
+) -> None:
+    member = browsers["member"]
+    first = await _connect(member, connection_provider, "code-read")
+    flow_id, _ = await _authorize_scopes(member, connection_provider, ["docs.metadata"])
+
+    fake_provider.granted_scope = "profile docs:meta"
+    narrowed = await _complete(member, flow_id, "code-narrow")
+
+    assert narrowed.status_code == 422, narrowed.text
+    [row] = await _rows(connection_provider.provider_id)
+    assert str(row.id) == first["id"]
+
+
 async def test_a_flow_started_by_another_member_cannot_be_completed(
     connection_provider: IntegrationManifest, fake_provider: FakeProvider, browsers: dict[str, _Browser]
 ) -> None:

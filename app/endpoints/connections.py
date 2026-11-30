@@ -7,6 +7,7 @@ unauthenticated and never accepts a grant: it hands the code to the app page tha
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -17,8 +18,11 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api_errors import ApiError, api_error_responses
+from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import local_development_features_enabled, settings
+from framework.agents.access import agent_is_accessible
+from framework.connections.availability import ConnectionAvailability, agent_connection_availability
 from framework.connections.oauth_broker import (
     ConnectionFlowError,
     ConnectionFlowForbiddenError,
@@ -40,9 +44,11 @@ from framework.connections.store import (
 from framework.database.connection import get_database, tenant_context
 from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.oauth.protocol import OAuthOriginError, validate_url_in_origin_allowlist
 from framework.security.redaction import redact_text
+from framework.tools.tool import Tool
 
 logger = get_logger()
 
@@ -105,6 +111,25 @@ class ConnectionAttention(BaseModel):
     items: list[ConnectionAttentionItem]
 
 
+class ConnectionRequirementAvailability(BaseModel):
+    provider_id: str
+    provider_display_name: str
+    owner: Literal["user"] = Field(description="Whose account the tools act with.")
+    capabilities: list[str] = Field(description="Every capability the agent's tools need from this provider.")
+    tool_names: list[str] = Field(description="The agent's tools that need this provider account.")
+    available: bool = Field(description="Whether the member's default account serves every capability listed.")
+    reason: Literal["not_connected", "needs_reauth", "missing_capabilities", "disabled", "provider_disabled"] | None = (
+        Field(description="Why the account is unavailable; null exactly when available is true.")
+    )
+    connection_id: str | None = Field(description="The member's default account for this provider, if any.")
+    account_label: str | None
+
+
+class AgentConnectionAvailability(BaseModel):
+    agent_id: str
+    requirements: list[ConnectionRequirementAvailability] = Field(description="One entry per provider, by id.")
+
+
 class ConnectionOauthFlowStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -158,6 +183,50 @@ def _summary(record: ConnectionRecord) -> ConnectionSummary:
         token_expires_at=record.token_expires_at,
         created_at=record.created_at,
     )
+
+
+def _availability(item: ConnectionAvailability) -> ConnectionRequirementAvailability:
+    if item.reason == "no_personal_account":
+        raise ValueError("Availability is computed for a signed-in member's own account")
+    return ConnectionRequirementAvailability(
+        provider_id=item.provider_id,
+        provider_display_name=item.provider_display_name,
+        owner=item.owner,
+        capabilities=list(item.capabilities),
+        tool_names=list(item.tool_names),
+        available=item.available,
+        reason=item.reason,
+        connection_id=item.connection_id,
+        account_label=item.account_label,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentTools:
+    agent_id: str
+    tools: tuple[Tool, ...]
+
+
+async def accessible_agent_tools(
+    agent_id: Annotated[str, Query(min_length=1, description="The agent whose tools' connection needs are checked")],
+    current_user: CurrentUser,
+) -> AgentTools:
+    """The tools in the agent's loaded catalog, when the authenticated member may use the agent.
+
+    Access is checked against the principal this request authenticated, not ambient context: 404 for an unknown
+    agent, 403 for one the member may not use. Neither response names the agent's tools or requirements.
+    """
+    _require_member(current_user)
+    agent = await get_agent_registry().get_agent_by_id(agent_id)
+    if agent is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "agent_not_found", "Agent not found.")
+    if not agent_is_accessible(agent.name, current_user):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", "You cannot use this agent.")
+    tools = tuple(tool for tool in agent.get_tools() if tool.role == ExecutionType.TOOL)
+    for tool in tools:
+        if not isinstance(tool, Tool):
+            raise TypeError(f"Agent tool catalog entry {tool!r} is not a Tool")
+    return AgentTools(agent_id=agent_id, tools=tools)
 
 
 def _require_member(current_user: AuthenticatedPrincipal) -> str:
@@ -279,6 +348,26 @@ async def list_connections_needing_attention(
         if record.provider_id in CONNECTION_PROVIDERS
     ]
     return ConnectionAttention(count=len(items), items=items)
+
+
+@router.get(
+    "/connections/availability",
+    response_model=AgentConnectionAvailability,
+    summary="Whether the signed-in member's accounts serve every connection an agent's tools need",
+    responses=api_error_responses(403, 404, 422),
+)
+async def get_connection_availability(
+    current_user: CurrentUser,
+    agent: Annotated[AgentTools, Depends(accessible_agent_tools)],
+) -> AgentConnectionAvailability:
+    """One entry per provider the agent's tools require, merged across tools, with the reason an account is
+    unusable. The agent's tools come from its loaded catalog; the member's accounts are read in one query."""
+    owner_user_id = _require_member(current_user)
+    async with (await get_database()).async_session_factory() as session:
+        availability = await agent_connection_availability(session, owner_user_id=owner_user_id, tools=agent.tools)
+    return AgentConnectionAvailability(
+        agent_id=agent.agent_id, requirements=[_availability(item) for item in availability]
+    )
 
 
 @router.post(

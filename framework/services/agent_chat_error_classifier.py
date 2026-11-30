@@ -11,6 +11,7 @@ from collections.abc import Mapping
 import math
 from typing import Any, Literal, get_args
 
+from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, MissingConnectionReason
 from framework.exceptions import ToolError
 from framework.llm.retry_manager import provider_retry_after_seconds
 from framework.security.redaction import redact_text, redact_value
@@ -194,6 +195,7 @@ _TOOL_ERROR_CATEGORY_BY_TYPE: dict[str, AgentChatErrorCategory] = {
     "GRAPHQL_AUTH_ERROR": "tool_auth",
     "MCP_AUTH_REQUIRED": "tool_auth",
     "MCP_REAUTH_REQUIRED": "tool_auth",
+    "CONNECTION_REQUIRED": "tool_auth",
     "RATE_LIMITED": "tool_rate_limit",
     "ToolNotFoundError": "tool_unavailable",
     "VALIDATION": "tool_validation",
@@ -377,7 +379,12 @@ def _category_from_error(
         return _TOOL_ERROR_CATEGORY_BY_TYPE.get(error_type, "tool_failure")
     if transported_error_type and error_type in _TOOL_WRAPPER_ERROR_TYPES:
         return "tool_failure"
-    if transported_error_type and error_type in {"ToolNotFoundError", "MCP_AUTH_REQUIRED", "MCP_REAUTH_REQUIRED"}:
+    if transported_error_type and error_type in {
+        "ToolNotFoundError",
+        "MCP_AUTH_REQUIRED",
+        "MCP_REAUTH_REQUIRED",
+        "CONNECTION_REQUIRED",
+    }:
         return _TOOL_ERROR_CATEGORY_BY_TYPE[error_type]
     if error_type in {"PersistenceError", "PersistenceFailure"} or "could_not_save" in normalized_message:
         return "persistence_failure"
@@ -643,6 +650,47 @@ def _public_mcp_connection_details(error_type: object, details: object) -> dict[
     return public
 
 
+_CONNECTION_REQUIRED_STRING_FIELDS = ("provider_id", "provider_display_name", "capabilities")
+_CONNECTION_REQUIRED_OPTIONAL_FIELDS = ("connection_id", "account_label")
+_CONNECTION_REQUIRED_FIELDS = frozenset(
+    {*_CONNECTION_REQUIRED_STRING_FIELDS, *_CONNECTION_REQUIRED_OPTIONAL_FIELDS, "owner", "reason"}
+)
+
+
+def _public_connection_required(error_type: object, error_info: object) -> list[dict[str, str | None]] | None:
+    """The connect/reconnect prompt a ``CONNECTION_REQUIRED`` tool error carries, in its exact wire shape.
+
+    Each entry names one provider account to connect or repair: ``provider_id``, ``provider_display_name``,
+    ``owner`` (``user``), space-separated ``capabilities``, ``reason`` and the existing ``connection_id`` /
+    ``account_label`` when the member has an account. A payload that deviates from that shape is not projected.
+    """
+    if error_type != CONNECTION_REQUIRED_ERROR_TYPE or type(error_info) is not dict:
+        return None
+    details = error_info.get("details")
+    if type(details) is not dict:
+        return None
+    entries = details.get("connection_required")
+    if type(entries) is not list or not entries:
+        return None
+    public: list[dict[str, str | None]] = []
+    for entry in entries:
+        if type(entry) is not dict or set(entry) != _CONNECTION_REQUIRED_FIELDS:
+            return None
+        if entry["owner"] != "user" or entry["reason"] not in get_args(MissingConnectionReason):
+            return None
+        if any(type(entry[key]) is not str or not entry[key] for key in _CONNECTION_REQUIRED_STRING_FIELDS):
+            return None
+        if any(entry[key] is not None and type(entry[key]) is not str for key in _CONNECTION_REQUIRED_OPTIONAL_FIELDS):
+            return None
+        public.append(
+            {
+                key: redact_text(entry[key]) if entry[key] is not None else None
+                for key in sorted(_CONNECTION_REQUIRED_FIELDS)
+            }
+        )
+    return public
+
+
 def project_public_error_content(content: Mapping[str, Any], *, request_id: str | None = None) -> dict[str, Any]:
     """Share one bounded public error envelope between live events and saved history."""
     category = content.get("error_category")
@@ -667,6 +715,9 @@ def project_public_error_content(content: Mapping[str, Any], *, request_id: str 
     mcp_details = _public_mcp_connection_details(content.get("error_type"), content.get("details"))
     if mcp_details is not None:
         projected["details"] = mcp_details
+    connection_required = _public_connection_required(content.get("error_type"), error_info)
+    if connection_required is not None:
+        projected["connection_required"] = connection_required
     if content.get("error_category") == "tool_failure":
         projected["error_message"] = TOOL_FAILURE_USER_MESSAGE
     return projected

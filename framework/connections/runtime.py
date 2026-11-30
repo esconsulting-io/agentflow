@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from framework.connections.availability import unmet_reason
 from framework.connections.manifest import ConnectionProviderSpec, ConnectionRateLimitPolicy, url_is_under_base
 from framework.connections.oauth_broker import (
     ConnectionReauthRequiredError,
@@ -395,7 +396,9 @@ async def bind_tool_connections(
     # A tool can outlive its provider being turned off; its requirement is then unavailable, never resolved.
     manifests = {requirement.provider: CONNECTION_PROVIDERS.get(requirement.provider) for requirement in requirements}
     disabled = tuple(
-        _missing(requirement, reason="provider_disabled", record=None)
+        _missing(
+            requirement, reason=unmet_reason(requirement.capabilities, None, provider_registered=False), record=None
+        )
         for requirement in requirements
         if manifests[requirement.provider] is None
     )
@@ -422,14 +425,9 @@ async def bind_tool_connections(
         if manifest is None:
             raise ValueError(f"Provider {requirement.provider!r} is not registered")
         record = records.get(requirement.provider)
-        if record is None or record.status == "revoked":
-            missing.append(_missing(requirement, reason="not_connected", record=record))
-        elif record.status == "needs_reauth":
-            missing.append(_missing(requirement, reason="needs_reauth", record=record))
-        elif record.status == "disabled":
-            missing.append(_missing(requirement, reason="disabled", record=record))
-        elif not set(requirement.capabilities) <= set(record.granted_capabilities):
-            missing.append(_missing(requirement, reason="missing_capabilities", record=record))
+        reason = unmet_reason(requirement.capabilities, record, provider_registered=True)
+        if reason is not None or record is None:
+            missing.append(_missing(requirement, reason=reason, record=record))
         else:
             spec = manifest.connection
             if spec is None:

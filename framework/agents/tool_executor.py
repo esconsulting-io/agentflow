@@ -43,6 +43,7 @@ from framework.citations.authority import response_source_hint, tool_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     bind_client_capabilities_from_request_context,
@@ -291,6 +292,8 @@ def _should_forward_runner_event(
     # caller omits diagnostic tool events. Preserve the child call identity.
     if event.type == EventType.ERROR and isinstance(event.content, dict):
         content = event.content
+        if content.get("error_type") == CONNECTION_REQUIRED_ERROR_TYPE:
+            return True
         error_info = content.get("error_info")
         details = error_info.get("details") if isinstance(error_info, dict) else content.get("details")
         if (

@@ -176,11 +176,14 @@ async def save_user_oauth_connection(
     secret: OAuthTokenSecret,
     token_expires_at: datetime | None,
     issuer: str,
+    retainable_capabilities: frozenset[str] = frozenset(),
 ) -> ConnectionRecord:
     """Store a member's OAuth grant for one provider account.
 
-    Reconnecting an account already stored for this member replaces its secret and grants in place; a new
-    account is added, and becomes the default when the member has no default for the provider. Callers commit.
+    Reconnecting an account already stored for this member replaces its secret and grants in place, and keeps
+    the capabilities it already held that are in ``retainable_capabilities`` (those the new grant's scopes still
+    cover); a new account is added with exactly ``granted_capabilities``, and becomes the default when the member
+    has no default for the provider. Callers commit.
     """
     _require_user_id(owner_user_id)
     if not external_account_id or not label:
@@ -203,6 +206,8 @@ async def save_user_oauth_connection(
     ).scalar_one_or_none()
     now = utc_now_aware()
     if existing is not None:
+        retained = [name for name in _record(existing).granted_capabilities if name in retainable_capabilities]
+        granted_capabilities = tuple(dict.fromkeys((*granted_capabilities, *retained)))
         context = _secret_context(
             connection_id=str(existing.id), provider_id=provider_id, owner_kind="user", owner_user_id=owner_user_id
         )
@@ -322,6 +327,19 @@ async def list_user_connections_needing_attention(
         .all()
     )
     return [_record(row) for row in rows]
+
+
+async def held_user_capabilities(session: AsyncSession, *, owner_user_id: str, provider_id: str) -> frozenset[str]:
+    """Every capability the member's accounts of one provider hold, in one query."""
+    _require_user_id(owner_user_id)
+    rows = await session.execute(
+        sa.select(sa.func.jsonb_array_elements_text(ConnectionModel.granted_capabilities)).where(
+            ConnectionModel.owner_kind == "user",
+            ConnectionModel.owner_user_id == owner_user_id,
+            ConnectionModel.provider_id == provider_id,
+        )
+    )
+    return frozenset(rows.scalars())
 
 
 async def default_user_connections(
@@ -464,6 +482,7 @@ __all__ = [
     "default_user_connections",
     "delete_user_connection",
     "get_connection",
+    "held_user_capabilities",
     "list_user_connections",
     "list_user_connections_needing_attention",
     "mark_connection_needs_reauth",

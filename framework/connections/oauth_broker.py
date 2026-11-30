@@ -50,6 +50,7 @@ from framework.connections.store import (
     decrypt_connection_secret,
     delete_user_connection,
     get_connection,
+    held_user_capabilities,
     mark_connection_needs_reauth,
     replace_connection_secret,
     save_user_oauth_connection,
@@ -302,7 +303,10 @@ async def start_connection_flow(
     if "user" not in spec.ownership:
         raise ConnectionFlowError(f"{manifest.display_name} accounts cannot be connected by members")
     requested = _requested_capabilities(spec, capabilities)
-    scopes = spec.scopes_for(requested)
+    # Reconnecting asks again for what the member's accounts already hold, so a grant never narrows by accident;
+    # completion keeps held capabilities only for the same account and only where the new scopes cover them.
+    held = await held_user_capabilities(session, owner_user_id=user_id, provider_id=provider_id)
+    scopes = spec.scopes_for(tuple(name for name in spec.capability_names() if name in requested or name in held))
     oauth_client = _oauth_client(spec)
     tenant = _current_tenant()
     state = _build_state(tenant=tenant, user_id=user_id, completion_url=completion_url)
@@ -523,8 +527,12 @@ async def complete_connection_flow(
     finally:
         if owns_client:
             await client.aclose()
-    # A flow authorizes only the capabilities it requested, even when the provider grants broader scopes.
+    # A flow authorizes the capabilities it requested, plus, for an account the member reconnects, those the
+    # account already held whose scopes this grant still covers; broader scopes never add capabilities.
     granted_capabilities = consumed.requested_capabilities
+    retainable = frozenset(
+        capability.name for capability in spec.capabilities if set(capability.scopes) <= set(granted_scopes)
+    )
     record = await save_user_oauth_connection(
         session,
         provider_id=consumed.provider_id,
@@ -538,6 +546,7 @@ async def complete_connection_flow(
         ),
         token_expires_at=_token_expiry(token),
         issuer=spec.oauth.issuer,
+        retainable_capabilities=retainable,
     )
     await record_connection_lifecycle_event(
         session,

@@ -341,6 +341,9 @@ class ConnectionProviderSpec:
         declared = ", ".join(capability.name for capability in self.capabilities)
         raise ValueError(f"Connection capability {name!r} is not declared; declared capabilities: {declared}")
 
+    def capability_names(self) -> tuple[str, ...]:
+        return tuple(capability.name for capability in self.capabilities)
+
     def scopes_for(self, capability_names: tuple[str, ...]) -> tuple[str, ...]:
         """The base scopes plus every scope the named capabilities need, in declaration order, deduplicated."""
         scopes: list[str] = list(self.oauth.base_scopes)
