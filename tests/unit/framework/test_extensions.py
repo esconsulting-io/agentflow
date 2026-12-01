@@ -1393,14 +1393,24 @@ def test_tool_runtime_policy_union_validation_and_rollback():
 
 
 def test_resource_policy_retargets_defaults_without_changing_core_content():
-    from framework.artifacts.defaults import load_artifact_defaults
+    from framework.agents.new_agent_template import (
+        default_artifact_ids_for_new_agents,
+        default_skill_ids_for_new_agents,
+    )
+    from framework.artifacts.defaults import artifact_id_for, load_artifact_defaults
     from framework.execution.scoped_runtime import runtime_resource_is_enabled
-    from framework.skills.defaults import load_skill_defaults
+    from framework.skills.defaults import load_skill_defaults, skill_id_for
     from tests.fixtures.principals import authenticated_principal_fixture
 
+    assert skill_id_for("skill-authoring") not in default_skill_ids_for_new_agents()
+    assert artifact_id_for("draft_skill") not in default_artifact_ids_for_new_agents()
     baseline = extension_contribution_registry.snapshot()
-    register_resource_policy("skill", "skill-authoring", default_agents=("ResearchAgent",), admin_only=True)
-    register_resource_policy("artifact_type", "draft_skill", default_agents=("ResearchAgent",), admin_only=True)
+    register_resource_policy(
+        "skill", "skill-authoring", default_agents=("ResearchAgent",), admin_only=True, default_for_new_agent=True
+    )
+    register_resource_policy(
+        "artifact_type", "draft_skill", default_agents=("ResearchAgent",), admin_only=True, default_for_new_agent=True
+    )
     principal = authenticated_principal_fixture(
         user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session", token_scopes=("agentflow:*",)
     )
@@ -1408,6 +1418,8 @@ def test_resource_policy_retargets_defaults_without_changing_core_content():
     assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == ["ResearchAgent"]
     assert not runtime_resource_is_enabled(principal, resource_type="skill", resource_name="skill-authoring")
     assert not runtime_resource_is_enabled(principal, resource_type="artifact_type", resource_name="draft_skill")
+    assert skill_id_for("skill-authoring") in default_skill_ids_for_new_agents()
+    assert artifact_id_for("draft_skill") in default_artifact_ids_for_new_agents()
     extension_contribution_registry.restore(baseline)
     assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ("MainAgent",)
     assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == ["MainAgent"]
@@ -1423,6 +1435,7 @@ def test_resource_policy_retargets_defaults_without_changing_core_content():
         {"default_agents": (" MainAgent",)},
         {"excluded_agents": ("MainAgent",)},
         {"admin_only": "true"},
+        {"default_for_new_agent": "true"},
     ],
 )
 def test_resource_policy_rejects_invalid_contracts(kwargs):

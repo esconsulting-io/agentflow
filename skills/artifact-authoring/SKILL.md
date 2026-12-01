@@ -18,15 +18,13 @@ the user must explicitly select Save artifact in the artifact-lab app.
 
 ## Workflow
 
-1. If the request does not say which fields the artifact should render, ask one concise question for them in a
-   normal assistant message, not the generic `ask_question` tool, and wait before loading the grammar or drafting.
-   Otherwise draft immediately, inventing realistic example values and stating that assumption in one line.
+1. Draft from the request and conversation, using representative example data when needed. Ask only when an unresolved decision prevents a useful draft; state any meaningful assumptions.
 2. Read `references/a2mdx-grammar.md` before drafting. Pick the smallest useful set of named components, choose A2MDX components that match each value, and write a
   representative example data object whose flat keys back any `{{/key}}` interpolations.
 3. Emit exactly one `draft_artifact_renderer` artifact whose tag body is the complete JSON object.
    Omit `id` so the server assigns it. To revise an existing draft, read it with `read_artifact` and call
    `update_artifact` with its exact `art_` id and the returned `content_hash` instead of creating a second draft.
-4. The server validates the draft when saving it. If it reports errors, fix the reported fields and emit the draft again.
+4. The server validates the draft when saving it. If it reports errors, revise the existing draft with `read_artifact` and `update_artifact`.
 
 ## Output contract
 

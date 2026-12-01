@@ -182,7 +182,10 @@ async def test_model_policy_rejects_missing_tenant_config_row() -> None:
     session.execute.assert_awaited_once()
 
 
-async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query() -> None:
+async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     service = TenantLLMService()
     selected_model = "openrouter/example/new-model"
     non_chat_restriction = "openai/text-embedding-3-large"

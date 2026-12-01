@@ -16,8 +16,7 @@ user completes that action from the draft.
 
 ## Workflow
 
-1. Draft immediately when the request specifies behavior, inputs, output, and side effects. Ask one question only
-   for missing requirements. Do not ask the user to repeat constraints already supplied.
+1. Draft from the request and conversation. Ask only when an unresolved decision prevents a useful or safe draft; state meaningful assumptions and preserve explicit constraints.
 2. Export exactly one function named after the tool. Keep schemas, constants, and helpers unexported; the
    `args_schema` field is the sole source of truth for argument names, types, descriptions, and constraints; do not
    duplicate the argument contract in JSDoc. Keep the implementation free of network calls unless the user provides

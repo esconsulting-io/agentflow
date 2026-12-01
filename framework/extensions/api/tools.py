@@ -28,10 +28,20 @@ from framework.tools.result_summarizers import (
     register_cached_tool,
     summarize_record_list,
 )
-from framework.tools.runtime_context import ToolRuntimeContext
+from framework.tools.runtime_context import (
+    ToolRuntimeContext,
+    ToolRuntimeSnapshot,
+    build_tool_runtime_context,
+    require_runtime_user_id,
+)
 from framework.tools.streaming import AwaitableToolStream
+from framework.utils.kwargs_utils import build_call_id
 
 __all__ = [
+    "ToolRuntimeSnapshot",
+    "build_tool_runtime_context",
+    "require_runtime_user_id",
+    "build_call_id",
     "AuthenticatedPrincipal",
     "AppliesWhen",
     "AwaitableToolStream",

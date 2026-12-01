@@ -16,7 +16,7 @@ that action in the Settings editor.
 
 ## Workflow
 
-1. If the request does not give the intended trigger, representative requests, or important constraints, ask one concise question for what is missing and wait before drafting. Otherwise draft immediately from the trigger and the two or three representative requests it implies.
+1. Use the request and conversation to draft a useful skill. Ask for clarification only when an unresolved decision prevents a useful draft; otherwise make reasonable assumptions explicit.
 2. Ask only for missing information that materially changes the instructions or bundled resources.
 3. Identify reusable references or assets only when they prevent repeated work or provide necessary domain
    context. Keep the main instructions concise and use progressive disclosure for detailed references.

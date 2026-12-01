@@ -135,6 +135,7 @@ class ResourcePolicyContribution:
     default_agents: tuple[str, ...]
     excluded_agents: tuple[str, ...]
     admin_only: bool
+    default_for_new_agent: bool = False
 
 
 @dataclass(slots=True)
@@ -227,6 +228,7 @@ class ExtensionContributionRegistry:
         default_agents: Iterable[str],
         excluded_agents: Iterable[str] = (),
         admin_only: bool = False,
+        default_for_new_agent: bool = False,
     ) -> None:
         if resource_type not in {"skill", "artifact_type"}:
             raise ExtensionContributionError("resource_type must be skill or artifact_type")
@@ -234,11 +236,13 @@ class ExtensionContributionRegistry:
             raise ExtensionContributionError("resource_name must be an exact resource identifier")
         if type(admin_only) is not bool:
             raise ExtensionContributionError("admin_only must be boolean")
+        if type(default_for_new_agent) is not bool:
+            raise ExtensionContributionError("default_for_new_agent must be boolean")
         defaults = _exact_names("default_agents", default_agents, _is_exact_string, _AGENT_NAMES)
         exclusions = _exact_names("excluded_agents", excluded_agents, _is_exact_string, _AGENT_NAMES)
         if set(defaults) & set(exclusions):
             raise ExtensionContributionError("default and excluded agents must not overlap")
-        policy = ResourcePolicyContribution(defaults, exclusions, admin_only)
+        policy = ResourcePolicyContribution(defaults, exclusions, admin_only, default_for_new_agent)
         key = (resource_type, resource_name)
         with self._lock:
             existing = self._state.resource_policies.get(key)
@@ -887,6 +891,7 @@ def register_resource_policy(
     default_agents: Iterable[str],
     excluded_agents: Iterable[str] = (),
     admin_only: bool = False,
+    default_for_new_agent: bool = False,
 ) -> None:
     """Replace resource defaults and optionally restrict access for an installation.
 
@@ -899,6 +904,7 @@ def register_resource_policy(
         default_agents=default_agents,
         excluded_agents=excluded_agents,
         admin_only=admin_only,
+        default_for_new_agent=default_for_new_agent,
     )
 
 

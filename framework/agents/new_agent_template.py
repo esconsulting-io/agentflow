@@ -18,6 +18,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.artifacts.defaults import load_artifact_defaults
 from framework.database.migration_models import Agent as AgentModel, ArtifactModel, SkillModel, ToolModel
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from framework.extensions.contributions import extension_contribution_registry
 from framework.mentions.catalog import list_mention_types
 from framework.models.enums import ExecutionType
 from framework.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids
@@ -33,26 +34,17 @@ PROSPECTIVE_AGENT_NAME = "__prospective_agent__"
 # New agents start with no knowledge bases; each is assigned deliberately.
 NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS: frozenset[str] = frozenset()
 
-# Artifact types a new agent receives, in creation-UI order. ``automation`` and ``draft_slack_message`` are
-# extension types; a type that is not registered in this installation is not part of the template.
+# Generic resource defaults. Extensions add their own through resource policies.
 NEW_AGENT_DEFAULT_ARTIFACT_TYPES: tuple[str, ...] = (
-    "automation",
-    "draft_slack_message",
     "html_canvas",
     "report",
     "spreadsheet",
 )
 
 
-# Skills a new agent receives, in creation-UI order. Canvas, podcast, planning, report and goal skills reach an agent
-# through the tools, artifacts and runs that need them, so they are not listed. ``customer-communications-playbook`` and
-# ``email-drafting`` are extension skills; a skill that is not discovered in this installation is not part of the
-# template.
 NEW_AGENT_DEFAULT_SKILL_NAMES: tuple[str, ...] = (
     "brand",
     "rich-ui",
-    "customer-communications-playbook",
-    "email-drafting",
 )
 
 
@@ -70,9 +62,16 @@ class NewAgentTemplate:
 
 
 def default_skill_ids_for_new_agents() -> list[str]:
-    """The discovered new-agent skills' ids, in ``NEW_AGENT_DEFAULT_SKILL_NAMES`` order."""
+    """Generic skill defaults followed by installation-owned defaults."""
     discovered = {default.name: default.id for default in load_skill_defaults()}
-    return [discovered[name] for name in NEW_AGENT_DEFAULT_SKILL_NAMES if name in discovered]
+    extension_names = sorted(
+        name
+        for name in discovered
+        if name not in NEW_AGENT_DEFAULT_SKILL_NAMES
+        and (policy := extension_contribution_registry.resource_policy("skill", name)) is not None
+        and policy.default_for_new_agent
+    )
+    return [discovered[name] for name in (*NEW_AGENT_DEFAULT_SKILL_NAMES, *extension_names) if name in discovered]
 
 
 def new_agent_default_skill_ids() -> frozenset[str]:
@@ -80,9 +79,16 @@ def new_agent_default_skill_ids() -> frozenset[str]:
 
 
 def default_artifact_ids_for_new_agents() -> list[str]:
-    """The registered new-agent artifact types' ids, in ``NEW_AGENT_DEFAULT_ARTIFACT_TYPES`` order."""
+    """Generic artifact defaults followed by installation-owned defaults."""
     registered = {default.name: default.id for default in load_artifact_defaults()}
-    return [registered[name] for name in NEW_AGENT_DEFAULT_ARTIFACT_TYPES if name in registered]
+    extension_names = sorted(
+        name
+        for name in registered
+        if name not in NEW_AGENT_DEFAULT_ARTIFACT_TYPES
+        and (policy := extension_contribution_registry.resource_policy("artifact_type", name)) is not None
+        and policy.default_for_new_agent
+    )
+    return [registered[name] for name in (*NEW_AGENT_DEFAULT_ARTIFACT_TYPES, *extension_names) if name in registered]
 
 
 def new_agent_default_artifact_type_ids() -> frozenset[str]:

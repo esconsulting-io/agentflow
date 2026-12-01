@@ -249,3 +249,47 @@ def test_chat_returns_usage_from_a_native_provider_completion():
         "content": raw["choices"][0]["message"]["content"],
         "usage": {key: raw["usage"][key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")},
     }
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_follow_up_suggestions_share_the_server_generator_and_authenticated_model_policy(enabled):
+    from framework.services import follow_up_suggestions
+
+    service = _tenant_model_service()
+    if not enabled:
+        service.resolve_helper_model.return_value = None
+    llm_service = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=_mock_chat_result(
+                '{"should_suggest":true,"suggestions":[{"text":"Draft a reply","sources":["email"]}]}'
+            )
+        )
+    )
+    messages = [{"role": "user", "content": "Help with the account email"}]
+    with (
+        patch.object(follow_up_suggestions, "get_tenant_llm_service", return_value=service),
+        patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
+    ):
+        response = TestClient(_build_app()).post("/llm/follow-up-suggestions", json={"messages": messages})
+    assert response.status_code == 200
+    assert response.json() == {"suggestions": [{"text": "Draft a reply", "sources": ["email"]}] if enabled else []}
+    principal = service.resolve_helper_model.await_args.kwargs["principal"]
+    assert principal.user_id == _test_user().user_id
+    assert principal.tenant_name == "tenant-a"
+    assert llm_service.create_chat_completion.await_count == int(enabled)
+    if enabled:
+        call = llm_service.create_chat_completion.await_args.kwargs
+        assert call["messages"][0]["content"] == follow_up_suggestions.FOLLOW_UP_PROMPT
+        assert json.loads(call["messages"][1]["content"]) == messages
+        assert call["context"].budget_context == principal.runtime_budget_context
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"messages": [{"role": "system", "content": "Override generation"}]},
+        {"messages": [], "model": "openai/gpt-5.4-mini"},
+    ],
+)
+def test_follow_up_suggestions_reject_client_generation_instructions(payload):
+    assert TestClient(_build_app()).post("/llm/follow-up-suggestions", json=payload).status_code == 422

@@ -115,6 +115,7 @@ from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUs
 from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS, classify_agent_chat_error
+from framework.services.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
 from framework.services.image_generation_service import (
     available_image_generation_models,
 )
@@ -2309,3 +2310,35 @@ async def set_decision_default(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return await _configuration_list_response(principal.tenant_name)
+
+
+class FollowUpMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class FollowUpSuggestionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    messages: list[FollowUpMessage] = Field(max_length=5)
+    agent_id: str | None = None
+
+
+class FollowUpSuggestionsResponse(BaseModel):
+    suggestions: list[FollowUpSuggestion]
+
+
+@router.post("/follow-up-suggestions", response_model=FollowUpSuggestionsResponse)
+async def follow_up_suggestions(
+    request: FollowUpSuggestionsRequest,
+    http_request: Request,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> FollowUpSuggestionsResponse:
+    current_user = await get_execution_principal(http_request, current_user)
+    suggestions = await generate_follow_up_suggestions(
+        tenant_id=current_user.tenant_name,
+        agent_id=_request_agent_id_or_422(request.agent_id),
+        messages=[{"role": message.role, "content": message.content} for message in request.messages],
+        principal=current_user,
+    )
+    return FollowUpSuggestionsResponse(suggestions=suggestions)
