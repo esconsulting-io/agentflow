@@ -33,6 +33,8 @@ pytestmark = [
 ]
 
 _ENCRYPTION_KEY = "5" * 64
+# The head revision that drops ``tenant_integrations``; its downgrade restores the empty table 0434 reads.
+_DROP_REVISION = "0437_drop_tenant_integrations"
 _ADMIN = canonical_test_user_id("workspace-key-migration-admin")
 _PLATFORM_ENV_VARS = (
     "ALPACA_API_KEY_ID",
@@ -136,8 +138,13 @@ async def _connections(session: Any) -> list[dict[str, Any]]:
     return [dict(row._mapping) for row in rows]
 
 
-def _run(connection_string: str, monkeypatch: pytest.MonkeyPatch, *operations: str) -> None:
-    migration = importlib.import_module("migrations.versions.0434_workspace_key_connections")
+def _run(
+    connection_string: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *operations: str,
+    revision: str = "0434_workspace_key_connections",
+) -> None:
+    migration = importlib.import_module(f"migrations.versions.{revision}")
     engine = sa.create_engine(connection_string.replace("+asyncpg", "+psycopg"))
     try:
         for operation in operations:
@@ -154,8 +161,9 @@ async def test_upgrade_moves_every_live_credential_into_a_readable_workspace_con
 ) -> None:
     """Fails when a live first-party, custom API or Slack app credential is not moved, when a deleted one is, when a
     moved key does not open for the runtime (wrong binding or tenant), when an incomplete key becomes the default,
-    when a probe result is lost, when no platform-key reference is created for a configured platform key, or when
-    re-running the upgrade changes anything."""
+    when a probe result is lost, when no platform-key reference is created for a configured platform key, when
+    re-running the upgrade changes anything, or when dropping the populated legacy table (twice) changes a moved
+    connection or stops it opening for the runtime."""
     for env_var in _PLATFORM_ENV_VARS:
         monkeypatch.delenv(env_var, raising=False)
     monkeypatch.setenv("ENCRYPTION_KEY", _ENCRYPTION_KEY)
@@ -167,6 +175,7 @@ async def test_upgrade_moves_every_live_credential_into_a_readable_workspace_con
         async with disposable_guardrail_tenant("workspace-keys") as (tenant, db):
             monkeypatch.setenv("TENANT", tenant)
             connection_string = db.config.connection_string
+            _run(connection_string, monkeypatch, "downgrade", revision=_DROP_REVISION)
             _run(connection_string, monkeypatch, "downgrade")
             async with db.async_session_factory() as session:
                 await _seed_previous_release_rows(session)
@@ -293,6 +302,17 @@ async def test_upgrade_moves_every_live_credential_into_a_readable_workspace_con
             assert (statuses["reddit"].configured, statuses["reddit"].status) == (False, "error")
             assert (statuses["newsapi"].configured, statuses["newsapi"].source) == (False, "none")
 
+            _run(connection_string, monkeypatch, "upgrade", "upgrade", revision=_DROP_REVISION)
+            async with db.async_session_factory() as session:
+                assert await _connections(session) == second
+                assert (await session.execute(sa.text("SELECT to_regclass('tenant_integrations')"))).scalar() is None
+            youtube_after_drop = await resolve_tenant_workspace_api_key(tenant, provider_id="youtube")
+            assert (youtube_after_drop.source, dict(youtube_after_drop.fields)) == (
+                "tenant",
+                {"api_key": "yt-tenant-key-1234"},
+            )
+
+            _run(connection_string, monkeypatch, "downgrade", revision=_DROP_REVISION)
             _run(connection_string, monkeypatch, "downgrade")
             async with db.async_session_factory() as session:
                 assert await _connections_after_downgrade(session) == 0
@@ -315,6 +335,7 @@ async def test_upgrade_without_an_encryption_key_stops_before_copying_a_credenti
     try:
         async with disposable_guardrail_tenant("workspace-keys-nokey") as (tenant, db):
             monkeypatch.setenv("TENANT", tenant)
+            _run(db.config.connection_string, monkeypatch, "downgrade", revision=_DROP_REVISION)
             _run(db.config.connection_string, monkeypatch, "downgrade")
             async with db.async_session_factory() as session:
                 await _seed_previous_release_rows(session)

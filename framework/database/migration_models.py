@@ -3775,50 +3775,6 @@ class LLMConfigurationModel(Base):
     )
 
 
-class TenantIntegrationModel(Base):
-    """Integration credentials as stored before workspace connections; no code reads or writes this table.
-
-    One row per integration (e.g. ``perplexity``, ``reddit``). Multi-field
-    integrations (Reddit's client id / secret / user agent) group their fields
-    under a single row. Each field value in ``encrypted_credentials`` is the
-    self-describing AES-GCM JSON ciphertext produced by
-    ``framework.utils.encryption.EncryptionService.encrypt`` and is keyed by the
-    integration's field id. ``credentials_metadata`` mirrors that shape with
-    non-secret ``{last_four, fingerprint}`` descriptors per field.
-    """
-
-    __tablename__ = "tenant_integrations"
-    __mapper_args__ = {"eager_defaults": True}
-
-    id = Column(
-        postgresql.UUID(as_uuid=True),
-        primary_key=True,
-        server_default=sa.text("gen_random_uuid()"),
-    )
-    integration_id = Column(String(64), nullable=False)
-    encrypted_credentials = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    credentials_metadata = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    status = Column(String(32), nullable=False, server_default="unconfigured")
-    last_tested_at = Column(DateTime(timezone=True), nullable=True)
-    last_test_error = Column(Text, nullable=True)
-    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
-    updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
-    deleted_at = Column(DateTime(timezone=True), nullable=True)
-
-    __table_args__ = (
-        Index(
-            "uq_tenant_integrations_active",
-            "integration_id",
-            unique=True,
-            postgresql_where=sa.text("deleted_at IS NULL"),
-        ),
-        Index("ix_tenant_integrations_deleted", "deleted_at"),
-    )
-
-
 class CustomApiIntegrationModel(Base):
     """Tenant-defined HTTP API integration metadata.
 

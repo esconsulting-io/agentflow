@@ -63,9 +63,17 @@ async def test_stored_openweather_dependencies_and_credentials_are_removed_and_e
     """Fails when a stored tool naming OpenWeather still cannot load after the upgrade, when the upgrade drops a
     dependency on another integration, or when an OpenWeather credential survives or another one is deleted."""
     migration = importlib.import_module("migrations.versions.0373_remove_openweather_integration")
+    drop_migration = importlib.import_module("migrations.versions.0437_drop_tenant_integrations")
     monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     async with disposable_guardrail_tenant("remove-openweather") as (tenant, db):
+        engine = sa.create_engine(db.config.connection_string.replace("+asyncpg", "+psycopg"))
+        try:
+            with engine.begin() as connection:
+                monkeypatch.setattr(drop_migration, "op", Operations(MigrationContext.configure(connection)))
+                drop_migration.downgrade()
+        finally:
+            engine.dispose()
         provider_tool_id = await _create_tool([_YOUTUBE_PROVIDER_DEPENDENCY])
         toolkit_tool_id = await _create_tool([{"integration_id": "youtube", "mode": "optional"}])
         async with db.async_session_factory() as session:

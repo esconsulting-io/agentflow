@@ -270,7 +270,7 @@ class IntegrationManifest:
 
     @property
     def integration_id(self) -> str:
-        """Backward-compatible name used by the existing tenant integration row."""
+        """The provider id, under the name the integrations API and integration dependencies use."""
         return self.provider_id
 
     def field(self, field_id: str) -> IntegrationField | None:
