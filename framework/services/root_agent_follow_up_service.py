@@ -236,12 +236,6 @@ async def trigger_agent_follow_up(
                                         receipt=receipt,
                                         lease=turn_lease,
                                     )
-                            if (
-                                background
-                                and result.error is not None
-                                and result.error.get("error_type") == BackgroundTurnDeferred.__name__
-                            ):
-                                raise BackgroundTurnDeferred("Background turn deferred for an admitted foreground run")
                             if after_turn is not None and result.error is None and not result.skipped:
                                 await after_turn(result)
                         except BaseException as exc:

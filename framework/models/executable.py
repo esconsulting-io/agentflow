@@ -26,6 +26,7 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -1347,7 +1348,7 @@ class Executable(ABC):
             )
             return
 
-        except (DelegationParked, ApprovalDispatchParked):
+        except (DelegationParked, ApprovalDispatchParked, BackgroundTurnDeferred):
             success = False
             execution_status = "waiting"
             # Usage is already recorded per actual provider call. This attempt

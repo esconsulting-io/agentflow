@@ -101,7 +101,7 @@ from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, Con
 from framework.database.connection import get_async_session, get_database
 from framework.evals.reference import eval_environment_now
 from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_turn_priority import yield_to_foreground
+from framework.execution.background_turn_priority import BackgroundTurnDeferred, yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -4013,7 +4013,16 @@ class Agent(PromptMixin, Executable):
                                 )
                         yield event
         except BaseException as exc:
-            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit, ApprovalDispatchParked)):
+            if not isinstance(
+                exc,
+                (
+                    OperationCancelled,
+                    asyncio.CancelledError,
+                    GeneratorExit,
+                    ApprovalDispatchParked,
+                    BackgroundTurnDeferred,
+                ),
+            ):
                 _mark_run_llmobs_error(run_state, exc)
             raise
         finally:

@@ -13,6 +13,7 @@ from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase, completed_phase_events
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.llm.litellm_service import LLMProtocolError
 from framework.models import executable as executable_module
 from framework.models.enums import ExecutionType
@@ -290,6 +291,28 @@ class _SimpleAgent(Executable):
 
 class _SimpleSubAgent(_SimpleAgent):
     _role = ExecutionType.SUB_AGENT
+
+
+class _DeferredAgent(_SimpleAgent):
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise BackgroundTurnDeferred("Foreground input takes priority")
+        yield  # pragma: no cover
+
+
+@pytest.mark.asyncio
+async def test_background_deferral_does_not_emit_or_persist_a_terminal_response(monkeypatch):
+    terminal_outbox = AsyncMock()
+    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", terminal_outbox)
+    agent = _DeferredAgent(name="deferred")
+    events = []
+
+    with pytest.raises(BackgroundTurnDeferred):
+        async for event in agent.run("Continue", call_id="deferred_call", conversation_id="conv_deferred"):
+            events.append(event)
+
+    assert not any(event.type in {EventType.ERROR, EventType.END} for event in events)
+    terminal_outbox.assert_not_awaited()
+    assert agent.error_count == 0
 
 
 class _ControlledSubAgent(_SimpleSubAgent):
