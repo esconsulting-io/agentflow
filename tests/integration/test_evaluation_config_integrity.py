@@ -1,13 +1,15 @@
 """Authored resource changes must stop an eval even when assignment IDs stay the same."""
 
+import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
+import threading
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import delete, event, text
 
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import (
@@ -28,6 +30,50 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import evaluation_config_integrity as integrity
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+async def test_configuration_redaction_releases_owned_lease_and_keeps_other_work_responsive(monkeypatch):
+    config = parse_database_url(os.environ["DATABASE_URL"]).model_copy(update={"pool_size": 1, "max_overflow": 0})
+    database = PostgreSQLDatabase(config)
+    await database.initialize()
+    agent_id = f"integrity-{uuid4().hex}"
+    entered, release, expired = threading.Event(), threading.Event(), threading.Event()
+    original = integrity._without_secrets
+
+    def blocked_redaction(value, *, redact_strings=True):
+        if redact_strings and isinstance(value, dict) and "registered_prompts" in value and not entered.is_set():
+            entered.set()
+            # A finite watchdog lets the old event-loop-blocking implementation fail
+            # without hanging pytest. Positive execution releases this explicitly.
+            if not release.wait(5):
+                expired.set()
+        return original(value, redact_strings=redact_strings)
+
+    monkeypatch.setattr(integrity, "get_async_session", database.async_session_factory)
+    monkeypatch.setattr(integrity, "_without_secrets", blocked_redaction)
+    capture = None
+    try:
+        async with database.async_session_factory() as session, session.begin():
+            session.add(Agent(id=agent_id, name=agent_id))
+        capture = asyncio.create_task(integrity.capture_configuration(agent_id, "test-user"))
+        assert await asyncio.to_thread(entered.wait, 5), "Capture did not reach redaction"
+        assert not expired.is_set(), "Configuration CPU work blocked the event loop"
+        assert not capture.done()
+        # The same tenant has only one connection: this proves the capture's
+        # owned lease is returned before CPU work, as well as loop responsiveness.
+        async with asyncio.timeout(1):
+            async with database.async_session_factory() as session:
+                assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+        assert not expired.is_set()
+        release.set()
+        assert (await capture).agent_id == agent_id
+    finally:
+        release.set()
+        if capture is not None:
+            await capture
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(delete(Agent).where(Agent.id == agent_id))
+        await database.close()
 
 
 async def test_descendant_resource_edits_stop_continuation_without_operational_churn(monkeypatch):
@@ -87,7 +133,8 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
 
             monkeypatch.setattr(integrity, "get_async_session", owned_session)
             event.listen(database.engine.sync_engine, "before_cursor_execute", count_queries)
-            captured = await integrity.capture_configuration(root_id, "test-user")
+            captured = await integrity.capture_configuration(root_id, "test-user", session=session)
+            assert session.in_transaction()
             original = captured.fingerprint
             assert count == 1
             legacy_definition = (

@@ -1,6 +1,7 @@
 """Completed provider executions retain spend even when public post-processing fails."""
 
 from contextlib import AsyncExitStack, nullcontext
+from datetime import datetime
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -9,7 +10,7 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import usage_recording
+from framework.billing import dispatch_admission, usage_recording
 from framework.budget.policy import exact_usd
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database
@@ -35,6 +36,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixt
 async def test_paid_postprocessing_failure_keeps_its_original_error_and_charge(
     processing_tenant, funded_processing_tenant, monkeypatch, api, failure_mode
 ):
+    _, fence, authority = funded_processing_tenant
+
+    class BudgetClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(fence.period_start.year, fence.period_start.month, 15, tzinfo=tz)
+
+    # Test settlement in its enrolled pool even when wall time crosses UTC month-end.
+    monkeypatch.setattr(dispatch_admission, "datetime", BudgetClock)
     outbox_unavailable = failure_mode == "outbox"
     model = OPENROUTER_MODEL if api == "chat" else "openai/gpt-5.4-mini"
     principal = authenticated_principal_fixture(user_id="settlement-parity", tenant_name=processing_tenant)
@@ -147,7 +157,6 @@ async def test_paid_postprocessing_failure_keeps_its_original_error_and_charge(
                 {"key": key},
             )
         ).all()
-    _, fence, authority = funded_processing_tenant
     state = await authority.read(fence)
     if outbox_unavailable:
         assert attempt.phase == "unknown" and attempt.reserved_ceiling_usd > 0

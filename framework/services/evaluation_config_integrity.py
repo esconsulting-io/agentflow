@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -122,7 +123,15 @@ async def _capture_configuration(
 ) -> tuple[EvaluationAgentConfiguration, str]:
     if session is None:
         async with get_async_session() as owned_session:
-            return await _capture_configuration(agent_id, user_id, session=owned_session)
+            configuration = await _read_configuration(agent_id, user_id, owned_session)
+    else:
+        configuration = await _read_configuration(agent_id, user_id, session)
+    # The snapshot owns plain JSON values, not ORM state. Release our lease before
+    # redacting large authored definitions; caller-owned transactions stay theirs.
+    return await asyncio.to_thread(_project_configuration, agent_id, configuration)
+
+
+async def _read_configuration(agent_id: str, user_id: str, session: AsyncSession) -> dict[str, Any]:
     configuration = (
         await session.execute(_CONFIGURATION_QUERY, {"agent_id": agent_id, "user_id": user_id})
     ).scalar_one()
@@ -138,20 +147,24 @@ async def _capture_configuration(
                 "message": block.message,
                 "scope": block.scope,
                 "mode": block.mode,
-                "tags": block.tags,
+                "tags": list(block.tags),
                 "order": block.order,
                 "ttl": block.ttl,
                 "default_enabled": block.default_enabled,
-                "roles": block.roles,
+                "roles": list(block.roles),
                 "direct_only": block.direct_only,
                 "supports_evaluation": block.supports_evaluation,
-                "agents": block.agents,
+                "agents": list(block.agents),
             }
             for block in prompt_block_registry.get_all_blocks()
             if not block.agents or names.intersection(block.agents)
         ],
         key=lambda block: block["name"],
     )
+    return configuration
+
+
+def _project_configuration(agent_id: str, configuration: dict[str, Any]) -> tuple[EvaluationAgentConfiguration, str]:
     legacy_encoded = json.dumps(
         _without_secrets(configuration, redact_strings=False), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
