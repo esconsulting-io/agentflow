@@ -4,12 +4,13 @@ import asyncio
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
+from framework.database.tenant_catalog import CATALOG_MARKER, CATALOG_QUERY, read_catalog
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_state import (
     ProvisioningBusy,
     catalog_settings,
     read_receipt,
-    receipt_statement,
+    write_receipt,
 )
 from framework.logging.enhanced_logger import get_logger
 
@@ -52,33 +53,35 @@ async def enqueue_provisioning(provisioner: TenantProvisioner, tenant: str, opti
     # A running worker holds the lifecycle lock; matching admissions may still read its durable ticket.
     probe = await provisioner._connect_admin_database()
     try:
-        current = operation(read_receipt(await catalog_settings(probe, tenant) or []))
+        current = operation(read_receipt(await catalog_settings(probe, tenant)))
     finally:
         await probe.close()
     if current is not None and current["status"] in {"queued", "running"}:
         if current["options"] != options:
             raise ProvisioningBusy("A different provisioning operation is pending for this tenant")
         return {"tenant": tenant, "operation_id": current["id"], "status": current["status"]}
-    async with provisioner._provisioning_session(tenant) as connection:
+    async with provisioner._provisioning_session(tenant) as maintenance:
         created = await provisioner.create_database(tenant)
-        receipt = read_receipt(await catalog_settings(connection, tenant) or [])
-        if receipt is None:
-            receipt = {"version": 1, "model_defaults_pending": created}
-        current = operation(receipt)
-        if current is not None:
-            if current["options"] == options:
-                if current["status"] == "failed":
-                    current["status"] = "queued"
-                    current.pop("error_code", None)
-                    receipt["phase"] = "queued"
-                    await connection.execute(receipt_statement(tenant, receipt))
-                return {"tenant": tenant, "operation_id": current["id"], "status": current["status"]}
-            if current["status"] != "completed":
-                raise ProvisioningBusy("A different provisioning operation is pending for this tenant")
-        current = {"id": str(uuid4()), "status": "queued", "options": options, "database_created": created}
-        receipt.update(phase="queued", operation=current)
-        await connection.execute(receipt_statement(tenant, receipt))
-        return {"tenant": tenant, "operation_id": current["id"], "status": "queued"}
+        catalog = await catalog_settings(maintenance, tenant)
+        async with provisioner._catalog_session(tenant) as connection:
+            receipt = read_receipt(catalog)
+            if receipt is None:
+                receipt = {"version": 1, "model_defaults_pending": created}
+            current = operation(receipt)
+            if current is not None:
+                if current["options"] == options:
+                    if current["status"] == "failed":
+                        current["status"] = "queued"
+                        current.pop("error_code", None)
+                        receipt["phase"] = "queued"
+                        await write_receipt(connection, tenant, receipt)
+                    return {"tenant": tenant, "operation_id": current["id"], "status": current["status"]}
+                if current["status"] != "completed":
+                    raise ProvisioningBusy("A different provisioning operation is pending for this tenant")
+            current = {"id": str(uuid4()), "status": "queued", "options": options, "database_created": created}
+            receipt.update(phase="queued", operation=current)
+            await write_receipt(connection, tenant, receipt)
+            return {"tenant": tenant, "operation_id": current["id"], "status": "queued"}
 
 
 async def provisioning_operation_status(provisioner: TenantProvisioner, tenant: str) -> dict:
@@ -117,25 +120,24 @@ async def discover_provisioning_page(
     connection = await provisioner._connect_admin_database()
     try:
         cursor = await connection.execute(
-            """
-            SELECT d.datname, ARRAY(SELECT item FROM unnest(s.setconfig) item
-                WHERE item LIKE 'agentflow.provisioning=%%') FROM pg_catalog.pg_database d
-            JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase=d.oid AND s.setrole=0
-            WHERE NOT d.datistemplate AND d.datallowconn AND d.datname>%s
-              AND EXISTS(SELECT 1 FROM unnest(s.setconfig) item WHERE item LIKE 'agentflow.provisioning=%%')
+            CATALOG_QUERY
+            + """
+            AND d.datname>%s
+              AND (EXISTS(SELECT 1 FROM unnest(s.setconfig) item WHERE item LIKE 'agentflow.provisioning=%%')
+                   OR strpos(COALESCE(pg_catalog.shobj_description(d.oid, 'pg_database'), ''), %s)>0)
             ORDER BY d.datname LIMIT %s
         """,
-            (after, limit),
+            (after, CATALOG_MARKER, limit),
         )
         rows = await cursor.fetchall()
     finally:
         await connection.close()
     pending = []
-    for tenant, settings in rows:
+    for tenant, settings, comment in rows:
         try:
             if provisioner._tenant_resource_name(tenant) != tenant:
                 raise ValueError("Provisioning catalog identity must be canonical")
-            current = operation(read_receipt(settings))
+            current = operation(read_receipt(read_catalog(tenant, settings, comment)))
             if current is not None and current["status"] in {"queued", "running"}:
                 pending.append((tenant, current["id"], current["options"]))
         except (ValueError, RuntimeError) as error:

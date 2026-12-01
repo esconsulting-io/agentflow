@@ -1,6 +1,5 @@
 """Migration evidence for single databases and installations with a tenant fleet."""
 
-import json
 import os
 from typing import Any
 
@@ -8,12 +7,12 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import dialect
 
 from framework.database.errors import TenantSchemaNotReady
+from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
 from framework.extensions.migrations import MigrationPlan, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
 from framework.tenant_discovery import TENANT_LIST_ENV_VARS, resolve_business_tenants
 
 logger = get_logger()
-_HEADS_SETTING = "agentflow.migration_heads="
 _QUOTE = dialect().identifier_preparer.quote_identifier
 
 
@@ -65,12 +64,7 @@ async def fleet_migrations_current(session: Any, plan: MigrationPlan, env: dict[
     roster = resolve_business_tenants(env) if explicit else []
     rows = (
         await session.execute(
-            sa.text("""
-        SELECT d.datname, s.setconfig FROM pg_catalog.pg_database d
-        JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase=d.oid AND s.setrole=0
-        WHERE NOT d.datistemplate AND d.datallowconn AND ('agentflow.tenant=' || d.datname)=ANY(s.setconfig)
-          AND (NOT :explicit OR d.datname=ANY(CAST(:roster AS text[])))
-    """),
+            sa.text(CATALOG_QUERY + " AND (NOT :explicit OR d.datname=ANY(CAST(:roster AS text[])))"),
             {"explicit": explicit, "roster": roster},
         )
     ).all()
@@ -79,20 +73,15 @@ async def fleet_migrations_current(session: Any, plan: MigrationPlan, env: dict[
         from framework.tenant_discovery import excluded_tenant_database_names
 
         excluded = excluded_tenant_database_names(env) | {env.get("DB_HEALTHCHECK_DATABASE", "").strip().lower()}
-        rows = [(name, config) for name, config in rows if name not in excluded]
-    if not rows or (explicit and set(roster) != {name for name, _settings in rows}):
+        rows = [(name, config, comment) for name, config, comment in rows if name not in excluded]
+    try:
+        members = [read_catalog(name, settings, comment).membership for name, settings, comment in rows]
+    except TenantCatalogError:
         return False
-    for _name, settings in rows:
-        receipt = next((s.removeprefix(_HEADS_SETTING) for s in settings if s.startswith(_HEADS_SETTING)), None)
-        if receipt is None:
-            return False
-        try:
-            heads = json.loads(receipt)
-        except ValueError:
-            return False
-        if not isinstance(heads, dict) or not current_lineages(plan, heads):
-            return False
-    return True
+    present = {member.tenant for member in members if member is not None}
+    if not present or (explicit and set(roster) != present):
+        return False
+    return all(current_lineages(plan, member.heads) for member in members if member is not None)
 
 
 async def require_tenant_schema(database: Any) -> None:

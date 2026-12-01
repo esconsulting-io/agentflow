@@ -9,6 +9,13 @@ import re
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from framework.database.tenant_catalog import (
+    CATALOG_QUERY,
+    catalog_lock_key,
+    comment_statement,
+    read_catalog,
+    with_membership,
+)
 from framework.database_endpoint import (
     TENANT_NAME_RE as TENANT_NAME_RE,
     DatabaseEndpoint,
@@ -95,21 +102,11 @@ def discover_tenants_from_postgres(
     excluded = excluded_tenant_database_names(env_map)
 
     with open_connection(admin_url) as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT d.datname
-            FROM pg_catalog.pg_database d
-            JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase = d.oid AND s.setrole = 0
-            WHERE NOT d.datistemplate AND d.datallowconn
-              AND ('agentflow.tenant=' || d.datname) = ANY(s.setconfig)
-            ORDER BY d.datname
-            """
-        )
+        cur.execute(CATALOG_QUERY + " ORDER BY d.datname")
         rows = cur.fetchall()
 
     tenants: list[str] = []
-    for row in rows:
-        database_name = row[0] if isinstance(row, tuple) and row else row
+    for database_name, settings, comment in rows:
         if not isinstance(database_name, str):
             continue
         candidate = database_name.strip().lower()
@@ -124,7 +121,7 @@ def discover_tenants_from_postgres(
                 data={"database_name": database_name},
             )
             continue
-        if tenant not in excluded:
+        if tenant not in excluded and read_catalog(tenant, settings, comment).membership is not None:
             tenants.append(tenant)
 
     return dedupe_tenants(tenants)
@@ -222,10 +219,7 @@ def register_migrated_tenant(
     tenant: str, env: Mapping[str, str] | None = None, *, database_url: str | None = None
 ) -> None:
     """Publish membership after explicit provisioning or adoption of a migrated database."""
-    import json
-
     import psycopg
-    from psycopg import sql
 
     from framework.database.schema_readiness import lineage_query
     from framework.extensions.migrations import build_migration_plan
@@ -237,6 +231,11 @@ def register_migrated_tenant(
     with psycopg.connect(database_url or build_tenant_database_url(tenant, env_map)) as conn:
         if conn.info.dbname != tenant:
             raise RuntimeError("Tenant registration connection targets a different database")
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (catalog_lock_key(tenant),))
+        record = conn.execute(CATALOG_QUERY + " AND d.datname = %s", (tenant,)).fetchone()
+        if record is None:
+            raise RuntimeError("Tenant registration database is not available")
+        catalog = read_catalog(*record)
         plan = build_migration_plan()
         expected = {index: target.head for index, target in enumerate(plan.targets)}
         rows = conn.execute(lineage_query(plan)).fetchall()
@@ -244,15 +243,8 @@ def register_migrated_tenant(
             raise RuntimeError(
                 f"Database {tenant!r} requires the current Core and extension migrations before adoption"
             )
-        receipt = json.dumps({target.target_id: target.head for target in plan.targets}, sort_keys=True)
-        conn.execute(
-            sql.SQL("ALTER DATABASE {} SET agentflow.migration_heads TO {}").format(
-                sql.Identifier(tenant), sql.Literal(receipt)
-            )
-        )
-        conn.execute(
-            sql.SQL("ALTER DATABASE {} SET agentflow.tenant TO {}").format(sql.Identifier(tenant), sql.Literal(tenant))
-        )
+        heads = {target.target_id: target.head for target in plan.targets}
+        conn.execute(comment_statement(with_membership(catalog, heads)))
 
 
 def build_tenant_database_url(tenant: str, env: Mapping[str, str] | None = None) -> str:

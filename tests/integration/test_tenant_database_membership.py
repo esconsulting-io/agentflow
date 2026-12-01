@@ -1,10 +1,16 @@
 """Only an explicitly adopted, migrated database may enter the worker roster."""
 
+from dataclasses import replace
+import json
 import os
+from uuid import uuid4
 
+import psycopg
+from psycopg import sql
 import pytest
 from sqlalchemy.engine import make_url
 
+from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, catalog_lock_key, read_catalog
 from framework.tenant_discovery import (
     discover_tenants_from_postgres,
     register_migrated_tenant,
@@ -12,8 +18,75 @@ from framework.tenant_discovery import (
 )
 
 
+@pytest.fixture
+def database_owner(owned_tenant):
+    """A real LOGIN database owner, without superuser or cluster-management privileges."""
+    role = f"catalog_owner_{uuid4().hex[:12]}"
+    password = uuid4().hex
+    admin_url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql").render_as_string(hide_password=False)
+    tenant_url = make_url(admin_url).set(database=owned_tenant)
+    from framework.extensions.migrations import build_migration_plan
+
+    schemas = [target.version_table_schema or "public" for target in build_migration_plan().targets]
+    with psycopg.connect(admin_url, autocommit=True) as admin:
+        original_owner = admin.execute(
+            "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=%s", (owned_tenant,)
+        ).fetchone()[0]
+        admin.execute(
+            sql.SQL(
+                "CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+            ).format(sql.Identifier(role), sql.Literal(password))
+        )
+        try:
+            admin.execute(
+                sql.SQL("ALTER DATABASE {} OWNER TO {}").format(sql.Identifier(owned_tenant), sql.Identifier(role))
+            )
+            with psycopg.connect(tenant_url.render_as_string(hide_password=False), autocommit=True) as tenant_admin:
+                for schema in schemas:
+                    tenant_admin.execute(
+                        sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(role))
+                    )
+                    tenant_admin.execute(
+                        sql.SQL("GRANT SELECT ON {}.alembic_version TO {}").format(
+                            sql.Identifier(schema), sql.Identifier(role)
+                        )
+                    )
+            owner_url = tenant_url.set(username=role, password=password).render_as_string(hide_password=False)
+            with psycopg.connect(owner_url) as owner:
+                assert owner.execute("SELECT session_user, current_user").fetchone() == (role, role)
+                assert owner.execute(
+                    "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls "
+                    "FROM pg_roles WHERE rolname=current_user"
+                ).fetchone() == (False, False, False, False, False)
+            yield owned_tenant, owner_url
+        finally:
+            admin.execute(
+                sql.SQL("ALTER DATABASE {} OWNER TO {}").format(
+                    sql.Identifier(owned_tenant), sql.Identifier(original_owner)
+                )
+            )
+            with psycopg.connect(tenant_url.render_as_string(hide_password=False), autocommit=True) as tenant_admin:
+                for schema in schemas:
+                    tenant_admin.execute(
+                        sql.SQL("REVOKE SELECT ON {}.alembic_version FROM {}").format(
+                            sql.Identifier(schema), sql.Identifier(role)
+                        )
+                    )
+                    tenant_admin.execute(
+                        sql.SQL("REVOKE USAGE ON SCHEMA {} FROM {}").format(
+                            sql.Identifier(schema), sql.Identifier(role)
+                        )
+                    )
+            admin.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
 @pytest.mark.integration
-def test_catalog_requires_positive_membership_and_workers_exclude_readiness(owned_tenant, disposable_processing_tenant):
+def test_catalog_requires_positive_membership_and_workers_exclude_readiness(
+    database_owner, disposable_processing_tenant, monkeypatch
+):
+    from framework.extensions import migrations
+
+    owned_tenant, owner_url = database_owner
     # Read the cluster catalog via our own session database, respecting the test connection guard.
     env = dict(os.environ)
     env.pop("TENANT", None)
@@ -22,13 +95,167 @@ def test_catalog_requires_positive_membership_and_workers_exclude_readiness(owne
     env["POSTGRES_ADMIN_DB"] = make_url(env["DATABASE_URL"]).database
     assert owned_tenant not in discover_tenants_from_postgres(env)
 
-    register_migrated_tenant(owned_tenant, env)
+    human = "Operator note: naïve 'quoted' \\ path\r\nKeep these bytes.  "
+    with psycopg.connect(owner_url, autocommit=True) as owner:
+        owner.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(owned_tenant), sql.Literal(human)))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            owner.execute(
+                sql.SQL("ALTER DATABASE {} SET agentflow.migration_heads TO '{{}}'").format(
+                    sql.Identifier(owned_tenant)
+                )
+            )
+    plan = migrations.build_migration_plan()
+    later = replace(plan, targets=(replace(plan.targets[0], head="next_release"), *plan.targets[1:]))
+    with monkeypatch.context() as context:
+        context.setattr(migrations, "build_migration_plan", lambda: later)
+        with pytest.raises(RuntimeError, match="requires the current Core and extension migrations"):
+            register_migrated_tenant(owned_tenant, env, database_url=owner_url)
+    with psycopg.connect(owner_url) as owner:
+        assert owner.execute(CATALOG_QUERY + " AND d.datname=%s", (owned_tenant,)).fetchone()[2] == human
+
+    register_migrated_tenant(owned_tenant, env, database_url=owner_url)
+    with psycopg.connect(owner_url) as owner:
+        first = owner.execute(CATALOG_QUERY + " AND d.datname=%s", (owned_tenant,)).fetchone()
+        catalog = read_catalog(*first)
+        assert catalog.human_comment.encode() == human.encode()
+        assert catalog.membership.heads == {target.target_id: target.head for target in plan.targets}
+        assert first[1] == []
+    register_migrated_tenant(owned_tenant, env, database_url=owner_url)
+    with psycopg.connect(owner_url) as owner:
+        assert owner.execute(CATALOG_QUERY + " AND d.datname=%s", (owned_tenant,)).fetchone()[2] == first[2]
     members = discover_tenants_from_postgres(env)
     assert owned_tenant in members
     assert disposable_processing_tenant not in members
 
     assert owned_tenant in resolve_business_tenants(env)
     assert owned_tenant not in resolve_business_tenants({**env, "DB_HEALTHCHECK_DATABASE": owned_tenant})
+
+
+@pytest.mark.integration
+async def test_legacy_membership_cutover_preserves_comments_and_refuses_later_legacy_writers(owned_tenant):
+    from framework.database.tenant_provisioning_state import catalog_settings, read_receipt, write_receipt
+    from framework.extensions.migrations import build_migration_plan
+
+    env = {key: value for key, value in os.environ.items() if key not in {"TENANT", "TENANT_NAMES", "TENANT_DATABASES"}}
+    env["POSTGRES_ADMIN_DB"] = make_url(env["DATABASE_URL"]).database
+    url = (
+        make_url(env["DATABASE_URL"])
+        .set(drivername="postgresql", database=owned_tenant)
+        .render_as_string(hide_password=False)
+    )
+    heads = {target.target_id: target.head for target in build_migration_plan().targets}
+    legacy_heads = dict.fromkeys(heads, "previous_release")
+    receipt = {"version": 1, "phase": "storage", "model_defaults_pending": False}
+    with psycopg.connect(url, autocommit=True) as owner:
+        owner.execute(
+            sql.SQL("ALTER DATABASE {} SET agentflow.tenant TO {}").format(
+                sql.Identifier(owned_tenant), sql.Literal(owned_tenant)
+            )
+        )
+        owner.execute(
+            sql.SQL("ALTER DATABASE {} SET agentflow.migration_heads TO {}").format(
+                sql.Identifier(owned_tenant), sql.Literal(json.dumps(legacy_heads))
+            )
+        )
+        owner.execute(
+            sql.SQL("ALTER DATABASE {} SET agentflow.provisioning TO {}").format(
+                sql.Identifier(owned_tenant), sql.Literal(json.dumps(receipt))
+            )
+        )
+        owner.execute(
+            sql.SQL("COMMENT ON DATABASE {} IS 'Existing operator note'").format(sql.Identifier(owned_tenant))
+        )
+    assert owned_tenant in discover_tenants_from_postgres(env)
+    register_migrated_tenant(owned_tenant, env)
+    with psycopg.connect(url, autocommit=True) as owner:
+        row = owner.execute(CATALOG_QUERY + " AND d.datname=%s", (owned_tenant,)).fetchone()
+        assert read_catalog(*row).human_comment == "Existing operator note"
+        assert read_catalog(*row).membership.heads == heads
+        assert read_receipt(read_catalog(*row)) == receipt
+    connection = await psycopg.AsyncConnection.connect(url, autocommit=True)
+    try:
+        completed = {**receipt, "phase": "complete"}
+        await write_receipt(connection, owned_tenant, completed)
+        assert read_receipt(await catalog_settings(connection, owned_tenant)) == completed
+    finally:
+        await connection.close()
+    with psycopg.connect(url, autocommit=True) as owner:
+        comment = owner.execute(CATALOG_QUERY + " AND d.datname=%s", (owned_tenant,)).fetchone()[2]
+        for malformed in (
+            comment.replace("[agentflow-catalog:v1]", "[agentflow-catalog:v2]"),
+            comment.replace('"provisioning":', '"provisioning":null,"provisioning":'),
+            comment.replace('"model_defaults_pending":false', '"model_defaults_pending":NaN'),
+            comment.replace(f'"tenant":"{owned_tenant}"', '"tenant":"another-tenant"'),
+        ):
+            owner.execute(
+                sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(owned_tenant), sql.Literal(malformed))
+            )
+            with pytest.raises(TenantCatalogError):
+                discover_tenants_from_postgres(env)
+        owner.execute(
+            sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(owned_tenant), sql.Literal(comment))
+        )
+        owner.execute(
+            sql.SQL("ALTER DATABASE {} SET agentflow.migration_heads TO {}").format(
+                sql.Identifier(owned_tenant), sql.Literal(json.dumps(dict.fromkeys(heads, "old_writer_changed_head")))
+            )
+        )
+    with pytest.raises(TenantCatalogError):
+        discover_tenants_from_postgres(env)
+
+
+@pytest.mark.integration
+async def test_registration_waits_for_catalog_writer_and_preserves_provisioning_receipt(database_owner, monkeypatch):
+    import asyncio
+
+    from framework.database.tenant_provisioning import TenantProvisioner
+    from framework.database.tenant_provisioning_state import catalog_settings, read_receipt
+
+    tenant, url = database_owner
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("POSTGRES_USER", make_url(url).username)
+    monkeypatch.setenv("POSTGRES_PASSWORD", make_url(url).password)
+    provisioner = TenantProvisioner()
+    storage_entered, release_storage = asyncio.Event(), asyncio.Event()
+
+    async def storage(_tenant):
+        storage_entered.set()
+        await release_storage.wait()
+        return "owned-fixture-bucket", False
+
+    monkeypatch.setattr(provisioner, "provision_s3_bucket", storage)
+    connection = await psycopg.AsyncConnection.connect(url, autocommit=True)
+    provision, registration = None, None
+    try:
+        async with connection.transaction():
+            await connection.execute("SELECT pg_advisory_xact_lock(%s)", (catalog_lock_key(tenant),))
+            provision = asyncio.create_task(provisioner.provision_tenant(tenant, run_migrations=False, seed_data=False))
+            registration = asyncio.create_task(asyncio.to_thread(register_migrated_tenant, tenant, database_url=url))
+            async with asyncio.timeout(10):
+                while True:
+                    cursor = await connection.execute(
+                        "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted "
+                        "AND database=(SELECT oid FROM pg_database WHERE datname=current_database())"
+                    )
+                    if (await cursor.fetchone())[0] == 2:
+                        break
+                    assert not storage_entered.is_set(), "Provisioning bypassed the tenant-database catalog lock"
+                    for task in (provision, registration):
+                        if task.done():
+                            await task
+                            pytest.fail("A catalog writer bypassed the tenant-database transaction lock")
+                    await asyncio.sleep(0)
+        await storage_entered.wait()
+        release_storage.set()
+        await asyncio.gather(provision, registration)
+        catalog = await catalog_settings(connection, tenant)
+        assert catalog.membership.tenant == tenant
+        assert read_receipt(catalog) == {"version": 1, "phase": "complete", "model_defaults_pending": False}
+        assert await provisioner.provisioning_status(tenant) == (True, True)
+    finally:
+        release_storage.set()
+        await connection.close()
+        await asyncio.gather(*(task for task in (provision, registration) if task is not None), return_exceptions=True)
 
 
 @pytest.mark.integration

@@ -2,14 +2,20 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import hashlib
-import json
 from typing import Any
 
 import psycopg
-from psycopg import sql
 
-SETTING = "agentflow.provisioning"
+from framework.database.tenant_catalog import (
+    CATALOG_QUERY,
+    TenantCatalog,
+    catalog_lock_key,
+    comment_statement,
+    read_catalog,
+)
+
 PHASES = frozenset({"queued", "storage", "migrations", "model_defaults", "bootstrap", "registration", "complete"})
 
 
@@ -17,14 +23,10 @@ class ProvisioningBusy(RuntimeError):
     """Another operator or worker owns this tenant lifecycle operation."""
 
 
-def read_receipt(settings: list[str]) -> dict[str, Any] | None:
-    raw = next((value.removeprefix(f"{SETTING}=") for value in settings if value.startswith(f"{SETTING}=")), None)
-    if raw is None:
+def read_receipt(catalog: TenantCatalog | None) -> dict[str, Any] | None:
+    receipt = catalog.provisioning if catalog is not None else None
+    if receipt is None:
         return None
-    try:
-        receipt = json.loads(raw)
-    except ValueError as exc:
-        raise RuntimeError("Invalid tenant provisioning receipt; operator review is required") from exc
     if (
         not isinstance(receipt, dict)
         or type(receipt.get("version")) is not int
@@ -37,22 +39,23 @@ def read_receipt(settings: list[str]) -> dict[str, Any] | None:
     return receipt
 
 
-def receipt_statement(tenant: str, receipt: dict[str, Any]) -> sql.Composed:
-    return sql.SQL("ALTER DATABASE {} SET agentflow.provisioning TO {}").format(
-        sql.Identifier(tenant), sql.Literal(json.dumps(receipt, sort_keys=True))
-    )
+async def write_receipt(connection: psycopg.AsyncConnection, tenant: str, receipt: dict[str, Any]) -> None:
+    """Serialize catalog updates independently of the lifecycle lock, including registration on another connection."""
+    async with connection.transaction():
+        await connection.execute("SELECT pg_advisory_xact_lock(%s)", (catalog_lock_key(tenant),))
+        catalog = await catalog_settings(connection, tenant)
+        if catalog is None:
+            raise RuntimeError("Tenant provisioning database is not available")
+        await connection.execute(comment_statement(replace(catalog, provisioning=receipt)))
 
 
-async def catalog_settings(connection: psycopg.AsyncConnection, tenant: str) -> list[str] | None:
+async def catalog_settings(connection: psycopg.AsyncConnection, tenant: str) -> TenantCatalog | None:
     cursor = await connection.execute(
-        """SELECT COALESCE(s.setconfig, ARRAY[]::text[])
-        FROM pg_catalog.pg_database d
-        LEFT JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase = d.oid AND s.setrole = 0
-        WHERE d.datname = %s AND NOT d.datistemplate AND d.datallowconn""",
+        CATALOG_QUERY + " AND d.datname = %s",
         (tenant,),
     )
     row = await cursor.fetchone()
-    return row[0] if row else None
+    return read_catalog(*row) if row is not None else None
 
 
 @asynccontextmanager

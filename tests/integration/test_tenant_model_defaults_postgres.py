@@ -70,7 +70,8 @@ async def test_provisioning_receipt_resumes_partial_work_without_resetting_saved
         assert await provisioner.database_exists(admin_target) is True
         connection = await provisioner._connect_admin_database()
         try:
-            assert await catalog_settings(connection, admin_target) == []
+            catalog = await catalog_settings(connection, admin_target)
+            assert catalog is not None and catalog.membership is None and catalog.provisioning is None
             cursor = await connection.execute("SELECT to_regclass('public.alembic_version') IS NULL")
             assert await cursor.fetchone() == (True,)
         finally:
@@ -146,11 +147,12 @@ async def test_provisioning_receipt_resumes_partial_work_without_resetting_saved
     # Membership receipts from pre-journal installations remain valid.
     connection = await provisioner._connect_admin_database()
     try:
-        from psycopg import sql
+        from dataclasses import replace
 
-        await connection.execute(
-            sql.SQL("ALTER DATABASE {} RESET agentflow.provisioning").format(sql.Identifier(tenant))
-        )
+        from framework.database.tenant_catalog import comment_statement
+
+        catalog = await catalog_settings(connection, tenant)
+        await connection.execute(comment_statement(replace(catalog, provisioning=None)))
     finally:
         await connection.close()
     assert await provisioner.provisioning_status(tenant) == (True, True)

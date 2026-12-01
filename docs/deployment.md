@@ -570,16 +570,28 @@ so attempted changes fail with a clear message.
 ### Tenant migration and worker inventory
 
 The provisioner registers each tenant after its requested migrations and bootstrap succeed. PostgreSQL stores the
-exact tenant name in the database-level setting `agentflow.tenant`. Cluster-wide discovery reads registered databases
-in one catalog query. A scratch database, renamed restore, or template clone requires its own registration.
+exact tenant name and verified Core/extension heads in a versioned `[agentflow-catalog:v1]` machine block in
+`COMMENT ON DATABASE`. The database owner can write this metadata without superuser privileges or custom-parameter
+grants. Any existing human comment is preserved byte-for-byte before the machine block. Comments are visible through
+the cluster catalog: the machine block contains only membership, migration heads and provisioning lifecycle metadata,
+never credentials, tokens or application records. Cluster-wide discovery and fleet readiness each use one catalog
+query. A scratch database, renamed restore, or template clone requires its own registration.
+
+Published `agentflow.tenant`, `agentflow.migration_heads` and `agentflow.provisioning` GUC receipts remain readable.
+The first comment write captures a SHA256 fingerprint of the exact sorted recognized legacy setting strings, including
+the absent-settings case. That explicit cutover makes the comment authoritative while the legacy settings stay
+unchanged. A later legacy writer, malformed JSON, duplicate keys, unknown marker version or conflicting identity fails
+closed for operator review. Registration still verifies the actual version tables before publishing metadata; the
+comment does not replace the selected tenant's runtime schema check. No historical migration is changed.
 
 On adoption, supply the verified existing database names in `TENANT_NAMES` to the deployment migration job. Each
 successful explicit migration registers its database using the database owner's credentials. Verify the returned
 roster with `discover_tenants_from_postgres()` before removing the explicit inventory from workers. `TENANT` and
 `TENANT_NAMES` continue to select an explicit workload. A missing database fails migration and must be provisioned
-through the tenant provisioner. An empty discovered inventory fails the deployment migration job. To remove a
-database from discovery while retaining its data, its owner can run `ALTER DATABASE "acme" RESET agentflow.tenant`
-and remove it from any explicit inventory.
+through the tenant provisioner. An empty discovered inventory fails the deployment migration job. Withdrawing a
+database while retaining its data requires removing its machine membership and any legacy enrollment, as well as its
+explicit inventory entry. Preserve the human comment; do not hand-edit the machine JSON or use an old GUC writer after
+cutover. A schema-advancing failed rollout must retain its maintenance hold and use the reviewed forward-recovery path.
 
 Pre-migration workload and artifact-catalog SQL audits use an operator-owned, read-only connection to the selected
 tenant database. They do not provision, bootstrap, register, or admit runtime work. Each tenant is inspected
@@ -1315,9 +1327,15 @@ that as full tenant readiness. The existing `provisioning-status` response still
 
 HTTP acceptance creates only the database and its durable queued receipt. S3, migrations, model defaults,
 bootstrap and registration run in the control-plane worker. The queue uses the existing per-database
-`agentflow.provisioning` catalog setting; it introduces no tables in the admin database and requires no schema
-migration. A bounded keyset catalog page reads at most 100 database settings through one admin connection;
+versioned database-comment receipt (with read compatibility for `agentflow.provisioning` GUC receipts); it introduces
+no tables in the admin database and requires no schema migration. A bounded keyset catalog page reads at most 100
+marked database records through one admin connection;
 polling never opens a connection in each tenant database. Completed/failed receipts cannot starve later pages.
+Executing an operation opens one target-database catalog connection after creation, alongside the existing admin
+lifecycle-lock connection. All comment writers use the same tenant-database advisory transaction lock; PostgreSQL
+advisory locks in different databases do not coordinate. Each metadata write takes that lock, reads the latest catalog
+record and writes its comment in one transaction. The model-default update and its receipt remain atomic on the
+existing asyncpg connection. Membership and provisioning updates preserve each other's fields and the human comment.
 Each worker executes one operation at a time. Multiple workers coordinate through the existing tenant-specific
 session advisory lock, which teardown now also acquires before storage or database deletion.
 

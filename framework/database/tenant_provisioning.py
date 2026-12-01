@@ -18,7 +18,7 @@ Usage:
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 import sys
@@ -30,12 +30,13 @@ from sqlalchemy.engine.url import URL
 
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
+from framework.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
 from framework.database.tenant_provisioning_state import (
     ProvisioningBusy,
     catalog_settings,
     provisioning_lock,
     read_receipt,
-    receipt_statement,
+    write_receipt,
 )
 from framework.database_endpoint import DatabaseEndpoint
 from framework.logging.enhanced_logger import get_logger
@@ -139,6 +140,22 @@ class TenantProvisioner:
         finally:
             await connection.close()
 
+    @asynccontextmanager
+    async def _catalog_session(self, tenant: str) -> AsyncIterator[psycopg.AsyncConnection]:
+        # Advisory locks are database-scoped. Every catalog writer, including model defaults and registration,
+        # must acquire its transaction lock in the tenant database rather than the maintenance database.
+        tenant = self._tenant_resource_name(tenant)
+        connection = await self._admin_psycopg_async_connect(
+            self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False),
+            autocommit=True,
+        )
+        try:
+            if connection.info.dbname != tenant:
+                raise RuntimeError("Tenant catalog connection targets a different database")
+            yield connection
+        finally:
+            await connection.close()
+
     async def provisioning_status(self, tenant: str) -> tuple[bool, bool]:
         """Distinguish an allocated database from a completed, migrated tenant."""
         from framework.database.schema_readiness import current_lineages
@@ -158,23 +175,11 @@ class TenantProvisioner:
         queued_operation = operation(receipt)
         if queued_operation is not None and queued_operation["status"] != "completed":
             return True, False
-        if f"agentflow.tenant={tenant}" not in settings or (
+        if settings.membership is None or (
             receipt is not None and (receipt["phase"] != "complete" or receipt["model_defaults_pending"])
         ):
             return True, False
-        heads = next(
-            (
-                value.removeprefix("agentflow.migration_heads=")
-                for value in settings
-                if value.startswith("agentflow.migration_heads=")
-            ),
-            None,
-        )
-        try:
-            applied = json.loads(heads) if heads is not None else None
-        except ValueError:
-            return True, False
-        return True, isinstance(applied, dict) and current_lineages(build_migration_plan(), applied)
+        return True, current_lineages(build_migration_plan(), settings.membership.heads)
 
     async def create_database(self, tenant: str) -> bool:
         """
@@ -324,7 +329,12 @@ class TenantProvisioner:
                     raise RuntimeError("Tenant configuration row is missing after migrations.")
                 if provisioning_receipt is not None:
                     completed = {**provisioning_receipt, "model_defaults_pending": False}
-                    await connection.execute(receipt_statement(tenant, completed).as_string())
+                    await connection.execute("SELECT pg_advisory_xact_lock($1)", catalog_lock_key(tenant))
+                    row = await connection.fetchrow(CATALOG_QUERY + " AND d.datname = $1", tenant)
+                    if row is None:
+                        raise RuntimeError("Tenant provisioning database is not available")
+                    catalog = read_catalog(*row)
+                    await connection.execute(comment_statement(replace(catalog, provisioning=completed)).as_string())
         finally:
             await connection.close()
 
@@ -392,85 +402,86 @@ class TenantProvisioner:
 
         from framework.database.tenant_provisioning_jobs import operation
 
-        async with self._provisioning_session(tenant) as connection:
+        async with self._provisioning_session(tenant) as maintenance:
             # A discovered operation may have been removed before this worker acquired the lock.
             if operation_id is None:
                 result["database_created"] = await self.create_database(tenant)
-            settings = await catalog_settings(connection, tenant)
+            settings = await catalog_settings(maintenance, tenant)
             if operation_id is not None and settings is None:
                 raise ProvisioningBusy("Provisioning operation was removed or superseded")
-            receipt = read_receipt(settings or [])
-            if receipt is None:
-                receipt = {"version": 1, "model_defaults_pending": result["database_created"]}
-            queued_operation = operation(receipt)
-            if operation_id is None:
-                if queued_operation is not None and queued_operation["status"] in {"queued", "running"}:
-                    raise ProvisioningBusy("A queued provisioning operation owns this tenant")
-                receipt.pop("operation", None)  # An explicit legacy rerun supersedes the current ticket.
-                queued_operation = None
-            else:
-                if queued_operation is None or queued_operation["id"] != operation_id:
-                    raise ProvisioningBusy("Provisioning operation was superseded")
-                if queued_operation["status"] == "completed":
-                    return queued_operation["result"]
-                if queued_operation["status"] == "failed":
-                    raise ProvisioningBusy("Failed provisioning requires explicit operator retry")
-                options = {
-                    "run_migrations": run_migrations,
-                    "seed_data": seed_data,
-                    "provision_s3_bucket": provision_s3_bucket,
-                }
-                if queued_operation["options"] != options:
-                    raise ProvisioningBusy("Provisioning operation options changed")
-                queued_operation["status"] = "running"
-                queued_operation["attempts"] = queued_operation.get("attempts", 0) + 1
-                result["database_created"] = queued_operation["database_created"]
-            try:
+            async with self._catalog_session(tenant) as connection:
+                receipt = read_receipt(settings)
+                if receipt is None:
+                    receipt = {"version": 1, "model_defaults_pending": result["database_created"]}
+                queued_operation = operation(receipt)
+                if operation_id is None:
+                    if queued_operation is not None and queued_operation["status"] in {"queued", "running"}:
+                        raise ProvisioningBusy("A queued provisioning operation owns this tenant")
+                    receipt.pop("operation", None)  # An explicit legacy rerun supersedes the current ticket.
+                    queued_operation = None
+                else:
+                    if queued_operation is None or queued_operation["id"] != operation_id:
+                        raise ProvisioningBusy("Provisioning operation was superseded")
+                    if queued_operation["status"] == "completed":
+                        return queued_operation["result"]
+                    if queued_operation["status"] == "failed":
+                        raise ProvisioningBusy("Failed provisioning requires explicit operator retry")
+                    options = {
+                        "run_migrations": run_migrations,
+                        "seed_data": seed_data,
+                        "provision_s3_bucket": provision_s3_bucket,
+                    }
+                    if queued_operation["options"] != options:
+                        raise ProvisioningBusy("Provisioning operation options changed")
+                    queued_operation["status"] = "running"
+                    queued_operation["attempts"] = queued_operation.get("attempts", 0) + 1
+                    result["database_created"] = queued_operation["database_created"]
+                try:
 
-                async def phase(name: str) -> None:
-                    receipt["phase"] = name
-                    await connection.execute(receipt_statement(tenant, receipt))
+                    async def phase(name: str) -> None:
+                        receipt["phase"] = name
+                        await write_receipt(connection, tenant, receipt)
 
-                # Record intent before storage effects, and keep the last attempted stage on failure.
-                await phase("storage")
-                if provision_s3_bucket:
-                    result["s3_bucket"], result["s3_bucket_created"] = await self.provision_s3_bucket(tenant)
+                    # Record intent before storage effects, and keep the last attempted stage on failure.
+                    await phase("storage")
+                    if provision_s3_bucket:
+                        result["s3_bucket"], result["s3_bucket_created"] = await self.provision_s3_bucket(tenant)
 
-                if run_migrations:
-                    await phase("migrations")
-                    await self.run_migrations(tenant)
-                    result["migrations_run"] = True
-                    if receipt["model_defaults_pending"]:
-                        await phase("model_defaults")
-                        await self.initialize_model_defaults(tenant, provisioning_receipt=receipt)
-                        receipt["model_defaults_pending"] = False
+                    if run_migrations:
+                        await phase("migrations")
+                        await self.run_migrations(tenant)
+                        result["migrations_run"] = True
+                        if receipt["model_defaults_pending"]:
+                            await phase("model_defaults")
+                            await self.initialize_model_defaults(tenant, provisioning_receipt=receipt)
+                            receipt["model_defaults_pending"] = False
 
-                if seed_data and result["migrations_run"]:
-                    await phase("bootstrap")
-                    await self.seed_default_data(tenant)
-                    result["data_seeded"] = True
+                    if seed_data and result["migrations_run"]:
+                        await phase("bootstrap")
+                        await self.seed_default_data(tenant)
+                        result["data_seeded"] = True
 
-                if result["migrations_run"]:
-                    await phase("registration")
-                    await asyncio.to_thread(
-                        register_migrated_tenant,
-                        tenant,
-                        database_url=self._build_connection_url(tenant, drivername="postgresql").render_as_string(
-                            hide_password=False
-                        ),
-                    )
-                if queued_operation is not None:
-                    queued_operation.update(status="completed", result=result)
-                    queued_operation.pop("error_code", None)
-                await phase("complete")
-            except BaseException as error:
-                if queued_operation is not None:
-                    from framework.utils.async_tasks import await_cancellation_safe
+                    if result["migrations_run"]:
+                        await phase("registration")
+                        await asyncio.to_thread(
+                            register_migrated_tenant,
+                            tenant,
+                            database_url=self._build_connection_url(tenant, drivername="postgresql").render_as_string(
+                                hide_password=False
+                            ),
+                        )
+                    if queued_operation is not None:
+                        queued_operation.update(status="completed", result=result)
+                        queued_operation.pop("error_code", None)
+                    await phase("complete")
+                except BaseException as error:
+                    if queued_operation is not None:
+                        from framework.utils.async_tasks import await_cancellation_safe
 
-                    queued_operation["status"] = "queued" if isinstance(error, asyncio.CancelledError) else "failed"
-                    queued_operation["error_code"] = f"provisioning_interrupted:{type(error).__name__}"
-                    await await_cancellation_safe(connection.execute(receipt_statement(tenant, receipt)))
-                raise
+                        queued_operation["status"] = "queued" if isinstance(error, asyncio.CancelledError) else "failed"
+                        queued_operation["error_code"] = f"provisioning_interrupted:{type(error).__name__}"
+                        await await_cancellation_safe(write_receipt(connection, tenant, receipt))
+                    raise
 
         logger.info(f"Tenant provisioning complete for '{tenant}': {result}")
         return result

@@ -35,7 +35,10 @@ class _FakeCursor:
         return None
 
     def fetchall(self) -> list[tuple[str]]:
-        return self._rows
+        return [
+            (name, [f"agentflow.tenant={name}", 'agentflow.migration_heads={"core":"fixture_head"}'], None)
+            for (name,) in self._rows
+        ]
 
     def __enter__(self) -> _FakeCursor:
         return self
@@ -130,7 +133,7 @@ def test_discover_tenants_from_postgres_filters_system_and_invalid_database_name
             ("rdsadmin",),
             ("agentflow_admin",),
             ("tenant-a",),
-            ("Tenant_B",),
+            ("tenant_b",),
             ("tenant.with.dot",),
             ("tenant-a",),
         ],
