@@ -1,15 +1,9 @@
 name: Publish Image
 
+# Manual only. This used to run on every push to main and dispatch an ES dev deploy. alpha/shared is about to
+# become main (docs/releasing.md, stage 0), and an automatic deploy would move ES dev from migration 0271 to
+# 0394 without anyone choosing to. Dispatch it by hand for dev or prod.
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - "*.md"
-      - "**/*.md"
-      - "docs/**"
-      - ".cursor/**"
-      - ".github/**"
   workflow_dispatch:
     inputs:
       environment:
@@ -65,8 +59,7 @@ jobs:
           done
 
           should_dispatch_deploy=false
-          if { [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ] && [ "${DEPLOY_ENV}" = "dev" ]; } || \
-            { [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${DEPLOY_ENV}" = "prod" ]; }; then
+          if [ "${DEPLOY_ENV}" = "prod" ]; then
             should_dispatch_deploy=true
           fi
 
@@ -149,36 +142,6 @@ jobs:
         run: |
           docker push "${{ steps.image.outputs.image }}"
           docker push "${{ steps.image.outputs.latest_image }}"
-
-      - name: Resolve dev migration mode
-        id: dev-migration-mode
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DEPLOY_ENV == 'dev'
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          migration_mode="compatible"
-          zero_sha="0000000000000000000000000000000000000000"
-
-          if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "$zero_sha" ] || \
-            ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- 'migrations/versions/*.py'; then
-            migration_mode="strict-maintenance"
-          fi
-
-          echo "migration_mode=$migration_mode" >> "$GITHUB_OUTPUT"
-
-      - name: Trigger dev deploy
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DEPLOY_ENV == 'dev'
-        uses: esconsulting-io/actions/workflow-dispatch@038a56c5276e4e7c01ef13ca17b099088ecdbfc9 # main
-        with:
-          github-token: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
-          repository: esconsulting-io/agentflow-infra
-          workflow: terraform-deploy.yml
-          ref: main
-          inputs-json: >-
-            {"environment":"dev","image_tag":"${{ steps.image.outputs.image_tag }}","migration_mode":"${{ steps.dev-migration-mode.outputs.migration_mode }}"}
-          wait: "true"
-          timeout-seconds: "5400"
 
       - name: Trigger prod deploy
         if: github.event_name == 'workflow_dispatch' && env.DEPLOY_ENV == 'prod'
