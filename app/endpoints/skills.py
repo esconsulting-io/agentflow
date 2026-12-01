@@ -46,6 +46,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
 from framework.agents.new_agent_template import new_agent_default_skill_ids
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
@@ -672,6 +673,7 @@ async def create_skill(
 class SkillFromDraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_id: str = Field(min_length=1, max_length=255)
+    expected_content_hash: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
     agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
         default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
     )
@@ -691,6 +693,8 @@ async def create_skill_from_draft(
     await _require_skill_write(current_user)
     try:
         draft = await require_catalog_draft(request.draft_id, "skill", current_user.user_id)
+        if not draft.state.get("created") and canonical_json_hash(draft.content) != request.expected_content_hash:
+            raise CatalogDraftError("The draft changed during review. Reload it and review again.")
         db = await get_database()
         saved_id = await assign_saved_catalog_draft(
             request.draft_id, "skill", draft.content, request.agent_ids, current_user

@@ -11,6 +11,7 @@ from sqlalchemy import text
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import catalog_origins, skills, tools
 from app.endpoints.catalog_scope import get_catalog_inspection_principal
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.pricing import apply_provider_reported_total_cost
@@ -148,7 +149,19 @@ async def test_finalize_rolls_back_all_writes_then_concurrent_retries_share_one_
             review = await client.post("/tools/validate", json=content)
             assert review.status_code == 200, review.text
             payload["permission_review_fingerprint"] = review.json()["permissions"]["fingerprint"]
+        else:
+            payload["expected_content_hash"] = canonical_json_hash(content)
         path = f"/{kind}s/from-draft"
+        if kind == "skill":
+            stale = await client.post(path, json={**payload, "expected_content_hash": "0" * 64})
+            assert stale.status_code == 409, stale.text
+            assert stale.json()["code"] == "catalog_draft_conflict"
+            async with db.async_session_factory() as session:
+                assert await session.scalar(text("SELECT count(*) FROM skills WHERE name=:name"), {"name": name}) == 0
+                assert not (await session.get(ArtifactInstance, draft_id)).state.get("created")
+                assert (
+                    await session.get(ConversationMarker, review_marker_id(conversation.id, draft_id))
+                ).state == "active"
         for target, operation in (
             (module, "mark_catalog_draft_created"),
             (module, "record_catalog_mutation"),
