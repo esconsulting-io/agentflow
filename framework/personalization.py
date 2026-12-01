@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Annotated, Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field
 
 DEFAULT_VOICE: Final[str] = "default"
 DEFAULT_STYLE: Final[str] = "default"
@@ -54,6 +56,15 @@ VERBOSITY_OPTIONS: Final[dict[str, tuple[str, str]]] = {
     "medium": ("Medium", "Use moderate detail with enough context to be useful."),
     "high": ("High", "Provide thorough detail, nuance, and examples when helpful."),
 }
+
+
+def _option_schema(options: dict[str, tuple[str, str]]) -> dict[str, Any]:
+    return {"enum": list(options), "x-enum-labels": [label for label, _ in options.values()]}
+
+
+ResponseVoice = Annotated[str, Field(json_schema_extra=_option_schema(VOICE_OPTIONS))]
+ResponseStyle = Annotated[str, Field(json_schema_extra=_option_schema(STYLE_OPTIONS))]
+ResponseVerbosity = Annotated[str, Field(json_schema_extra=_option_schema(VERBOSITY_OPTIONS))]
 
 
 def _supported_values(options: dict[str, tuple[str, str]]) -> str:

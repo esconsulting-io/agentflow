@@ -88,7 +88,7 @@ resolve the instant once per run instead. The stamp is never persisted into
 stored content, so the audit trail and the SPA's message bubbles still hold
 the user's exact words, and existing conversations pick up anchors
 retroactively. A static convention line in `50-execution_protocol` teaches the
-model that the newest anchor is the current time.
+model to interpret each anchor as its message's send time. Actual current time is read on demand with `get_current_time`, without changing the cached prefix.
 
 The three-arm rerun measures the fix on the same model and settings: arm A
 (pre-fix) stays flat, arm B (byte-frozen control) grows, and arm S (the new

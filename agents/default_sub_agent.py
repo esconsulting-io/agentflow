@@ -38,8 +38,8 @@ static_block(
         "SlackAgent",
     ],
     description=(
-        "Delegate general multi-step work only when no specialized sub-agent fits and the task benefits from a scoped "
-        "worker. Prefer specialized sub-agents for domain work and direct tools for single bounded calls."
+        "General-purpose scoped worker for multi-step or independent tasks. Pass the objective, relevant context, "
+        "and requested output. Delegate when it helps, or use your available tools directly."
     ),
     icon=DEFAULT_SUB_AGENT_ICON,
     label="Default Sub-Agent",

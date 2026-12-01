@@ -1102,9 +1102,7 @@ class Agent(PromptMixin, Executable):
         try:
             from framework.services.run_tool_catalog import run_tool_names
 
-            required_run_tools = run_tool_names(
-                kwargs.get("request_context"), configured_retrieval_mode=self.config.retrieval_mode
-            )
+            required_run_tools = run_tool_names(kwargs.get("request_context"))
             agent = (
                 await self.with_runtime_tool_catalog()
                 if required_run_tools or self._structured_output(kwargs.get("response_format"))
@@ -1566,7 +1564,7 @@ class Agent(PromptMixin, Executable):
 
         forked = self._run_tool_candidates is not None
         candidates = self._run_tool_candidates or {}
-        required = run_tool_names(request_context, configured_retrieval_mode=self.config.retrieval_mode)
+        required = run_tool_names(request_context)
         automatic = required.intersection(candidates)
         enforced = required if forked else automatic
         if forked and (missing := required - set(self.list_tools())):
@@ -1631,9 +1629,6 @@ class Agent(PromptMixin, Executable):
         unavailable_tool_names = (
             runtime_resources.unavailable_tool_names if runtime_resources is not None else frozenset()
         )
-        retrieval_mode = resolve_retrieval_mode(
-            self.config.retrieval_mode, request_context.retrieval_mode if request_context is not None else None
-        )
         from framework.mcp.runtime_tool import McpTool
 
         has_mcp_tools = any(
@@ -1652,8 +1647,6 @@ class Agent(PromptMixin, Executable):
                 and request_context.knowledge_bases == []
                 and tool_name in KB_RETRIEVAL_TOOL_NAMES
             ):
-                continue
-            if retrieval_mode == "automatic" and tool_name in KB_RETRIEVAL_TOOL_NAMES:
                 continue
             tool = self.tool_manager.get_tool(tool_name)
             if tool_name in MCP_RESOURCE_TOOL_NAMES and not has_mcp_tools:

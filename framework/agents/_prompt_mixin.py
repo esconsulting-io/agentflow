@@ -1040,7 +1040,7 @@ class PromptMixin:
         ``docs/context-ledger-decisions.md``, row A1). Time
         now reaches the model as the per-message ``<sent_at/>`` anchors, which
         are byte-stable because they derive from each part's immutable
-        ``started_at``; the newest anchor is the current time. The block is
+        ``started_at``. A live clock read is an ordinary tool result. The block is
         gone outright -- there is no branch that revives it, because any branch
         that did would still defeat the cache for whatever traffic reached it.
 

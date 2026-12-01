@@ -9,10 +9,7 @@ import pytest
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.wiki import sleep_time_curator
 from framework.wiki.sleep_time_curator import (
-    MAX_WIKI_CURATOR_EXCERPT_CHARS,
     MAX_WIKI_CURATOR_PATHS,
-    WIKI_DECISION_SCHEMA,
-    _select_relevant_page_excerpt,
     run_sleep_time_wiki_curation,
 )
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -33,34 +30,6 @@ def _wiki_summary(path: str, size_chars: int = 100) -> SimpleNamespace:
 
 def _wiki_page(content: str = "# Existing", updated_at: str = "2026-05-24T12:00:00") -> SimpleNamespace:
     return SimpleNamespace(content=content, updated_at=updated_at)
-
-
-def test_wiki_decision_schema_is_one_page_only() -> None:
-    schema = WIKI_DECISION_SCHEMA["json_schema"]["schema"]
-    assert schema["properties"]["action"]["enum"] == ["none", "create", "update"]
-    assert schema["properties"]["confidence"]["enum"] == ["low", "medium", "high"]
-    assert set(schema["required"]) == {"action", "path", "confidence"}
-    assert schema["additionalProperties"] is False
-
-
-def test_large_excerpt_never_spills_into_following_markdown_section() -> None:
-    first_section = "# Historical notes\n\n" + ("archived context. " * 800) + "\nZETA-DECISION"
-    content = f"{first_section}\n\n# Next section\n\nMust stay outside the excerpt."
-
-    excerpt = _select_relevant_page_excerpt(content, "Review ZETA-DECISION")
-
-    assert len(excerpt) <= MAX_WIKI_CURATOR_EXCERPT_CHARS
-    assert "ZETA-DECISION" in excerpt
-    assert "# Next section" not in excerpt
-    assert "Must stay outside the excerpt" not in excerpt
-
-
-def test_small_page_is_supplied_in_full_for_update_reconciliation() -> None:
-    content = "# First section\n\nInitial context.\n\n# Last section\n\nUnrelated tail."
-
-    excerpt = _select_relevant_page_excerpt(content, "Update this project's current terms")
-
-    assert excerpt == content
 
 
 async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> None:
@@ -382,7 +351,6 @@ async def test_wiki_curation_updates_relevant_section_of_large_page(monkeypatch)
     current = _wiki_page(
         "# Historical notes\n\n" + ("Archived context. " * 1200) + "\n\n# Zeta launch\n\nStatus: legacy."
     )
-    assert len(current.content) > sleep_time_curator.MAX_WIKI_CURATOR_EXCERPT_CHARS
     llm_mock = AsyncMock(
         side_effect=[
             _llm_response(
@@ -426,10 +394,17 @@ async def test_wiki_curation_updates_relevant_section_of_large_page(monkeypatch)
             outcome=lambda *_a, **_k: None,
         )
 
-    edit_mock.assert_awaited_once()
+    edit_mock.assert_awaited_once_with(
+        "u1",
+        "projects/zeta.md",
+        "Status: legacy.",
+        "Status: approved for launch on 2026-07-20.",
+        expected_updated_at=current.updated_at,
+        maintenance_claim=None,
+        partition=PersonalScopePartition(None),
+    )
     update_prompt = llm_mock.await_args_list[1].kwargs["messages"][0]["content"]
-    assert "# Zeta launch" in update_prompt
-    assert "Archived context." not in update_prompt
+    assert current.content in update_prompt
 
 
 async def test_wiki_curation_skips_patch_when_old_text_is_duplicated(monkeypatch) -> None:

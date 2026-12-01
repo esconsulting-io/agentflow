@@ -44,12 +44,12 @@ fitting remain authoritative. No model call is made in tool-call-only mode for a
 
 - Preferences round-trip while preserving all three saved modes and KB assignments.
 - Staged main/sub-agent previews honor the chosen mode and search options without mutating saved state.
-- Tool-call-only runs skip automatic search; automatic-only runs hide KB tools.
+- Tool-call-only runs skip automatic search. Prefetch never hides assigned or run-scoped KB tools; explicit empty KB scope still disables them.
 - Query overrides preserve false/zero and expansion cannot exceed the typed budget.
 - Root automatic recall does not narrow a delegated child's omitted selection; explicit empty/nonempty ceilings survive.
 
 The PostgreSQL settings/migration tests, preview API tests, retrieval-mode tests, and streamed handoff tests own
-these boundaries. Browser acceptance must use the matching SPA search settings and three-mode selector.
+these boundaries. Browser acceptance must use the matching SPA search settings and automatic-search switch. Saved `automatic` and `both` values remain accepted and both enable prefetch.
 
 
 ## New-agent default rollout and local comparison
@@ -75,7 +75,7 @@ two facts. Across the same five cases:
 | --- | ---: | ---: | ---: | --- |
 | Tools only | 0 | 3 | 8 | 3 of 3 cases complete |
 | Automatic and tools | 5 | 1 | 6 | 3 of 3 cases complete |
-| Automatic only | 5 | 0 | 5 | 2 of 3 cases complete |
+| Automatic only (historical policy) | 5 | 0 | 5 | 2 of 3 cases complete |
 
 The contextual follow-up does not supply the subject in its latest message. Automatic search on that message does
 not produce the required fact in this corpus; a contextual tool query does. Greeting and summary require no new

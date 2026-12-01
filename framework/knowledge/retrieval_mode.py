@@ -3,6 +3,8 @@
 from collections.abc import Collection
 from typing import Literal, cast
 
+# The published automatic and both values both enable prefetch. Neither disables
+# assigned tools; retain the existing wire values for saved agents and run payloads.
 RetrievalMode = Literal["automatic", "tool_calls", "both"]
 DEFAULT_RETRIEVAL_MODE: RetrievalMode = "tool_calls"
 RETRIEVAL_MODES = ("automatic", "tool_calls", "both")

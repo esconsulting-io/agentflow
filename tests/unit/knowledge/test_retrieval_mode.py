@@ -7,6 +7,7 @@ from app.endpoints.agents import AgentUpdateRequest
 from app.endpoints.shared import BaseAgentRequest
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
+from framework.services.run_tool_catalog import run_tool_names
 
 
 def test_run_override_and_child_inheritance_survive_serialization():
@@ -33,3 +34,11 @@ def test_tool_only_never_overrides_an_explicit_tool_disable():
     validate_retrieval_tool_access("tool_calls", [], set())
     validate_retrieval_tool_access("tool_calls", ["kb-1"], {"retrieval"})
     validate_retrieval_tool_access("both", ["kb-1"], set())
+
+
+@pytest.mark.parametrize("mode", ["automatic", "tool_calls", "both"])
+def test_run_kb_tools_follow_resource_scope_not_prefetch_mode(mode):
+    context = RuntimeContext(memory_enabled=True, retrieval_mode=mode, knowledge_bases=["kb-1"])
+    assert run_tool_names(context) == {"retrieval", "read_kb_document"}
+    context.knowledge_bases = []
+    assert run_tool_names(context) == set()

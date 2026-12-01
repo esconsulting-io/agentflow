@@ -8,7 +8,6 @@ from typing import Any
 from sqlalchemy import text
 
 from framework.execution.runtime_context import RuntimeContext
-from framework.knowledge.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, RetrievalMode, resolve_retrieval_mode
 from framework.registry import tool_registry
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.services.tool_service import ToolData, ToolService
@@ -16,7 +15,7 @@ from framework.tools.catalog import RUN_RESOURCE_TOOL_LABELS
 from framework.utils.db_session import session_scope
 
 
-def run_tool_names(context: RuntimeContext | None, *, configured_retrieval_mode: RetrievalMode) -> set[str]:
+def run_tool_names(context: RuntimeContext | None) -> set[str]:
     if context is None:
         return set()
     labels = set()
@@ -28,10 +27,7 @@ def run_tool_names(context: RuntimeContext | None, *, configured_retrieval_mode:
         labels.add("Run skills")
     if context.artifacts:
         labels.add("Run artifacts")
-    names = {name for name, reasons in RUN_RESOURCE_TOOL_LABELS.items() if labels.intersection(reasons)}
-    if resolve_retrieval_mode(configured_retrieval_mode, context.retrieval_mode) == "automatic":
-        names.difference_update(KB_RETRIEVAL_TOOL_NAMES)
-    return names
+    return {name for name, reasons in RUN_RESOURCE_TOOL_LABELS.items() if labels.intersection(reasons)}
 
 
 def run_tool_fingerprint(tool: ToolData) -> str:

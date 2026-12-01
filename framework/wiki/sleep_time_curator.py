@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 import hashlib
 import logging
-import re
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict
@@ -27,7 +26,6 @@ from framework.wiki.wiki_service import (
     edit_wiki_page,
     get_wiki_page,
     list_relevant_wiki_page_summaries,
-    select_wiki_curation_terms,
     upsert_wiki_page,
     validate_wiki_page_path,
 )
@@ -38,9 +36,7 @@ if TYPE_CHECKING:
     from framework.memory.maintenance_progress import MaintenanceClaim
 
 MAX_WIKI_CURATOR_PATHS = 40
-MAX_WIKI_CURATOR_EXCERPT_CHARS = 12_000
 MAX_WIKI_CURATOR_PATCH_CHARS = 12_000
-_MARKDOWN_HEADING_RE = re.compile(r"(?m)^#{1,6}[ \t]+.+$")
 
 _WIKI_DECISION_PROMPT = """\
 You are deciding whether this settled conversation should update the user's
@@ -116,14 +112,14 @@ WIKI_CREATE_SCHEMA = strict_json_schema(
 )
 
 _WIKI_UPDATE_PROMPT = """\
-You are maintaining one bounded section of an existing page in the user's agent Wiki.
+You are maintaining an existing page in the user's agent Wiki.
 
 Page path: {path}
 
-Relevant current-page excerpt:
-<current_page_excerpt>
-{current_page_excerpt}
-</current_page_excerpt>
+Current page:
+<current_page>
+{current_page}
+</current_page>
 
 Recent conversation:
 <conversation>
@@ -131,8 +127,8 @@ Recent conversation:
 </conversation>
 
 Return JSON with `unchanged`, `old_text`, and `new_text`.
-- Set unchanged=true when this excerpt should not change after all; then return empty strings for both text fields.
-- Otherwise old_text must be the smallest useful non-empty exact substring copied from the excerpt, and new_text must
+- Set unchanged=true when this page should not change after all; then return empty strings for both text fields.
+- Otherwise old_text must be the smallest useful non-empty exact substring copied from the page, and new_text must
   be a non-empty complete replacement. The replacement is applied atomically only when old_text occurs exactly once.
 - Preserve headings and useful existing knowledge. Merge the new information instead of adding duplicate facts.
 - When a dated source explicitly changes or supersedes a fact, replace the old active value. Keep the prior value only
@@ -184,44 +180,6 @@ def _render_wiki_pages_for_curator(pages: list[WikiPageSummaryData]) -> str:
     if not pages:
         return "(none)"
     return "\n".join(f"- {page.path} ({page.size_chars} chars)" for page in pages)
-
-
-def _select_relevant_page_excerpt(content: str, conversation_text: str) -> str:
-    """Choose one conversation-relevant Markdown section without loading the whole page into the prompt."""
-    if len(content) <= MAX_WIKI_CURATOR_EXCERPT_CHARS:
-        return content
-
-    headings = list(_MARKDOWN_HEADING_RE.finditer(content))
-    sections: list[tuple[int, int]] = []
-    if not headings:
-        sections.append((0, len(content)))
-    else:
-        if headings[0].start() > 0:
-            sections.append((0, headings[0].start()))
-        sections.extend(
-            (heading.start(), headings[index + 1].start() if index + 1 < len(headings) else len(content))
-            for index, heading in enumerate(headings)
-        )
-
-    terms = select_wiki_curation_terms(conversation_text)
-
-    def section_score(section: tuple[int, int]) -> tuple[int, int]:
-        start, end = section
-        section_text = content[start:end].lower()
-        score = sum(min(section_text.count(term), 3) for term in terms)
-        return score, -start
-
-    selected_start, selected_end = max(sections, key=section_score)
-    if selected_end - selected_start <= MAX_WIKI_CURATOR_EXCERPT_CHARS:
-        return content[selected_start:selected_end]
-
-    section_lower = content[selected_start:selected_end].lower()
-    match_offsets = [section_lower.find(term) for term in terms if section_lower.find(term) >= 0]
-    focus = min(match_offsets) if match_offsets else 0
-    excerpt_start = max(selected_start, selected_start + focus - (MAX_WIKI_CURATOR_EXCERPT_CHARS // 3))
-    excerpt_end = min(selected_end, excerpt_start + MAX_WIKI_CURATOR_EXCERPT_CHARS)
-    excerpt_start = max(selected_start, excerpt_end - MAX_WIKI_CURATOR_EXCERPT_CHARS)
-    return content[excerpt_start:excerpt_end]
 
 
 async def _call_json_llm(
@@ -390,11 +348,10 @@ async def run_sleep_time_wiki_curation(
             )
         else:
             assert current is not None
-            excerpt = _select_relevant_page_excerpt(current.content, conversation_text)
             content_payload = await _call_json_llm(
                 _WIKI_UPDATE_PROMPT.format(
                     path=path,
-                    current_page_excerpt=excerpt,
+                    current_page=current.content,
                     conversation=conversation_text,
                 ),
                 WIKI_UPDATE_SCHEMA,
@@ -413,9 +370,6 @@ async def run_sleep_time_wiki_curation(
             new_text = content_payload.new_text
             if not old_text or not new_text:
                 outcome("wiki_skipped_malformed_patch")
-                return
-            if old_text not in excerpt:
-                outcome("wiki_skipped_patch_outside_excerpt")
                 return
             try:
                 patched_content, _ = replace_exact_text(current.content, old_text, new_text)

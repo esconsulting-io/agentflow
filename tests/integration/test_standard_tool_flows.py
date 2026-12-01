@@ -975,6 +975,7 @@ async def test_runtime_gates_hide_passive_skills_without_changing_assignments(cu
         context = RuntimeContext(
             memory_enabled=True,
             retrieval_mode="automatic",
+            knowledge_bases=[],
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
             interactive_client=False,
         )

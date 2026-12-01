@@ -98,12 +98,12 @@ def test_a_background_child_runs_without_user_prompting_tools() -> None:
     assert "ask_question" not in _agent(with_sub_agent=True)._tool_names_from_definitions(definitions)
 
 
-def test_retrieval_mode_filters_actual_assigned_tools_without_widening_selection() -> None:
+def test_prefetch_preserves_assigned_tools_without_widening_explicit_selection() -> None:
     agent = _agent(with_sub_agent=False)
     for name in ("retrieval", "read_kb_document", "view_file"):
         agent.register_tool(tool_registry.get_tool(name))
     agent.config.retrieval_mode = "automatic"
-    assert agent.resolve_selected_tool_names(None) == {"ask_question", "view_file"}
+    assert agent.resolve_selected_tool_names(None) == {"ask_question", "view_file", "retrieval", "read_kb_document"}
     context = RuntimeContext(memory_enabled=True, retrieval_mode="tool_calls")
     assert agent.resolve_selected_tool_names(None, request_context=context) == {
         "ask_question",
@@ -115,7 +115,7 @@ def test_retrieval_mode_filters_actual_assigned_tools_without_widening_selection
     assert agent.resolve_selected_tool_names(["ask_question"], request_context=context) == {"ask_question"}
 
 
-@pytest.mark.parametrize("mode,kb_ids", [("both", []), ("automatic", None)])
+@pytest.mark.parametrize("mode,kb_ids", [("both", []), ("automatic", []), ("tool_calls", [])])
 def test_attachment_view_remains_callable_when_kb_search_is_disabled(mode, kb_ids):
     agent = _agent(with_sub_agent=False)
     agent.register_tool(tool_registry.get_tool("view_file"))

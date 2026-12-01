@@ -79,7 +79,15 @@ from framework.models.agent_models import DEFAULT_KEEP_MESSAGES
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
-from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
+from framework.personalization import (
+    DEFAULT_SUB_AGENT_VERBOSITY,
+    ResponseStyle,
+    ResponseVerbosity,
+    ResponseVoice,
+    validate_style,
+    validate_verbosity,
+    validate_voice,
+)
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
@@ -179,9 +187,9 @@ class AgentDetail(AgentSummary):
     additional_context: dict[str, Any] | None
     max_turns: int
     keep_messages: int
-    voice: str
-    style: str
-    verbosity: str
+    voice: ResponseVoice
+    style: ResponseStyle
+    verbosity: ResponseVerbosity
     require_approval: bool = Field(description="Whether a parent's delegation to this agent requires approval.")
     locked_arguments: dict[str, Any] = Field(
         description=(
@@ -266,9 +274,9 @@ class AgentCreateRequest(_AgentSettings):
     locked_arguments: dict[str, Any] = Field(default_factory=dict)
     sub_agent_ids: list[str] = Field(default_factory=list)
     tool_assignment_overrides: dict[str, ToolAssignmentOverrides] = Field(default_factory=dict)
-    voice: str = "default"
-    style: str = "default"
-    verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY
+    voice: ResponseVoice = "default"
+    style: ResponseStyle = "default"
+    verbosity: ResponseVerbosity = DEFAULT_SUB_AGENT_VERBOSITY
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
     tool_ids: list[str] | SkipJsonSchema[None] = None
     skill_ids: list[str] | SkipJsonSchema[None] = None
@@ -387,9 +395,9 @@ class AgentUpdateRequest(_AgentSettings):
             "reasoning_effort can be fixed, a fixed model must be enabled in the workspace."
         ),
     )
-    voice: str | SkipJsonSchema[None] = None
-    style: str | SkipJsonSchema[None] = None
-    verbosity: str | SkipJsonSchema[None] = None
+    voice: ResponseVoice | SkipJsonSchema[None] = None
+    style: ResponseStyle | SkipJsonSchema[None] = None
+    verbosity: ResponseVerbosity | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
     display_name_override: Annotated[str, Field(max_length=255)] | None = Field(
         default=None,
