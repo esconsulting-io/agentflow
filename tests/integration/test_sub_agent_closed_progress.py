@@ -347,7 +347,8 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
             large = await get_agent_progress(task_id, runtime=runtime)
         assert len(large["completed_descendant_tool_executions"]) == 20
         assert large["completed_descendant_tool_executions_truncated"] is True
-        assert len(first_queries) == len(large_queries) == (6 if status == "failed" else 5)
+        # A failed turn also checks for a retained conversation Stop; the cost stays independent of subtree size.
+        assert len(first_queries) == len(large_queries) == (7 if status == "failed" else 5)
         assert all(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in large_queries)
         assert (await get_status(task_id)) == original_job
 

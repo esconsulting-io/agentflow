@@ -15,6 +15,7 @@ from typing import Any
 from framework.batch.job_store import is_terminal_async_job_status, public_async_job_status
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.database.connection import get_async_session
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
@@ -25,6 +26,7 @@ from framework.services.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
+from framework.services.sub_agent_messaging_service import delegated_conversation_stop_call_id, require_runtime_scope
 from framework.services.sub_agent_progress_evidence import closed_task_evidence
 from framework.tools.content_trust import SUB_AGENT_OUTPUT
 from framework.tools.runtime_context import ToolRuntimeContext
@@ -127,6 +129,30 @@ async def build_progress_snapshot(
         "tool_name": tool_name,
     }
     now = datetime.now(timezone.utc)
+    if raw_status in {"completed", "failed"}:
+        from framework.batch.subtree_cancellation import has_unfinished_background_descendants
+
+        scope = require_runtime_scope(runtime, "get_agent_progress")
+        async with get_async_session() as session:
+            stop_call_id = await delegated_conversation_stop_call_id(session, task_id, scope)
+            if stop_call_id is not None:
+                unfinished = await has_unfinished_background_descendants(
+                    session,
+                    conversation_id=conversation_id,
+                    parent_call_id=stop_call_id,
+                    tenant_id=scope.tenant_id,
+                    user_id=scope.user_id,
+                )
+        if stop_call_id is not None:
+            snapshot.update(
+                status="cancellation_requested" if unfinished else "cancelled",
+                confirmed=not unfinished,
+                note="Stop is recorded; unfinished work is stopping." if unfinished else _TERMINAL_NOTES["cancelled"],
+            )
+            if not unfinished:
+                snapshot.update(await closed_task_evidence(task_id=job["id"], job=job, runtime=runtime))
+                snapshot["content_trust"] = SUB_AGENT_OUTPUT
+            return snapshot
     if raw_status == "queued":
         snapshot["queued_for_seconds"] = _seconds_since(_required_job_datetime(job, "created_at"), now)
         return snapshot
@@ -148,7 +174,7 @@ async def build_progress_snapshot(
                     "continue from its saved history with a fresh turn budget."
                 )
         if raw_status in {"failed", "cancelled"}:
-            snapshot.update(await closed_task_evidence(task_id=task_id, job=job, runtime=runtime))
+            snapshot.update(await closed_task_evidence(task_id=job["id"], job=job, runtime=runtime))
             snapshot["content_trust"] = SUB_AGENT_OUTPUT
         return snapshot
 

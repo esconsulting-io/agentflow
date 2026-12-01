@@ -289,6 +289,12 @@ async def test_synchronous_feedback_returns_child_failure_instead_of_delivery_su
         error = outcome.failed("AGENT_REPLY_FAILED")
         assert error["retryable"] is False
         assert error["error_message"] == "The receiving agent's turn failed."
+        progress = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, runtime)).ok()
+        assert (progress["task_id"], progress["status"], progress["summary_mode"]) == (
+            task_id,
+            "failed",
+            "recorded_partial",
+        )
     harness.assert_clean()
 
 

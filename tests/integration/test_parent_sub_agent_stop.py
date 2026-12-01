@@ -17,7 +17,7 @@ from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
-from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.redis_pool import get_shared_redis
 from tests.fixtures.principals import set_full_context_fixture
@@ -28,10 +28,10 @@ from tools.internal import background_sub_agents
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def stop(state: CompletionIntent, job_id: str) -> dict:
+def parent_control_runtime(state: CompletionIntent) -> ToolRuntimeContext:
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
-    runtime = build_tool_runtime_context(
-        call_id=f"stop_{uuid.uuid4().hex}",
+    return build_tool_runtime_context(
+        call_id=f"control_{uuid.uuid4().hex}",
         parent_call_id=ROOT,
         root_call_id=ROOT,
         conversation_id=state.cid,
@@ -40,6 +40,10 @@ async def stop(state: CompletionIntent, job_id: str) -> dict:
         user_id=state.owner,
         request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT),
     )
+
+
+async def stop(state: CompletionIntent, job_id: str) -> dict:
+    runtime = parent_control_runtime(state)
     with bound_scope_partition(state.partition):
         return await background_sub_agents.stop_agent(job_id, runtime=runtime)
 

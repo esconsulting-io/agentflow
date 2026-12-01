@@ -733,27 +733,30 @@ async def deliver_to_parent(
     }
 
 
+async def delegated_conversation_stop_call_id(session: AsyncSession, task_id: str, scope: RuntimeScope) -> str | None:
+    """The retained Stop scope, without rewriting a completed turn's result."""
+    anchor = BatchJob.__table__.alias("conversation_anchor")
+    return await session.scalar(
+        sa.select(BatchJob.job_metadata["config"]["parent_call_id"].astext)
+        .where(
+            anchor.c.id == task_id,
+            anchor.c.created_by_user_id == scope.user_id,
+            anchor.c.metadata["tenant_id"].astext == scope.tenant_id,
+            BatchJob.created_by_user_id == scope.user_id,
+            BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
+            BatchJob.job_metadata["operation"].astext == "subtree_cancellation",
+            BatchJob.job_metadata["config"]["close_conversation"].as_boolean().is_(True),
+            BatchJob.job_metadata["config"]["conversation_id"].astext == scope.conversation_id,
+            BatchJob.job_metadata["config"]["parent_call_id"].astext
+            == anchor.c.metadata["config"]["tool_call_id"].astext,
+        )
+        .limit(1)
+    )
+
+
 async def delegated_conversation_is_stopped(session: AsyncSession, task_id: str, scope: RuntimeScope) -> bool:
     """A retained Stop intent closes input without rewriting a completed turn's result."""
-    anchor = BatchJob.__table__.alias("conversation_anchor")
-    return bool(
-        await session.scalar(
-            sa.select(
-                sa.exists().where(
-                    anchor.c.id == task_id,
-                    anchor.c.created_by_user_id == scope.user_id,
-                    anchor.c.metadata["tenant_id"].astext == scope.tenant_id,
-                    BatchJob.created_by_user_id == scope.user_id,
-                    BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
-                    BatchJob.job_metadata["operation"].astext == "subtree_cancellation",
-                    BatchJob.job_metadata["config"]["close_conversation"].as_boolean().is_(True),
-                    BatchJob.job_metadata["config"]["conversation_id"].astext == scope.conversation_id,
-                    BatchJob.job_metadata["config"]["parent_call_id"].astext
-                    == anchor.c.metadata["config"]["tool_call_id"].astext,
-                )
-            )
-        )
-    )
+    return (await delegated_conversation_stop_call_id(session, task_id, scope)) is not None
 
 
 async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any]:

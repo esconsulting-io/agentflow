@@ -39,7 +39,7 @@ from tests.fixtures.tenant_model_policy import (
     use_tenant_model_policy,
 )
 from tests.integration.conftest import CompletionIntent, provider_user_text
-from tests.integration.test_parent_sub_agent_stop import stop, subtree_jobs
+from tests.integration.test_parent_sub_agent_stop import parent_control_runtime, stop, subtree_jobs
 from tests.integration.test_root_background_cancellation import ROOT, statuses
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -339,6 +339,7 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
     assert "MANAGER_FINAL total=33" in await manager_output(tree)
     from framework.services.sub_agent_messaging_service import load_owned_sub_agent_job
     from framework.tools.runtime_context import build_tool_runtime_context
+    from tools.internal.background_sub_agents import get_agent_progress
 
     manager = await (await get_database()).get_agent_by_name(tree.state.child_name)
     assert manager is not None
@@ -361,6 +362,9 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
             for child_id in children:
                 child = await load_owned_sub_agent_job(child_id, runtime, tool_name="get_agent_progress")
                 assert child.conversation_task_id == child_id
+        latest_attempt = job_store.sub_agent_async_job_id(tree.state.cid, successors[-1])
+        progress = await get_agent_progress(latest_attempt, runtime=parent_control_runtime(tree.state))
+        assert (progress["task_id"], progress["status"]) == (tree.manager_job, "completed")
     assert tree.capacity.active_count == 0
 
     # Retrying a durable notice accepts a continuation of the same recipient, never another child.
@@ -430,8 +434,11 @@ async def manager_output(tree: ManagerTree) -> str:
     return json.dumps(list(outputs.scalars()))
 
 
-async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tree):
-    """Fails if Stop leaves a waiting manager parked, a leaf running, or a notice waking anyone."""
+async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tree, monkeypatch):
+    """Stop reaches the subtree and progress reports the conversation, not its completed earlier turn."""
+    from framework.batch import subtree_cancellation
+    from tools.internal.background_sub_agents import get_agent_progress
+
     tree = manager_tree
     worker = await drive(
         tree,
@@ -439,8 +446,22 @@ async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tre
         worker=BatchJobWorker(tenant=tree.state.tenant, background_capacity=tree.capacity),
     )
     try:
+        # Hold only post-commit dispatch so the pending projection is deterministic.
+        dispatch = subtree_cancellation.schedule_subtree_cancellation
+        dispatches = []
+        monkeypatch.setattr(
+            subtree_cancellation,
+            "schedule_subtree_cancellation",
+            lambda *args, **kwargs: dispatches.append(lambda: dispatch(*args, **kwargs)),
+        )
         result = await stop(tree.state, tree.manager_job)
         assert (result["stopped"], result["status"]) == (True, "cancellation_requested")
+        with bound_scope_partition(tree.state.partition):
+            pending = await get_agent_progress(tree.manager_job, runtime=parent_control_runtime(tree.state))
+        assert pending["status"] == "cancellation_requested"
+        assert pending["confirmed"] is False
+        for resume in dispatches:
+            resume()
 
         async def settled() -> bool:
             children = await child_jobs(tree)
@@ -451,6 +472,10 @@ async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tre
             )
 
         await drive(tree, settled, worker=worker)
+        with bound_scope_partition(tree.state.partition):
+            stopped = await get_agent_progress(tree.manager_job, runtime=parent_control_runtime(tree.state))
+        assert stopped["status"] == "cancelled"
+        assert stopped["confirmed"] is True
     finally:
         await worker.shutdown_background_tasks()
     await drain_background_tasks(timeout=15)
