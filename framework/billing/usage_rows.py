@@ -1,6 +1,10 @@
 """Canonical reporting rows: immutable charges plus linked adjustments."""
 
-USAGE_ROWS_CTE = """
+
+def usage_rows_cte(*, bounded: bool = False) -> str:
+    adjusted_until = "AND adjusted_event.created_at < :until" if bounded else ""
+    event_until = "AND event.created_at < :until" if bounded else ""
+    return f"""
 WITH adjustment_totals AS (
     SELECT
         adjustment.usage_event_id,
@@ -9,6 +13,7 @@ WITH adjustment_totals AS (
     JOIN llm_usage_events adjusted_event ON adjusted_event.id = adjustment.usage_event_id
     WHERE adjusted_event.tenant_name = :tenant
       AND adjusted_event.created_at >= :since
+      {adjusted_until}
     GROUP BY adjustment.usage_event_id
 ),
 usage_rows AS (
@@ -44,5 +49,9 @@ usage_rows AS (
     LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
     WHERE event.tenant_name = :tenant
       AND event.created_at >= :since
+      {event_until}
 )
 """
+
+
+USAGE_ROWS_CTE = usage_rows_cte()

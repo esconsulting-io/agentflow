@@ -1,5 +1,6 @@
 """An accepted provider response cannot make a failed durable final write look successful."""
 
+import asyncio
 from uuid import uuid4
 
 import pytest
@@ -10,7 +11,13 @@ from framework.llm.providers import litellm_transport
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
-from tests.integration.test_chat_turn_admission import _events, _lease_owner, _run_row, chat  # noqa: F401
+from tests.integration.test_chat_turn_admission import (
+    _events,
+    _lease_owner,
+    _run_row,
+    chat,  # noqa: F401
+    lease_released,  # noqa: F401
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -18,6 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_terminal_transcript_failure_fails_the_run_but_keeps_the_accepted_provider_charge(
     chat,  # noqa: F811
     fake_lab_provider,  # noqa: F811
+    lease_released,  # noqa: F811
     monkeypatch,
 ):
     client, agent_id, conversation_id = chat
@@ -48,6 +56,7 @@ async def test_terminal_transcript_failure_fails_the_run_but_keeps_the_accepted_
     assert len(segments) == 1
     assert segments[0].content == "Durable answer."
     assert segments[0].extra_metadata["stream_state"] == "failed_partial"
+    await asyncio.wait_for(lease_released.wait(), timeout=5)
     assert await _lease_owner(conversation_id) is None
     async with get_async_session() as session:
         recorded = (
@@ -64,6 +73,7 @@ async def test_terminal_transcript_failure_fails_the_run_but_keeps_the_accepted_
 async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_model_call(
     chat,  # noqa: F811
     fake_lab_provider,  # noqa: F811
+    lease_released,  # noqa: F811
     monkeypatch,
 ):
     from types import SimpleNamespace
@@ -160,6 +170,7 @@ async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_m
         assert effects == [] and len(fake_lab_provider) == 1
         run = await _run_row(conversation_id, message_id)
         assert run.status == "failed"
+        await asyncio.wait_for(lease_released.wait(), timeout=5)
         assert await _lease_owner(conversation_id) is None
         async with get_async_session() as session:
             charges = (

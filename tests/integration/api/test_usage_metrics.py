@@ -498,6 +498,11 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
             assert comparison["active_users_percent_change"] == 0
             assert comparison["conversations_percent_change"] == chat_change
             assert comparison["p95_request_duration_ms_percent_change"] == (100 if accounts else None)
+            deferred = await client.get(
+                "/api/v1/admin/usage/metrics/comparison", params={"range": "7d", "since": payload["since"]}
+            )
+            assert deferred.status_code == 200, deferred.text
+            assert {key: deferred.json()["comparison"][key] for key in comparison} == comparison
 
         # Legacy chats have no partition. Mixed-scope events cannot establish
         # ownership of their operational parts, so only the ledger is counted.
@@ -536,8 +541,15 @@ async def test_usage_metrics_rejects_incomplete_selection_instead_of_returning_t
 async def test_usage_metrics_rejects_non_admin_users(non_admin_client):
     async with non_admin_client as client:
         resp = await client.get("/api/v1/admin/usage/metrics")
-
-    assert resp.status_code == 403, resp.text
+        assert resp.status_code == 403, resp.text
+        comparison = await client.get(
+            "/api/v1/admin/usage/metrics/comparison",
+            params={
+                "range": "7d",
+                "since": usage_endpoints._resolve_since("7d", datetime.now(timezone.utc)).isoformat(),
+            },
+        )
+        assert comparison.status_code == 403, comparison.text
 
 
 @pytest.mark.asyncio
@@ -728,9 +740,74 @@ async def test_usage_headline_comparison_uses_disjoint_calendar_windows(authed_c
             "conversations_percent_change": -50.0,
             "p95_request_duration_ms_percent_change": 100.0,
         }
+        metrics = await client.get(
+            "/api/v1/admin/usage/metrics", params={"range": f"{days}d", "include_comparison": False}
+        )
+        assert metrics.status_code == 200, metrics.text
+        assert metrics.json()["comparison"] is None
+        assert metrics.json()["totals"] == response.json()["totals"]
+        route = "/api/v1/admin/usage/metrics/comparison"
+        deferred = await client.get(route, params={"range": f"{days}d", "since": metrics.json()["since"]})
+        assert deferred.status_code == 200, deferred.text
+        payload = deferred.json()
+        assert payload["range"] == f"{days}d"
+        comparison = payload["comparison"]
+        assert {key: comparison[key] for key in response.json()["comparison"]} == response.json()["comparison"]
+        assert comparison["avg_request_duration_ms_percent_change"] == 100.0
+        assert comparison["requests_per_active_user_percent_change"] == 200.0
+        assert comparison["success_rate_percentage_point_change"] == 0.0
+        assert comparison["p95_tool_duration_ms_percent_change"] is None
+
+        for invalid_since in (
+            previous_since,
+            since - timedelta(days=1),
+            since + timedelta(days=1),
+            since.replace(tzinfo=None),
+        ):
+            mismatch = await client.get(route, params={"range": f"{days}d", "since": invalid_since.isoformat()})
+            assert mismatch.status_code == 422, mismatch.text
         history = await client.get("/api/v1/admin/usage/metrics?range=all")
         assert history.status_code == 200, history.text
         assert history.json()["comparison"] is None
+        all_time = await client.get(route, params={"range": "all", "since": history.json()["since"]})
+        assert all_time.status_code == 200, all_time.text
+        assert all_time.json()["comparison"] is None
+
+
+@pytest.mark.asyncio
+async def test_usage_deferred_comparison_query_budget_is_independent_of_event_count(authed_client):
+    db = await get_database()
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    since = usage_endpoints._resolve_since("7d", datetime.now(timezone.utc))
+    async with authed_client as client:
+        for count in (1, 30):
+            for _ in range(count):
+                await _insert_event(created_at=since, duration_ms=100)
+            sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                response = await client.get(
+                    "/api/v1/admin/usage/metrics/comparison", params={"range": "7d", "since": since.isoformat()}
+                )
+            finally:
+                sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+            assert response.status_code == 200, response.text
+            assert len(statements) == 8
+            statements.clear()
+        sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            response = await client.get(
+                "/api/v1/admin/usage/metrics/comparison",
+                params={"range": "all", "since": datetime(1970, 1, 1, tzinfo=timezone.utc).isoformat()},
+            )
+        finally:
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+        assert response.status_code == 200, response.text
+        assert response.json()["comparison"] is None
+        assert statements == []
 
 
 @pytest.mark.asyncio
@@ -1507,7 +1584,7 @@ async def test_usage_metrics_sub_agent_nested_rollups_are_conversation_scoped(au
         conversation_id=owning_conv_id,
         user_id=canonical_test_user_id("auth0|alice"),
         agent_id=agent_id,
-        created_at=now,
+        created_at=now - timedelta(days=8),
     )
     await _insert_conversation(
         conversation_id=other_conv_id,
@@ -1543,8 +1620,38 @@ async def test_usage_metrics_sub_agent_nested_rollups_are_conversation_scoped(au
         started_at=now,
     )
 
+    # Invocation metrics belong to the parent's start-day cohort, including
+    # children that execute after midnight. Cutting those children would make
+    # the previous cohort look cheaper merely because it crosses a boundary.
+    since = usage_endpoints._resolve_since("7d", now)
+    await _insert_part(
+        conversation_id=owning_conv_id,
+        part_type="sub_agent_request",
+        seq=3,
+        call_id="previous_window_sub_call",
+        tool_name="Research",
+        duration_ms=5000,
+        started_at=since - timedelta(seconds=1),
+    )
+    await _insert_part(
+        conversation_id=owning_conv_id,
+        part_type="tool_request",
+        seq=4,
+        parent_call_id="previous_window_sub_call",
+        tool_name="nested_search",
+        duration_ms=200,
+        started_at=since + timedelta(seconds=1),
+    )
     async with authed_client as client:
         resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+        deferred = await client.get(
+            "/api/v1/admin/usage/metrics/comparison", params={"range": "7d", "since": since.isoformat()}
+        )
+    assert deferred.status_code == 200, deferred.text
+    comparison = deferred.json()["comparison"]
+    assert comparison["sub_agent_calls_percent_change"] == 0
+    assert comparison["avg_tool_calls_per_sub_agent_call_percent_change"] == 0
+    assert comparison["avg_sub_agent_nested_tool_duration_ms_percent_change"] == 0
 
     assert resp.status_code == 200, resp.text
     sub_agent = resp.json()["by_sub_agent"][0]

@@ -767,11 +767,12 @@ async def test_run_owner_cannot_renew_or_finish_after_lease_expires_during_row_l
     run, _ = await start_or_reuse_run(grant_id=grant.id, request_key=uuid4().hex, conversation_id=None, owner_id=owner)
     async with get_async_session() as session, session.begin():
         await session.execute(
-            text("UPDATE agent_mcp_runs SET lease_expires_at=clock_timestamp()+interval '1 second' WHERE id=:id"),
+            text("UPDATE agent_mcp_runs SET lease_expires_at=clock_timestamp()+interval '1 hour' WHERE id=:id"),
             {"id": run.id},
         )
     async with get_async_session() as holder, holder.begin():
         await holder.execute(text("SELECT id FROM agent_mcp_runs WHERE id=:id FOR UPDATE"), {"id": run.id})
+        holder_pid = await holder.scalar(text("SELECT pg_backend_pid()"))
         action = (
             renew_run_lease(run_id=run.id, owner_id=owner)
             if operation == "renew"
@@ -784,18 +785,14 @@ async def test_run_owner_cannot_renew_or_finish_after_lease_expires_during_row_l
             async with get_async_session() as observer, asyncio.timeout(2):
                 while not await observer.scalar(
                     text(
-                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
-                        "WHERE datname=current_database() AND state='active' "
-                        "AND wait_event_type='Lock' AND query LIKE '%agent_mcp_runs%')"
-                    )
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks waiting JOIN pg_locks holding USING (transactionid) "
+                        "WHERE holding.pid=:holder_pid AND holding.granted AND NOT waiting.granted)"
+                    ),
+                    {"holder_pid": holder_pid},
                 ):
                     await asyncio.sleep(0.005)
             await holder.execute(
-                text(
-                    "SELECT pg_sleep(GREATEST(0,EXTRACT(epoch FROM "
-                    "(lease_expires_at-clock_timestamp())))+0.02) "
-                    "FROM agent_mcp_runs WHERE id=:id"
-                ),
+                text("UPDATE agent_mcp_runs SET lease_expires_at=clock_timestamp() WHERE id=:id"),
                 {"id": run.id},
             )
         except BaseException:

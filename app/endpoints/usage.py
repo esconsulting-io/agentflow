@@ -47,7 +47,7 @@ import uuid
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, field_validator
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -78,7 +78,7 @@ from framework.billing.usage_cache_metrics import (
     cache_usage_fields as _cache_usage_fields,
     usage_since as _resolve_since,
 )
-from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
+from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE, usage_rows_cte
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
 from framework.budget.principals import has_individual_budget, is_chat_bot_principal
@@ -774,6 +774,32 @@ class UsageMetricsComparison(BaseModel):
     p95_request_duration_ms_percent_change: float | None
 
 
+class UsageMetricDeltas(UsageMetricsComparison):
+    """Sub-agent deltas compare complete invocations grouped by their request start, including all child activity."""
+
+    avg_request_duration_ms_percent_change: float | None
+    p50_request_duration_ms_percent_change: float | None
+    p95_tool_duration_ms_percent_change: float | None
+    avg_sub_agent_duration_ms_percent_change: float | None
+    avg_sub_agent_reasoning_duration_ms_percent_change: float | None
+    avg_sub_agent_response_duration_ms_percent_change: float | None
+    avg_sub_agent_nested_tool_duration_ms_percent_change: float | None
+    avg_tool_calls_per_sub_agent_call_percent_change: float | None
+    tool_calls_percent_change: float | None
+    sub_agent_calls_percent_change: float | None
+    requests_per_active_user_percent_change: float | None
+    input_tokens_percent_change: float | None
+    output_tokens_percent_change: float | None
+    total_tokens_percent_change: float | None
+    success_rate_percentage_point_change: float | None
+
+
+class UsageMetricsComparisonResponse(BaseModel):
+    range: RangeLiteral
+    since: AwareDatetime
+    comparison: UsageMetricDeltas | None
+
+
 class UsageMetricsResponse(BaseModel):
     range: RangeLiteral
     since: str = Field(..., description="ISO-8601 UTC start of the window, or epoch for 'all'")
@@ -917,7 +943,8 @@ def _timestamp_duration_ms_expr(alias: str = "") -> str:
     )
 
 
-def _tool_call_rows_cte() -> str:
+def _tool_call_rows_cte(*, bounded: bool = False) -> str:
+    until = "AND req.started_at < :history_until" if bounded else ""
     return f"""
         tool_call_rows AS (
             SELECT
@@ -933,10 +960,12 @@ def _tool_call_rows_cte() -> str:
              AND resp.conversation_id = req.conversation_id
             WHERE req.part_type = 'tool_request'
               AND req.started_at >= :history_since
+              {until}
         )"""
 
 
-def _sub_agent_calls_cte() -> str:
+def _sub_agent_calls_cte(*, bounded: bool = False) -> str:
+    until = "AND cp.started_at < :history_until" if bounded else ""
     return f"""
         sub_agent_calls AS (
             SELECT
@@ -955,6 +984,7 @@ def _sub_agent_calls_cte() -> str:
              AND resp.conversation_id = cp.conversation_id
             WHERE cp.part_type = 'sub_agent_request'
               AND cp.started_at >= :history_since
+              {until}
         )"""
 
 
@@ -2120,73 +2150,39 @@ async def get_usage_summary(
     )
 
 
-@router.get("/metrics", response_model=UsageMetricsResponse)
-@_bounded_usage_metric_read
-async def get_usage_metrics(
-    current_user: Annotated[AuthenticatedPrincipal, Depends(resolve_scoped_budget_principal)],
-    range_: Annotated[RangeLiteral, Query(alias="range", description="Time window: 7d|30d|90d|all")] = "7d",
-    top_limit: Annotated[
-        int, Query(ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup.")
-    ] = 100,
-) -> UsageMetricsResponse:
-    """Aggregate operational usage within the verified reporting selection."""
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
-    tenant = current_user.tenant_name
-    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
-    entitlement = await _reporting_entitlement(current_user, context)
-    now = datetime.now(timezone.utc)
-    since = _resolve_since(range_, now)
-    params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
-    conversation_run_duration_ms = _timestamp_duration_ms_expr("cr")
-    conversation_part_duration_ms = _part_duration_ms_expr("cp")
-
-    # GROUPING distinguishes the total even when a provider has a null dimension.
-    # Keep it first so LIMIT applies only to the model breakdown.
-    request_metrics_sql = _usage_query(
-        f"""
-        , request_groups AS (
-            SELECT GROUPING(model_name) AS is_total, provider, model_name AS model,
-                   COUNT(*) AS requests,
-                   COUNT(*) FILTER (WHERE success = FALSE) AS failed_requests,
-                   COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                   COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                   COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                   COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-                   COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
-                   COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd,
-                   AVG(duration_ms) AS avg_duration_ms,
-                   percentile_cont(ARRAY[0.05, 0.50, 0.95]) WITHIN GROUP (ORDER BY duration_ms) AS percentiles
-            FROM usage_rows
-            GROUP BY GROUPING SETS ((), (provider, model_name))
-        )
-        , model_leaders AS (
-            SELECT provider, model FROM request_groups WHERE is_total = 0
-            ORDER BY requests DESC, model ASC, provider ASC
-            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
-        ), model_days AS (
-            SELECT leader.provider, leader.model,
-                   to_char(src.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS count
-            FROM llm_usage_events src
-            JOIN model_leaders leader ON src.provider IS NOT DISTINCT FROM leader.provider
-                AND src.model_name IS NOT DISTINCT FROM leader.model
-            WHERE src.tenant_name = :tenant AND src.created_at >= :since
-            GROUP BY leader.provider, leader.model, day
-        ), model_history AS (
-            SELECT provider, model, jsonb_object_agg(day, count) AS daily_counts
-            FROM model_days GROUP BY provider, model
-        )
-        SELECT request_groups.*, percentiles[1] AS p5_duration_ms,
-               percentiles[2] AS p50_duration_ms, percentiles[3] AS p95_duration_ms, model_history.daily_counts
-        FROM request_groups
-        LEFT JOIN model_history ON request_groups.is_total = 0
-            AND request_groups.provider IS NOT DISTINCT FROM model_history.provider
-            AND request_groups.model IS NOT DISTINCT FROM model_history.model
-        ORDER BY is_total DESC, requests DESC, request_groups.model ASC, request_groups.provider ASC
-        LIMIT (:top_limit + 1)
+def _usage_comparison_queries() -> dict[str, sa.TextClause]:
+    usage_rows = usage_rows_cte(bounded=True)
+    usage_totals_sql = sa.text(
+        f"""{usage_rows}
+        SELECT
+            COUNT(*) AS requests,
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+            COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
+            COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p50_request_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p95_request_duration_ms
+        FROM usage_rows
         """
     )
-    conversation_activity_sql = _usage_query(
-        """
+    return {"usage_totals": usage_totals_sql, **_usage_operational_total_queries(bounded=True)}
+
+
+def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.TextClause]:
+    usage_rows = usage_rows_cte(bounded=bounded)
+    conversation_until = "AND created_at < :history_until" if bounded else ""
+    run_until = "AND cr.started_at < :history_until" if bounded else ""
+    part_until = "AND cp.started_at < :history_until" if bounded else ""
+    conversation_run_duration_ms = _timestamp_duration_ms_expr("cr")
+    conversation_part_duration_ms = _part_duration_ms_expr("cp")
+    conversation_activity_sql = sa.text(
+        f"""{usage_rows}
         SELECT COUNT(DISTINCT user_id) AS active_users,
                COUNT(*) FILTER (WHERE is_conversation) AS conversations
         FROM (
@@ -2199,13 +2195,13 @@ async def get_usage_metrics(
 
             SELECT owner_user_id AS user_id, TRUE AS is_conversation
             FROM conversations
-            WHERE created_at >= :history_since
+            WHERE created_at >= :history_since {conversation_until}
         ) activity_rows
         """
     )
     tool_totals_sql = sa.text(
         f"""
-        WITH {_tool_call_rows_cte()}
+        WITH {_tool_call_rows_cte(bounded=bounded)}
         SELECT
             COUNT(*) AS tool_calls,
             COALESCE(SUM(is_failed), 0) AS failed_tool_calls,
@@ -2223,7 +2219,7 @@ async def get_usage_metrics(
         WITH main_agent_run_durations AS (
             SELECT {conversation_run_duration_ms} AS duration_ms
             FROM conversation_runs cr
-            WHERE cr.started_at >= :history_since
+            WHERE cr.started_at >= :history_since {run_until}
               AND cr.completed_at IS NOT NULL
         ),
         main_agent_parts AS (
@@ -2231,7 +2227,7 @@ async def get_usage_metrics(
                 cp.part_type,
                 {conversation_part_duration_ms} AS duration_ms
             FROM conversation_parts cp
-            WHERE cp.started_at >= :history_since
+            WHERE cp.started_at >= :history_since {part_until}
               AND cp.completed_at IS NOT NULL
               AND (
                   (
@@ -2254,7 +2250,7 @@ async def get_usage_metrics(
                   )
               )
         ),
-{_sub_agent_calls_cte()},
+{_sub_agent_calls_cte(bounded=bounded)},
 {_sub_agent_tool_counts_cte()},
 {_sub_agent_step_breakdown_ctes()},
         sub_agent_totals AS (
@@ -2344,6 +2340,168 @@ async def get_usage_metrics(
         CROSS JOIN main_agent_run_totals
         CROSS JOIN main_agent_step_totals
         CROSS JOIN sub_agent_step_totals
+        """
+    )
+    return {
+        "conversation_activity": conversation_activity_sql,
+        "tool_totals": tool_totals_sql,
+        "latency_totals": latency_totals_sql,
+    }
+
+
+def _usage_comparison_values(rows: Mapping[str, Any], window: str) -> dict[str, int | float | None]:
+    usage = rows[f"{window}_usage_totals"]
+    tools = rows[f"{window}_tool_totals"]
+    latency = rows[f"{window}_latency_totals"]
+    requests = int(usage["requests"])
+    users = int(rows[f"{window}_conversation_activity"]["active_users"])
+    return {
+        "requests": requests,
+        "active_users": users,
+        "conversations": int(rows[f"{window}_conversation_activity"]["conversations"]),
+        "input_tokens": int(usage["input_tokens"]),
+        "output_tokens": int(usage["output_tokens"]),
+        "total_tokens": int(usage["input_tokens"]) + int(usage["output_tokens"]),
+        "success_rate": _safe_percent(requests - int(usage["failed_requests"]), requests),
+        "requests_per_active_user": requests / users if users else None,
+        "tool_calls": int(tools["tool_calls"]),
+        "p95_tool_duration_ms": _optional_float(tools["p95_tool_duration_ms"]),
+        "sub_agent_calls": int(latency["sub_agent_calls"]),
+        **{
+            key: _optional_float(usage[key])
+            for key in ("avg_request_duration_ms", "p50_request_duration_ms", "p95_request_duration_ms")
+        },
+        **{
+            key: _optional_float(latency[key])
+            for key in (
+                "avg_sub_agent_duration_ms",
+                "avg_sub_agent_reasoning_duration_ms",
+                "avg_sub_agent_response_duration_ms",
+                "avg_sub_agent_nested_tool_duration_ms",
+                "avg_tool_calls_per_sub_agent_call",
+            )
+        },
+    }
+
+
+@router.get("/metrics/comparison", response_model=UsageMetricsComparisonResponse)
+@_bounded_usage_metric_read
+async def get_usage_metrics_comparison(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(resolve_scoped_budget_principal)],
+    since: Annotated[AwareDatetime, Query(description="UTC window start returned by the main metrics response.")],
+    range_: Annotated[RangeLiteral, Query(alias="range", description="Time window: 7d|30d|90d|all")] = "7d",
+) -> UsageMetricsComparisonResponse:
+    """Compare tile totals across two equal UTC calendar windows."""
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
+    tenant = current_user.tenant_name
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
+    entitlement = await _reporting_entitlement(current_user, context)
+    now = datetime.now(timezone.utc)
+    current_since = _resolve_since(range_, now)
+    if since != current_since:
+        raise HTTPException(status_code=422, detail="The Usage window does not match the selected range.")
+    if range_ == "all":
+        return UsageMetricsComparisonResponse(range=range_, since=since, comparison=None)
+
+    days = timedelta(days=_RANGE_DAYS[range_])
+    previous_since = since - days
+    specs: list[_UsageMetricQuerySpec] = []
+    queries = _usage_comparison_queries()
+    for window, start, end in (("current", since, since + days), ("previous", previous_since, since)):
+        params = {
+            "tenant": tenant,
+            "since": start,
+            "until": end,
+            "history_since": _history_since(start),
+            "history_until": _history_since(end),
+        }
+        specs.extend((f"{window}_{name}", query, params, "one") for name, query in queries.items())
+
+    db = await get_database()
+    try:
+        rows = await _execute_usage_metric_query_batch(db, scope_usage_metrics_queries(specs, entitlement, context))
+    except RuntimeError as exc:
+        logger.error("Failed to load usage comparisons", event="usage.metrics.comparison_failed")
+        raise HTTPException(status_code=500, detail="Failed to load usage comparisons") from exc
+
+    current = _usage_comparison_values(rows, "current")
+    previous = _usage_comparison_values(rows, "previous")
+    current_rate = current.pop("success_rate")
+    previous_rate = previous.pop("success_rate")
+    comparison = UsageMetricDeltas.model_validate(
+        {
+            "previous_since": previous_since.isoformat(),
+            "previous_until": since.isoformat(),
+            "success_rate_percentage_point_change": (
+                current_rate - previous_rate if current_rate is not None and previous_rate is not None else None
+            ),
+            **{f"{key}_percent_change": _percent_change(value, previous[key]) for key, value in current.items()},
+        }
+    )
+    return UsageMetricsComparisonResponse(range=range_, since=since, comparison=comparison)
+
+
+@router.get("/metrics", response_model=UsageMetricsResponse)
+@_bounded_usage_metric_read
+async def get_usage_metrics(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(resolve_scoped_budget_principal)],
+    range_: Annotated[RangeLiteral, Query(alias="range", description="Time window: 7d|30d|90d|all")] = "7d",
+    top_limit: Annotated[
+        int, Query(ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup.")
+    ] = 100,
+    include_comparison: Annotated[bool, Query(description="Include headline comparisons in this response.")] = True,
+) -> UsageMetricsResponse:
+    """Aggregate operational usage within the verified reporting selection."""
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
+    tenant = current_user.tenant_name
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
+    entitlement = await _reporting_entitlement(current_user, context)
+    now = datetime.now(timezone.utc)
+    since = _resolve_since(range_, now)
+    params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
+    # GROUPING distinguishes the total even when a provider has a null dimension.
+    # Keep it first so LIMIT applies only to the model breakdown.
+    request_metrics_sql = _usage_query(
+        f"""
+        , request_groups AS (
+            SELECT GROUPING(model_name) AS is_total, provider, model_name AS model,
+                   COUNT(*) AS requests,
+                   COUNT(*) FILTER (WHERE success = FALSE) AS failed_requests,
+                   COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                   COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                   COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                   COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                   COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
+                   COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd,
+                   AVG(duration_ms) AS avg_duration_ms,
+                   percentile_cont(ARRAY[0.05, 0.50, 0.95]) WITHIN GROUP (ORDER BY duration_ms) AS percentiles
+            FROM usage_rows
+            GROUP BY GROUPING SETS ((), (provider, model_name))
+        )
+        , model_leaders AS (
+            SELECT provider, model FROM request_groups WHERE is_total = 0
+            ORDER BY requests DESC, model ASC, provider ASC
+            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
+        ), model_days AS (
+            SELECT leader.provider, leader.model,
+                   to_char(src.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS count
+            FROM llm_usage_events src
+            JOIN model_leaders leader ON src.provider IS NOT DISTINCT FROM leader.provider
+                AND src.model_name IS NOT DISTINCT FROM leader.model
+            WHERE src.tenant_name = :tenant AND src.created_at >= :since
+            GROUP BY leader.provider, leader.model, day
+        ), model_history AS (
+            SELECT provider, model, jsonb_object_agg(day, count) AS daily_counts
+            FROM model_days GROUP BY provider, model
+        )
+        SELECT request_groups.*, percentiles[1] AS p5_duration_ms,
+               percentiles[2] AS p50_duration_ms, percentiles[3] AS p95_duration_ms, model_history.daily_counts
+        FROM request_groups
+        LEFT JOIN model_history ON request_groups.is_total = 0
+            AND request_groups.provider IS NOT DISTINCT FROM model_history.provider
+            AND request_groups.model IS NOT DISTINCT FROM model_history.model
+        ORDER BY is_total DESC, requests DESC, request_groups.model ASC, request_groups.provider ASC
+        LIMIT (:top_limit + 1)
         """
     )
     feedback_totals_sql = sa.text(
@@ -2579,7 +2737,7 @@ async def get_usage_metrics(
         """
     )
     comparison_queries: list[_UsageMetricQuerySpec] = []
-    previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if range_ != "all" else None
+    previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if include_comparison and range_ != "all" else None
     if previous_since is not None:
         previous_headlines_sql = sa.text(
             """
@@ -2627,10 +2785,8 @@ async def get_usage_metrics(
             scope_usage_metrics_queries(
                 [
                     ("request_metrics", request_metrics_sql, params, "all"),
-                    ("conversation_activity", conversation_activity_sql, params, "one"),
+                    *((name, sql, params, "one") for name, sql in _usage_operational_total_queries().items()),
                     ("execution_activity", EXECUTION_ACTIVITY, params, "all"),
-                    ("tool_totals", tool_totals_sql, params, "one"),
-                    ("latency_totals", latency_totals_sql, params, "one"),
                     ("feedback_totals", feedback_totals_sql, params, "one"),
                     ("usage_by_day", usage_by_day_sql, params, "all"),
                     ("conversations_by_day", conversations_by_day_sql, params, "all"),
