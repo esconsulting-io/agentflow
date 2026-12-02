@@ -11,6 +11,14 @@ name: Release cut
 
 on:
   workflow_dispatch:
+  # Register the dispatcher with Actions without requiring a default-branch copy.
+  # Registration runs cannot publish: the release job is dispatch-only.
+  push:
+    branches: [alpha/shared]
+    paths: ['.github/workflows/release-cut.yml']
+  pull_request:
+    branches: [alpha/shared]
+    paths: ['.github/workflows/release-cut.yml']
 
 permissions:
   contents: read
@@ -23,7 +31,7 @@ concurrency:
 jobs:
   cut:
     name: Cut a Core alpha
-    if: github.repository == 'esconsulting-io/agentflow'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'esconsulting-io/agentflow'
     runs-on: ubicloud-standard-2
     environment: release
     timeout-minutes: 30
