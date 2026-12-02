@@ -41,6 +41,7 @@ from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitRea
 from framework.knowledge.creation_runtime import (
     create_kb_instance,
     generate_and_persist_kb_description,
+    insert_file_creation_row,
     prepare_creation_source,
     submit_file_creation_job,
 )
@@ -373,6 +374,8 @@ async def create_kb_from_files(
             )
         except ValidationError as exc:
             raise knowledge_base_settings_error(exc) from exc
+        # Storage writes are fenced on the live KB row, so it exists before the originals are uploaded.
+        await insert_file_creation_row(kb=kb, creation_scope=creation_scope)
         storage = get_s3_service(current_user.tenant_name)
         sources = []
         for path, filename in zip(saved_files, original_filenames, strict=True):
@@ -397,7 +400,6 @@ async def create_kb_from_files(
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
             budget_context=budget_context,
-            creation_scope=creation_scope,
         )
 
         # The description needs only the file names, so it does not wait for ingestion.

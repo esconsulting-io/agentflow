@@ -189,6 +189,7 @@ def _patch_creation_chain(monkeypatch: pytest.MonkeyPatch, *, submit) -> list[di
 
     monkeypatch.setattr(create_from_files, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_files, "get_s3_service", lambda _tenant: SimpleNamespace(upload_kb_file=_upload))
+    monkeypatch.setattr(create_from_files, "insert_file_creation_row", AsyncMock())
     monkeypatch.setattr(create_from_files, "submit_file_creation_job", submit)
     return created
 

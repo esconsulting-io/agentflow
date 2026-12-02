@@ -68,8 +68,9 @@ async def test_scope_write_errors_have_safe_http_responses(
     monkeypatch.setattr(create_from_url, "assert_url_fetch_allowed", AsyncMock(return_value="https://example.test"))
     monkeypatch.setattr(create_from_url, "create_kb_instance", Mock(return_value=kb))
     monkeypatch.setattr(create_from_files, "create_kb_instance", Mock(return_value=kb))
-    # The KB row is written inside each route's creation-job transaction.
-    monkeypatch.setattr(create_from_files, "submit_file_creation_job", failing_write)
+    # The file route writes the KB row (and its scope binding) before uploading; the URL route in its job transaction.
+    monkeypatch.setattr(create_from_files, "insert_file_creation_row", failing_write)
+    monkeypatch.setattr(create_from_files, "submit_file_creation_job", followup)
     monkeypatch.setattr(create_from_url, "submit_website_creation_job", failing_write)
 
     async def upload(*, kb_id, local_file_path, original_filename, expected_kb_created_at):

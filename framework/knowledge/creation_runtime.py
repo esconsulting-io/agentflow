@@ -205,7 +205,7 @@ def _creation_job_metadata(
 
 
 async def _insert_queued_row(session: AsyncSession, kb: KnowledgeBase, creation_scope: ScopeRef | None) -> None:
-    """Insert the inactive KB row in the creation transaction, so no row can exist without its job.
+    """Insert the inactive KB row (website creation: in the creation-job transaction, so no row exists without its job).
 
     A KB created under a selected scope is bound to that scope in the same transaction, so it is available where it
     was created whether or not that scope owns it.
@@ -224,6 +224,18 @@ async def _insert_queued_row(session: AsyncSession, kb: KnowledgeBase, creation_
         )
 
 
+async def insert_file_creation_row(*, kb: KnowledgeBase, creation_scope: ScopeRef | None) -> None:
+    """Commit the inactive, queued KB row before its originals are uploaded.
+
+    Every KB storage write is fenced on the live row (``begin_kb_storage_write`` refuses a KB without one), so the
+    row must exist before ``upload_kb_file``; ``submit_file_creation_job`` then admits the stored originals and
+    queues the job. If the upload or submission fails, the route deletes the row with the rest of the KB's resources.
+    """
+    async with get_async_session() as session:
+        await _insert_queued_row(session, kb, creation_scope)
+        await session.commit()
+
+
 async def submit_file_creation_job(
     *,
     kb: KnowledgeBase,
@@ -231,16 +243,14 @@ async def submit_file_creation_job(
     user_id: str,
     tenant_id: str,
     budget_context: BudgetContext,
-    creation_scope: ScopeRef | None,
 ) -> SourceJobSubmission:
-    """Insert the inactive KB, admit its stored originals and queue the ``kb_reindex`` job, in one transaction.
+    """Admit the stored originals of a KB inserted by ``insert_file_creation_row`` and queue its ``kb_reindex`` job.
 
     The job builds the whole snapshot through the same retained-source build as a rebuild, so title, context and
     multi-vector field embeddings are produced and the index publishes atomically.
     """
     job_id = str(uuid.uuid4())
     async with get_async_session() as session:
-        await _insert_queued_row(session, kb, creation_scope)
         versions = await admit_initial_source_files_in_session(
             session,
             kb_id=uuid.UUID(kb.id),

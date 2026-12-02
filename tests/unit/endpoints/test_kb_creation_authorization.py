@@ -55,11 +55,13 @@ async def test_file_creation_authorizes_before_side_effects(
     validate_config = AsyncMock(side_effect=HTTPException(status_code=400, detail=_POST_AUTH_VALIDATION_DETAIL))
     save_uploaded_files = AsyncMock()
     create_kb_instance = Mock()
+    insert_file_creation_row = AsyncMock()
     submit_file_creation_job = AsyncMock()
 
     monkeypatch.setattr(create_from_files, "validate_kb_config", validate_config)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", save_uploaded_files)
     monkeypatch.setattr(create_from_files, "create_kb_instance", create_kb_instance)
+    monkeypatch.setattr(create_from_files, "insert_file_creation_row", insert_file_creation_row)
     monkeypatch.setattr(create_from_files, "submit_file_creation_job", submit_file_creation_job)
 
     response = await _post_as(
@@ -76,6 +78,7 @@ async def test_file_creation_authorizes_before_side_effects(
 
     save_uploaded_files.assert_not_awaited()
     create_kb_instance.assert_not_called()
+    insert_file_creation_row.assert_not_awaited()
     submit_file_creation_job.assert_not_awaited()
 
 

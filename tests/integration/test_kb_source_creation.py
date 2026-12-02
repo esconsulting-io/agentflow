@@ -211,9 +211,10 @@ async def run_creation_job(job_id: str) -> None:
 async def create_from_staged(kb, sources, storage, tenant: str) -> str:
     """Store staged originals, then insert ``kb`` with its creation job and run it; returns the job id."""
     from framework.budget.providers import tenant_budget_context
-    from framework.knowledge.creation_runtime import submit_file_creation_job
+    from framework.knowledge.creation_runtime import insert_file_creation_row, submit_file_creation_job
     from tests.fixtures.principals import canonical_test_user_id
 
+    await insert_file_creation_row(kb=kb, creation_scope=None)
     for path, source in sources.items():
         assert (
             await storage.upload_kb_file(kb_id=kb.id, local_file_path=path, original_filename=source.original_filename)
@@ -225,7 +226,6 @@ async def create_from_staged(kb, sources, storage, tenant: str) -> str:
         user_id=canonical_test_user_id("source-creation-owner"),
         tenant_id=tenant,
         budget_context=tenant_budget_context(tenant),
-        creation_scope=None,
     )
     await kb.initialize()
     await run_creation_job(submission.job_id)
