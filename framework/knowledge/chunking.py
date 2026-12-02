@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 import asyncio
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -48,20 +49,24 @@ def extract_chunk_provenance(text: str, chunk_start: int, chunk_end: int) -> dic
     Documents without markers get no ``page_number`` at all — a fabricated
     estimate is worse than absence for citations.
     """
-    provenance = {
+    return _extract_chunk_provenance(_find_page_markers(text), chunk_start, chunk_end)
+
+
+def _find_page_markers(text: str) -> list[tuple[int, int]]:
+    """Scan a document once for its ``(position, page_number)`` page markers, in source order."""
+    return [(marker.start(), int(marker.group(1))) for marker in _PAGE_MARKER_RE.finditer(text)]
+
+
+def _extract_chunk_provenance(page_markers: list[tuple[int, int]], chunk_start: int, chunk_end: int) -> dict[str, Any]:
+    provenance: dict[str, Any] = {
         "chunk_position": chunk_start,
         "chunk_end_position": chunk_end,
         "chunk_length": chunk_end - chunk_start,
     }
-
-    page_number: int | None = None
-    for marker in _PAGE_MARKER_RE.finditer(text):
-        if page_number is not None and marker.start() > chunk_start:
-            break
-        page_number = int(marker.group(1))
-    if page_number is not None:
-        provenance["page_number"] = page_number
-
+    if page_markers:
+        marker_index = bisect_right(page_markers, chunk_start, key=lambda marker: marker[0]) - 1
+        # A chunk before the first marker belongs to the first marker's page.
+        provenance["page_number"] = page_markers[max(0, marker_index)][1]
     return provenance
 
 
@@ -119,8 +124,8 @@ _SUPPORTED_CHUNKING_STRATEGIES: tuple[dict[str, Any], ...] = (
         "value": ChunkingStrategy.JSON.value,
         "label": "JSON-aware",
         "description": (
-            "Parses JSON and splits by object structure up to the chunk size. Invalid JSON fails the file. "
-            "JSON chunks do not overlap."
+            "Parses JSON and splits by object and array structure up to the chunk size, never past the token "
+            "limit. Invalid JSON fails the file. Structural JSON chunks do not overlap."
         ),
         "available": True,
     },
@@ -265,6 +270,25 @@ def _locate_chunks(text: str, chunks: list[str], search_key: Callable[[str], str
     return positions
 
 
+def _decorate_chunks(
+    text: str, chunks: list[EnhancedDocument], document_metadata: DocumentMetadata | None
+) -> list[EnhancedDocument]:
+    """Attach document metadata, neighbour links and provenance, scanning ``text`` for page markers once."""
+    page_markers = _find_page_markers(text) if chunks else []
+    for i, chunk in enumerate(chunks):
+        if document_metadata is not None:
+            chunk.document_metadata = document_metadata
+            chunk.metadata = {**chunk.metadata, **_document_metadata_fields(document_metadata)}
+        chunk.metadata["prev_chunk_id"] = chunks[i - 1].id if i > 0 else None
+        chunk.metadata["next_chunk_id"] = chunks[i + 1].id if i < len(chunks) - 1 else None
+
+        chunk_start = chunk.metadata.get("chunk_position")
+        if chunk_start is not None:
+            chunk_end = chunk.metadata.get("chunk_end_position", chunk_start + len(chunk.content))
+            chunk.metadata.update(_extract_chunk_provenance(page_markers, chunk_start, chunk_end))
+    return chunks
+
+
 class BaseChunker(ABC):
     """Base class for all chunking strategies."""
 
@@ -307,22 +331,14 @@ class BaseChunker(ABC):
                     chunking_strategy=self.config.strategy.value,
                 ) from exc
             chunks = [EnhancedDocument.model_validate(chunk) for chunk in result]
-        else:
-            chunks = await asyncio.to_thread(self.chunk_text, text, metadata)
+            return await asyncio.to_thread(_decorate_chunks, text, chunks, document_metadata)
+        return await asyncio.to_thread(self._chunk_and_decorate, text, metadata, document_metadata)
 
-        for i, chunk in enumerate(chunks):
-            if document_metadata is not None:
-                chunk.document_metadata = document_metadata
-                chunk.metadata = {**chunk.metadata, **_document_metadata_fields(document_metadata)}
-            chunk.metadata["prev_chunk_id"] = chunks[i - 1].id if i > 0 else None
-            chunk.metadata["next_chunk_id"] = chunks[i + 1].id if i < len(chunks) - 1 else None
-
-            chunk_start = chunk.metadata.get("chunk_position")
-            if chunk_start is not None:
-                chunk_end = chunk.metadata.get("chunk_end_position", chunk_start + len(chunk.content))
-                chunk.metadata.update(extract_chunk_provenance(text, chunk_start, chunk_end))
-
-        return chunks
+    def _chunk_and_decorate(
+        self, text: str, metadata: dict[str, Any] | None, document_metadata: DocumentMetadata | None
+    ) -> list[EnhancedDocument]:
+        """Chunk and decorate in one worker-thread call, keeping both off the event loop."""
+        return _decorate_chunks(text, self.chunk_text(text, metadata), document_metadata)
 
     def _get_length_function(self) -> Callable[[str], int]:
         """Get the appropriate length function based on configuration."""
@@ -539,16 +555,23 @@ class TokenAwareChunker(BaseChunker):
 
 
 class JsonChunker(BaseChunker):
-    """Chunker for JSON documents: splits by object structure up to ``chunk_size``.
+    """Chunker for JSON documents: splits objects and arrays by structure up to ``chunk_size``.
+
+    Arrays are split item by item wherever they appear, so a document holding one large list still
+    produces many chunks. No chunk exceeds ``config.max_tokens_per_chunk``: a value the structural
+    splitter cannot break (for example one very long string) is split as text, because embedding
+    providers reject oversized inputs and one rejected chunk fails the whole document.
 
     JSON chunks are re-serialized objects, not source slices, so they carry no
-    source position and do not overlap.
+    source position and do not overlap structurally.
     """
 
     strategy_name = "json"
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         source_file = (metadata or {}).get("source_file", "document")
+        # A UTF-8 BOM is an encoding marker, not document content.
+        text = text.removeprefix("\ufeff")
         try:
             json_data = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -566,12 +589,33 @@ class JsonChunker(BaseChunker):
         class _SizedJsonSplitter(RecursiveJsonSplitter):
             @staticmethod
             def _json_size(data: dict[str, Any]) -> int:
-                return length_function(json.dumps(data))
+                return length_function(json.dumps(data, ensure_ascii=False))
 
-        chunks = _SizedJsonSplitter(max_chunk_size=self.config.chunk_size).split_text(
-            json_data=json_data, convert_lists=isinstance(json_data, list)
-        )
+        try:
+            pieces = _SizedJsonSplitter(max_chunk_size=self.config.chunk_size).split_text(
+                json_data=json_data, convert_lists=True, ensure_ascii=False
+            )
+        except RecursionError:
+            # Nesting too deep for the splitter's recursion; keep the document and split it as text instead.
+            pieces = [text]
+        chunks = self._split_oversized_pieces(pieces)
         return self._build_documents([_ChunkSpan(chunk, None) for chunk in chunks], metadata)
+
+    def _split_oversized_pieces(self, pieces: list[str]) -> list[str]:
+        """Split any piece over ``max_tokens_per_chunk`` tokens as text; the JSON splitter cannot break a scalar."""
+        token_limit = self.config.max_tokens_per_chunk
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=token_limit,
+            chunk_overlap=self._calculate_overlap(token_limit),
+            length_function=count_text_tokens,
+        )
+        chunks: list[str] = []
+        for piece in pieces:
+            if count_text_tokens(piece) <= token_limit:
+                chunks.append(piece)
+            else:
+                chunks.extend(text_splitter.split_text(piece))
+        return chunks
 
 
 class _StructureAwareChunker(BaseChunker):

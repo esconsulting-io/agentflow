@@ -27,6 +27,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database
 from framework.knowledge import refresh
 from framework.knowledge.base import Document
+from framework.knowledge.chunking import BaseChunker
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, read_source_file_page
 from tests.fixtures.knowledge_base_rows import write_kb_row
@@ -281,6 +282,15 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
     incumbent = await _chunks(kb.id)
     downloads = []
     embeddings = []
+    chunked_sources = []
+    if outcome == "unreadable":
+        chunk_with_metadata = BaseChunker.chunk_text_with_metadata
+
+        async def record_chunking(self, text, metadata=None, document_metadata=None):
+            chunked_sources.append((metadata or {}).get("source_file"))
+            return await chunk_with_metadata(self, text, metadata, document_metadata)
+
+        monkeypatch.setattr(BaseChunker, "chunk_text_with_metadata", record_chunking)
 
     class Store:
         async def list_kb_files(self, _kb_id):
@@ -379,6 +389,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
             assert all(row.state == "failed" and row.published_generation is not None for row in rows)
             if outcome == "unreadable":
                 assert embeddings == []
+                assert chunked_sources == []
     finally:
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": job_id})

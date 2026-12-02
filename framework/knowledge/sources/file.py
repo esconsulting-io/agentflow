@@ -140,6 +140,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         tenant_id: str | None = None,
         image_text_kb_id: str | None = None,
         kb_created_at: datetime | None = None,
+        fail_on_extraction_error: bool = False,
     ):
         self.paths = paths
         self.enrichment_schema = enrichment_schema
@@ -153,6 +154,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         self.tenant_id = tenant_id
         self.image_text_kb_id = image_text_kb_id
         self.kb_created_at = kb_created_at
+        # A strict reindex rejects the whole snapshot on any unreadable file, so it stops at the first
+        # one instead of enriching and chunking the rest first.
+        self.fail_on_extraction_error = fail_on_extraction_error
 
     async def close(self) -> None:
         """Release retained archive files after the owning KB has finished using them."""
@@ -225,6 +229,12 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     self.extraction_errors[source_file.source_file] = (
                         "The source file is unavailable. Retry processing."
                     )
+                    if self.fail_on_extraction_error:
+                        raise IndexingError(
+                            f"Failed to extract '{source_file.source_file}': "
+                            f"{self.extraction_errors[source_file.source_file]}",
+                            document_path=file_path,
+                        )
                 continue
 
             try:
@@ -287,8 +297,18 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     )
                     logger.warning(
                         "Knowledge-base source extraction failed",
-                        data={"source_file": source_file.source_file, "error_type": type(e).__name__},
+                        data={
+                            "source_file": source_file.source_file,
+                            "error_type": type(e).__name__,
+                            "error_message": self.extraction_errors[source_file.source_file],
+                        },
                     )
+                    if self.fail_on_extraction_error:
+                        raise IndexingError(
+                            f"Failed to extract '{source_file.source_file}': "
+                            f"{self.extraction_errors[source_file.source_file]}",
+                            document_path=file_path,
+                        ) from e
                     continue
                 raise IndexingError(
                     f"Failed to extract '{source_file.source_file}': {e}", document_path=file_path

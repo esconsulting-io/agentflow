@@ -703,6 +703,8 @@ class KnowledgeBase:
                     paths=list(managed_sources),
                     file_sources=managed_sources,
                     chunking_overrides=self._chunking_overrides(),
+                    # A strict reindex rejects any unreadable file; an initial build keeps the readable ones.
+                    fail_on_extraction_error=job_ownership is not None and not initial_build,
                     **self._file_extraction_kwargs(),
                     **self._enrichment_source_kwargs(),
                 )

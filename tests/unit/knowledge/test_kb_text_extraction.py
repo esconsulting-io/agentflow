@@ -9,6 +9,7 @@ import pytest
 
 from framework.knowledge.chunking import BaseChunker, ChunkingOverrides
 from framework.knowledge.exceptions import IndexingError
+from framework.knowledge.source_files import SourceFileInput
 from framework.knowledge.sources.docx import read_docx
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
 
@@ -247,6 +248,46 @@ def test_indexing_errors_stay_per_kb_during_system_kb_reindex() -> None:
     from framework.knowledge.system_kbs import _best_effort_reindex_exception_types
 
     assert issubclass(IndexingError, _best_effort_reindex_exception_types())
+
+
+@pytest.mark.parametrize("fail_on_extraction_error", [False, True])
+@pytest.mark.parametrize("failure_kind", ["unreadable", "unavailable"])
+async def test_managed_extraction_failure_policy_preserves_partial_ingestion(
+    tmp_path: Path, fail_on_extraction_error: bool, failure_kind: str
+) -> None:
+    good = tmp_path / "good.txt"
+    good.write_text("Supplier incidents require escalation within four hours.")
+    bad = tmp_path / "bad.txt"
+    if failure_kind == "unreadable":
+        bad.write_bytes(b"\xff")
+    failure_message = (
+        "The file could not be read. Upload a valid copy."
+        if failure_kind == "unreadable"
+        else "The source file is unavailable. Retry processing."
+    )
+    later = tmp_path / "later.txt"
+    later.write_bytes(b"\xff")
+    paths = [good, bad, later]
+    source = FileKnowledgeSource(
+        paths=[str(path) for path in paths],
+        file_sources={
+            str(path): SourceFileInput(document_id=path.stem, object_key=path.name, source_file=path.name)
+            for path in paths
+        },
+        chunking_overrides=_chunking_overrides(),
+        **({"fail_on_extraction_error": True} if fail_on_extraction_error else {}),
+    )
+    if fail_on_extraction_error:
+        with pytest.raises(IndexingError, match="bad.txt"):
+            _ = [document async for document in source.load()]
+        assert source.extraction_errors == {"bad.txt": failure_message}
+    else:
+        documents = [document async for document in source.load()]
+        assert [document.content for document in documents] == [good.read_text()]
+        assert source.extraction_errors == {
+            "bad.txt": failure_message,
+            "later.txt": "The file could not be read. Upload a valid copy.",
+        }
 
 
 async def test_corrupt_excel_file_fails_the_load_and_names_the_file(tmp_path: Path) -> None:

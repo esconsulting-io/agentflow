@@ -17,6 +17,9 @@ from pypdf.generic import RectangleObject
 import pytest
 
 from framework.knowledge.chunking import ChunkingOverrides
+from framework.knowledge.exceptions import IndexingError
+from framework.knowledge.source_files import SourceFileInput
+from framework.knowledge.sources import file as file_source
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
 from framework.knowledge.sources.image_text import (
     ImageTextConfig,
@@ -63,6 +66,76 @@ def _source(path: Path, *, policy: ImageTextConfig | None = None) -> FileKnowled
         image_text=PdfRegionImageTextConfig(model="openai/gpt-5.4-mini") if policy is None else policy,
         tenant_id="contoso",
     )
+
+
+@pytest.fixture(scope="module")
+def region_budget_pdfs(tmp_path_factory):
+    root = tmp_path_factory.mktemp("region-budgets")
+    paths = {}
+    for region_count in (322, 513):
+        pages = []
+        for index in range(330 if region_count == 322 else region_count):
+            items: list = [Text((10, 120), f"Native requirement {index}", size=8)]
+            if index < region_count:
+                image = Image.new("RGB", (120, 60), (index % 256, index // 256 * 100, 17))
+                ImageDraw.Draw(image).text((5, 5), f"Region {index}", font_size=12, fill="white")
+                buffer = BytesIO()
+                image.save(buffer, "PNG")
+                items.append(Picture((20, 20, 140, 80), buffer.getvalue()))
+            pages.append(Page(items, size=(160, 140)))
+        path = root / f"{region_count}-regions.pdf"
+        path.write_bytes(build_pdf(pages))
+        paths[region_count] = path
+    return paths
+
+
+@pytest.mark.parametrize(
+    "policy_type", [PdfRegionImageTextConfig, PdfTableRegionImageTextConfig, PdfDetailRegionImageTextConfig]
+)
+@pytest.mark.parametrize("region_count", [322, 513])
+async def test_default_region_budget_accepts_large_guides_but_rejects_before_spending_above_cap(
+    region_budget_pdfs, monkeypatch, policy_type, region_count
+):
+    path = region_budget_pdfs[region_count]
+    service = _model(monkeypatch)
+    source = _source(path, policy=policy_type(model="openai/gpt-5.4-mini"))
+    if region_count == 513:
+        with pytest.raises(IndexingError, match="512-region image processing budget"):
+            _ = [document async for document in source.load()]
+        assert service.create_chat_completion.await_count == 0
+    else:
+        documents = [document async for document in source.load()]
+        assert [document.metadata["page_number"] for document in documents] == list(range(1, 331))
+        assert service.create_chat_completion.await_count == 322
+        assert sum(len(document.metadata["image_text"]["regions"]) for document in documents) == 322
+        assert all(IMAGE_TEXT in document.content for document in documents[:322])
+
+
+async def test_managed_pdf_budget_failure_records_and_logs_the_safe_reason(region_budget_pdfs, monkeypatch, caplog):
+    path = region_budget_pdfs[322]
+    service = _model(monkeypatch)
+    source = FileKnowledgeSource(
+        paths=[str(path)],
+        file_sources={str(path): SourceFileInput(document_id="guide", object_key="guide.pdf", source_file="guide.pdf")},
+        chunking_overrides=ChunkingOverrides(chunk_size=4000, overlap=0.15),
+        image_text=PdfRegionImageTextConfig(model="openai/gpt-5.4-mini", max_regions=2),
+        tenant_id="syncly",
+    )
+    target = file_source.logger.logger
+    target.addHandler(caplog.handler)
+    try:
+        assert [document async for document in source.load()] == []
+    finally:
+        target.removeHandler(caplog.handler)
+    reason = "The file exceeds its 2-region image processing budget; split the document"
+    assert source.extraction_errors == {"guide.pdf": reason}
+    record = next(record for record in caplog.records if record.message == "Knowledge-base source extraction failed")
+    assert record.data == {
+        "source_file": "guide.pdf",
+        "error_type": "ImageTextExtractionError",
+        "error_message": reason,
+    }
+    assert service.create_chat_completion.await_count == 0
 
 
 async def test_pdf_images_are_complete_page_scoped_evidence_and_duplicate_pages_share_one_call(tmp_path, monkeypatch):

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import re
 import threading
 
 from pydantic import ValidationError
 import pytest
 
+from framework.knowledge import chunking
 from framework.knowledge.chunking import (
     BaseChunker,
     ChunkingConfig,
@@ -14,11 +18,13 @@ from framework.knowledge.chunking import (
     LengthFunction,
     RecursiveChunker,
     extract_chunk_provenance,
+    get_document_type_config,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
 )
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.metadata_extractor import DocumentMetadata
+from framework.utils.token_count import count_text_tokens
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
@@ -144,6 +150,73 @@ async def test_isolated_json_chunking_preserves_invalid_document_error():
     )
 
 
+_EMBEDDING_INPUT_TOKEN_LIMIT = 8192  # amazon.titan-embed-text-v2:0 rejects larger inputs with a 400.
+
+
+def _json_chunker_from_document_type_defaults() -> BaseChunker:
+    return DocumentSplitter.create_chunker(get_document_type_config("json"))
+
+
+def test_json_strategy_splits_a_large_nested_list_into_embeddable_chunks() -> None:
+    """A list inside an object stayed one chunk larger than the embedder accepts."""
+    documents = [{"id": f"doc-{i}", "body": f"Body sentence number {i}. " * 60} for i in range(45)]
+    text = json.dumps({"metadata": {"name": "Support knowledge"}, "documents": documents})
+    assert count_text_tokens(text) > _EMBEDDING_INPUT_TOKEN_LIMIT
+    chunker = _json_chunker_from_document_type_defaults()
+
+    chunks = chunker.chunk_text(text, {"source_file": "support.json"})
+
+    assert len(chunks) > 1
+    assert max(count_text_tokens(chunk.content) for chunk in chunks) <= chunker.config.max_tokens_per_chunk
+    for chunk in chunks:
+        json.loads(chunk.content)
+    indexed_ids = {doc_id for chunk in chunks for doc_id in re.findall(r"doc-\d+", chunk.content)}
+    assert indexed_ids == {f"doc-{i}" for i in range(45)}
+
+
+@pytest.mark.parametrize("top_level_array", [False, True])
+def test_json_strategy_handles_a_leading_utf8_bom(top_level_array: bool) -> None:
+    documents = [{"id": f"doc-{i}", "body": "café 汉字 " * 40} for i in range(40)]
+    text = json.dumps(documents if top_level_array else {"documents": documents}, ensure_ascii=False)
+    chunker = _json_chunker_from_document_type_defaults()
+    metadata = {"source_file": "bom.json"}
+
+    chunks = chunker.chunk_text("\ufeff" + text, metadata)
+
+    assert len(chunks) > 1
+    assert [chunk.content for chunk in chunks] == [chunk.content for chunk in chunker.chunk_text(text, metadata)]
+    assert any("café 汉字" in chunk.content for chunk in chunks)
+
+
+def test_json_strategy_splits_a_single_oversized_string_value_as_text() -> None:
+    """The JSON splitter cannot break one scalar, so a long string must be split as text to stay embeddable."""
+    text = json.dumps({"body": " ".join(f"word{i}" for i in range(6000))})
+    chunker = _json_chunker_from_document_type_defaults()
+
+    chunks = chunker.chunk_text(text, {"source_file": "long.json"})
+
+    assert len(chunks) > 1
+    assert max(count_text_tokens(chunk.content) for chunk in chunks) <= chunker.config.max_tokens_per_chunk
+    assert "word0" in chunks[0].content
+    assert "word5999" in chunks[-1].content
+    # Re-split pieces overlap so text spanning a boundary stays retrievable from either side.
+    assert chunks[0].content.rsplit(" ", 1)[-1] in chunks[1].content
+
+
+def test_json_strategy_splits_deeply_nested_json_as_text() -> None:
+    """Nesting past the JSON splitter's recursion depth must not fail the file."""
+    depth = 600
+    text = '{"a":' * depth + json.dumps(" ".join(f"word{i}" for i in range(4000))) + "}" * depth
+    chunker = _json_chunker_from_document_type_defaults()
+
+    chunks = chunker.chunk_text(text, {"source_file": "deep.json"})
+
+    assert len(chunks) > 1
+    assert max(count_text_tokens(chunk.content) for chunk in chunks) <= chunker.config.max_tokens_per_chunk
+    assert "word0" in chunks[0].content
+    assert "word3999" in chunks[-1].content
+
+
 def test_character_strategy_windows_count_the_configured_unit() -> None:
     """``chunk_size`` means tokens for a token-measured config, as it does for every other strategy."""
     chunker = DocumentSplitter.create_chunker(
@@ -204,23 +277,21 @@ def test_incremental_file_chunking_uses_full_ingestion_config() -> None:
     assert kb._create_source().chunking_overrides == kb._chunking_overrides()
 
 
-# Tiny page 1, huge page 2: a char-proportional estimate would place early
-# page-2 chunks on page 1, so these tests catch any fabricated derivation.
-_PAGE_MARKED_TEXT = "\n\n--- Page 1 ---\n\nA.\n\n--- Page 2 ---\n\n" + ("word " * 1000)
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+@pytest.mark.parametrize("marker_index", [0, 1, 2])
+def test_extract_chunk_provenance_uses_marker_positions(offset: int, marker_index: int) -> None:
+    # Page labels need not increase; a chunk spanning markers belongs to its start page.
+    text = "preface\n--- Page 7 ---\na\n--- Page 3 ---\nb\n--- Page 11 ---\nc"
+    positions = [match.start() for match in re.finditer(r"^--- Page", text, re.MULTILINE)]
+    start = positions[marker_index] + offset
+    expected_page = [7, 3, 11][max(0, marker_index - (offset < 0))]
 
-
-def test_extract_chunk_provenance_derives_page_from_nearest_preceding_marker() -> None:
-    early_page_two = _PAGE_MARKED_TEXT.index("word ")
-
-    provenance = extract_chunk_provenance(_PAGE_MARKED_TEXT, chunk_start=early_page_two, chunk_end=early_page_two + 50)
-
-    assert provenance["page_number"] == 2
-
-
-def test_extract_chunk_provenance_uses_first_marker_before_any_marker() -> None:
-    provenance = extract_chunk_provenance(_PAGE_MARKED_TEXT, chunk_start=0, chunk_end=10)
-
-    assert provenance["page_number"] == 1
+    assert extract_chunk_provenance(text, start, len(text)) == {
+        "chunk_position": start,
+        "chunk_end_position": len(text),
+        "chunk_length": len(text) - start,
+        "page_number": expected_page,
+    }
 
 
 def _multi_page_text() -> str:
@@ -325,3 +396,57 @@ async def test_chunk_text_with_metadata_runs_sync_chunker_off_event_loop() -> No
     assert chunks[0].content == "hello"
     assert chunker.worker_thread is not None
     assert chunker.worker_thread != event_loop_thread
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marked", [False, True])
+async def test_provenance_scans_document_once_without_blocking_event_loop(
+    monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    text = "word " * 3200
+    if marked:
+        text = "--- Page 7 ---\n" + text + "\n--- Page 3 ---\n" + text
+    pattern = chunking._PAGE_MARKER_RE
+    loop = asyncio.get_running_loop()
+    heartbeat = threading.Event()
+    scanned_characters = 0
+    progressed_during_scan = False
+
+    class ObservedPageMarkers:
+        def finditer(self, source: str):
+            nonlocal scanned_characters, progressed_during_scan
+            scanned_characters += len(source)
+            if scanned_characters == len(source):
+                # Hold the real scan until the loop services another callback. The timeout
+                # only prevents a regressed, blocked loop from deadlocking the test.
+                loop.call_soon_threadsafe(heartbeat.set)
+                progressed_during_scan = heartbeat.wait(timeout=2)
+            return pattern.finditer(source)
+
+    monkeypatch.setattr(chunking, "_PAGE_MARKER_RE", ObservedPageMarkers())
+    chunker = DocumentSplitter.create_chunker(
+        ChunkingConfig(
+            strategy=ChunkingStrategy.CHARACTER, length_function=LengthFunction.CHARACTER, chunk_size=256, overlap=0
+        )
+    )
+    chunks = await chunker.chunk_text_with_metadata(text, metadata={"source_file": "guide.txt"})
+
+    assert progressed_during_scan, "provenance blocked the event loop"
+    assert scanned_characters == len(text), "document rescanned for each chunk"
+    assert len(chunks) == (len(text) + 255) // 256
+    for index, chunk in enumerate(chunks):
+        start = index * 256
+        end = min(start + 256, len(text))
+        assert chunk.content == text[start:end]
+        assert chunk.metadata == {
+            "source_file": "guide.txt",
+            "chunk_strategy": "character",
+            "chunk_index": index,
+            "total_chunks": len(chunks),
+            "chunk_position": start,
+            "chunk_end_position": end,
+            "chunk_length": end - start,
+            "prev_chunk_id": chunks[index - 1].id if index else None,
+            "next_chunk_id": chunks[index + 1].id if index + 1 < len(chunks) else None,
+            **({"page_number": 7 if start < text.index("--- Page 3 ---") else 3} if marked else {}),
+        }

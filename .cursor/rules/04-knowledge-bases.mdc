@@ -16,7 +16,10 @@ Advanced RAG system under `framework/knowledge/`.
 - `access_policy.py` — shared owner/public/admin read-policy helpers
 - `search_config.py` / `search_models.py` — search configuration and models
 - `kb_config.py` — KB configuration
-- `chunking.py` — intelligent text segmentation
+- `chunking.py` — intelligent text segmentation. The JSON strategy splits objects and arrays (at any depth),
+  accepts a leading UTF-8 BOM, and never emits a chunk over `max_tokens_per_chunk` (measured with `cl100k_base`),
+  because embedding providers reject oversized inputs (Titan v2 accepts at most 8,192 tokens) and one rejected
+  chunk fails the document. Invalid JSON and bare scalars still fail the file with a `ChunkingError`.
 - `metadata_extractor.py` — rich metadata generation
 - `kb_persistence.py` — KB manifest persistence
 - `constants.py` / `distance.py` / `utils.py` — shared utilities

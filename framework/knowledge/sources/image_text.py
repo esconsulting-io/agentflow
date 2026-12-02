@@ -10,6 +10,11 @@ from uuid import uuid4
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+# Distinct rendered image regions one PDF may send to the vision model. A finite total-file cap is checked during
+# preflight, before any provider call; a 330-page guide with ~320 distinct regions fits. Stored policies keep the
+# value they were created with.
+DEFAULT_PDF_MAX_REGIONS = 512
+
 
 class PdfPageImageTextConfig(BaseModel):
     """Persist the original whole-page policy for explicitly pinned indexes."""
@@ -28,7 +33,7 @@ class PdfRegionImageTextConfig(BaseModel):
 
     version: Literal["pdf-region-v2", "pdf-region-v3"] = "pdf-region-v2"
     model: str = Field(min_length=1)
-    max_regions: int = Field(default=64, ge=1, le=1000)
+    max_regions: int = Field(default=DEFAULT_PDF_MAX_REGIONS, ge=1, le=1000)
 
 
 class PdfTableRegionImageTextConfig(BaseModel):
@@ -38,7 +43,7 @@ class PdfTableRegionImageTextConfig(BaseModel):
 
     version: Literal["pdf-region-v4"] = "pdf-region-v4"
     model: str = Field(min_length=1)
-    max_regions: int = Field(default=64, ge=1, le=1000)
+    max_regions: int = Field(default=DEFAULT_PDF_MAX_REGIONS, ge=1, le=1000)
 
 
 class PdfDetailRegionImageTextConfig(BaseModel):
@@ -48,7 +53,7 @@ class PdfDetailRegionImageTextConfig(BaseModel):
 
     version: Literal["pdf-region-v5"] = "pdf-region-v5"
     model: str = Field(min_length=1)
-    max_regions: int = Field(default=64, ge=1, le=1000)
+    max_regions: int = Field(default=DEFAULT_PDF_MAX_REGIONS, ge=1, le=1000)
     representation: Literal["pixel-repeat-detail-v1"] = "pixel-repeat-detail-v1"
 
 
