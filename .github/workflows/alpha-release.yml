@@ -112,9 +112,9 @@ jobs:
           expected_sha="$(jq -r .source_sha dist/alpha/core-release.json)"
           actual_sha="$(gh api "repos/$GH_REPO/commits/$ALPHA_TAG" --jq .sha)"
           test "$actual_sha" = "$expected_sha"
-          test "$(jq -r .source_ref dist/alpha/core-release.json)" = refs/heads/alpha/shared
+          test "$(jq -r .source_ref dist/alpha/core-release.json)" = refs/heads/main
           test "$(jq -r .shared_head_sha dist/alpha/core-release.json)" = "$expected_sha"
-          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/alpha/shared" --jq .object.sha)"
+          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
           test "$shared_sha" = "$expected_sha"
           # create fails if a release already exists; never use upload --clobber.
           # Enable immutable releases in repository settings before the first tag.
@@ -126,7 +126,7 @@ jobs:
             --title "Core $ALPHA_TAG" --generate-notes "${notes_range[@]}" \
             --notes "Core package from \`$GITHUB_SHA\`. Consumer deployment is separate."
           # A shared-branch advance during upload leaves this version reserved as a draft.
-          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/alpha/shared" --jq .object.sha)"
+          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
           test "$shared_sha" = "$expected_sha"
           gh release edit "$ALPHA_TAG" --draft=false
           immutable="$(gh api "repos/$GH_REPO/releases/tags/$ALPHA_TAG" --jq '.immutable')"

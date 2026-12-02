@@ -4,61 +4,36 @@
 Production AI agent framework: FastAPI backend, modular agents with tool-sharing, knowledge base (RAG), real-time streaming. No frontend in this repo.
 
 ## Companion Repo Context
-- **Core alphas**: Honeycomb and Syncly alpha feature/fix PRs target `alpha/shared`.
-  Follow the shared release workflow below and preserve both consumer baselines.
-- **AgentFlow Core**: canonical `esconsulting-io/agentflow`; stable upstream work uses
-  the default branch. Customer content belongs in `AgentFlowExtension` packages.
+- **AgentFlow Core**: canonical `esconsulting-io/agentflow`. All Core work, for Honeycomb, Syncly and everyone
+  else, branches from and targets `main` (the former `alpha/shared`; the old `main` is archived as
+  `archive/main-2026-11`). Customer content belongs in `AgentFlowExtension` packages.
 - Client applications (a web UI and the application API that owns records and mentions) live in their own
   repositories. Cross-repo agent-chat work usually spans client mention UI, application data providers, and AgentFlow
   runtime hydration/enrichment.
 
-## Shared Core alpha PR and delivery process
+## Releases and delivery
 
-All Honeycomb and Syncly Core alpha work branches from and targets `alpha/shared`
-in canonical `esconsulting-io/agentflow`. Fetch the branch before starting. Stable
-upstream work uses the default branch; SDK prereleases follow their separate process.
-Neither alpha version ordering nor commit ancestry alone proves that another release
-line's behavior survived.
+`docs/releasing.md` is the release process. In short:
 
-Follow the current [shared alpha release workflow](https://github.com/SynclyUS/syncly-engineering-plugin/blob/main/organization/skills/agentflow-alpha-release/SKILL.md)
-and its publication/pin reference directly from `main`; installation is not required.
-This supersedes older repo-local instructions permitting release from any branch or
-using the legacy Syncly integration branch as a publishing source.
+- **Releases are cut by a workflow, never by hand.** Dispatch **Release cut** (`.github/workflows/release-cut.yml`)
+  on `main`. It picks the next number, refuses a commit that is already released, builds and smoke-tests the exact
+  commit, and has the release App create the tag; the tag publishes the immutable release with generated notes.
+  Never choose a version number, push a `v*` tag, move a tag or replace release assets.
+- **Experiments use previews, not alphas.** Dispatch **Preview build** (`.github/workflows/preview-build.yml`) on
+  any branch. A preview (`X.Y.Z.devN+g<sha>`) may go anywhere except production. If its summary lists migrations
+  that are not on `main`, never run it against a shared database. Previews expire and are not rollback targets.
+- **Migrations**: preserve historical migration bytes; prove upgrades on a disposable database before merging a
+  migration. Do not reset or stamp tenants.
+- **Consumers**: Syncly and Honeycomb pin an exact version (without `v`) in `agentflow-package.lock`. Prepare a
+  separate adoption PR per requested consumer against the same release, and verify it against the published
+  artifacts. Do not change an unrequested consumer's pin.
 
-Before selecting a release:
-
-1. Read Core and both consumer repositories' current instructions, pins, manifests,
-   compatibility receipts and workflows. Required baselines include both adopted
-   releases, the latest alpha on each legacy line, the latest shared alpha, the
-   fetched shared head, and any unreconciled legacy branch work.
-2. Run the workflow's read-only lineage checker against every required baseline.
-   Review complete two-tree patches and classify removals, replacements, configuration,
-   dependencies and migrations. Preserve both consumers' behavior; intentional removals
-   require explicit reviewed scope. Preserve historical migration bytes and prove both
-   populated upgrade paths on disposable databases. Do not reset or stamp tenants.
-3. Verify Core checks, release contracts, an unpublished installed sample wheel and
-   both consumer compositions. Record the reviewed candidate tree and recheck the
-   eventual merged head against it. Stop for missing evidence or failed compatibility.
-4. Immediately before tagging, refresh all baselines and `origin/alpha/shared`.
-   Publish one unused immutable alpha from only its exact verified merged head through
-   `.github/workflows/alpha-release.yml`. Never move tags or replace release assets.
-5. Prepare separate adoption PRs for requested consumers against that same shared
-   release. `agentflow-package.lock` selects the exact version without `v`; retained
-   `agentflow-source.lock` is a separate legacy source-mode pin. Verify each requested
-   composition against the published artifacts and its current PR head.
-
-A merge that automatically deploys is a rollout action. Syncly extensions `main`
-merges start qualification, immutable image publication and the monitored dev-next
-infrastructure rollout; Core merge or alpha publication alone does not deploy Syncly.
-Follow the current consumer publishing workflows, including exact-digest verification
-and reviewed recovery paths. Never dispatch infrastructure directly. Honeycomb adoption
-and promotion remain separate; do not change an unrequested consumer pin.
-
-Report Core PR/merge, shared alpha publication, per-consumer pin/merge, image publication,
-infrastructure rollout and live verification separately, including exact source SHAs,
-hashes, run URLs and unresolved checks. Preparing a release does not authorize merge or
-deployment. Production promotion requires explicit authorization. `CLAUDE.md` links here;
-maintain canonical instructions rather than duplicating them.
+A merge that automatically deploys is a rollout action. Syncly extensions `main` merges start qualification,
+immutable image publication and the monitored dev-next rollout; a Core merge or release alone deploys nothing.
+Never dispatch infrastructure directly. Report the Core PR, release, each consumer pin, image publication, rollout
+and live verification separately, with exact SHAs, versions and run URLs. Preparing a release does not authorize a
+merge or deployment, and production promotion requires explicit authorization. `CLAUDE.md` links here; maintain
+canonical instructions rather than duplicating them.
 
 Keep local investigation notes and generated evidence in an ignored `.scratch/` directory or outside the checkout.
 

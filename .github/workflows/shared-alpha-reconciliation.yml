@@ -2,7 +2,7 @@ name: Shared alpha reconciliation
 
 on:
   pull_request:
-    branches: [alpha/shared]
+    branches: [main]
     paths:
       - 'migrations/**'
       - 'framework/extensions/migrations.py'

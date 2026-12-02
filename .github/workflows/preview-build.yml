@@ -41,20 +41,10 @@ jobs:
         with:
           version: '0.13.4'
 
-      - name: Find the release branch
-        id: release-branch
-        run: |
-          # alpha/shared is the release line until it is renamed to main.
-          if git rev-parse --verify --quiet origin/alpha/shared > /dev/null; then
-            echo "ref=origin/alpha/shared" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=origin/main" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build the preview
         env:
           INPUT_COMMIT: ${{ inputs.commit }}
-          RELEASE_BRANCH: ${{ steps.release-branch.outputs.ref }}
+          RELEASE_BRANCH: origin/main
           # A PR run builds the PR head, not GitHub's merge commit.
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |

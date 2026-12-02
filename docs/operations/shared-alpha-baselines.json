@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "shared_branch": "alpha/shared",
+  "shared_branch": "main",
   "shared_anchor_sha": "4be57a8d6a0da39072390c65c44abfbe76ef8b3c",
   "consumers": [
     {

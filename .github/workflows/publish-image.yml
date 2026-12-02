@@ -1,7 +1,7 @@
 name: Publish Image
 
-# Manual only. This used to run on every push to main and dispatch an ES dev deploy. alpha/shared is about to
-# become main (docs/releasing.md, stage 0), and an automatic deploy would move ES dev from migration 0271 to
+# Manual only. This used to run on every push to main and dispatch an ES dev deploy. When alpha/shared
+# became main (docs/releasing.md, stage 0), an automatic deploy would have moved ES dev from migration 0271 to
 # 0394 without anyone choosing to. Dispatch it by hand for dev or prod.
 on:
   workflow_dispatch:

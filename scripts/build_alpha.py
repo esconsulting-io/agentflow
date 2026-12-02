@@ -28,10 +28,10 @@ def alpha_base(tag: str) -> str:
 def verify_shared_head(source_sha: str) -> None:
     """Refuse publication of a feature, legacy, or superseded shared commit."""
     shared = json.loads(
-        subprocess.check_output(["gh", "api", "repos/esconsulting-io/agentflow/git/ref/heads/alpha/shared"], text=True)
+        subprocess.check_output(["gh", "api", "repos/esconsulting-io/agentflow/git/ref/heads/main"], text=True)
     )["object"]["sha"]
     if shared != source_sha:
-        raise ValueError(f"Publish only the current alpha/shared head: expected {shared}, selected {source_sha}")
+        raise ValueError(f"Publish only the current main head: expected {shared}, selected {source_sha}")
 
 
 def write_release_manifest(output: Path, *, tag: str, source_sha: str, shared_head_sha: str | None = None) -> None:
@@ -58,7 +58,7 @@ def write_release_manifest(output: Path, *, tag: str, source_sha: str, shared_he
         "files": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
     }
     if shared_head_sha is not None:
-        manifest["source_ref"] = "refs/heads/alpha/shared"
+        manifest["source_ref"] = "refs/heads/main"
         manifest["shared_head_sha"] = shared_head_sha
     (output / "core-release.json").write_text(json.dumps(manifest, indent=2) + "\n")
 

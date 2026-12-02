@@ -34,7 +34,7 @@ class AlphaArtifactsTest(unittest.TestCase):
             manifest = json.loads((output / "core-release.json").read_text())
             self.assertEqual(manifest["version"], "0.3.0a12")
             self.assertEqual(manifest["source_sha"], "a" * 40)
-            self.assertEqual(manifest["source_ref"], "refs/heads/alpha/shared")
+            self.assertEqual(manifest["source_ref"], "refs/heads/main")
             self.assertEqual(manifest["shared_head_sha"], "a" * 40)
             self.assertEqual(
                 manifest["files"],
@@ -53,5 +53,5 @@ class AlphaArtifactsTest(unittest.TestCase):
             "scripts.build_alpha.subprocess.check_output", return_value=json.dumps({"object": {"sha": "a" * 40}})
         ):
             verify_shared_head("a" * 40)
-            with self.assertRaisesRegex(ValueError, "current alpha/shared head"):
+            with self.assertRaisesRegex(ValueError, "current main head"):
                 verify_shared_head("b" * 40)

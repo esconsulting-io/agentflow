@@ -14,10 +14,10 @@ on:
   # Register the dispatcher with Actions without requiring a default-branch copy.
   # Registration runs cannot publish: the release job is dispatch-only.
   push:
-    branches: [alpha/shared]
+    branches: [main]
     paths: ['.github/workflows/release-cut.yml']
   pull_request:
-    branches: [alpha/shared]
+    branches: [main]
     paths: ['.github/workflows/release-cut.yml']
 
 permissions:
@@ -40,10 +40,9 @@ jobs:
         env:
           REF: ${{ github.ref }}
         run: |
-          # The publish job accepts only the current alpha/shared head (docs/releasing.md). The branch-retirement
-          # transition PR switches this, the publisher and the build check to main together.
-          if [ "$REF" != refs/heads/alpha/shared ]; then
-            echo "::error::Cut releases from alpha/shared, not $REF. Use Preview build for anything else."
+          # The publish job accepts only the current main head (docs/releasing.md).
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Cut releases from main, not $REF. Use Preview build for anything else."
             exit 1
           fi
 
@@ -80,7 +79,7 @@ jobs:
           TAG: ${{ steps.plan.outputs.tag }}
           SHA: ${{ steps.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
-        # --shared-release refuses a commit that is no longer the alpha/shared head, as publishing will.
+        # --shared-release refuses a commit that is no longer the main head, as publishing will.
         run: python scripts/build_alpha.py --tag "$TAG" --commit "$SHA" --output dist/alpha --shared-release
 
       - name: Install outside the core checkout

@@ -207,7 +207,11 @@ protections and the release instructions together, and records:
 Consumers are unaffected: Syncly and Honeycomb pin release tags (`v0.3.0aN`), not a branch, and tags do not move on a
 rename.
 
-**Qualified when:** the first alpha cut from the new `main` is adopted by Syncly and Honeycomb, and no PR merges into
+**Status 2026-12-02:** 0.1 done (#2674). 0.2 done: Alec stopped pushing old `main` to the Xplor mirror, which stays
+at `25ef3a6d8` (migration `0271`). Old `main`'s last fixes (#2547, #2678, #2679, #2682) are forward-ported in #2702;
+#2680 is dropped because #2421 deleted the code it patched. 0.3 is the transition PR that carries this status.
+
+**Qualified when:** the first alpha cut from the new `main` is adopted by Syncly, and no PR merges into
 `legacy/main-2026-11`.
 
 ### Stage 1: stop picking numbers by hand (no consumer change)
@@ -230,8 +234,14 @@ There is no 1.5 any more: the failing Provider Catalog Contract job is a schedul
 Admin steps after merge: create the App, create the `release` environment, run `protection.py --apply` (only after
 1.7 has merged).
 
-**Qualified when:** three consecutive alphas are cut by the workflow and adopted by both Syncly and Honeycomb; a test
-tag pushed by a person is rejected by the ruleset; a second cut of an already-released SHA is refused.
+**Qualified when:** three consecutive alphas are cut by the workflow and adopted by Syncly; a test tag pushed by a
+person is rejected by the ruleset; a second cut of an already-released SHA is refused.
+
+**Status 2026-12-02:** the App, the `release` environment and the tag rulesets are live. #2703 registered Release cut
+on `alpha/shared` (dispatch needs a registered workflow) and #2704 made the App push the tag with git, because a tag
+created through the API did not start publication: `v0.3.0a213` is that tag, with no release, and the number is
+skipped. `v0.3.0a214` (`2a12267b0`) is the first workflow cut, published and pinned by Syncly. Hand-tag rejection and
+the duplicate-cut refusal are not yet exercised.
 
 ### Stage 2: e2e tests on `main`, and cleanup
 
@@ -321,10 +331,10 @@ promoted from a qualified rc.
 | D2 | First non-alpha version | `0.3.0` via `0.3.0rcN` | Continues today's numbers; `0.x` because the extension surface is not yet a contract | Release owner sign-off |
 | D3 | Squash the migration baseline | No, not before 1.0 | Every consumer upgrades along the chain | Confirm |
 | D4 | PyPI / npm names and scopes | Keep `agentflow-backend` (free on PyPI; `agentflow` is taken). npm `@useagentflow` exists on npmjs; ownership unknown | No consumer churn | Who owns `@useagentflow` on npmjs; whether to rename before 1.0 |
-| D5 | Cadence and release owner | Section 4; owner Ghvstcode | Matches consumer adoption speed | Owner and backup named |
-| D6 | ES dev auto-deploy from `main` | Remove the dispatch | It cannot succeed under agentflow-infra's composition rule | Confirm Honeycomb no longer wants it |
+| D5 | Cadence and release owner | **Decided 2026-12-02:** owner Tobi (Ghvstcode), backup Alec; cadence per section 4 | Matches consumer adoption speed | — |
+| D6 | ES dev auto-deploy from `main` | **Decided 2026-12-02:** remove the dispatch; Honeycomb does not need it | It cannot succeed under agentflow-infra's composition rule | — |
 | D7 | Private pre-releases | Private GitHub Releases on the same line | One line, no second branch | Confirm |
-| D8 | Xplor migration owner | Unassigned | Needs someone with Xplor environment access | Name an owner |
+| D8 | Xplor migration owner | Not needed while Xplor stays frozen on the mirror | Only an upgrade off `0271` needs someone with Xplor environment access | Revisit if Xplor ever upgrades Core |
 
 ## 7. Open questions
 
@@ -379,18 +389,16 @@ Before activation, a repository administrator must enable **immutable releases**
 repository is private, a consumer needs read access to its contents/releases through a GitHub App token or
 fine-grained token. Keep that token in CI secrets or the developer's credential store. Nothing in a running container needs it.
 
-The release source is the exact verified merged head of `alpha/shared` in
-`esconsulting-io/agentflow`. Follow the [shared Core release process](../AGENTS.md#shared-core-alpha-pr-and-delivery-process)
-for lineage, consumer qualification, release authorization and tag selection.
-After an authorized tag, the workflow checks the current shared head during
-build and again at publication. The prerelease contains the installed-runtime
+The release source is the current head of `main` in `esconsulting-io/agentflow`, cut by the Release cut workflow
+(see [Releases and delivery](../AGENTS.md#releases-and-delivery)). The workflow checks the current `main` head when it
+builds and again at publication. The prerelease contains the installed-runtime
 wheel, `core-requirements.txt` and `core-release.json`, including source
 provenance and asset hashes. Published assets and the tag
 are locked by GitHub. Existing releases are never overwritten; failed drafts are left for inspection, and retries
 use a new tag. Consumers reject mutable releases. Never move or reuse an alpha tag.
 
-Select an unused alpha version after refreshing the shared head and immutable release inventory. Each
-consumer adopts the published package through its own pin PR and deployment workflow.
+Release cut selects the next unused version. Each consumer adopts the published package through its own pin PR
+and deployment workflow.
 
 ### Retiring the shared alpha branch
 

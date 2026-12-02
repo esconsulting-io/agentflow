@@ -1,7 +1,7 @@
 # Shared Core alpha reconciliation
 
-`alpha/shared` is the integration branch for subsequent Honeycomb and Syncly Core
-alphas. Its initial anchor is the unchanged Syncly integration head
+`alpha/shared` (renamed to `main` in stage 0 of `docs/releasing.md`) was the integration branch for Honeycomb
+and Syncly Core alphas. Its initial anchor is the unchanged Syncly integration head
 `4be57a8d6a0da39072390c65c44abfbe76ef8b3c`, including the unpublished E1/E2/E4
 history changes from #2555. The reconciliation belongs in a reviewed PR against
 that branch. Creating the anchor does not merge this PR or publish a package.

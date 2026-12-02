@@ -80,7 +80,7 @@ provider-attempt and usage-outbox machinery, including user/funder/run budgets. 
 separately from the admitted billing model. Unknown receipts retain financial uncertainty and are not free retries.
 
 Migration `0383_decision_models` adds the nullable default only; existing workflows and defaults are unchanged.
-Consumer adoption requires a published immutable shared alpha. Follow `AGENTS.md`: Core PRs target `alpha/shared`;
+Consumer adoption requires a published immutable shared alpha. Follow `AGENTS.md`: Core PRs target `main`;
 Core merge and publication do not deploy a consumer. Stop new decision submissions before rollback; retain all
 operation/results and financial evidence. Do not downgrade tenant databases as part of image rollback.
 

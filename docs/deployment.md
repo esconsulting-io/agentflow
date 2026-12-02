@@ -6,7 +6,7 @@ the Make targets and scripts below.
 
 ## Shared Core alpha delivery
 
-Syncly and Honeycomb share the Core alpha published from `alpha/shared`. An extensions pin selects the package for each deployment. The release instructions cover lineage checks, compatibility evidence, publication and adoption. [Shared Core alpha PR and delivery process](../AGENTS.md#shared-core-alpha-pr-and-delivery-process)
+Syncly and Honeycomb share the Core alpha published from `main` by the Release cut workflow. An extensions pin selects the package for each deployment. The release instructions cover lineage checks, compatibility evidence, publication and adoption. [Releases and delivery](../AGENTS.md#releases-and-delivery)
 
 ## Local Full Stack
 
