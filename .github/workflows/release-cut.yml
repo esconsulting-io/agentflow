@@ -114,8 +114,10 @@ jobs:
           SHA: ${{ steps.plan.outputs.commit }}
         run: |
           set -euo pipefail
-          # Creating a ref that already exists fails, so a race can never move a tag.
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" > /dev/null
+          # Push with the release App so the tag push starts alpha-release.yml.
+          # A normal tag push cannot replace an existing tag; tag rules also disallow updates.
+          gh auth setup-git
+          git push origin "$SHA:refs/tags/$TAG"
           {
             echo "## Cut $TAG"
             echo
