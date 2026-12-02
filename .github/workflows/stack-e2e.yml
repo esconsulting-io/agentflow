@@ -1,0 +1,316 @@
+name: Stack E2E
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && format('Bugspray request {0}', fromJSON(inputs.request_json).requestId) || format('Stack E2E PR {0}', github.event.pull_request.number) }}
+
+# pull_request (same-repo PRs to main, not drafts; not a required check):
+#   - stack: the full stack E2E suite (stack-e2e-full.yml) against the PR head,
+#     on a disposable stack: API + worker processes from the PR's code, Postgres,
+#     Redis, LocalStack, the scripted provider and a fake HTTPS internet.
+#   - registered suites: every Bugspray registered suite (.bugspray/suites.json)
+#     still collects, and every end-to-end module belongs to one.
+#
+# workflow_dispatch (profile=bugspray, from main only; the Bugspray broker
+# dispatches it as bugsprayio[bot]): runs every requested registered suite
+# (request.suiteIds; Bugspray only publishes a pass when all of them passed)
+# against the candidate commit and uploads bugspray-ci-<requestId>/result.json
+# (Bugspray apps/shared/suite-ci.ts suiteCiResultSchema). One stack, booted from
+# the candidate, serves every stack-* suite; the other suites run like ci.yml's
+# test-serial job against a disposable tenant provisioned from the candidate.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "docs/**"
+      - ".cursor/**"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Dispatch profile
+        type: choice
+        options: [bugspray]
+        default: bugspray
+      request_json:
+        description: Bugspray CI request (suiteCiRequestSchema); runs suiteIds at identity.candidate.headCommit
+        required: true
+      standing_policy_json:
+        description: Standing policy metadata from the dispatcher (accepted for the shared contract; not yet verified)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('stack-e2e-bugspray-{0}', fromJSON(inputs.request_json).requestId) || format('stack-e2e-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: true
+
+jobs:
+  stack:
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/stack-e2e-full.yml
+    with:
+      # The PR head, not the merge ref, so the stack serves the commit under review.
+      commit: ${{ github.event.pull_request.head.sha }}
+    permissions:
+      contents: read
+      actions: read
+
+  registered-suites:
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    name: registered suites collect
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    env:
+      # Collection imports test modules; nothing connects.
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+      DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
+      REDIS_URL: redis://localhost:6379/0
+      TENANT: syncly
+      DEV_AUTH_BYPASS: "true"
+      PLATFORM_LLM_API_KEY_SOURCE: environment
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked
+      - name: Check the registered suites still collect
+        run: scripts/run_registered_suite.sh --check
+
+  stack-e2e:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.profile == 'bugspray' && github.ref == 'refs/heads/main'
+    name: stack-e2e
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+          POSTGRES_DB: syncly
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      STATE_DIR: tests/stack_e2e/.stack
+      E2E_POSTGRES_URL: postgresql://agentflow:agentflow@127.0.0.1:5432
+      # Database 2: the test-serial suites below use 0 and 1.
+      E2E_REDIS_URL: redis://127.0.0.1:6379/2
+      E2E_BOOT_TIMEOUT: "270"
+      PLATFORM_LLM_API_KEY_SOURCE: environment
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the Bugspray request
+        id: request
+        env:
+          REQUEST_JSON: ${{ inputs.request_json }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          request = json.loads(os.environ["REQUEST_JSON"])
+          request_id = request["requestId"]
+          head = request["identity"]["candidate"]["headCommit"]
+          suites = request["suiteIds"]
+          if not re.fullmatch(r"[a-f0-9]{64}", request_id) or not re.fullmatch(r"[a-f0-9]{40}", head):
+              raise SystemExit("request_json needs a 64-hex requestId and a 40-hex identity.candidate.headCommit")
+          if not suites or not all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", s) for s in suites):
+              raise SystemExit("request_json needs suiteIds of suite keys")
+          stack = [s for s in suites if s.startswith("stack-")]
+          other = [s for s in suites if not s.startswith("stack-")]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"request_id={request_id}\nhead_sha={head}\n")
+              out.write(f"stack_suites={' '.join(stack)}\nother_suites={' '.join(other)}\n")
+          PY
+
+      - name: Check out the candidate commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.request.outputs.head_sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Sync the harness and candidate environments
+        run: |
+          uv sync --locked
+          (cd candidate && uv sync --locked)
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.8.3
+          cache: false
+
+      - name: Export Deno runtime path
+        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+
+      # ---------------------------------------------------------------- stack-* suites: one stack from the candidate
+      - name: Boot the stack from the candidate
+        if: steps.request.outputs.stack_suites != ''
+        timeout-minutes: 5
+        env:
+          E2E_APP_DIR: ${{ github.workspace }}/candidate
+        run: scripts/stack_e2e.sh up
+
+      - name: Run the stack suites
+        if: steps.request.outputs.stack_suites != ''
+        timeout-minutes: 20
+        env:
+          SUITE_APP_DIR: ${{ github.workspace }}/candidate
+          SUITES: ${{ steps.request.outputs.stack_suites }}
+        run: |
+          status=0
+          for suite in $SUITES; do
+            echo "::group::$suite"
+            scripts/run_registered_suite.sh "$suite" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+
+      - name: Summarize and stop the stack
+        if: always() && steps.request.outputs.stack_suites != ''
+        run: |
+          python3 scripts/stack_e2e_summary.py "$STATE_DIR" >>"$GITHUB_STEP_SUMMARY" || true
+          grep '^E2E_APP_COMMIT=' "$STATE_DIR/env" >>"$GITHUB_ENV" || true
+          scripts/stack_e2e.sh down
+
+      # ---------------------------------------------------------------- other suites: ci.yml test-serial tenant
+      - name: Use the ci.yml test-serial environment
+        # After the stack is down, so none of this reaches the stack's processes.
+        run: |
+          cat >>"$GITHUB_ENV" <<'EOF'
+          OPENAI_API_KEY=dummy-openai-key-for-testing
+          DATABASE_URL=postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
+          REDIS_URL=redis://localhost:6379/0
+          BUDGET_TEST_DATABASE_URL=postgresql://agentflow:agentflow@localhost:5432/syncly
+          BUDGET_TEST_REDIS_URL=redis://localhost:6379/1
+          RUNTIME_SESSION_TEST_DATABASE_URL=postgresql://agentflow:agentflow@localhost:5432/syncly
+          TENANT=syncly
+          ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY=1
+          ALLOW_USAGE_LATENCY_STAGES_TESTS_ON_SYNCLY=1
+          ALLOW_USAGE_METRICS_TESTS_ON_SYNCLY=1
+          ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY=1
+          DEV_AUTH_BYPASS=true
+          EOF
+
+      - name: Provision the disposable CI tenant
+        if: steps.request.outputs.other_suites != ''
+        working-directory: candidate
+        run: |
+          uv run alembic upgrade head
+          uv run python scripts/sync_system_catalog.py
+          uv run python - <<'PY'
+          import os
+          import psycopg
+          url = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+          with psycopg.connect(url) as connection:
+              row = connection.execute(
+                  "SELECT EXISTS(SELECT 1 FROM pg_roles "
+                  "WHERE rolname='agentflow_budget_recovery' "
+                  "AND pg_has_role(session_user, oid, 'MEMBER'))"
+              ).fetchone()
+              if row != (True,):
+                  raise RuntimeError("Normal migrations did not provision financial recovery membership")
+          PY
+
+      - name: Cache semantic boundary model
+        if: steps.request.outputs.other_suites != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-semantic-${{ hashFiles('candidate/framework/knowledge/constants.py') }}
+
+      - name: Prefetch semantic boundary model
+        if: steps.request.outputs.other_suites != ''
+        working-directory: candidate
+        run: uv run python scripts/prefetch_semantic_model.py
+
+      - name: Run the other registered suites
+        if: steps.request.outputs.other_suites != ''
+        timeout-minutes: 35
+        env:
+          SUITE_APP_DIR: ${{ github.workspace }}/candidate
+          PYTHONPATH: ${{ github.workspace }}/candidate
+          SUITES: ${{ steps.request.outputs.other_suites }}
+        run: |
+          status=0
+          for suite in $SUITES; do
+            echo "::group::$suite"
+            scripts/run_registered_suite.sh "$suite" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+
+      - name: Write the Bugspray result
+        if: always() && steps.request.outputs.request_id != ''
+        env:
+          REQUEST_JSON: ${{ inputs.request_json }}
+        run: |
+          export E2E_APP_COMMIT="${E2E_APP_COMMIT:-${{ steps.request.outputs.head_sha }}}"
+          python3 scripts/stack_e2e_result.py candidate/test-reports bugspray-ci/result.json
+
+      # ---------------------------------------------------------------- evidence
+      - name: Upload logs and JUnit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stack-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            tests/stack_e2e/.stack
+            candidate/test-reports
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the Bugspray result
+        if: always() && steps.request.outputs.request_id != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: bugspray-ci-${{ steps.request.outputs.request_id }}
+          path: bugspray-ci/result.json
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,1093 @@
+{
+  "schemaVersion": 1,
+  "repository": "esconsulting-io/agentflow",
+  "productId": "28749580-ef7f-41a3-aa37-84b92bb696d2",
+  "suites": [
+    {
+      "id": "platform-smoke",
+      "name": "Platform smoke and discovery",
+      "description": "Boot, health/readiness, OpenAPI contract, agent and model discovery via ASGI. Runs without provider keys; serial files need Postgres/Redis.",
+      "workflowIds": [
+        "104ed12c-cb2c-411f-82d5-17210fff0506",
+        "60d3182a-1375-4529-8652-26f20dcb5028",
+        "d46a0355-f6c8-435a-8f40-0b88cc63a59e",
+        "90185e20-6a84-4d6c-bc0f-b18d6b184aca"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "platform-smoke"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "tenancy-admin",
+      "name": "Tenancy isolation and admin reporting",
+      "description": "Cross-tenant and cross-user isolation plus admin usage and budget APIs on real PostgreSQL and Redis. Excludes funder/accounting internals and tenant provisioning.",
+      "workflowIds": [
+        "590ac129-c249-4c0d-baf4-f7a00dd95bd7",
+        "a9267eca-10f6-4073-9d55-46770679aaeb",
+        "a93cb40b-ffe0-4f45-9766-4c5226f71acf"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "tenancy-admin"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "chat-streaming",
+      "name": "Agent chat and streaming",
+      "description": "SSE chat lifecycle, stream middleware, failure persistence, capacity and sub-agent delegation with a fake provider transport. No paid LLM calls.",
+      "workflowIds": [
+        "24f7b0bf-9cc2-49d7-9a58-48032152f26e",
+        "e0d23f55-b115-4853-982c-0da54e15d92b",
+        "cae5b7df-d008-4fc2-a4ca-4fa61f8da6c5",
+        "8263cca3-823f-4550-be9d-37ef08aa0a12",
+        "0f04dcc0-49cd-4741-842f-6911f60fdbfa"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "chat-streaming"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "conversations-goals",
+      "name": "Conversations, goals and history",
+      "description": "Conversation list/search, timeline, management, sharing/access, live re-attach and conversation goals. test_conversations_endpoint.py spans all of these workflows.",
+      "workflowIds": [
+        "e38583e6-2c84-4efc-8248-2d981c96a7ec",
+        "5457fada-a5dd-43d2-bf6e-3dbcc4e49eb3",
+        "d77b018b-1592-4122-822d-b5a7578248f4",
+        "769beb10-d4ce-4f9a-8b01-d94172aa36eb",
+        "0f04dcc0-49cd-4741-842f-6911f60fdbfa",
+        "ea44b3d8-f6ce-4333-99f3-d6319f98d034",
+        "151089f6-5c8f-4589-8f0c-1b69282c51dc"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "conversations-goals"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "control-batches",
+      "name": "Cancellation, approvals and batch jobs",
+      "description": "Run and background-task cancellation, tool approval lifecycle and batch job processing. The agent-question workflow has no test and is intentionally not linked.",
+      "workflowIds": [
+        "803c0674-8b60-4379-afa7-97282831da1d",
+        "60ad593e-372f-4257-9bf1-8f7763d852f3",
+        "96baf7a4-140b-4b20-a20c-b975ff58d5e1",
+        "313e25c3-4de1-4936-be38-3285f4bf4aad",
+        "b93493a8-3714-449a-858e-0536bf615f17",
+        "61d12734-b0b5-415c-9fcf-3afa5870f14a"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "control-batches"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "knowledge-bases",
+      "name": "Knowledge base lifecycle and retrieval",
+      "description": "KB creation, ingestion custody, browse, update/reindex, catalog visibility and pgvector/FTS search on real PostgreSQL.",
+      "workflowIds": [
+        "efd18ef5-2a0f-446a-9a02-b7474b5e97b8",
+        "1fa75c8b-c301-4507-8dc9-b9b7893dff51",
+        "5d29a7ba-93be-4ffa-a84a-793d5f288085",
+        "4ce144d8-3d67-4957-a19b-0583d81b0a0e",
+        "09a936cd-f64b-4b64-83e5-0338dac4886a",
+        "e855a11c-0194-4b89-a277-7718ee232490"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "knowledge-bases"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "tools-mcp",
+      "name": "Tools, toolkits, skills and MCP",
+      "description": "Direct tool and sub-agent runs, tool catalog and assignment, customer toolkits in the Deno sandbox, skills and MCP server tools/resources against a local MCP server.",
+      "workflowIds": [
+        "24f7b0bf-9cc2-49d7-9a58-48032152f26e",
+        "cae5b7df-d008-4fc2-a4ca-4fa61f8da6c5",
+        "9d3dd7a5-b51a-47c6-b395-d16b7602dacc",
+        "1993b597-d687-431a-93ab-85d696439a2b",
+        "dcf8401d-852f-4590-96a6-1d4e26640bca",
+        "6f472b9f-9046-426b-9db0-410dcc3261ca",
+        "6d39d769-52cb-49fb-9704-57a8ea20b733",
+        "d07f6d3a-dfc7-4291-84e0-5d45a48109b3",
+        "6db0e1f4-5c9b-43b0-a5c5-48ff5b9000d0"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "tools-mcp"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        },
+        {
+          "id": "deno-runtime",
+          "version": "2.8.3",
+          "description": "Deno 2.8.3 on PATH exported as AGENTFLOW_DENO_PATH for the customer-toolkit sandbox worker."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "agent-config",
+      "name": "Agent, prompt and sub-agent configuration",
+      "description": "Agent parameters, Prompt Builder config/preview, prompt blocks, sub-agent creation and guardrail persistence. Live guardrail chat and Agent Lab endpoints are not in this suite.",
+      "workflowIds": [
+        "60d3182a-1375-4529-8652-26f20dcb5028",
+        "1e0ab85c-572a-479b-b9ef-a8be6a58d3f1",
+        "57e11c4b-cfe6-46d2-b6a4-0a247e684249",
+        "249c1ccb-70d0-4cd6-a9f8-4776c732e17a",
+        "eca1470c-a294-405f-9fd3-17df7f04c443",
+        "9f8ed700-25d4-44c8-851f-09ffafa365b0"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "agent-config"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "files-artifacts",
+      "name": "Attachments and artifacts",
+      "description": "Attachment upload/read/delete and ownership, file and vision handling in chat, artifact streaming with reflection gating, artifact editing and custom artifact types.",
+      "workflowIds": [
+        "4a880824-bb12-4e23-bb8f-70220d467740",
+        "6db0e1f4-5c9b-43b0-a5c5-48ff5b9000d0",
+        "707a6977-d05d-4b61-b74d-34864b9ecc6c",
+        "67831d92-9d04-4141-8ceb-776b3691a669",
+        "d46a0355-f6c8-435a-8f40-0b88cc63a59e"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "files-artifacts"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "settings-memory",
+      "name": "Providers, settings, memory and integrations",
+      "description": "Provider key/config endpoints, user chat settings and brand profile, memory CRUD/recall and consolidation, and native/custom API integrations.",
+      "workflowIds": [
+        "439b66e1-ceb6-4d94-a600-ab0847a01513",
+        "b796ee1d-93e9-469a-818c-a0770b171a3f",
+        "01e7de6d-ce03-4047-bcd9-2f4c206aa75b",
+        "b6b2bb12-f3c3-413e-88ba-2a7e643f67a0"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "settings-memory"
+      },
+      "fixtures": [
+        {
+          "id": "ci-disposable-tenant",
+          "version": "alembic-head",
+          "description": "Disposable tenant 'syncly' on the CI Postgres service: alembic upgrade head, scripts/sync_system_catalog.py, and the agentflow_budget_recovery role check, exactly as the test-serial job provisions it."
+        },
+        {
+          "id": "semantic-boundary-model",
+          "version": "framework-knowledge-constants",
+          "description": "HuggingFace semantic boundary model prefetched by scripts/prefetch_semantic_model.py (cache keyed on framework/knowledge/constants.py); loaded with local_files_only=True."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow ASGI app from the exact candidate commit, exercised in-process via httpx ASGITransport with DEV_AUTH_BYPASS=true and a dummy OPENAI_API_KEY (no paid provider calls)."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service (user/password agentflow, db syncly) reachable at DATABASE_URL."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at REDIS_URL (db 0) and BUDGET_TEST_REDIS_URL (db 1)."
+        }
+      ]
+    },
+    {
+      "id": "stack-platform",
+      "name": "Platform, tenancy and admin on the live stack",
+      "description": "tests/stack_e2e/test_platform.py and test_stack.py (stack smoke: API/worker liveness, bearer validation, streamed chat, history, sub-agent, worker-drained batch): health, readiness (including a throwaway API with its database down) and the OpenAPI contract; provision, serve and delete a tenant; cross-tenant and cross-user isolation; admin usage reports against recorded chat usage; tenant and user budget caps refusing a capped user before the model, all over HTTP against the booted API and worker.",
+      "workflowIds": [
+        "104ed12c-cb2c-411f-82d5-17210fff0506",
+        "590ac129-c249-4c0d-baf4-f7a00dd95bd7",
+        "8501e56a-94a0-4fa6-bf0f-e17109e9ae14",
+        "a9267eca-10f6-4073-9d55-46770679aaeb",
+        "a93cb40b-ffe0-4f45-9766-4c5226f71acf"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-platform"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run: alembic upgrade head, scripts/sync_system_catalog.py and worker budget-funder enrollment, as scripts/stack_e2e.sh up performs them."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API (WORKER_MODE=web) from the exact candidate commit, started by scripts/stack_e2e.sh and driven over real HTTP with DEV_AUTH_BYPASS=true."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "AgentFlow worker (WORKER_MODE=worker) from the candidate commit; enrolls the tenant budget funder that chat admission requires and runs the per-minute usage rollups."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; scripts/stack_e2e.sh creates a fresh tenant database per run."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service (E2E_REDIS_URL); SSE capacity leases and budget admission."
+        },
+        {
+          "service": "localstack-s3",
+          "revision": "compatible-baseline",
+          "description": "Tenant object-storage bucket on a localstack/localstack:4.14.0 S3 container started by scripts/stack_e2e.sh (or E2E_S3_ENDPOINT_URL); tenant provisioning and attachments use it."
+        },
+        {
+          "service": "scripted-llm-provider",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_llm_provider.py: OpenAI/Anthropic-compatible scripted model turns (tool calls, held and mid-stream-failing streams) and deterministic /v1/embeddings; no paid provider calls."
+        }
+      ]
+    },
+    {
+      "id": "stack-chat",
+      "name": "Agent chat and streaming on the live stack",
+      "description": "tests/stack_e2e/test_chat.py: streamed chat with ordered events, stored timeline and a follow-up that continues the first turn; a provider failing mid-stream surfaced as an SSE error and persisted as a partial; the per-user SSE capacity cap; delegation to a sub-agent that continues its own history on a later round, all over HTTP against the booted API.",
+      "workflowIds": [
+        "24f7b0bf-9cc2-49d7-9a58-48032152f26e",
+        "e0d23f55-b115-4853-982c-0da54e15d92b",
+        "cae5b7df-d008-4fc2-a4ca-4fa61f8da6c5",
+        "8263cca3-823f-4550-be9d-37ef08aa0a12"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-chat"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run: alembic upgrade head, scripts/sync_system_catalog.py and worker budget-funder enrollment, as scripts/stack_e2e.sh up performs them."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API (WORKER_MODE=web) from the exact candidate commit, started by scripts/stack_e2e.sh and driven over real HTTP with DEV_AUTH_BYPASS=true."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "AgentFlow worker (WORKER_MODE=worker) from the candidate commit; enrolls the tenant budget funder that chat admission requires and runs the per-minute usage rollups."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; scripts/stack_e2e.sh creates a fresh tenant database per run."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service (E2E_REDIS_URL); SSE capacity leases and budget admission."
+        },
+        {
+          "service": "localstack-s3",
+          "revision": "compatible-baseline",
+          "description": "Tenant object-storage bucket on a localstack/localstack:4.14.0 S3 container started by scripts/stack_e2e.sh (or E2E_S3_ENDPOINT_URL); tenant provisioning and attachments use it."
+        },
+        {
+          "service": "scripted-llm-provider",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_llm_provider.py: OpenAI/Anthropic-compatible scripted model turns (tool calls, held and mid-stream-failing streams) and deterministic /v1/embeddings; no paid provider calls."
+        }
+      ]
+    },
+    {
+      "id": "stack-settings",
+      "name": "Models, providers, settings, memory and integrations on the live stack",
+      "description": "tests/stack_e2e/test_settings.py: model catalog and tenant enablement; provider key save without echo, generation-config validation and helper models taking effect on the next chat; user chat settings patch and reset; memory CRUD with timezone-aware expiry and embedding-backed recall; native and custom API integrations with tool installation and a connection probe, all over HTTP against the booted API.",
+      "workflowIds": [
+        "90185e20-6a84-4d6c-bc0f-b18d6b184aca",
+        "439b66e1-ceb6-4d94-a600-ab0847a01513",
+        "b796ee1d-93e9-469a-818c-a0770b171a3f",
+        "01e7de6d-ce03-4047-bcd9-2f4c206aa75b",
+        "b6b2bb12-f3c3-413e-88ba-2a7e643f67a0"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-settings"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run: alembic upgrade head, scripts/sync_system_catalog.py and worker budget-funder enrollment, as scripts/stack_e2e.sh up performs them."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API (WORKER_MODE=web) from the exact candidate commit, started by scripts/stack_e2e.sh and driven over real HTTP with DEV_AUTH_BYPASS=true."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "AgentFlow worker (WORKER_MODE=worker) from the candidate commit; enrolls the tenant budget funder that chat admission requires and runs the per-minute usage rollups."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; scripts/stack_e2e.sh creates a fresh tenant database per run."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service (E2E_REDIS_URL); SSE capacity leases and budget admission."
+        },
+        {
+          "service": "localstack-s3",
+          "revision": "compatible-baseline",
+          "description": "Tenant object-storage bucket on a localstack/localstack:4.14.0 S3 container started by scripts/stack_e2e.sh (or E2E_S3_ENDPOINT_URL); tenant provisioning and attachments use it."
+        },
+        {
+          "service": "scripted-llm-provider",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_llm_provider.py: OpenAI/Anthropic-compatible scripted model turns (tool calls, held and mid-stream-failing streams) and deterministic /v1/embeddings; no paid provider calls."
+        }
+      ]
+    },
+    {
+      "id": "stack-knowledge",
+      "name": "Knowledge bases on the live stack",
+      "description": "tests/stack_e2e/test_knowledge.py: create from files and from a crawled local website, search and metadata filters, KB-scoped chat, browse and originals, replace/retry/reindex, catalog availability and agent assignment, all over HTTP against the booted API and worker.",
+      "workflowIds": [
+        "efd18ef5-2a0f-446a-9a02-b7474b5e97b8",
+        "1fa75c8b-c301-4507-8dc9-b9b7893dff51",
+        "5d29a7ba-93be-4ffa-a84a-793d5f288085",
+        "4ce144d8-3d67-4957-a19b-0583d81b0a0e",
+        "09a936cd-f64b-4b64-83e5-0338dac4886a",
+        "e855a11c-0194-4b89-a277-7718ee232490"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-knowledge"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run: alembic upgrade head, scripts/sync_system_catalog.py and worker budget-funder enrollment, as scripts/stack_e2e.sh up performs them."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API (WORKER_MODE=web) from the exact candidate commit, started by scripts/stack_e2e.sh and driven over real HTTP with DEV_AUTH_BYPASS=true."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "AgentFlow worker (WORKER_MODE=worker) from the candidate commit; runs KB creation, ingestion, refresh and reindex jobs."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; scripts/stack_e2e.sh creates a fresh tenant database per run."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service (E2E_REDIS_URL)."
+        },
+        {
+          "service": "localstack-s3",
+          "revision": "compatible-baseline",
+          "description": "Tenant object-storage bucket on a localstack/localstack:4.14.0 S3 container started by scripts/stack_e2e.sh (or E2E_S3_ENDPOINT_URL)."
+        },
+        {
+          "service": "scripted-llm-provider",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_llm_provider.py: OpenAI/Anthropic-compatible scripted model turns and deterministic hashed bag-of-words /v1/embeddings; no paid provider calls."
+        },
+        {
+          "service": "public-site-alias",
+          "revision": "compatible-baseline",
+          "description": "One globally routable address aliased onto the runner's loopback (E2E_PUBLIC_SITE_HOST) so the crawler's SSRF guard admits the test's local static site."
+        }
+      ]
+    },
+    {
+      "id": "stack-files",
+      "name": "Attachments and artifacts on the live stack",
+      "description": "tests/stack_e2e/test_files.py: attachment upload, read, download, isolation, delete and limits; chat with documents, images and paged large files; report artifact generation and editing; custom artifact types, all over HTTP against the booted API.",
+      "workflowIds": [
+        "4a880824-bb12-4e23-bb8f-70220d467740",
+        "6db0e1f4-5c9b-43b0-a5c5-48ff5b9000d0",
+        "707a6977-d05d-4b61-b74d-34864b9ecc6c",
+        "67831d92-9d04-4141-8ceb-776b3691a669",
+        "d46a0355-f6c8-435a-8f40-0b88cc63a59e"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-files"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run: alembic upgrade head, scripts/sync_system_catalog.py and worker budget-funder enrollment, as scripts/stack_e2e.sh up performs them."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API (WORKER_MODE=web) from the exact candidate commit, started by scripts/stack_e2e.sh and driven over real HTTP with DEV_AUTH_BYPASS=true."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "AgentFlow worker (WORKER_MODE=worker) from the candidate commit; runs KB creation, ingestion, refresh and reindex jobs."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; scripts/stack_e2e.sh creates a fresh tenant database per run."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service (E2E_REDIS_URL)."
+        },
+        {
+          "service": "localstack-s3",
+          "revision": "compatible-baseline",
+          "description": "Tenant object-storage bucket on a localstack/localstack:4.14.0 S3 container started by scripts/stack_e2e.sh (or E2E_S3_ENDPOINT_URL)."
+        },
+        {
+          "service": "scripted-llm-provider",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_llm_provider.py: OpenAI/Anthropic-compatible scripted model turns and deterministic hashed bag-of-words /v1/embeddings; no paid provider calls."
+        }
+      ]
+    },
+    {
+      "id": "stack-tools",
+      "name": "Tools, toolkits, skills and MCP on the live stack",
+      "description": "tests/stack_e2e/test_tools.py: direct tool runs (aggregated, streamed, in-flight idempotency, disabled rejection), direct sub-agent runs, tool catalog enable/approval and assignment incl. a custom Deno tool, customer toolkit validate/import/run/uninstall, skill import/create/update/assign, and MCP servers (discover/import/reconcile, tools and resources in chat, OAuth start/exchange/callback and re-auth on client change), all over HTTP against the booted API and worker.",
+      "workflowIds": [
+        "9d3dd7a5-b51a-47c6-b395-d16b7602dacc",
+        "1993b597-d687-431a-93ab-85d696439a2b",
+        "dcf8401d-852f-4590-96a6-1d4e26640bca",
+        "6f472b9f-9046-426b-9db0-410dcc3261ca",
+        "6d39d769-52cb-49fb-9704-57a8ea20b733",
+        "d07f6d3a-dfc7-4291-84e0-5d45a48109b3"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-tools"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run: alembic upgrade head, scripts/sync_system_catalog.py and worker budget-funder enrollment, as scripts/stack_e2e.sh up performs them."
+        },
+        {
+          "id": "deno-runtime",
+          "version": "2.8.3",
+          "description": "Deno 2.8.3 on PATH exported as AGENTFLOW_DENO_PATH before scripts/stack_e2e.sh up, for the customer-toolkit and custom-tool sandbox."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API (WORKER_MODE=web) from the exact candidate commit, started by scripts/stack_e2e.sh and driven over real HTTP with DEV_AUTH_BYPASS=true."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "AgentFlow worker (WORKER_MODE=worker) from the candidate commit; applies outbox events and background jobs."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; scripts/stack_e2e.sh creates a fresh tenant database per run."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service (E2E_REDIS_URL)."
+        },
+        {
+          "service": "scripted-llm-provider",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_llm_provider.py: OpenAI/Anthropic-compatible scripted model turns, scripted tool calls and queued structured outputs (fake_llm_scripts.py); no paid provider calls."
+        },
+        {
+          "service": "localstack-s3",
+          "revision": "compatible-baseline",
+          "description": "Tenant object-storage bucket on a LocalStack S3 container started by scripts/stack_e2e.sh (or E2E_S3_ENDPOINT_URL); customer toolkit imports archive their module source there."
+        },
+        {
+          "service": "fake-public-internet",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_internet.py: HTTPS_PROXY CONNECT proxy that serves example.net (Streamable HTTP MCP servers plus their OAuth 2.1 authorization server) from a local TLS server signed by a per-run CA trusted via SSL_CERT_FILE; every other host is tunnelled untouched."
+        }
+      ]
+    },
+    {
+      "id": "stack-agent-config",
+      "name": "Agent and sub-agent configuration on the live stack",
+      "description": "tests/stack_e2e/test_agent_config.py: agent listing, stats and display names, model parameters reaching the provider request snapshot, Prompt Builder publish/preview/reject/reset, sub-agent creation, assignment, parent scoping and disable, tenant and agent guardrails blocking chat input and output, and Agent Lab sessions, lanes, promotion and recommendations, all over HTTP against the booted API and worker.",
+      "workflowIds": [
+        "60d3182a-1375-4529-8652-26f20dcb5028",
+        "1e0ab85c-572a-479b-b9ef-a8be6a58d3f1",
+        "57e11c4b-cfe6-46d2-b6a4-0a247e684249",
+        "249c1ccb-70d0-4cd6-a9f8-4776c732e17a",
+        "eca1470c-a294-405f-9fd3-17df7f04c443",
+        "9f8ed700-25d4-44c8-851f-09ffafa365b0"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-agent-config"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run: alembic upgrade head, scripts/sync_system_catalog.py and worker budget-funder enrollment, as scripts/stack_e2e.sh up performs them."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API (WORKER_MODE=web) from the exact candidate commit, started by scripts/stack_e2e.sh and driven over real HTTP with DEV_AUTH_BYPASS=true."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "AgentFlow worker (WORKER_MODE=worker) from the candidate commit; writes LLM request snapshots from the outbox and runs Agent Lab recommendation jobs."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; scripts/stack_e2e.sh creates a fresh tenant database per run."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service (E2E_REDIS_URL)."
+        },
+        {
+          "service": "scripted-llm-provider",
+          "revision": "compatible-baseline",
+          "description": "tests/stack_e2e/fake_llm_provider.py: OpenAI/Anthropic-compatible scripted model turns, scripted tool calls and queued structured outputs (fake_llm_scripts.py); no paid provider calls."
+        }
+      ]
+    },
+    {
+      "id": "stack-conversations",
+      "name": "Conversations & history (live stack)",
+      "description": "tests/stack_e2e/test_conversations.py: create/list/count/search, timeline/messages/info with tool and approval parts, rename/feedback/regenerate/delete, grants and access, and following a live run over the running API.",
+      "workflowIds": [
+        "0f04dcc0-49cd-4741-842f-6911f60fdbfa",
+        "e38583e6-2c84-4efc-8248-2d981c96a7ec",
+        "d77b018b-1592-4122-822d-b5a7578248f4",
+        "769beb10-d4ce-4f9a-8b01-d94172aa36eb",
+        "5457fada-a5dd-43d2-bf6e-3dbcc4e49eb3"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-conversations"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run on the CI Postgres service: alembic upgrade head and scripts/sync_system_catalog.py from the candidate, created and dropped by scripts/stack_e2e.sh."
+        },
+        {
+          "id": "scripted-llm-provider",
+          "version": "tests-stack-e2e",
+          "description": "tests/stack_e2e/fake_llm_provider.py with fake_llm_scripts.py: deterministic OpenAI Responses/Chat Completions and Anthropic Messages answers, including per-test scripted tool calls and slow streams; no paid provider is called."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "Candidate checkout served by uvicorn with WORKER_MODE=web, DEV_AUTH_BYPASS=true (snc-userid selects distinct users), driven over real HTTP."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "Candidate checkout served by uvicorn with WORKER_MODE=worker: batch, background sub-agent and goal continuation jobs."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; the stack creates its own tenant database."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at E2E_REDIS_URL."
+        }
+      ]
+    },
+    {
+      "id": "stack-background",
+      "name": "Goals & background jobs (live stack)",
+      "description": "tests/stack_e2e/test_background.py: batch upload, stream, output and ownership; batch cancel, retry-failed and delete; goal lifecycle and a goal that waits on an artifact review and is resumed by the worker.",
+      "workflowIds": [
+        "60ad593e-372f-4257-9bf1-8f7763d852f3",
+        "803c0674-8b60-4379-afa7-97282831da1d",
+        "ea44b3d8-f6ce-4333-99f3-d6319f98d034",
+        "151089f6-5c8f-4589-8f0c-1b69282c51dc"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-background"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run on the CI Postgres service: alembic upgrade head and scripts/sync_system_catalog.py from the candidate, created and dropped by scripts/stack_e2e.sh."
+        },
+        {
+          "id": "scripted-llm-provider",
+          "version": "tests-stack-e2e",
+          "description": "tests/stack_e2e/fake_llm_provider.py with fake_llm_scripts.py: deterministic OpenAI Responses/Chat Completions and Anthropic Messages answers, including per-test scripted tool calls and slow streams; no paid provider is called."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "Candidate checkout served by uvicorn with WORKER_MODE=web, DEV_AUTH_BYPASS=true (snc-userid selects distinct users), driven over real HTTP."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "Candidate checkout served by uvicorn with WORKER_MODE=worker: batch, background sub-agent and goal continuation jobs."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; the stack creates its own tenant database."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at E2E_REDIS_URL."
+        }
+      ]
+    },
+    {
+      "id": "stack-control",
+      "name": "Cancellation & approvals (live stack)",
+      "description": "tests/stack_e2e/test_control.py: cancel a run by run id, conversation message and call id (including a blocking sub-agent), cancel a background sub-agent task, approve/deny/bulk-respond tool approvals, approval timeout, and answering an agent question.",
+      "workflowIds": [
+        "4cb89849-29b0-40ee-bb8f-264a96c9362a",
+        "61d12734-b0b5-415c-9fcf-3afa5870f14a",
+        "b93493a8-3714-449a-858e-0536bf615f17",
+        "313e25c3-4de1-4936-be38-3285f4bf4aad",
+        "96baf7a4-140b-4b20-a20c-b975ff58d5e1"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "stack-control"
+      },
+      "fixtures": [
+        {
+          "id": "stack-e2e-tenant",
+          "version": "alembic-head",
+          "description": "Fresh tenant database per run on the CI Postgres service: alembic upgrade head and scripts/sync_system_catalog.py from the candidate, created and dropped by scripts/stack_e2e.sh."
+        },
+        {
+          "id": "scripted-llm-provider",
+          "version": "tests-stack-e2e",
+          "description": "tests/stack_e2e/fake_llm_provider.py with fake_llm_scripts.py: deterministic OpenAI Responses/Chat Completions and Anthropic Messages answers, including per-test scripted tool calls and slow streams; no paid provider is called."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "Candidate checkout served by uvicorn with WORKER_MODE=web, DEV_AUTH_BYPASS=true (snc-userid selects distinct users), driven over real HTTP."
+        },
+        {
+          "service": "agentflow-worker",
+          "revision": "candidate",
+          "description": "Candidate checkout served by uvicorn with WORKER_MODE=worker: batch, background sub-agent and goal continuation jobs."
+        },
+        {
+          "service": "postgres",
+          "revision": "compatible-baseline",
+          "description": "pgvector/pgvector:pg16 service; the stack creates its own tenant database."
+        },
+        {
+          "service": "redis",
+          "revision": "compatible-baseline",
+          "description": "redis:7 service at E2E_REDIS_URL."
+        }
+      ]
+    },
+    {
+      "id": "live-e2e",
+      "name": "Live agent journeys with a real model",
+      "description": "Every tests/e2e module except test_smoke.py (markers e2e + real_api + live): MainAgent journeys that must pick and use the right tool against a real LLM and embeddings, covering save_memory and the memory wiki, conversation recall and current conversation, edit_settings, mention context, KB files and retrieval, ask_question interactivity, sub-agent messaging and orchestration, search_web, YouTube, agent-turn reasoning capture and background sibling memory. Assertions are structural: which tools ran, their validated arguments and results, and stored rows. Run on demand, not per PR: it needs a running AgentFlow API with paid provider keys.",
+      "workflowIds": [
+        "24f7b0bf-9cc2-49d7-9a58-48032152f26e",
+        "8263cca3-823f-4550-be9d-37ef08aa0a12",
+        "4cb89849-29b0-40ee-bb8f-264a96c9362a",
+        "b796ee1d-93e9-469a-818c-a0770b171a3f",
+        "b93493a8-3714-449a-858e-0536bf615f17",
+        "6db0e1f4-5c9b-43b0-a5c5-48ff5b9000d0",
+        "5d29a7ba-93be-4ffa-a84a-793d5f288085",
+        "01e7de6d-ce03-4047-bcd9-2f4c206aa75b",
+        "1993b597-d687-431a-93ab-85d696439a2b",
+        "e38583e6-2c84-4efc-8248-2d981c96a7ec",
+        "4d52df54-a73b-4a67-bbbb-1fe3a5585a09",
+        "3862abd8-372d-4743-8b70-3020c0446798",
+        "160a92a8-7f5c-45e5-8e41-1c03a1c3068f"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/stack-e2e.yml",
+        "job": "stack-e2e",
+        "suite": "live-e2e"
+      },
+      "fixtures": [
+        {
+          "id": "live-agentflow-api",
+          "version": "deployed-or-local",
+          "description": "A running AgentFlow API at AGENTFLOW_E2E_BASE_URL (default http://localhost:8000) with a real LLM and embeddings; AGENTFLOW_E2E_BEARER_TOKEN when the server does not run with DEV_AUTH_BYPASS=true."
+        }
+      ],
+      "environment": [
+        {
+          "service": "agentflow-api",
+          "revision": "candidate",
+          "description": "AgentFlow API serving the candidate commit with real provider credentials; tests talk to it over HTTP only."
+        }
+      ]
+    }
+  ]
+}

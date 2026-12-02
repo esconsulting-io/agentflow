@@ -1,0 +1,157 @@
+name: Stack E2E (real providers)
+run-name: Stack E2E real providers ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+
+# Nightly and on demand, never per PR: the same disposable stack as the per-PR
+# suite (scripts/stack_e2e.sh), but the API and worker call real OpenAI models
+# (E2E_LIVE_OPENAI_API_KEY) instead of the scripted provider. It runs the
+# focused real-provider journeys in tests/stack_e2e/test_live.py (marker
+# real_api): a streamed chat, a tool call, a sub-agent delegation and knowledge
+# base retrieval with real embeddings. Cheap tiers only; one run costs cents.
+#
+# Provider key: the `dev` environment's OPENAI_API_KEY (the key the dev
+# deployment already uses). No Anthropic key is passed, so every default
+# resolves to an OpenAI model. Logs are scrubbed of the key before upload.
+
+on:
+  # Only PRs that change this lane itself, so a broken lane can't merge; never ordinary PRs.
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/stack-e2e-live.yml
+      - tests/stack_e2e/test_live.py
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC nightly, on main
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Exact 40-hex commit to test; empty means the dispatched ref's head
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stack-e2e-live-${{ github.event.pull_request.number || inputs.commit || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: real-provider journeys
+    if: >-
+      github.repository == 'esconsulting-io/agentflow' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 30
+    environment:
+      name: dev
+      deployment: false
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+          POSTGRES_DB: syncly
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      STATE_DIR: tests/stack_e2e/.stack
+      E2E_POSTGRES_URL: postgresql://agentflow:agentflow@127.0.0.1:5432
+      E2E_REDIS_URL: redis://127.0.0.1:6379/0
+      E2E_BOOT_TIMEOUT: "270"
+      COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+
+    steps:
+      - name: Validate inputs
+        run: '[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit must be an exact 40-hex SHA"; exit 1; }'
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Set up Deno for the toolkit sandbox
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.8.3
+
+      - name: Export the Deno runtime path to the stack
+        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+
+      - name: Boot the stack against real providers
+        timeout-minutes: 5
+        env:
+          E2E_LIVE_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          [[ -n "$E2E_LIVE_OPENAI_API_KEY" ]] || { echo "::error::the dev environment has no OPENAI_API_KEY"; exit 1; }
+          scripts/stack_e2e.sh up
+
+      - name: Run the real-provider journeys
+        id: tests
+        timeout-minutes: 15
+        run: |
+          set -a; source "$STATE_DIR/env"; set +a
+          uv run --no-sync pytest tests/stack_e2e/test_live.py -m "stack and real_api" --confcutdir=tests/stack_e2e \
+            -p no:cacheprovider --timeout=300 -v --tb=short --junitxml="$STATE_DIR/junit-live.xml"
+
+      - name: Summarize the run
+        if: always()
+        run: python3 scripts/stack_e2e_summary.py "$STATE_DIR" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Stop the stack
+        if: always()
+        run: scripts/stack_e2e.sh down
+
+      - name: Scrub the provider key from the logs
+        if: always()
+        env:
+          KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          [[ -z "$KEY" || ! -d "$STATE_DIR" ]] && exit 0
+          python3 - <<'PY'
+          import os, pathlib
+          key = os.environ["KEY"].encode()
+          for path in pathlib.Path(os.environ["STATE_DIR"]).rglob("*"):
+              if path.is_file() and key in path.read_bytes():
+                  path.write_bytes(path.read_bytes().replace(key, b"***"))
+          PY
+
+      - name: Upload logs and JUnit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stack-e2e-live-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tests/stack_e2e/.stack
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14

@@ -327,6 +327,7 @@ markers = [
     "integration: marks tests as integration tests (multiple components)",
     "api: marks tests as API endpoint tests (require HTTP server)",
     "e2e: marks tests as end-to-end workflow tests",
+    "stack: marks per-PR stack E2E tests against scripts/stack_e2e.sh (tests/stack_e2e)",
     "real_api: marks tests that require real API keys and external services",
     "database: marks tests that require database integration setup",
     "live: marks tests that require a running live server",
