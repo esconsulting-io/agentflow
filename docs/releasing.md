@@ -285,6 +285,34 @@ promoted from a qualified rc.
 - Retire the frozen `SynclyUS/agentflow` fork, Syncly's `agentflow-source.lock` and the source-mode code path, and
   the `xplor/xcs-ai-agentflow` mirror.
 
+#### Automatic Syncly pin PRs (added 2026-12-02)
+
+Nobody opens Syncly's pin PR by hand any more. The flow is: Release cut, then a bot PR in Syncly, then a person
+merges it, which deploys Syncly dev-next.
+
+- **Where it runs.** On the Syncly side, so Core holds no credential into SynclyUS:
+  `SynclyUS/agentflow-extensions/.github/workflows/core-pin.yml` polls this repo's releases every 15 minutes (it can
+  also be dispatched, or sent a `repository_dispatch` of type `core-release-published`). It reads Core with the
+  extensions `dev` environment's read-only `AGENTFLOW_PACKAGE_TOKEN`, and writes the PR with the `syncly-core-pin`
+  App (SynclyUS, Contents and Pull requests write, installed on that repo only), so the PR runs Syncly's required
+  CI.
+- **What it does.** It takes the newest published, immutable release on the allowed channels that is newer than
+  `agentflow-package.lock`, checks `core-release.json` against the tag and the asset hashes, and keeps **one** PR,
+  `Adopt Core <version>`, on branch `bot/core-pin`. A newer release updates that PR in place. If Syncly `main`
+  already pins that version or a newer one, it does nothing. The PR body has old and new version and SHA, wheel and
+  requirements hashes, links to the release, cut run and publish run, the PRs from the release notes in between, and
+  a warning listing any changed file under `migrations/`.
+- **Compatibility.** The gate is Syncly's existing required check, **Verify composed image**, run against the real
+  published package. A red bot PR waits for a person: push extension fixes to `bot/core-pin` (a newer release keeps
+  them), or open a separate PR. The bot never merges, because merging deploys dev-next.
+- **Turn it off.** Set repository variable `CORE_PIN_ENABLED=false` in `SynclyUS/agentflow-extensions`. Removing the
+  App installation also stops it, at its PR-writing step.
+- **Only rc/stable later.** Set `CORE_PIN_CHANNELS=rc,stable` (default `alpha`; `dev` is also accepted). Syncly's
+  `fetch-core-release.py` and `resolve-core-distribution.py` must accept those version forms first.
+- **Honeycomb.** Not wired. To add it, copy the workflow and `.github/scripts/core_pin.py` into
+  `esconsulting-io/honeycomb-agentflow-extensions`. Its writer can be an esconsulting-io App, because that repo is in
+  the same org as Core.
+
 **Qualified when:** all three consumers pin a version from `main`, and no consumer deploys Core from source.
 
 ### Stage 5: public publishing (behind the flag, waits for the open-source go-ahead)
