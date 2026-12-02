@@ -592,8 +592,9 @@ class JsonChunker(BaseChunker):
                 return length_function(json.dumps(data, ensure_ascii=False))
 
         try:
+            # LangChain annotates json_data as a dict, but convert_lists=True also accepts a top-level array.
             pieces = _SizedJsonSplitter(max_chunk_size=self.config.chunk_size).split_text(
-                json_data=json_data, convert_lists=True, ensure_ascii=False
+                json_data=cast(dict[str, Any], json_data), convert_lists=True, ensure_ascii=False
             )
         except RecursionError:
             # Nesting too deep for the splitter's recursion; keep the document and split it as text instead.
