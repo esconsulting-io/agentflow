@@ -24,6 +24,12 @@ class ProtectionPolicyTest(unittest.TestCase):
         self.assertEqual({rule["type"] for rule in archive["rules"]}, {"update", "deletion"})
         self.assertEqual(archive["bypass_actors"], [])
 
+    def test_main_keeps_its_existing_pull_request_bypasses(self):
+        self.assertEqual(
+            {(actor["actor_id"], actor["bypass_mode"]) for actor in self.by_name["main"]["bypass_actors"]},
+            {(4400527, "pull_request"), (73088339, "pull_request")},
+        )
+
     def test_missing_rulesets_are_created_and_matching_ones_are_left_alone(self):
         main = dict(
             copy.deepcopy(self.by_name["main"]),

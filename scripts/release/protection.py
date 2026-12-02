@@ -5,8 +5,8 @@ The rulesets below are the whole policy (docs/releasing.md, section 2.5):
 - Release tags (`v*`): only the agentflow-release GitHub App may create them; nobody may move or delete them.
   Hand-pushed tags are rejected, so every release goes through the Release cut workflow.
 - Archive tags (`archive/*`): anyone with write access may create one; nobody may move or delete it.
-- The default branch: no deletion, no force-push, squash-merge PRs with one approval and resolved threads.
-  This matches the existing "main" ruleset and is listed here so drift shows up in the plan.
+- The default branch: no deletion, no force-push, squash-merge PRs with one approval and resolved threads, with the
+  two existing PR bypasses kept. This matches the live "main" ruleset and is listed here so drift shows up in the plan.
 
 By default this prints a plan (what would change) and changes nothing. `--apply` makes the changes and needs a
 repository admin's `gh` login. Apply only after the preview build workflow has merged (docs/releasing.md, 1.7),
@@ -71,7 +71,11 @@ def desired_rulesets(release_app_id: int) -> list[dict[str, Any]]:
                     },
                 },
             ],
-            "bypass_actors": [],
+            # chafreaky and alecjuknievich may merge without the PR rules, as they could before this policy was code.
+            "bypass_actors": [
+                {"actor_id": 4400527, "actor_type": "User", "bypass_mode": "pull_request"},
+                {"actor_id": 73088339, "actor_type": "User", "bypass_mode": "pull_request"},
+            ],
         },
     ]
 
