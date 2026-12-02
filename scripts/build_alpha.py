@@ -12,6 +12,8 @@ import tempfile
 import tomllib
 from zipfile import ZipFile
 
+REPOSITORY = Path(__file__).resolve().parents[1]
+
 
 def alpha_version(tag: str) -> str:
     if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)a[1-9][0-9]*", tag):
@@ -62,13 +64,26 @@ def write_release_manifest(output: Path, *, tag: str, source_sha: str, shared_he
 
 
 def build(tag: str, commit: str, output: Path, *, shared_release: bool = False) -> None:
-    version = alpha_version(tag)
-    repository = Path(__file__).resolve().parents[1]
-    source_sha = subprocess.check_output(
-        ["git", "rev-parse", "--verify", f"{commit}^{{commit}}"], cwd=repository, text=True
-    ).strip()
+    source_sha = resolve_commit(commit)
     if shared_release:
         verify_shared_head(source_sha)
+    build_wheel(alpha_version(tag), base=alpha_base(tag), source_sha=source_sha, output=output)
+    if shared_release:
+        verify_shared_head(source_sha)
+    write_release_manifest(
+        output.resolve(), tag=tag, source_sha=source_sha, shared_head_sha=source_sha if shared_release else None
+    )
+
+
+def resolve_commit(commit: str) -> str:
+    return subprocess.check_output(
+        ["git", "rev-parse", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, text=True
+    ).strip()
+
+
+def build_wheel(version: str, *, base: str, source_sha: str, output: Path) -> None:
+    """Build the wheel and dependency snapshot for `version` from a clean archive of `source_sha`."""
+    repository = REPOSITORY
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -101,21 +116,16 @@ def build(tag: str, commit: str, output: Path, *, shared_release: bool = False) 
         manifest_path = source / "pyproject.toml"
         original = manifest_path.read_text()
         old_version = tomllib.loads(original)["project"]["version"]
-        if old_version != alpha_base(tag):
+        if old_version != base:
             raise ValueError(
-                f"Tag {tag} does not match pyproject.toml version {old_version}; "
+                f"Version {version} does not match pyproject.toml version {old_version}; "
                 "bump pyproject.toml in a PR before cutting a new base version"
             )
         original = original.replace(f'version = "{old_version}"', f'version = "{version}"', 1)
         if tomllib.loads(original)["project"]["version"] != version:
-            raise ValueError("Could not set the alpha build version")
+            raise ValueError("Could not set the build version")
         manifest_path.write_text(original)
         subprocess.run(["uv", "build", "--wheel", "--out-dir", str(output)], cwd=source, check=True)
-    if shared_release:
-        verify_shared_head(source_sha)
-    write_release_manifest(
-        output, tag=tag, source_sha=source_sha, shared_head_sha=source_sha if shared_release else None
-    )
 
 
 if __name__ == "__main__":

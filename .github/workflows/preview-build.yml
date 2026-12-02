@@ -1,0 +1,105 @@
+name: Preview build
+
+# Builds an installable preview of Core from any branch, for experiments (docs/releasing.md, section 2.1).
+# Previews replace hand-tagged alphas as the way to try out a long-running branch. They create no tag and no
+# release: the wheel, dependency snapshot and manifest are a workflow artifact that expires.
+#
+# A preview can go anywhere except production. If its manifest lists off_release_branch_migrations, it must not
+# run against a shared database.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit to build. Defaults to the head of the branch this is dispatched from."
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/preview-build.yml'
+      - 'scripts/build_alpha.py'
+      - 'scripts/release/**'
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: '0.13.4'
+
+      - name: Find the release branch
+        id: release-branch
+        run: |
+          # alpha/shared is the release line until it is renamed to main.
+          if git rev-parse --verify --quiet origin/alpha/shared > /dev/null; then
+            echo "ref=origin/alpha/shared" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=origin/main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the preview
+        env:
+          INPUT_COMMIT: ${{ inputs.commit }}
+          RELEASE_BRANCH: ${{ steps.release-branch.outputs.ref }}
+          # A PR run builds the PR head, not GitHub's merge commit.
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          commit="${INPUT_COMMIT:-${PR_HEAD:-$GITHUB_SHA}}"
+          python -m scripts.release.build_preview --commit "$commit" --run "$GITHUB_RUN_NUMBER" \
+            --release-branch "$RELEASE_BRANCH" --output dist/preview
+
+      - name: Install outside the core checkout
+        run: |
+          uv venv "$RUNNER_TEMP/preview-env"
+          uv pip install --python "$RUNNER_TEMP/preview-env/bin/python" -r dist/preview/core-requirements.txt dist/preview/*.whl
+          uv pip check --python "$RUNNER_TEMP/preview-env/bin/python"
+
+      - name: Verify installed runtime
+        working-directory: ${{ runner.temp }}
+        env:
+          AGENTFLOW_ALLOW_NO_DATABASE: 'true'
+          CUSTOMER_TOOLKITS_ENABLED: 'false'
+          DD_TRACE_ENABLED: 'false'
+          ENVIRONMENT: development
+          LITELLM_LOCAL_MODEL_COST_MAP: 'true'
+        run: '"$RUNNER_TEMP/preview-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
+
+      - name: Summarize
+        env:
+          ARTIFACT: core-preview-${{ github.run_number }}
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          m = json.load(open("dist/preview/core-release.json"))
+          print(f"## Preview {m['version']}\n")
+          print(f"- Commit: `{m['source_sha']}`")
+          import os
+          print(f"- Artifact: `{os.environ['ARTIFACT']}` (expires with CI retention)")
+          if m["off_release_branch_migrations"]:
+              print(f"- **Adds migrations not on {m['release_branch']}. Never run this against a shared database:**")
+              for path in m["off_release_branch_migrations"]:
+                  print(f"  - `{path}`")
+          else:
+              print("- No migrations beyond the release branch.")
+          EOF
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-preview-${{ github.run_number }}
+          path: dist/preview/
+          if-no-files-found: error
