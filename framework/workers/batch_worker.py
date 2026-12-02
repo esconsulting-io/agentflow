@@ -53,6 +53,7 @@ from framework.workers.batch_capacity import (
 
 logger = get_logger()
 _metrics = MetricsClient.get()
+_COMPLETION_OPERATION = "completion"
 _DISPATCH_FAILURE_ERRORS = (AgentRegistryUnavailable, ConnectionError, ProviderBatchError, TimeoutError)
 _ROOT_FOLLOW_UP_OPERATIONS = frozenset(
     {
@@ -613,7 +614,8 @@ class BatchJobWorker:
             assert awaitable_factory is not None
             dispatched = self._dispatch_background_job(
                 job_id=job_id,
-                operation=operation,
+                # Completion batches (POST /batches, /batches/upload) may carry no operation in their metadata.
+                operation=operation or _COMPLETION_OPERATION,
                 awaitable_factory=awaitable_factory,
                 claim_generation=claim_generation,
                 on_preclaim_failure=on_preclaim_failure,

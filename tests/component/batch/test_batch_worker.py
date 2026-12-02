@@ -455,6 +455,28 @@ async def test_batch_worker_dispatches_completion_without_blocking_other_tenant_
     await asyncio.gather(*worker._async_job_tasks.values(), *other._async_job_tasks.values())
 
 
+async def test_batch_worker_dispatches_completion_job_without_an_operation(monkeypatch):
+    """A completion batch from /batches/upload stores ``operation: null``; it must still be admitted and run."""
+    capacity = BatchJobBackgroundCapacity(1)
+    worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
+    process_completion = AsyncMock()
+    monkeypatch.setattr("framework.workers.batch_worker.process_batch_job", process_completion)
+    job = {
+        "id": "upload",
+        "claim_generation": 0,
+        "created_by_user_id": "auth0|user_123",
+        "request_payload": {"items": [{"content": "hello"}]},
+        "metadata": {"operation": None},
+    }
+
+    await worker._process_job(job)
+    await asyncio.gather(*worker._async_job_tasks.values())
+
+    process_completion.assert_awaited_once()
+    assert process_completion.await_args.kwargs["job_id"] == "upload"
+    assert capacity.active_count == 0
+
+
 async def test_batch_worker_dispatches_async_jobs_to_async_processor():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
