@@ -1,17 +1,20 @@
 """OAuth 2.0 token-endpoint protocol helpers shared by every AgentFlow OAuth client.
 
 MCP server connections (``framework.mcp``) and provider connections (``framework.connections``) both authenticate
-to token endpoints, interpret RFC 6749 error bodies, validate app origins and serialize refreshes through Redis.
+to token endpoints, interpret RFC 6749 error bodies and validate app origins.
 These helpers hold that protocol behavior once; each caller keeps its own storage and error types.
 """
 
 from __future__ import annotations
 
 import base64
-from typing import Any
-from urllib.parse import quote, urlsplit
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
+from mcp.client.auth import PKCEParameters
 from mcp.shared.auth import OAuthClientInformationFull
 
 from framework.logging.enhanced_logger import get_logger
@@ -96,6 +99,109 @@ def apply_client_authentication(
         data=data,
         headers=headers,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthClient:
+    """A resolved client identity, independent of registration and credential storage."""
+
+    client_id: str | None
+    client_secret: str | None = field(repr=False)
+    auth_method: str | None
+    request_format: Literal["form", "json"] = "form"
+
+    @classmethod
+    def from_registration(cls, registration: OAuthClientInformationFull) -> OAuthClient:
+        return cls(registration.client_id, registration.client_secret, registration.token_endpoint_auth_method)
+
+    async def post(self, http: httpx.AsyncClient, url: str, data: dict[str, str]) -> httpx.Response:
+        body = dict(data)
+        if self.client_id:
+            body["client_id"] = self.client_id
+        headers = {"Accept": "application/json"}
+        apply_token_endpoint_auth(
+            auth_method=self.auth_method,
+            client_id=self.client_id,
+            client_secret=self.client_secret,
+            data=body,
+            headers=headers,
+        )
+        if self.request_format == "json":
+            return await http.post(url, json=body, headers=headers)
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        return await http.post(url, data=body, headers=headers)
+
+    async def exchange_code(
+        self,
+        http: httpx.AsyncClient,
+        url: str,
+        *,
+        code: str,
+        redirect_uri: str,
+        code_verifier: str,
+        resource: str | None = None,
+    ) -> httpx.Response:
+        data = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+        }
+        if resource is not None:
+            data["resource"] = resource
+        return await self.post(http, url, data)
+
+    async def refresh(
+        self, http: httpx.AsyncClient, url: str, *, refresh_token: str, resource: str | None = None
+    ) -> httpx.Response:
+        data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+        if resource is not None:
+            data["resource"] = resource
+        return await self.post(http, url, data)
+
+    async def revoke(self, http: httpx.AsyncClient, url: str, *, token: str, token_type_hint: str) -> httpx.Response:
+        return await self.post(http, url, {"token": token, "token_type_hint": token_type_hint})
+
+
+def build_authorization_url(
+    endpoint: str,
+    *,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    pkce: PKCEParameters,
+    scope: str | None = None,
+    resource: str | None = None,
+    extra_params: Mapping[str, str] | None = None,
+) -> str:
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "code_challenge": pkce.code_challenge,
+        "code_challenge_method": "S256",
+    }
+    if extra_params is not None:
+        params = {**extra_params, **params}
+    if scope is not None:
+        params["scope"] = scope
+    if resource is not None:
+        params["resource"] = resource
+    return f"{endpoint}{'&' if '?' in endpoint else '?'}{urlencode(params)}"
+
+
+def validate_issuer(
+    issuer: str | None,
+    *,
+    expected: str | None,
+    required: bool,
+    context: Literal["authorization response", "authorization-server metadata"] = "authorization response",
+) -> None:
+    if issuer is not None and issuer != expected:
+        raise ValueError(f"OAuth {context} issuer does not match the expected issuer")
+    if required and issuer is None:
+        raise ValueError(f"OAuth {context} is missing the required issuer")
 
 
 def provider_oauth_error(response: httpx.Response) -> str:
@@ -242,6 +348,9 @@ async def release_redis_lock(redis_client: Any, key: str, owner_token: str) -> N
 __all__ = [
     "OAUTH_HTTP_TIMEOUT_SECONDS",
     "OAuthOriginError",
+    "OAuthClient",
+    "build_authorization_url",
+    "validate_issuer",
     "apply_client_authentication",
     "apply_token_endpoint_auth",
     "is_definitive_invalid_grant",

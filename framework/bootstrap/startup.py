@@ -109,6 +109,11 @@ class Application:
             return
 
         self._enforce_database_startup_policy()
+        if not AGENTFLOW_ALLOW_NO_DATABASE:
+            from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
+
+            if explicit_mcp_oauth_configuration():
+                validate_mcp_oauth_configuration(tenant_id="configuration-check")
 
         # ===== Phase 1: Tenant-agnostic initialization =====
 
@@ -284,6 +289,17 @@ class Application:
                     self._record_tenant_failed(tenant_name, "database health check failed")
                     logger.error("Database health check failed during pre-warming", exc_info=False)
                     return
+
+                from sqlalchemy import text
+
+                from framework.mcp.oauth_config import validate_mcp_oauth_configuration
+
+                async with tenant_db.async_session_factory() as session:
+                    installed_oauth = await session.scalar(
+                        text("SELECT EXISTS (SELECT 1 FROM mcp_servers WHERE available AND auth_type = 'oauth')")
+                    )
+                if installed_oauth:
+                    validate_mcp_oauth_configuration(tenant_id=tenant_name)
 
                 if AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED:
                     await self.registry.bootstrap_current_tenant(tenant_db)

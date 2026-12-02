@@ -39,6 +39,11 @@ def provider_manifest(provider_id: str, *, api_base_urls: tuple[str, ...] = (API
         display_name="Acme Docs",
         category="documents",
         description="Acme document search.",
+        summary="find and read documents",
+        topic="documents",
+        keywords=("documents", "files"),
+        service=provider_id,
+        capability_labels=("Read documents", "Read document metadata"),
         auth_scheme="oauth_authorization_code",
         fields=(),
         docs_url=None,
@@ -91,6 +96,7 @@ class FakeProvider:
     rotate_refresh_tokens: bool = True
     reject_refresh: str | None = None
     exchanged_codes: list[str] = field(default_factory=list)
+    exchanged_code_verifiers: dict[str, str] = field(default_factory=dict)
     refresh_requests: list[str] = field(default_factory=list)
     revoked: list[tuple[str, str]] = field(default_factory=list)
     api_requests: list[httpx.Request] = field(default_factory=list)
@@ -117,6 +123,7 @@ class FakeProvider:
                 assert form["code_verifier"]
                 assert form["redirect_uri"] == CALLBACK_URL
                 self.exchanged_codes.append(form["code"])
+                self.exchanged_code_verifiers[form["code"]] = form["code_verifier"]
                 return httpx.Response(200, json=self._issue(refresh_token=f"refresh-{uuid.uuid4().hex}"))
             assert form["grant_type"] == "refresh_token"
             presented = form["refresh_token"]

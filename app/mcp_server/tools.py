@@ -18,11 +18,27 @@ from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from typing import Any, Final
 
-from mcp import types
+import mcp_types as types
 
 from app.mcp_server.context import AgentMcpRequestContext
-from framework.agent_mcp.contract import ASK_AGENT_TOOL, GET_AGENT_RUN_TOOL, AgentMcpToolName
-from framework.agent_mcp.run_service import AgentMcpRun, finish_run, get_run, run_request_key, start_or_reuse_run
+from framework.agent_mcp.contract import (
+    ASK_AGENT_TOOL,
+    GET_AGENT_RUN_TOOL,
+    MCP_SCOPE,
+    READ_SCOPE,
+    RUN_SCOPE,
+    AgentMcpToolName,
+)
+from framework.agent_mcp.run_service import (
+    RUN_HEARTBEAT_SECONDS,
+    UNCERTAIN_RUN_ERROR,
+    AgentMcpRun,
+    finish_run,
+    get_run,
+    renew_run_lease,
+    run_request_key,
+    start_or_reuse_run,
+)
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -36,7 +52,9 @@ from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
 
-_READ_ONLY = types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+_READ_ONLY = types.ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
 
 # How long one ask_agent / get_agent_run call waits for the turn before returning a "running" handle. Under the usual
 # MCP client tool timeouts, so a slow turn hands back a run_id instead of timing out and being retried blindly.
@@ -63,14 +81,14 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
             "Return this agent's system prompt as it is rendered for you, plus the individual prompt blocks it is "
             "built from. Use it to adopt the agent's persona, rules, and company context in your own session."
         ),
-        inputSchema=_schema({}),
+        input_schema=_schema({}),
         annotations=_READ_ONLY,
     ),
     "list_skills": types.Tool(
         name="list_skills",
         title="List agent skills",
         description="List the skills enabled for this agent, with descriptions, tags, and support files.",
-        inputSchema=_schema({"tag": {**_NON_BLANK, "maxLength": 64, "description": "Only skills with this tag."}}),
+        input_schema=_schema({"tag": {**_NON_BLANK, "maxLength": 64, "description": "Only skills with this tag."}}),
         annotations=_READ_ONLY,
     ),
     "get_skill": types.Tool(
@@ -80,7 +98,7 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
             "Read a skill's instructions (action='read', default), list its support files (action='list'), or search "
             "its files (action='search' with query). Pass the exact skill name from list_skills."
         ),
-        inputSchema=_schema(
+        input_schema=_schema(
             {
                 "name": {**_NON_BLANK, "maxLength": 128},
                 "file_path": {**_NON_BLANK, "maxLength": 512, "description": "File relative to the skill root."},
@@ -95,7 +113,7 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
         name="list_knowledgebases",
         title="List knowledge bases",
         description="List the knowledge bases this agent can search that you are allowed to read.",
-        inputSchema=_schema({}),
+        input_schema=_schema({}),
         annotations=_READ_ONLY,
     ),
     "search_knowledgebase": types.Tool(
@@ -106,7 +124,7 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
             "ids or names from list_knowledgebases to narrow the search, or a kb:// source to search one document. "
             "Use read_knowledgebase_document with a source URI to read the full document."
         ),
-        inputSchema=_schema(
+        input_schema=_schema(
             {
                 "query": {**_NON_BLANK, "maxLength": 2000},
                 "knowledge_bases": {
@@ -127,7 +145,7 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
         name="read_knowledgebase_document",
         title="Read a knowledge base document",
         description="Read a knowledge base document by the kb://<kb_id>/<document_id> source URI from search results.",
-        inputSchema=_schema(
+        input_schema=_schema(
             {
                 "source": {**_NON_BLANK, "maxLength": 4096},
                 "start_line": {"type": "integer", "minimum": 1, "default": 1},
@@ -149,7 +167,7 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
             "uncertain. Completed runs are reused for 15 minutes after completion. Pass a new request_id to "
             "deliberately send it again. Steps that need approval in AgentFlow are declined."
         ),
-        inputSchema=_schema(
+        input_schema=_schema(
             {
                 "message": {**_NON_BLANK, "maxLength": MAX_MESSAGE_CHARS},
                 "conversation_id": {**_NON_BLANK, "maxLength": 255},
@@ -162,7 +180,7 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
             ["message"],
         ),
         annotations=types.ToolAnnotations(
-            readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True
+            read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
         ),
     ),
 }
@@ -174,14 +192,22 @@ GET_AGENT_RUN_DEFINITION = types.Tool(
         "Wait for and return the result of an ask_agent run that was still running. Call it again while the status "
         "is 'running'."
     ),
-    inputSchema=_schema({"run_id": {"type": "string", "format": "uuid", "maxLength": 36}}, ["run_id"]),
+    input_schema=_schema({"run_id": {"type": "string", "format": "uuid", "maxLength": 36}}, ["run_id"]),
     annotations=_READ_ONLY,
 )
 
 
 def visible_tool_names(context: AgentMcpRequestContext) -> tuple[str, ...]:
     """Tools enabled on the exposure, plus ``get_agent_run`` whenever ``ask_agent`` is enabled."""
-    enabled: tuple[str, ...] = context.exposure.enabled_tools
+    enabled = tuple(
+        name
+        for name in context.exposure.enabled_tools
+        if (
+            RUN_SCOPE in context.granted_scopes
+            if name == ASK_AGENT_TOOL
+            else bool(context.granted_scopes & {READ_SCOPE, MCP_SCOPE})
+        )
+    )
     return (*enabled, GET_AGENT_RUN_TOOL) if ASK_AGENT_TOOL in enabled else enabled
 
 
@@ -369,7 +395,65 @@ def _run_payload(run: AgentMcpRun) -> dict[str, Any]:
     return {"run_id": run.id, "status": run.status, **(run.result or {})}
 
 
+async def _keep_run_lease(run_id: str, execution: asyncio.Task[dict[str, Any]]) -> None:
+    while not execution.done():
+        await asyncio.sleep(RUN_HEARTBEAT_SECONDS)
+        try:
+            renewed = await renew_run_lease(run_id=run_id)
+        except Exception:
+            logger.error(
+                "Agent MCP run heartbeat failed",
+                event="agent_mcp.ask_agent.heartbeat_failed",
+                data={"run_id": run_id},
+                exc_info=True,
+            )
+            renewed = False
+        if not renewed:
+            if not execution.done():
+                execution.cancel()
+            return
+
+
 async def _execute_run(
+    context: AgentMcpRequestContext,
+    *,
+    run_id: str,
+    message: str,
+    conversation_id: str | None,
+) -> dict[str, Any]:
+    """Keep ownership live while detached work executes; stop work when ownership is lost."""
+    execution = asyncio.create_task(
+        _execute_owned_run(
+            context,
+            run_id=run_id,
+            message=message,
+            conversation_id=conversation_id,
+        )
+    )
+    heartbeat = asyncio.create_task(_keep_run_lease(run_id, execution))
+    try:
+        return await execution
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+        result = {"conversation_id": conversation_id, "error": UNCERTAIN_RUN_ERROR, "completion_uncertain": True}
+        try:
+            await finish_run(run_id=run_id, status="failed", conversation_id=conversation_id, result=result)
+        except Exception:
+            logger.error(
+                "Agent MCP lease loss could not be recorded",
+                event="agent_mcp.ask_agent.record_failed",
+                data={"run_id": run_id},
+                exc_info=True,
+            )
+        return {"run_id": run_id, "status": "failed", **result}
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+
+
+async def _execute_owned_run(
     context: AgentMcpRequestContext,
     *,
     run_id: str,
@@ -429,12 +513,20 @@ async def _execute_run(
         )
         result = {"conversation_id": conversation_id, "error": "The agent run failed due to an internal error."}
     try:
-        await finish_run(
+        recorded = await finish_run(
             run_id=run_id,
             status="completed" if status == "completed" else "failed",
             conversation_id=result.get("conversation_id"),
             result=result,
         )
+        if not recorded:
+            return {
+                "run_id": run_id,
+                "status": "failed",
+                "conversation_id": conversation_id,
+                "error": UNCERTAIN_RUN_ERROR,
+                "completion_uncertain": True,
+            }
     except Exception as exc:  # noqa: BLE001 - the in-process waiter still gets the result.
         logger.error(
             f"Agent MCP run {run_id} could not be recorded: {type(exc).__name__}",

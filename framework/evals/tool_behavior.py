@@ -96,7 +96,7 @@ def validate_tool_mock(mock: EvaluationToolMock, tool: Any) -> None:
     schema = tool_output_schema(tool)
     response = mock.response
     if getattr(tool, "mcp_config", None) is not None:
-        from mcp.types import CallToolResult
+        from mcp_types import CallToolResult
 
         if tool.mcp_config.catalog_status != "active":
             raise ValueError("Saved MCP response requires an active tool catalog entry")

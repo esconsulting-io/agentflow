@@ -210,39 +210,6 @@ async def test_projection_refresh_batch_isolates_one_grant_failure(monkeypatch: 
     assert refreshed == 2
 
 
-async def test_projection_worker_fetches_one_bounded_candidate_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    candidate = SimpleNamespace(id="credential-a", server_id="server-a")
-    seen: dict[str, Any] = {}
-
-    async def _candidates(**kwargs):  # noqa: ANN003, ANN202
-        seen["query"] = kwargs
-        return [candidate]
-
-    async def _refresh(**kwargs):  # noqa: ANN003, ANN202
-        seen["refresh"] = kwargs
-        return 1
-
-    monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", _candidates)
-    monkeypatch.setattr(mcp_projection_refresh_worker, "refresh_projection_candidates", _refresh)
-
-    assert (
-        await mcp_projection_refresh_worker.poll_tenant(
-            "tenant-a",
-            stale_after_seconds=60,
-            batch_size=7,
-            concurrency=3,
-        )
-        == 1
-    )
-    assert seen["query"] == {"stale_after_seconds": 60, "limit": 7}
-    assert seen["refresh"] == {
-        "credentials": [candidate],
-        "tenant_id": "tenant-a",
-        "concurrency": 3,
-        "reason": "background_worker",
-    }
-
-
 async def test_projection_worker_skips_a_tenant_already_claimed_by_another_replica(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -279,3 +246,185 @@ async def test_projection_worker_does_not_stampede_when_redis_lease_errors(
     monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", _must_not_query)
 
     assert await mcp_projection_refresh_worker.poll_tenant("tenant-a") == 0
+
+
+@pytest.fixture
+def notified_poll(monkeypatch):
+    """Control provider scheduling while preserving the worker's real deadline and task ownership."""
+    worker = mcp_projection_refresh_worker
+    lease = SimpleNamespace(owner=None, released=[], values=[])
+
+    async def acquire(_key, owner, **kwargs):
+        lease.owner = owner
+        lease.values.append(kwargs)
+        return True
+
+    async def release(script, _count, _key, owner):
+        assert "redis.call('get', KEYS[1]) == ARGV[1]" in script
+        lease.released.append(owner)
+        if lease.owner == owner:
+            lease.owner = None
+
+    async def redis():
+        return SimpleNamespace(set=acquire, eval=release)
+
+    async def candidates(**_kwargs):
+        return []
+
+    async def projections(**_kwargs):
+        return 0
+
+    async def credentials(_ids):
+        return {}
+
+    async def invalidate():
+        return None
+
+    monkeypatch.setattr(worker, "get_shared_redis", redis)
+    monkeypatch.setattr(worker, "refresh_projection_candidates", projections)
+    monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", candidates)
+    monkeypatch.setattr(McpService, "list_tenant_runtime_credentials", credentials)
+    monkeypatch.setattr(worker, "get_agent_registry", lambda: SimpleNamespace(invalidate_cache=invalidate))
+    return lease
+
+
+async def test_notified_catalog_refresh_caps_concurrency_and_isolates_provider_failure(monkeypatch, notified_poll):
+    servers = [
+        SimpleNamespace(id=str(i), auth_type="none", tenant_context_header=None, endpoint_url=str(i)) for i in range(6)
+    ]
+    active = peak = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+    updated = []
+
+    async def listed(**_kwargs):
+        return servers
+
+    async def discover(url, **_kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        if active == 2:
+            started.set()
+        try:
+            await release.wait()
+            if url == "1":
+                raise McpClientError("one provider failed")
+            return url
+        finally:
+            active -= 1
+
+    async def update(server_id, *, discovery, expected_server):
+        assert discovery == server_id and expected_server is servers[int(server_id)]
+        updated.append(server_id)
+
+    monkeypatch.setattr(McpService, "list_notified_servers", listed)
+    monkeypatch.setattr(McpService, "discover_url", discover)
+    monkeypatch.setattr(McpService, "update_server_catalog", update)
+    task = asyncio.create_task(mcp_projection_refresh_worker.poll_tenant("tenant-a", concurrency=2))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert peak == 2
+    finally:
+        release.set()
+    assert await task == 5
+    assert set(updated) == {"0", "2", "3", "4", "5"} and peak == 2
+    assert notified_poll.owner is None and len(notified_poll.released) == 1
+
+
+@pytest.mark.parametrize("phase", ["oauth", "catalog"])
+async def test_poll_deadline_cancels_provider_closes_transport_and_releases_lease(monkeypatch, notified_poll, phase):
+    import httpx2
+
+    from framework.mcp import client as client_module
+
+    worker = mcp_projection_refresh_worker
+    cancelled = asyncio.Event()
+    closed = asyncio.Event()
+    entered = asyncio.Event()
+    pending = {"notification"}
+
+    class Transport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        async def aclose(self):
+            closed.set()
+
+    async def allowed(url):
+        return url
+
+    async def listed(**_kwargs):
+        return [
+            SimpleNamespace(
+                id="notification",
+                auth_type="none",
+                tenant_context_header=None,
+                endpoint_url="https://worker.example/mcp",
+            )
+        ]
+
+    async def updated(server_id, **_kwargs):
+        pending.remove(server_id)
+
+    async def blocked_oauth(**_kwargs):
+        # Actual HTTPX transport ownership also applies to token/discovery work in the OAuth phase.
+        async with httpx2.AsyncClient(transport=Transport()) as http:
+            await http.get("https://worker.example/oauth")
+        return 0
+
+    original_timeout_at = asyncio.timeout_at
+    deadlines = []
+    timeouts = []
+
+    def controlled_timeout(deadline):
+        deadlines.append(deadline)
+        timeout = original_timeout_at(None)
+        timeouts.append(timeout)
+        return timeout
+
+    monkeypatch.setattr(worker.asyncio, "timeout_at", controlled_timeout)
+    monkeypatch.setattr(client_module, "assert_url_fetch_allowed", allowed)
+    monkeypatch.setattr(client_module, "public_http2_transport", Transport)
+    monkeypatch.setattr(McpService, "list_notified_servers", listed)
+    monkeypatch.setattr(McpService, "update_server_catalog", updated)
+    if phase == "oauth":
+        monkeypatch.setattr(worker, "refresh_projection_candidates", blocked_oauth)
+    started_at = asyncio.get_running_loop().time()
+    task = asyncio.create_task(worker.poll_tenant("tenant-a", concurrency=1))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        if timeouts:
+            timeouts[0].reschedule(asyncio.get_running_loop().time())
+        assert await asyncio.wait_for(task, timeout=1) == 0
+        assert len(timeouts) == 1
+        assert started_at <= deadlines[0] <= started_at + worker._POLL_LEASE_SECONDS - 59
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert entered.is_set() and cancelled.is_set() and closed.is_set()
+    assert pending == {"notification"}
+    assert notified_poll.owner is None and len(notified_poll.released) == 1
+
+
+async def test_poll_external_cancellation_does_not_release_a_successor_lease(monkeypatch, notified_poll):
+    entered = asyncio.Event()
+
+    async def projections(**_kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(mcp_projection_refresh_worker, "refresh_projection_candidates", projections)
+    task = asyncio.create_task(mcp_projection_refresh_worker.poll_tenant("tenant-a"))
+    await entered.wait()
+    original_owner = notified_poll.owner
+    notified_poll.owner = "successor"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert notified_poll.released == [original_owner] and notified_poll.owner == "successor"

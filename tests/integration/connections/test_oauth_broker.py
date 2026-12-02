@@ -7,7 +7,10 @@ encrypted storage, refresh and revocation run for real against PostgreSQL.
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import AsyncIterator
+import hashlib
+import hmac
 import os
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -53,6 +56,7 @@ class _Browser:
     def __init__(self, client: httpx.AsyncClient, user_id: str) -> None:
         self.client = client
         self.user_id = user_id
+        self.pkce_challenges: dict[str, str] = {}
 
 
 def _app_for(principal: Any) -> FastAPI:
@@ -100,6 +104,7 @@ async def _start(browser: _Browser, provider: IntegrationManifest, capabilities:
     assert query["code_challenge_method"] == ["S256"]
     assert query["access_type"] == ["offline"]
     assert query["state"] == [flow["flow_id"]]
+    browser.pkce_challenges[flow["flow_id"]] = query["code_challenge"][0]
     return flow["flow_id"]
 
 
@@ -126,11 +131,34 @@ async def _rows(provider_id: str) -> list[Any]:
         return list(result)
 
 
+@pytest.mark.parametrize("historical_state", [False, True])
 async def test_member_connects_through_the_callback_handoff(
-    connection_provider: IntegrationManifest, fake_provider: FakeProvider, browsers: dict[str, _Browser]
+    connection_provider: IntegrationManifest,
+    fake_provider: FakeProvider,
+    browsers: dict[str, _Browser],
+    historical_state,
+    monkeypatch,
 ) -> None:
     member = browsers["member"]
+    original_builder = oauth_broker._build_state
+    if historical_state:
+        # Frozen pre-extraction codec: the callback/consume path must still accept an outstanding old row.
+        def legacy_state(*, tenant, user_id, completion_url):
+            def encode(value):
+                return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+            binding = encode(hashlib.sha256(f"{user_id}\x1f{completion_url}".encode()).digest())
+            unsigned = f"{tenant}.{uuid.uuid4().hex}.{binding}"
+            key = hmac.new(
+                b"connections-state-signing-secret",
+                b"agentflow:connections:oauth-state:tenant:" + tenant.encode(),
+                hashlib.sha256,
+            ).digest()
+            return unsigned + "." + encode(hmac.new(key, unsigned.encode(), hashlib.sha256).digest())
+
+        monkeypatch.setattr(oauth_broker, "_build_state", legacy_state)
     flow_id = await _start(member, connection_provider, ["docs.read"])
+    monkeypatch.setattr(oauth_broker, "_build_state", original_builder)
 
     # The provider's redirect carries no session, so the callback selects the tenant from the signed state alone.
     set_current_tenant(None)
@@ -156,6 +184,12 @@ async def test_member_connects_through_the_callback_handoff(
     assert summary["granted_capabilities"] == ["docs.read"]
     assert summary["granted_scopes"] == ["profile", "docs:read"]
     assert fake_provider.exchanged_codes == ["code-1"]
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(fake_provider.exchanged_code_verifiers["code-1"].encode()).digest())
+        .decode()
+        .rstrip("=")
+    )
+    assert challenge == member.pkce_challenges[flow_id]
     listed = await member.client.get("/connections")
     assert [item["id"] for item in listed.json()] == [summary["id"]]
     assert (await browsers["other"].client.get("/connections")).json() == []

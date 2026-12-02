@@ -9,12 +9,15 @@ lock, and commit the authorization decision before the executable starts.
 
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from sqlalchemy import text
 
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
+
+if TYPE_CHECKING:
+    from framework.tools.runtime_context import ToolRuntimeContext
 
 # Rare dependency-definition mutations serialize with each other; assignments
 # instead share-lock their concrete resource rows and remain concurrent.
@@ -97,6 +100,7 @@ async def execution_guard(
     parent_agent_id: str | None = None,
     child_agent_ids: Collection[str] = (),
     expected_relationship_fingerprints: Mapping[str, str] | None = None,
+    mcp_runtime: "ToolRuntimeContext | None" = None,
 ) -> AsyncIterator[None]:
     """Atomically validate permission and linearize the execution start.
 
@@ -138,6 +142,7 @@ async def execution_guard(
                 expected_tool_fingerprints,
                 session=session,
                 runtime_fingerprints=runtime_tool_fingerprints,
+                mcp_runtime=mcp_runtime,
             )
         if parent_agent_id is not None:
             await require_active_sub_agent_relationships(

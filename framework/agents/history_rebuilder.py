@@ -24,7 +24,7 @@ from framework.database.base import (
     split_compare_variant_root_call_id,
 )
 from framework.database.connection import resolved_tenant_name
-from framework.llm.message_metadata import REASONING_PROVENANCE_KEY
+from framework.llm.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole, normalize_role
@@ -53,6 +53,18 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
+
+
+def _mcp_image_hint(part: Any) -> list[dict[str, Any]]:
+    from framework.mcp.result_view import mcp_result_images
+
+    if part.status != "completed":
+        return []
+    return mcp_result_images(
+        tool_result_from_storage(part.output_data, metadata=getattr(part, "extra_metadata", None)),
+        tool_call_id=part.call_id,
+        tool_name=part.tool_name,
+    )
 
 
 def _citation_response_hint(part: Any) -> dict[str, Any] | None:
@@ -1487,6 +1499,9 @@ class _HistoryRebuilder:
                 "name": tp.tool_name,
                 "content": self._build_tool_result(tp) or "No output",
             }
+            images = _mcp_image_hint(source)
+            if images:
+                message[TOOL_IMAGE_BLOCKS_KEY] = images
             if cached is not None:
                 message[CACHED_TOOL_RESULT_KEY] = cached
             citation_source = _citation_tool_hint(source)
@@ -1898,6 +1913,9 @@ def build_sub_agent_scoped_history(
                 # Same sidecar the root rebuild attaches: it marks the content as
                 # an already-compact cached summary so tool-result eviction
                 # does not replace it (and its ``cr_`` reference) with a stub.
+                images = _mcp_image_hint(response)
+                if images:
+                    tool_message[TOOL_IMAGE_BLOCKS_KEY] = images
                 cached = _cached_tool_result_summary(response)
                 if cached is not None:
                     tool_message[CACHED_TOOL_RESULT_KEY] = cached

@@ -1146,7 +1146,7 @@ async def test_dispatch_recheck_blocks_disabled_tool(monkeypatch):
     master._db_agent_id = "parent-id"
     master.register_tool(Tool(name="live_tool", description="t", func=lambda: "ok"))
 
-    async def empty_tool_snapshot(_db, agent_ids, *, session=None):
+    async def empty_tool_snapshot(_db, agent_ids, *, session=None, mcp_runtime=None):
         # Tool no longer active: its assignment vanished mid-turn.
         return {}
 

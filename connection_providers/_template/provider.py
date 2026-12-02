@@ -37,6 +37,11 @@ PROVIDER = IntegrationManifest(
     # A lowercase identifier grouping providers in the app, for example documents or engineering.
     category="documents",
     description="One sentence, shown to members, saying what agents can read with this account.",
+    summary="read items you select",
+    topic="tools",
+    keywords=("items", "tools"),
+    service="example",
+    capability_labels=("Read selected items",),
     auth_scheme="oauth_authorization_code",
     fields=(),
     docs_url="https://developers.example.com/oauth",

@@ -17,3 +17,8 @@ risk_tier: high
 read_write_notes: Includes read and write scopes; default provisioning should keep approval required.
 supports_secretless_oauth_metadata: true
 validation_notes: MCP discovery returns 401 without credentials; OAuth metadata works without secrets.
+
+summary: find and update issues and projects
+topic: issues
+keywords: ['issues', 'bugs', 'tickets', 'projects', 'shipped']
+service: linear

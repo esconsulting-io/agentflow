@@ -23,3 +23,8 @@ validation_notes: >-
   direct Streamable HTTP with an Authorization Bearer header. AgentFlow validated 76 definitions from
   xmcp, then search_posts_all returned eight public XDevelopers posts after funding. Post IDs, author IDs,
   timestamps, and direct X URLs were verified.
+
+summary: search public posts and social activity
+topic: posts
+keywords: ['posts', 'social', 'news']
+service: x_api

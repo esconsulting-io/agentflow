@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 from framework.mcp import token_refresh
-from tests.fixtures.oauth_refresh_ownership import observe_expired_refresh_lease
+from tests.fixtures.oauth_refresh_ownership import observe_refresh_transaction_ownership
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 _MODEL = Path(__file__).resolve().parents[2] / "verification/oauth_refresh"
@@ -23,14 +23,16 @@ async def test_oauth_refresh_ownership_model(processing_tenant, monkeypatch, tmp
         namespace = dict(vars(token_refresh))
         exec(
             compile(
-                (_MODEL / "refresh_under_process_lock.fixture").read_text(),
-                "refresh_under_process_lock.fixture",
+                (_MODEL / "refresh_without_transaction_lock.fixture").read_text(),
+                "refresh_without_transaction_lock.fixture",
                 "exec",
             ),
             namespace,
         )
         monkeypatch.setattr(token_refresh, "_perform_refresh", namespace["_perform_refresh"])
-    observed = await observe_expired_refresh_lease(monkeypatch, token_refresh.refresh_oauth_credential, tmp_path)
+    observed = await observe_refresh_transaction_ownership(
+        monkeypatch, token_refresh.refresh_oauth_credential, tmp_path
+    )
     directory = Path(os.environ.get("OAUTH_REFRESH_MODEL_OUTPUT", tmp_path)) / (
         "historical" if historical else "current"
     )

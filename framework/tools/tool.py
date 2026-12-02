@@ -2057,6 +2057,20 @@ class Tool(Executable):
                 async for event in events:
                     yield event
         except ToolError as exc:
+            if isinstance(runtime, ToolRuntimeContext):
+                from framework.integrations.failure_actions import best_effort_integration_action
+
+                action = await best_effort_integration_action(exc, runtime=runtime)
+                if action is not None:
+                    exc.details["integration_action"] = action
+                    yield Event(
+                        EventType.INTEGRATION_ACTION,
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        content=action,
+                        seq=context.next_seq(),
+                    )
             if locked_arguments:
                 address_locked_argument_refusal(exc, locked_arguments)
             if locked_arguments and isinstance(runtime, ToolRuntimeContext):
@@ -2396,6 +2410,18 @@ class Tool(Executable):
             if execute_end is not None and not isinstance(exc, GeneratorExit):
                 yield execute_end
             raise
+        if not is_eval_environment_mock and self.connection_requirements:
+            from framework.integrations.failure_actions import clear_integration_transport_failures
+
+            await clear_integration_transport_failures(
+                user_id=runtime.identity.user_id,
+                agent_id=runtime.identity.agent_id,
+                entry_ids=[
+                    f"connection:{requirement.provider}"
+                    for requirement in self.connection_requirements
+                    if requirement.owner == "user" and requirement.provider is not None
+                ],
+            )
         execute_end = close_phase(execute_phase)
         if execute_end is not None:
             yield execute_end

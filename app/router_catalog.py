@@ -47,11 +47,17 @@ from app.endpoints.execution import internal_router as internal_execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
 from app.endpoints.guardrails import router as guardrails_router
+from app.endpoints.integration_action_completion import router as integration_action_completion_router
+from app.endpoints.integration_actions import router as integration_actions_router
+from app.endpoints.integration_assignments import router as integration_assignments_router
 from app.endpoints.integrations import router as integrations_router
 from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.llm_decisions import router as decisions_router
 from app.endpoints.manifests import router as manifests_router
+from app.endpoints.mcp_catalog_review import router as mcp_catalog_review_router
+from app.endpoints.mcp_connections import router as mcp_connections_router
+from app.endpoints.mcp_onboarding import router as mcp_onboarding_router
 from app.endpoints.mcp_servers import oauth_callback_router as mcp_oauth_callback_router, router as mcp_servers_router
 from app.endpoints.memory import router as memory_router
 from app.endpoints.mention_types import router as mention_types_router
@@ -109,6 +115,12 @@ __all__ = [
     "connections_router",
     "mcp_oauth_callback_router",
     "mcp_servers_router",
+    "mcp_connections_router",
+    "mcp_catalog_review_router",
+    "integration_actions_router",
+    "integration_action_completion_router",
+    "integration_assignments_router",
+    "mcp_onboarding_router",
     "execution_router",
     "internal_execution_router",
     "knowledge_bases_catalog_router",

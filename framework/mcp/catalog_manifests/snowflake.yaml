@@ -15,3 +15,8 @@ icon: https://www.snowflake.com/favicon.ico
 risk_tier: high
 read_write_notes: Warehouse SQL access is high-risk; AgentFlow has a guarded native SnowflakeAgent.
 validation_notes: Keep on the native Snowflake rail unless a hosted Snowflake MCP endpoint becomes available.
+
+summary: query warehouse data
+topic: data
+keywords: ['data', 'warehouse', 'queries', 'tables']
+service: snowflake

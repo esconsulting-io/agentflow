@@ -458,3 +458,37 @@ async def replace_upstream_refresh_token(*, grant_id: str, replacement: str | No
         sa_text("UPDATE agent_mcp_grants SET upstream_refresh_token_encrypted = :replacement WHERE id = :grant_id"),
         {"grant_id": grant_id, "replacement": replacement},
     )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentMcpConnectedApp:
+    id: str
+    agent_id: str
+    agent_name: str
+    client_id: str
+    client_name: str | None
+    scope: str
+    created_at: datetime
+    last_used_at: datetime
+
+
+async def list_user_connected_apps(*, user_id: str, limit: int, offset: int) -> list[AgentMcpConnectedApp]:
+    """One bounded query; no OAuth credentials or other users' grants leave this boundary."""
+    async with get_async_session() as session:
+        rows = (
+            await session.execute(
+                sa_text(
+                    "SELECT g.id, g.agent_id, a.name AS agent_name, g.client_id, g.client_name, g.scope, "
+                    "g.created_at, g.last_used_at FROM agent_mcp_grants g JOIN agents a ON a.id = g.agent_id "
+                    "WHERE g.user_id = :user_id AND g.revoked_at IS NULL "
+                    "ORDER BY g.created_at DESC, g.id LIMIT :limit OFFSET :offset"
+                ),
+                {"user_id": user_id, "limit": limit, "offset": offset},
+            )
+        ).all()
+    return [AgentMcpConnectedApp(**row._mapping) for row in rows]
+
+
+async def revoke_user_connected_app(*, grant_id: str, user_id: str) -> RevokedGrant | None:
+    """Revoke only the caller's grant, atomically clearing its upstream credential."""
+    return await _revoke_where("id = :grant_id AND user_id = :user_id", {"grant_id": grant_id, "user_id": user_id})

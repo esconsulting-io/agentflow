@@ -29,10 +29,12 @@ ASK_AGENT_TOOL: Final = "ask_agent"
 GET_AGENT_RUN_TOOL: Final = "get_agent_run"
 
 MCP_SCOPE: Final = "agentflow:mcp"
+READ_SCOPE: Final = "agentflow:read"
+RUN_SCOPE: Final = "agentflow:run"
 OFFLINE_ACCESS_SCOPE: Final = "offline_access"
 MCP_SCOPES: Final[tuple[str, ...]] = (MCP_SCOPE,)
 # Scopes a client may request. ``offline_access`` is advertised so Claude asks for a refresh token.
-SUPPORTED_SCOPES: Final[tuple[str, ...]] = (MCP_SCOPE, OFFLINE_ACCESS_SCOPE)
+SUPPORTED_SCOPES: Final[tuple[str, ...]] = (READ_SCOPE, RUN_SCOPE, MCP_SCOPE, OFFLINE_ACCESS_SCOPE)
 
 PUBLIC_ID_PREFIX: Final = "agx_"
 PUBLIC_ID_RE: Final = re.compile(r"^agx_[A-Za-z0-9_-]{22}$")

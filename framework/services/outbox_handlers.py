@@ -180,6 +180,7 @@ HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
 HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
 HANDLER_QUESTION_ANSWER_FOLLOW_UP = "question_answer_follow_up"
+HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP = "integration_connected_follow_up"
 HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
@@ -645,6 +646,12 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
     )
 
 
+async def _integration_connected_follow_up(payload: dict[str, Any]) -> None:
+    from framework.services.integration_connected_follow_up import enqueue_integration_connected_follow_up
+
+    await enqueue_integration_connected_follow_up(payload)
+
+
 async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
     from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
@@ -778,6 +785,11 @@ def register_default_outbox_handlers() -> None:
         retry_policy=OutboxRetryPolicy(8, True),
     )
     register_outbox_handler(
+        HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP,
+        _integration_connected_follow_up,
+        retry_policy=OutboxRetryPolicy(8, True),
+    )
+    register_outbox_handler(
         HANDLER_QUESTION_ANSWER_FOLLOW_UP, _question_answer_follow_up, retry_policy=OutboxRetryPolicy(8, True)
     )
     register_outbox_handler(
@@ -807,6 +819,7 @@ __all__ = [
     "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
     "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
     "HANDLER_QUESTION_ANSWER_FOLLOW_UP",
+    "HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP",
     "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",
     "HANDLER_TRIGGER_CHILD_MESSAGE_WAKE",
     "HANDLER_RECORD_LLM_USAGE",

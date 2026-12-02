@@ -79,8 +79,6 @@ async def _execute_discovered_tool(
         description=None,
         endpoint_url=endpoint_url,
         available=True,
-        allowed_credential_scopes=("tenant",),
-        default_credential_scope="tenant",
     )
     saved_tools: list[ToolData] = []
 
@@ -128,7 +126,6 @@ async def _execute_discovered_tool(
                 "input_schema": discovered_tool.input_schema,
                 "output_schema": discovered_tool.output_schema,
                 "tool_digest": discovered_tool.digest,
-                "credential_scope_policy": "tenant_required",
                 "catalog_status": "active",
             },
             display_name=discovered_tool.title,
@@ -157,8 +154,6 @@ async def _probe_retail_server() -> None:
             name=f"retail_demo_{uuid.uuid4().hex[:8]}",
             display_name="Retail Demo Manual Smoke",
             endpoint_url=MCP_DEMO_URL,
-            allowed_credential_scopes=("tenant",),
-            default_credential_scope="tenant",
         )
         server_id = server.id
         try:
@@ -178,7 +173,6 @@ async def _probe_retail_server() -> None:
                 server_id=server.id,
                 remote_tool_name="return_policy",
                 created_by_user_id="auth0|manual-mcp-admin",
-                credential_scope_policy="tenant_required",
             )
             events = [
                 event

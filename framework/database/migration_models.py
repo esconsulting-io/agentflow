@@ -3224,14 +3224,15 @@ class McpServer(Base):
     endpoint_url = Column(Text, nullable=False)
     available = Column(Boolean, nullable=False, server_default=sa.true())
     auth_type = Column(String(64), nullable=False, server_default=sa.text("'none'::character varying"))
-    allowed_credential_scopes = Column(postgresql.ARRAY(String(16)), nullable=False)
-    default_credential_scope = Column(String(16), nullable=False)
+    trust_read_only_hints = Column(Boolean, nullable=False, server_default=sa.false())
     tenant_context_header = Column(String(255), nullable=True)
     oauth_issuer = Column(Text, nullable=True)
     oauth_client_id = Column(Text, nullable=True)
     oauth_client_secret_encrypted = Column(Text, nullable=True)
     oauth_scopes = Column(Text, nullable=True)
     oauth_resource = Column(Text, nullable=True)
+    directory_topic = Column(String(24), nullable=False, server_default="tools")
+    catalog_id = Column(String(64), nullable=True)
     last_catalog = Column(JSONB, nullable=True)
     catalog_digest = Column(String(64), nullable=True)
     last_discovered_at = Column(DateTime, nullable=True)
@@ -3240,25 +3241,27 @@ class McpServer(Base):
 
     __table_args__ = (
         CheckConstraint("auth_type IN ('none', 'static_headers', 'oauth')", name="check_mcp_servers_auth_type"),
-        CheckConstraint(
-            "(auth_type = 'oauth' AND allowed_credential_scopes = ARRAY['user']::varchar[] "
-            "AND default_credential_scope = 'user') OR "
-            "(auth_type IN ('none', 'static_headers') AND allowed_credential_scopes = ARRAY['tenant']::varchar[] "
-            "AND default_credential_scope = 'tenant')",
-            name="check_mcp_servers_auth_scope_ownership",
-        ),
-        CheckConstraint(
-            "cardinality(allowed_credential_scopes) > 0 "
-            "AND allowed_credential_scopes <@ ARRAY['tenant', 'user']::varchar[]",
-            name="check_mcp_servers_allowed_credential_scopes",
-        ),
-        CheckConstraint(
-            "default_credential_scope = ANY(allowed_credential_scopes)",
-            name="check_mcp_servers_default_scope_allowed",
-        ),
         Index("idx_mcp_servers_name", "name", unique=True),
         Index("idx_mcp_servers_available", "available"),
     )
+
+
+class AgentMcpServer(Base):
+    """An agent's explicit server grant, independent of imported remote tools."""
+
+    __tablename__ = "agent_mcp_servers"
+
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    server_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    is_active = Column(Boolean, nullable=False, server_default=sa.true())
+    initial_import_pending = Column(Boolean, nullable=False, server_default=sa.false())
+    assigned_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("ix_agent_mcp_servers_server_id", "server_id"),)
 
 
 class McpCredential(Base):
@@ -3279,6 +3282,7 @@ class McpCredential(Base):
     token_expires_at = Column(DateTime, nullable=True)
     oauth_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
     tool_projection_refreshed_at = Column(DateTime, nullable=True)
+    tool_projection_refresh_after = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -3343,6 +3347,24 @@ class McpUserToolAccess(Base):
     )
 
 
+class McpRegisteredOauthClient(Base):
+    """Encrypted dynamic OAuth registration shared by this server's users."""
+
+    __tablename__ = "mcp_registered_oauth_clients"
+    server_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    client_key = Column(String(64), primary_key=True)
+    issuer = Column(Text, nullable=False)
+    redirect_uri = Column(Text, nullable=False)
+    encrypted_payload = Column(JSONB, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("client_key ~ '^[0-9a-f]{64}$'", name="check_mcp_registered_oauth_client_key"),
+        CheckConstraint("jsonb_typeof(encrypted_payload) = 'object'", name="check_mcp_registered_oauth_client_payload"),
+    )
+
+
 class McpOauthState(Base):
     """Short-lived MCP OAuth authorization-flow state."""
 
@@ -3351,6 +3373,7 @@ class McpOauthState(Base):
 
     state = Column(String(255), primary_key=True)
     server_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False)
+    credential_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
     credential_scope = Column(String(16), nullable=False)
     user_id = Column(String(255), nullable=True)
     redirect_uri = Column(Text, nullable=False)
@@ -3373,6 +3396,73 @@ class McpOauthState(Base):
             name="check_mcp_oauth_states_user_scope",
         ),
         Index("idx_mcp_oauth_states_expires_at", "expires_at"),
+    )
+
+
+class IntegrationFailureLedger(Base):
+    __tablename__ = "integration_failure_ledger"
+    user_id = Column(String(255), primary_key=True)
+    entry_id = Column(String(128), primary_key=True)
+    agent_id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), nullable=True)
+    reason = Column(String(32), nullable=False)
+    missing_capabilities = Column(JSONB, nullable=False, server_default="[]")
+    consecutive_failures = Column(Integer, nullable=False)
+    window_started_at = Column(DateTime(timezone=True), nullable=False)
+    last_failure_at = Column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint("consecutive_failures >= 0", name="check_integration_failure_count"),
+        CheckConstraint(
+            "reason IN ('transport', 'protocol', 'missing_capabilities', 'needs_reauth', 'not_connected')",
+            name="check_integration_failure_reason",
+        ),
+        CheckConstraint("jsonb_typeof(missing_capabilities) = 'array'", name="check_integration_failure_capabilities"),
+    )
+
+
+class IntegrationActionRequest(Base):
+    __tablename__ = "integration_action_requests"
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(255), nullable=False)
+    call_id = Column(String(255), nullable=False)
+    root_call_id = Column(String(255), nullable=False)
+    original_user_seq = Column(BigInteger, nullable=False)
+    topic = Column(String(24), nullable=False)
+    trigger = Column(String(24), nullable=False)
+    origin = Column(String(24), nullable=False)
+    entries = Column(JSONB, nullable=False)
+    action_context = Column(JSONB, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    dismissed_at = Column(DateTime(timezone=True), nullable=True)
+    resolved_entry_id = Column(Text, nullable=True)
+    connected_part_id = Column(String(255), nullable=True)
+    action_started_at = Column(DateTime(timezone=True), nullable=True)
+    action_entry_id = Column(Text, nullable=True)
+    action_flow_id = Column(String(255), nullable=True)
+    credential_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    connection_id = Column(String(255), nullable=True)
+    __table_args__ = (
+        CheckConstraint("trigger IN ('user_asked', 'proactive')", name="check_integration_action_trigger"),
+        CheckConstraint("origin IN ('suggestion', 'tool_failure')", name="check_integration_action_origin"),
+        CheckConstraint("topic ~ '^[a-z]+( [a-z]+)?$'", name="check_integration_action_topic"),
+        CheckConstraint("jsonb_typeof(entries) = 'array'", name="check_integration_action_entries"),
+        CheckConstraint("jsonb_typeof(action_context) = 'object'", name="check_integration_action_context"),
+        UniqueConstraint("conversation_id", "root_call_id", "origin", name="uq_integration_action_turn_origin"),
+        Index("idx_integration_action_conversation_user", "conversation_id", "user_id", "created_at"),
+        Index(
+            "idx_integration_action_flow",
+            "action_flow_id",
+            unique=True,
+            postgresql_where=sa.text("action_flow_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_integration_action_pending_grant",
+            "credential_grant_id",
+            postgresql_where=sa.text("resolved_at IS NULL AND dismissed_at IS NULL"),
+        ),
     )
 
 
@@ -5895,11 +5985,20 @@ class AgentMcpRun(Base):
     conversation_id = Column(String(255), nullable=True)
     status = Column(String(16), nullable=False)
     result = Column(JSONB, nullable=True)
+    lease_owner_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    lease_expires_at = Column(
+        DateTime(timezone=True), nullable=True, server_default=sa.text("now() + interval '30 minutes'")
+    )
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index("ix_agent_mcp_runs_grant_request_key", "grant_id", "request_key"),
+        Index("ix_agent_mcp_runs_lease_expiry", "lease_expires_at", postgresql_where=sa.text("status = 'running'")),
+        Index("ix_agent_mcp_runs_terminal_age", "updated_at", postgresql_where=sa.text("status <> 'running'")),
+        CheckConstraint(
+            "status <> 'running' OR lease_expires_at IS NOT NULL", name="check_agent_mcp_runs_running_lease"
+        ),
         CheckConstraint("status IN ('running', 'completed', 'failed')", name="check_agent_mcp_runs_status"),
     )
 

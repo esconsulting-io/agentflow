@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from framework.budget.context import BudgetContext
 from framework.database.base import PromptBlockDefinition
+from framework.execution.mcp_runtime_cache import McpRuntimeCache
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
@@ -19,6 +20,7 @@ from framework.models.system_prompt_provenance import SystemPromptProvenance, pr
 from framework.vision.slide_context import AutomaticSlideContext
 
 if TYPE_CHECKING:
+    from framework.integrations.oauth_continuation import _OAuthContinuationAuthority
     from framework.models.skill_preview import SkillPreviewDefinition
 
 
@@ -82,7 +84,9 @@ RETIRED_RUNTIME_CONTEXT_FIELDS = frozenset({"approval_response_channel", "browse
 class RuntimeContext:
     """Per-run context shared by prompt assembly, tools, and sub-agents."""
 
+    oauth_continuation_authority: _OAuthContinuationAuthority | None = field(default=None, repr=False, compare=False)
     user_company: str | None = None
+    mcp_runtime_cache: McpRuntimeCache = field(default_factory=McpRuntimeCache, repr=False, compare=False)
     user_timezone: str | None = None
     user_name: str | None = None
     user_email: str | None = None
@@ -281,6 +285,8 @@ class RuntimeContext:
         copied.stored_system_prompt = self.stored_system_prompt
         copied.core_memory_withdrawal_revision = self.core_memory_withdrawal_revision
         copied.system_prompt_configuration_sha256 = self.system_prompt_configuration_sha256
+        copied.mcp_runtime_cache = self.mcp_runtime_cache
+        copied.oauth_continuation_authority = self.oauth_continuation_authority
         return copied
 
     def require_memory_policy(self) -> MemoryPolicy:
@@ -532,7 +538,14 @@ class RuntimeContext:
 _RUNTIME_CONTEXT_FIELD_NAMES = frozenset(
     field_info.name
     for field_info in fields(RuntimeContext)
-    if field_info.name not in {"core_memory_withdrawal_revision", "system_prompt_configuration_sha256", "skill_preview"}
+    if field_info.name
+    not in {
+        "core_memory_withdrawal_revision",
+        "system_prompt_configuration_sha256",
+        "skill_preview",
+        "mcp_runtime_cache",
+        "oauth_continuation_authority",
+    }
 )
 _PROMPT_BLOCK_DEFINITION_FIELDS = frozenset(PromptBlockDefinition.model_fields)
 

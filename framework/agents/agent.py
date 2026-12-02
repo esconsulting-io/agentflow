@@ -1606,7 +1606,6 @@ class Agent(PromptMixin, Executable):
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
         from framework.extensions.contributions import extension_contribution_registry
-        from framework.mcp.connection_prompt import McpConnectionPromptTool
 
         eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
@@ -1650,10 +1649,6 @@ class Agent(PromptMixin, Executable):
                 continue
             tool = self.tool_manager.get_tool(tool_name)
             if tool_name in MCP_RESOURCE_TOOL_NAMES and not has_mcp_tools:
-                continue
-            # Connection prompts are rebuilt from this request's authorized
-            # selection, never carried forward from a previous user's run.
-            if isinstance(tool, McpConnectionPromptTool):
                 continue
             if (tool is None or tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)) and not (
                 extension_contribution_registry.is_tool_runtime_enabled(tool_name)
@@ -1705,9 +1700,7 @@ class Agent(PromptMixin, Executable):
         tools: list[dict[str, Any]],
         *,
         user_id: str | None,
-        request_context: RuntimeContext | None = None,
     ) -> set[str]:
-        from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
         from framework.mcp.runtime_tool import McpTool
         from framework.mcp.service import McpService
 
@@ -1716,38 +1709,6 @@ class Agent(PromptMixin, Executable):
             runtime_tool = self.tool_manager.get_tool(runtime_name)
             if isinstance(runtime_tool, McpTool):
                 mcp_tools.append(runtime_tool)
-        mocks = request_context.eval_tool_mocks if request_context is not None else []
-        live_mcp_tools = [
-            tool
-            for tool in mcp_tools
-            if find_tool_mock(mocks, tool) is None
-            and not blocks_live_tool(request_context.tool_effects_mode if request_context is not None else "live", tool)
-        ]
-        tenant_id = get_tenant_id()
-        if user_id is not None and tenant_id is not None and live_mcp_tools:
-            from config.settings import (
-                MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
-                MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY,
-                MCP_TOOL_PROJECTION_TTL_SECONDS,
-            )
-            from framework.mcp.projection_refresh import refresh_projection_candidates
-
-            server_ids = sorted({tool.mcp_config.server_id for tool in live_mcp_tools})
-            stale = await McpService.list_oauth_projection_refresh_candidates(
-                stale_after_seconds=MCP_TOOL_PROJECTION_TTL_SECONDS,
-                limit=MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
-                user_id=user_id,
-                server_ids=server_ids,
-            )
-            await refresh_projection_candidates(
-                credentials=stale,
-                tenant_id=tenant_id,
-                concurrency=min(
-                    MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY,
-                    MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
-                ),
-                reason="conversation_start",
-            )
         return await McpService.resolve_user_visible_tool_names(mcp_tools, user_id=user_id)
 
     def _filter_mcp_tool_definitions_by_name(
@@ -4320,18 +4281,9 @@ class Agent(PromptMixin, Executable):
             visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
                 cached_tools,
                 user_id=get_user_id(),
-                request_context=request_context,
             )
-            from framework.mcp.connection_prompt import add_mcp_connection_prompts
             from framework.mcp.runtime_tool import McpTool
 
-            connection_prompts = await add_mcp_connection_prompts(
-                manager=self.tool_manager,
-                selected_definitions=cached_tools,
-                visible_names=visible_mcp_tool_names,
-                user_id=get_user_id(),
-                request_context=request_context,
-            )
             cached_tools = self._filter_mcp_tool_definitions_by_name(
                 cached_tools,
                 visible_mcp_tool_names=visible_mcp_tool_names,
@@ -4345,7 +4297,6 @@ class Agent(PromptMixin, Executable):
                     for definition in cached_tools
                     if not self._tool_names_from_definitions([definition]).intersection(set(MCP_RESOURCE_TOOL_NAMES))
                 ]
-            cached_tools = [*cached_tools, *connection_prompts]
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             allowed_artifact_types = await self.bind_runtime_artifact_types(
                 request_context,

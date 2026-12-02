@@ -152,3 +152,35 @@ prod-next).
 - Xplor: startup fails if `AGENT_MCP_SERVER_ENABLED` is set on a scoped installation (`RUNTIME_SCOPE_PARTITIONING_ENABLED`
   or a non-default runtime-auth / scope provider). Scoped runtime identity must come from the Xplor extension first.
 - SPA toggle, install snippets and a connected-apps list built on `agent_mcp_grants`.
+
+
+### Consent capability boundary
+
+New grants record `agentflow:read` and, only when the consent page includes agent execution,
+`agentflow:run` in the existing grant scope. Runtime discovery and calls intersect the token scope,
+the persisted grant scope, and the current exposure. Adding `ask_agent` to an exposure therefore
+requires fresh consent; a direct call without run consent returns HTTP 403 `insufficient_scope`
+with `scope="agentflow:run"`. `get_agent_run` requires the same run consent.
+
+Clients using the legacy `agentflow:mcp` authorization request continue to work: the consent page
+resolves that request to the exposure's current read/run capabilities. Existing grants are migrated to the scopes matching the exposure at migration time:
+read access, plus run access where `ask_agent` is currently enabled. Existing JWTs with
+`agentflow:mcp` use that persisted snapshot, so existing connections retain their current
+tools. Enabling execution afterward cannot widen a read-only migrated grant. Explicit `agentflow:read` requests never gain run authority even when it is exposed.
+Consent lists only enabled capabilities, and refresh tokens are returned only for requests that
+include `offline_access`. The upstream Auth0 session remains encrypted for current-authority checks.
+
+Unfinished run cleanup uses renewable process-owned leases and completion fences; API startup never
+fails another replica's live run. Expired leases become uncertain failures whose dedupe identities remain
+while their grant is active. Checking the conversation and supplying a new request identity is required
+before intentionally retrying an uncertain outcome. See `docs/mcp-agent-run-lifecycle.md` for retention,
+rolling-upgrade and rollback behavior.
+
+
+Signed-in users can inspect their own unrevoked connections with
+`GET /api/v1/agent-mcp-connections?limit=50&offset=0` (maximum 100 per page),
+and revoke one with `DELETE /api/v1/agent-mcp-connections/{grant_id}`.
+Listing is one read-only joined query regardless of page size. Revocation is one atomic,
+user-scoped update plus at most one upstream token-revocation request; it immediately
+invalidates subsequent MCP access and refreshes. Foreign and missing grants both return 404.
+Machine principals and runtime-session credentials cannot use these management endpoints.

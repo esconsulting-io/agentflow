@@ -23,6 +23,7 @@ from framework.extensions.contributions import extension_contribution_registry
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
         "ask_question",
+        "suggest_integrations",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
@@ -84,6 +85,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     # save_as_file / etc.).
     "ArtifactAuthorAgent": frozenset(
         {
+            "suggest_integrations",
             "load_artifact_spec",
             "load_skill",
             "load_wiki",

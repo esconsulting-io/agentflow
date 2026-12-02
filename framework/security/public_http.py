@@ -1,19 +1,12 @@
 """Public-network HTTP connections with DNS validation at the socket boundary."""
 
-import asyncio
 from collections.abc import Iterable
 from typing import cast
 
 import httpcore
 import httpx
 
-from framework.security.url_safety import (
-    UnsafeUrlError,
-    UrlHostResolutionTimeoutError,
-    resolve_public_addresses,
-)
-
-SocketOption = tuple[int, int, int] | tuple[int, int, bytes | bytearray] | tuple[int, int, None, int]
+from framework.security.public_network import SocketOption, connect_public_tcp
 
 
 class _PublicNetworkBackend(httpcore.AsyncNetworkBackend):
@@ -28,26 +21,16 @@ class _PublicNetworkBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: Iterable[SocketOption] | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        try:
-            async with asyncio.timeout(timeout):
-                addresses = await resolve_public_addresses(host, port)
-                for index, address in enumerate(addresses):
-                    try:
-                        return await self._backend.connect_tcp(
-                            address,
-                            port,
-                            timeout=timeout,
-                            local_address=local_address,
-                            socket_options=socket_options,
-                        )
-                    except httpcore.ConnectError:
-                        if index == len(addresses) - 1:
-                            raise
-        except (TimeoutError, UrlHostResolutionTimeoutError) as exc:
-            raise httpcore.ConnectTimeout("Public-network connection timed out") from exc
-        except UnsafeUrlError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
-        raise AssertionError("Public address resolution returned no addresses")
+        return await connect_public_tcp(
+            self._backend.connect_tcp,
+            connect_error=httpcore.ConnectError,
+            timeout_error=httpcore.ConnectTimeout,
+            host=host,
+            port=port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
 
 
 def public_http_transport() -> httpx.AsyncHTTPTransport:

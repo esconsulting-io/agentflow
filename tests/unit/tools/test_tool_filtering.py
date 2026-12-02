@@ -13,7 +13,6 @@ import pytest
 
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents._models import LLMCallOverrides
-import framework.agents.agent as agent_module
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import set_auth_principal
@@ -221,7 +220,6 @@ class TestAgentSelectedToolResolution:
                 "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
                 "output_schema": None,
                 "tool_digest": "a" * 64,
-                "credential_scope_policy": "user_required",
                 "catalog_status": "active",
             },
             require_approval=False,
@@ -251,77 +249,6 @@ class TestAgentSelectedToolResolution:
             "send_slack_message",
             "search_tasks",
         }
-
-    @pytest.mark.parametrize("mode", ["live", "mocked", "mocked-hidden"])
-    async def test_conversation_start_refreshes_only_selected_stale_mcp_servers(
-        self, monkeypatch: pytest.MonkeyPatch, mode: str
-    ) -> None:
-        mcp_tool = McpTool(
-            name="mcp_private_records",
-            description="Private records",
-            mcp_config={
-                "server_id": "d392c4bf-ef59-4508-b80d-580f6c27af6d",
-                "remote_tool_name": "private_records",
-                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
-                "output_schema": None,
-                "tool_digest": "a" * 64,
-                "credential_scope_policy": "user_required",
-                "catalog_status": "active",
-            },
-            require_approval=False,
-        )
-        self.agent.tool_manager.register_tool(mcp_tool)
-        candidate = SimpleNamespace(server_id=mcp_tool.mcp_config.server_id, id="credential-a")
-        calls: list[tuple[str, object]] = []
-
-        async def _candidates(**kwargs):  # noqa: ANN003, ANN202
-            calls.append(("candidates", kwargs))
-            return [candidate]
-
-        async def _refresh(**kwargs):  # noqa: ANN003, ANN202
-            calls.append(("refresh", kwargs))
-            return 1
-
-        async def _visible(tools, *, user_id, session=None):  # noqa: ANN001, ANN202, ARG001
-            calls.append(("visible", user_id))
-            return {tool.name for tool in tools} if mode != "mocked-hidden" else set()
-
-        monkeypatch.setattr(agent_module, "get_tenant_id", lambda: "tenant-a")
-        monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", _candidates)
-        monkeypatch.setattr(McpService, "resolve_user_visible_tool_names", _visible)
-        monkeypatch.setattr("framework.mcp.projection_refresh.refresh_projection_candidates", _refresh)
-
-        definitions = self.agent._resolve_selected_tool_definitions(None)
-        from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
-        from framework.execution.runtime_context import RuntimeContext
-
-        mock = EvaluationToolMock(
-            tool_id=str(mcp_tool.id),
-            tool_name=mcp_tool.name,
-            contract_hash=tool_contract_hash(mcp_tool),
-            response={"content": [], "isError": False},
-        )
-        visible = await self.agent._resolve_user_visible_mcp_tool_names(
-            definitions,
-            user_id="canonical-user-a",
-            request_context=RuntimeContext(
-                memory_enabled=True, eval_tool_mocks=[mock.model_dump(mode="json")] if mode != "live" else []
-            ),
-        )
-
-        assert visible == ({"mcp_private_records"} if mode != "mocked-hidden" else set())
-        if mode != "live":
-            assert calls == [("visible", "canonical-user-a")]
-            return
-        candidate_kwargs = calls[0][1]
-        assert isinstance(candidate_kwargs, dict)
-        assert candidate_kwargs["user_id"] == "canonical-user-a"
-        assert candidate_kwargs["server_ids"] == [mcp_tool.mcp_config.server_id]
-        refresh_kwargs = calls[1][1]
-        assert isinstance(refresh_kwargs, dict)
-        assert refresh_kwargs["credentials"] == [candidate]
-        assert refresh_kwargs["tenant_id"] == "tenant-a"
-        assert refresh_kwargs["reason"] == "conversation_start"
 
     def test_goal_mode_tools_hidden_without_goal_runtime_context(self):
         self._register_goal_mode_tool()

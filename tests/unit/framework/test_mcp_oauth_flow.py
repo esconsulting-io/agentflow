@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import timedelta
 import json
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
@@ -40,6 +41,7 @@ from framework.mcp.oauth_flow import (
     validate_redirect_uri,
 )
 from framework.mcp.service import McpService
+from framework.oauth.protocol import apply_client_authentication
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
@@ -94,8 +96,6 @@ def _server(**overrides: Any) -> McpServerRecord:
         "endpoint_url": ENDPOINT_URL,
         "available": True,
         "auth_type": "oauth",
-        "allowed_credential_scopes": ("tenant", "user"),
-        "default_credential_scope": "tenant",
         "tenant_context_header": None,
         "oauth_issuer": None,
         "oauth_client_id": None,
@@ -135,6 +135,9 @@ class _FakeResult:
             raise AssertionError("expected at most one row")
         return self._rows[0]
 
+    def first(self) -> Any:
+        return self.fetchone()
+
     def fetchone(self) -> Any:
         return self._rows[0] if self._rows else None
 
@@ -159,6 +162,9 @@ class _FakeState:
         self.expires_at = kwargs["expires_at"]
         self.consumed_at = kwargs.get("consumed_at")
         self.created_at = kwargs.get("created_at")
+        self.server = kwargs.get("server")
+        self.flow_status = kwargs.get("flow_status", "pending")
+        self.credential_grant_id = kwargs.get("credential_grant_id")
 
 
 class _FakeSession:
@@ -174,8 +180,34 @@ class _FakeSession:
 
     async def execute(self, statement: Any, params: Any | None = None) -> _FakeResult:
         from sqlalchemy.sql.dml import Delete
+        from sqlalchemy.sql.elements import TextClause
         from sqlalchemy.sql.selectable import Select
 
+        if isinstance(statement, TextClause) and "FROM mcp_servers" in str(statement):
+            server = next(
+                (row.server for row in self.store.values() if row.server is not None and row.server.id == params["id"]),
+                None,
+            )
+            fields = (
+                "auth_type",
+                "available",
+                "endpoint_url",
+                "oauth_resource",
+                "oauth_issuer",
+                "oauth_client_id",
+                "oauth_scopes",
+            )
+            return _FakeResult(
+                [
+                    SimpleNamespace(
+                        **{field: getattr(server, field) for field in fields}, oauth_client_secret_encrypted=None
+                    )
+                ]
+                if server is not None
+                else []
+            )
+        if isinstance(statement, TextClause) and str(statement).startswith("UPDATE integration_action_requests"):
+            return _FakeResult([])
         if isinstance(statement, Select):
             # Filter by state == :value if a where clause references state.
             state_value = _extract_state_filter(statement)
@@ -678,6 +710,7 @@ def _seed_state(
     now = utc_now_naive()
     row = _FakeState(
         state=state,
+        server=server,
         server_id=server.id,
         credential_scope=credential_scope,
         user_id=user_id,
@@ -706,6 +739,7 @@ def _capture_upsert(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             status=kwargs["status"],
             background_safe=kwargs["background_safe"],
             refreshable=kwargs["refreshable"],
+            oauth_grant_id=str(uuid.uuid4()),
         )
 
     monkeypatch.setattr(McpService, "upsert_credential", staticmethod(_upsert))
@@ -771,6 +805,7 @@ async def test_exchange_happy_path_persists_credential(
         "resource",
         "token_endpoint",
         "grant_types_supported",
+        "revocation_endpoint",
     }
     assert payload["tokens"]["access_token"] == "tok-access"
     assert payload["tokens"]["token_type"] == "Bearer"
@@ -804,7 +839,6 @@ async def test_exchange_user_scope_forces_interactive_only(monkeypatch: pytest.M
             code="c",
             state="state-xyz",
             redirect_uri=REDIRECT_URI,
-            background_safe=True,
             client=client,
             session=session,
         )
@@ -1000,7 +1034,7 @@ class TestTokenEndpointClientAuthentication:
         )
         data: dict[str, str] = {"grant_type": "authorization_code", "client_id": "client-1"}
         headers: dict[str, str] = {}
-        oauth_flow.apply_client_authentication(client_info=client_info, data=data, headers=headers)
+        apply_client_authentication(client_info=client_info, data=data, headers=headers)
         return data, headers
 
     @pytest.mark.protected_behavior("security-0308")
@@ -1041,18 +1075,16 @@ class TestProviderOauthErrorSurfacing:
             },
         )
 
-        assert oauth_flow._provider_oauth_error(response) == (
+        assert oauth_flow.provider_oauth_error(response) == (
             "invalid_request: Client must not use multiple authentication methods"
         )
 
     @pytest.mark.protected_behavior("security-0305")
     def test_reports_the_error_code_alone_when_no_description(self) -> None:
-        assert oauth_flow._provider_oauth_error(httpx.Response(400, json={"error": "invalid_grant"})) == (
+        assert oauth_flow.provider_oauth_error(httpx.Response(400, json={"error": "invalid_grant"})) == (
             "invalid_grant"
         )
 
     @pytest.mark.protected_behavior("security-0307")
     def test_tolerates_a_non_oauth_error_body(self) -> None:
-        assert oauth_flow._provider_oauth_error(httpx.Response(500, text="<html>oops</html>")) == (
-            "no OAuth error body"
-        )
+        assert oauth_flow.provider_oauth_error(httpx.Response(500, text="<html>oops</html>")) == ("no OAuth error body")

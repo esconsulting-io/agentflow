@@ -7,7 +7,9 @@ which the binding rejects, so the victim's grant never lands under the attacker.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 import os
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -21,6 +23,7 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import mcp_servers
+from app.middleware.auth0_middleware import get_current_user
 from config.settings import settings
 from framework.database.connection import get_database, set_current_tenant
 from framework.mcp.client import McpDiscoveryResult
@@ -59,6 +62,7 @@ class _Provider:
 
     def __init__(self) -> None:
         self.exchanged_codes: list[str] = []
+        self.requires_issuer = False
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert str(request.url) == f"{ISSUER}/token"
@@ -83,6 +87,7 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
             registration_endpoint=None,
             token_endpoint_auth_methods_supported=("none",),
             scopes_supported=("read",),
+            authorization_response_iss_parameter_supported=provider.requires_issuer,
         )
 
     async def discover_mcp(endpoint_url: str, **_kwargs: Any) -> McpDiscoveryResult:
@@ -116,8 +121,6 @@ async def oauth_server() -> AsyncIterator[Any]:
         display_name=f"Binding {suffix}",
         endpoint_url=f"https://binding-{suffix}.example.com/mcp",
         auth_type="oauth",
-        allowed_credential_scopes=("user",),
-        default_credential_scope="user",
         oauth_issuer=ISSUER,
         oauth_client_id="binding-client",
         oauth_scopes="read",
@@ -141,7 +144,7 @@ def _app_for(principal: Any) -> FastAPI:
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(mcp_servers.router, prefix="/api/v1")
     app.include_router(mcp_servers.oauth_callback_router, prefix="/api/v1")
-    app.dependency_overrides[mcp_servers.get_current_user] = lambda: principal
+    app.dependency_overrides[get_current_user] = lambda: principal
     return app
 
 
@@ -154,6 +157,7 @@ async def browsers(provider: _Provider) -> AsyncIterator[dict[str, _Browser]]:
         principal = authenticated_principal_fixture(
             user_id=f"binding-{name}-{uuid.uuid4().hex[:8]}",
             tenant_name=TENANT,
+            token_scopes=["agentflow:admin"],
         )
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=_app_for(principal)), base_url="http://testserver/api/v1"
@@ -300,3 +304,242 @@ async def test_starting_a_flow_without_completion_origins_is_a_configuration_err
     assert response.status_code == 503, response.text
     assert response.json()["code"] == "mcp_oauth_not_configured"
     assert "MCP_OAUTH_COMPLETION_ORIGINS" in response.json()["message"]
+
+
+@pytest.mark.parametrize("issuer", [None, "https://wrong-issuer.example.com", ISSUER + "/"])
+async def test_invalid_callback_issuer_never_exchanges_the_code(
+    issuer: str | None, provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    provider.requires_issuer = True
+    browser = browsers["initiator"]
+    flow_id = await _start(browser, oauth_server.id)
+    params = {"state": flow_id, "code": "untrusted-code"}
+    if issuer is not None:
+        params["iss"] = issuer
+    callback = await browser.client.get("/mcp/oauth/callback", params=params)
+    assert callback.status_code == 400
+    assert provider.exchanged_codes == []
+    assert await _flow_status(browser, oauth_server.id, flow_id) == "failed"
+    assert await _oauth_credential_owners(oauth_server.id) == []
+
+
+async def test_required_issuer_validation_cannot_be_bypassed_at_completion(
+    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    provider.requires_issuer = True
+    browser = browsers["initiator"]
+    flow_id = await _start(browser, oauth_server.id)
+    complete_path = f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow_id}/complete"
+    bypass = await browser.client.post(complete_path, json={"code": "bypass-code"})
+    assert bypass.status_code == 422, bypass.text
+    assert provider.exchanged_codes == []
+    assert await _oauth_credential_owners(oauth_server.id) == []
+
+
+async def test_matching_callback_issuer_allows_completion(
+    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    provider.requires_issuer = True
+    browser = browsers["initiator"]
+    flow_id = await _start(browser, oauth_server.id)
+    callback = await browser.client.get(
+        "/mcp/oauth/callback", params={"state": flow_id, "code": "valid-code", "iss": ISSUER}
+    )
+    assert callback.status_code == 200
+    completed = await browser.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow_id}/complete", json={"code": "valid-code"}
+    )
+    assert completed.status_code == 200, completed.text
+    assert provider.exchanged_codes == ["valid-code"]
+
+
+async def test_callback_and_completion_configuration_derive_from_public_origins(
+    monkeypatch: pytest.MonkeyPatch, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    from config import settings as deployment_settings
+
+    monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "")
+    monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
+    monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
+    monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", "https://agentflow.binding.example.com")
+    monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", "https://{tenant}.binding.example.com")
+    completion_url = f"https://{TENANT}.binding.example.com/mcp/oauth/complete"
+    browser = browsers["initiator"]
+    response = await browser.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows", json={"completion_url": completion_url}
+    )
+    assert response.status_code == 201, response.text
+    assert parse_qs(urlsplit(response.json()["authorization_url"]).query)["redirect_uri"] == [CALLBACK_URL]
+    rejected = await browser.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows", json={"completion_url": COMPLETION_URL}
+    )
+    assert rejected.status_code == 422
+    assert rejected.json()["code"] == "mcp_oauth_completion_url_invalid"
+
+
+async def test_cimd_document_is_public_and_matches_configured_callback(browsers: dict[str, _Browser]):
+    response = await browsers["initiator"].client.get("/mcp/oauth/client-metadata")
+    assert response.status_code == 200
+    document = response.json()
+    assert document["client_id"] == "https://agentflow.binding.example.com/api/v1/mcp/oauth/client-metadata"
+    assert document["redirect_uris"] == [CALLBACK_URL]
+    assert document["token_endpoint_auth_method"] == "none"
+    assert "client_secret" not in document
+
+
+async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
+    browsers, oauth_server, provider, monkeypatch
+):
+    from framework.mcp import oauth_flow
+    from framework.utils.datetime_utils import utc_now_naive
+
+    browser = browsers["initiator"]
+    flow = await _start(browser, oauth_server.id)
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
+            {"expires": utc_now_naive() + timedelta(seconds=1), "state": flow},
+        )
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def exchange(request):
+        entered.set()
+        await release.wait()
+        return provider.handle(request)
+
+    monkeypatch.setattr(oauth_flow, "_http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(exchange)))
+    task = asyncio.create_task(
+        browser.client.post(f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "late-claim"})
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        async with db.async_session_factory() as session, session.begin():
+            row = (
+                await session.execute(
+                    sa.text("SELECT consumed_at,expires_at FROM mcp_oauth_states WHERE state=:state"), {"state": flow}
+                )
+            ).one()
+            assert row.expires_at == row.consumed_at + timedelta(seconds=oauth_flow.OAUTH_STATE_TTL_SECONDS)
+            await oauth_flow._delete_expired_states(session, now_naive=row.consumed_at + timedelta(seconds=2))
+        assert await _flow_status(browser, oauth_server.id, flow) == "pending"
+        replay = await browser.client.post(
+            f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "second-code"}
+        )
+        assert replay.status_code == 422 and replay.json()["code"] == "mcp_oauth_failed"
+        release.set()
+        response = await task
+        assert response.status_code == 200 and response.json() == {"status": "completed"}, response.text
+        assert provider.exchanged_codes == ["late-claim"]
+        assert await _flow_status(browser, oauth_server.id, flow) == "completed"
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("outcome", ["complete", "supersede"])
+async def test_standalone_pending_grant_status_outlives_authorization_deadline_only_for_current_grant(
+    browsers, oauth_server, provider, outcome
+):
+    from framework.mcp.oauth_flow import (
+        OAUTH_STATE_TTL_SECONDS,
+        _delete_expired_states,
+        exchange_authorization_pending_completion,
+    )
+    from framework.mcp.projection_refresh import refresh_user_projection
+    from framework.utils.datetime_utils import utc_now_naive
+
+    browser = browsers["initiator"]
+    flow = await _start(browser, oauth_server.id)
+    result = await exchange_authorization_pending_completion(
+        server=oauth_server,
+        credential_scope="user",
+        user_id=browser.user_id,
+        code="pending-standalone",
+        state=flow,
+        redirect_uri=CALLBACK_URL,
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
+            {"expires": utc_now_naive() - timedelta(seconds=1), "state": flow},
+        )
+        await _delete_expired_states(session, now_naive=utc_now_naive())
+    assert await _flow_status(browser, oauth_server.id, flow) == "pending"
+    foreign = await browsers["other"].client.get(f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}")
+    assert foreign.status_code == 403, foreign.text
+    if outcome == "complete":
+        await refresh_user_projection(
+            server=oauth_server, credential=result.credential, tenant_id=TENANT, reason="pending-status-lifecycle"
+        )
+        assert await _flow_status(browser, oauth_server.id, flow) == "completed"
+        async with db.async_session_factory() as session, session.begin():
+            expires = await session.scalar(
+                sa.text("SELECT expires_at FROM mcp_oauth_states WHERE state=:state"), {"state": flow}
+            )
+            assert expires > utc_now_naive() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS - 10)
+            await session.execute(
+                sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
+                {"expires": utc_now_naive() - timedelta(seconds=1), "state": flow},
+            )
+    else:
+        replacement = await McpService.upsert_credential(
+            server_id=oauth_server.id,
+            credential_scope="user",
+            user_id=browser.user_id,
+            auth_type="oauth",
+            status="pending_projection",
+            payload=result.credential.plaintext_payload(),
+        )
+        assert replacement.oauth_grant_id != result.credential.oauth_grant_id
+    async with db.async_session_factory() as session, session.begin():
+        await _delete_expired_states(session, now_naive=utc_now_naive())
+    expired = await browser.client.get(f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}")
+    assert expired.status_code == 404 and expired.json()["code"] == "mcp_oauth_flow_not_found"
+
+
+async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, oauth_server, provider):
+    from framework.utils.datetime_utils import utc_now_naive
+
+    browser = browsers["initiator"]
+    flow = await _start(browser, oauth_server.id)
+    async with (await get_database()).async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
+            {"expires": utc_now_naive() - timedelta(seconds=1), "state": flow},
+        )
+    rejected = await browser.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "late-code"}
+    )
+    assert rejected.status_code == 404 and rejected.json()["code"] == "mcp_oauth_flow_not_found"
+    assert provider.exchanged_codes == []
+
+
+@pytest.mark.parametrize("failure", ["transport", "rejected", "malformed"])
+async def test_claimed_provider_failure_is_observable_without_failing_a_replay(
+    browsers, oauth_server, provider, failure
+):
+    browser = browsers["initiator"]
+    flow = await _start(browser, oauth_server.id)
+
+    def fail(request):
+        provider.exchanged_codes.append("failed-code")
+        if failure == "transport":
+            raise httpx.ConnectError("provider unavailable", request=request)
+        if failure == "rejected":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return httpx.Response(200, json={"unexpected": "response"})
+
+    provider.handle = fail
+    rejected = await browser.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "failed-code"}
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert await _flow_status(browser, oauth_server.id, flow) == "failed"
+    replay = await browser.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "failed-code"}
+    )
+    assert replay.status_code == 409 and replay.json()["code"] == "mcp_oauth_flow_not_pending"
+    assert provider.exchanged_codes == ["failed-code"]
+    assert await _oauth_credential_owners(oauth_server.id) == []

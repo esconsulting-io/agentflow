@@ -208,8 +208,8 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
     """Return the part of a successful tool result the model reads.
 
     The streamed and persisted tool output stays the full result for the UI.
-    A knowledge-base search is projected onto its model view; every other tool
-    result is already what the model reads. A retrieval outcome that is not a
+    Knowledge-base search, web search and MCP results project onto a model view;
+    other tool results are already what the model reads. A retrieval outcome that is not a
     search result -- the completed-without-output marker, a cancellation, a
     denial, a size-capped preview -- passes through unchanged, as does a search
     result the view cannot project, so the model reads the raw bounded result
@@ -218,6 +218,17 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
     the same bytes. Callers pass only successful results: a failed call's error
     payload reaches the model as the error it is.
     """
+    if tool_name == "read_mcp_resource" and isinstance(result, dict) and "contents" in result:
+        from framework.mcp.result_view import model_facing_resource_result
+
+        return model_facing_resource_result(result)
+    if isinstance(result, dict) and result.get("type") == "mcp_tool_result":
+        from framework.mcp.result_view import model_facing_mcp_result
+
+        payload = result["result"]
+        if not isinstance(payload, dict):
+            raise ToolResultContractError("mcp_tool_result.result must be an object")
+        return model_facing_mcp_result(result)
     if tool_name not in (KB_SEARCH_TOOL_NAME, "search_web"):
         return result
     # The JSON form is what persists and replays; rendering from it keeps the

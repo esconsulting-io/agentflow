@@ -73,23 +73,33 @@ def consent_page(
     agent_name: str,
     user_label: str,
     redirect_uri: str,
-    can_run_agent: bool = False,
+    enabled_tools: tuple[str, ...],
 ) -> HTMLResponse:
     body = (
         f"<h1>Connect {escape(agent_name)}?</h1>"
         f"<p><strong>{escape(client_label)}</strong> wants to use the AgentFlow agent "
         f"<strong>{escape(agent_name)}</strong> as you ({escape(user_label)}).</p>"
         "<p>If you approve, it will be able to:</p>"
-        "<ul><li>read this agent's prompt and skills</li>"
-        "<li>search and read the knowledge bases this agent can use</li>"
-        + (
-            "<li><strong>run this agent as you</strong>: it uses its own tools with your permissions, "
-            "so it can create and change records on your behalf</li>"
-            if can_run_agent
-            else ""
+        + "<ul>"
+        + "".join(
+            f"<li>{description}</li>"
+            for tools, description in (
+                ({"get_prompt"}, "read this agent's prompt"),
+                ({"list_skills"}, "list this agent's skills"),
+                ({"get_skill"}, "read this agent's skills"),
+                ({"list_knowledgebases"}, "list the knowledge bases this agent can use"),
+                ({"search_knowledgebase"}, "search the knowledge bases this agent can use"),
+                ({"read_knowledgebase_document"}, "read documents in the knowledge bases this agent can use"),
+                (
+                    {"ask_agent"},
+                    "<strong>run this agent as you</strong>: it uses its own tools with your permissions, "
+                    "so it can create and change records on your behalf",
+                ),
+            )
+            if tools.intersection(enabled_tools)
         )
         + "</ul>"
-        f'<p class="muted">The authorization will be sent to {escape(destination)}. '
+        + f'<p class="muted">The authorization will be sent to {escape(destination)}. '
         "Only approve if you started this connection.</p>"
         '<form method="post" action="/oauth/consent">'
         f'<input type="hidden" name="ticket" value="{escape(ticket)}">'

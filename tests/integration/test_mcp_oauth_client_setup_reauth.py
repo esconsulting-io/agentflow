@@ -73,8 +73,6 @@ async def _create_oauth_server(*, pre_registered: bool, with_secret: bool = Fals
         display_name=f"Client Setup {suffix}",
         endpoint_url=f"https://client-setup-{suffix}.example.com/mcp",
         auth_type="oauth",
-        allowed_credential_scopes=("user",),
-        default_credential_scope="user",
         **client_fields,
     )
 
@@ -389,4 +387,88 @@ async def test_endpoint_change_requires_reconnect_when_the_oauth_resource_change
         assert (updated.oauth_resource_indicator != server.oauth_resource_indicator) is (explicit_resource is None)
         assert await _credential_statuses(server.id) == (RECONNECTED if explicit_resource is None else UNCHANGED)
     finally:
+        await McpService.delete_server(server.id)
+
+
+@pytest.mark.parametrize(
+    ("change", "explicit_resource"),
+    [
+        ({"oauth_issuer": "https://replacement-issuer.example.com"}, None),
+        ({"oauth_resource": "https://replacement-resource.example.com/mcp"}, None),
+        ({"available": False}, None),
+        ({"endpoint_url": "https://replacement-endpoint.example.com/mcp"}, "https://fixed-resource.example.com/mcp"),
+    ],
+)
+async def test_configuration_changed_during_token_exchange_cannot_accept_the_old_grant(
+    monkeypatch, change, explicit_resource
+):
+    from framework.mcp import oauth_flow
+
+    server = await _create_oauth_server(pre_registered=True)
+    if explicit_resource is not None:
+        server = await McpService.update_server(server.id, oauth_resource=explicit_resource)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def remote(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": ISSUER,
+                    "authorization_endpoint": ISSUER + "/authorize",
+                    "token_endpoint": ISSUER + "/token",
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "grant_types_supported": ["authorization_code", "refresh_token"],
+                },
+            )
+        assert str(request.url) == ISSUER + "/token"
+        entered.set()
+        await release.wait()
+        return httpx.Response(200, json={"access_token": "old-configuration-token", "token_type": "Bearer"})
+
+    async def fixture_url(value):
+        assert value.startswith(ISSUER + "/")
+        return value
+
+    monkeypatch.setattr(oauth_flow, "assert_url_fetch_allowed", fixture_url)
+    task = None
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(remote)) as client:
+            flow = await start_authorization(
+                server=server,
+                credential_scope="user",
+                user_id="changing-config-user",
+                redirect_uri="https://app.example.com/callback",
+                completion_url="https://app.example.com/complete",
+                client=client,
+            )
+            task = asyncio.create_task(
+                exchange_authorization_pending_completion(
+                    server=server,
+                    credential_scope="user",
+                    user_id="changing-config-user",
+                    code="approved-code",
+                    state=flow.state,
+                    redirect_uri="https://app.example.com/callback",
+                    client=client,
+                )
+            )
+            await asyncio.wait_for(entered.wait(), 5)
+            # Changing an admin setting must not wait for the provider to return this user's token.
+            await asyncio.wait_for(McpService.update_server(server.id, **change), 5)
+            release.set()
+            with pytest.raises(McpOauthFlowError, match="configuration changed before the grant was accepted"):
+                await task
+        assert (
+            await McpService.get_runtime_credential(
+                server_id=server.id, credential_scope="user", user_id="changing-config-user"
+            )
+            is None
+        )
+        assert (await _flow_states(server.id))[flow.state] == ("failed", OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, True)
+    finally:
+        release.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
         await McpService.delete_server(server.id)

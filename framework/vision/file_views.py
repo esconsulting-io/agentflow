@@ -1,12 +1,13 @@
-"""Requested images (file views and artifact inspections) become transient model input only at dispatch.
+"""File views, artifact inspections and inline MCP images become native model input at dispatch.
 
-Durable history holds references: ``view_file`` results (source, pages, checksum) and artifact inspection results
-(``{"type": "tool_images", "images": [{file_id, caption}]}``). Each model request re-authorizes and loads them and
-appends one transient user message; pixels never enter history.
+Model-history text retains references and media stubs. MCP keeps its complete original media in stored tool results;
+live execution and history rebuild attach the same internal pixel sidecar. Dispatch normalizes those pixels with the
+common image parser and removes the sidecar before provider calls. Prior real-user turns retain the model's recorded
+observations and retrieval paths rather than re-sending their pixels.
 
 Budget per model step: at most ``MAX_TURN_IMAGES`` images in all. Explicit file views come first (a zoom counts
-twice); artifact inspections then contribute their newest ``MAX_ARTIFACT_IMAGES`` captures of the turn, since they
-have no observations checkpoint to retire older ones; automatic slide images fill what remains.
+twice), then the newest ``MAX_ARTIFACT_IMAGES`` artifact captures, then inline MCP images. Automatic slides fill
+what remains. Attachment images have their separate provider budget, and MCP also respects its remaining byte budget.
 """
 
 from __future__ import annotations
@@ -57,13 +58,15 @@ from framework.knowledge.sources.slide_deck import (
     load_slide_deck,
     prepare_slide_deck,
 )
-from framework.llm.model_registry import supports_vision
+from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
+from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.result_images import mcp_image_parts
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
 from framework.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
 from framework.vision.slide_selection import relevant_slides, retrieved_slide_context
-from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
+from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES, ProviderImageBudget
 
 TOOL_NAME = "view_file"
 VIEW_PREPARED_STATUS = "view_prepared"
@@ -504,10 +507,18 @@ async def append_view_images(
     # A compacted provider request can omit the latest tool references. Resolve
     # its active batch from the original turn, then recheck current read access.
     selection_history = messages if selection_history is None else selection_history
+    mcp_images = [
+        block
+        for message in reversed(selection_history[_turn_start(selection_history) :])
+        if message.get("role") == "tool"
+        for block in message.get(TOOL_IMAGE_BLOCKS_KEY, ())
+    ]
+    # Pixels are dispatch-only metadata; no provider, token fitter or text summarizer sees that sidecar.
+    messages = [{key: value for key, value in message.items() if key != TOOL_IMAGE_BLOCKS_KEY} for message in messages]
     selections = latest_view_selections(selection_history)
     artifact_images, invalid_artifact_images = latest_artifact_images(selection_history)
     automatic = retrieved_slide_context(selection_history, automatic)
-    if not selections and not artifact_images and not invalid_artifact_images and automatic is None:
+    if not selections and not artifact_images and not invalid_artifact_images and automatic is None and not mcp_images:
         return messages
     if not supports_vision(model):
         return [
@@ -569,6 +580,8 @@ async def append_view_images(
                 }
             )
     explicit_count += min(len(artifact_images), artifact_budget)
+    mcp_budget = min(len(mcp_images), MAX_TURN_IMAGES - explicit_count)
+    explicit_count += mcp_budget
     files: dict[str, ViewedFile] = {}
     for selection in selections:
         files[selection.source] = await require_selected_view(selection)
@@ -654,4 +667,37 @@ async def append_view_images(
                         },
                     }
                 )
+    if mcp_images:
+        provider = get_model_provider(model)
+        budget = (
+            PROVIDER_IMAGE_BUDGETS[provider]
+            if provider is not None and provider in PROVIDER_IMAGE_BUDGETS
+            else ProviderImageBudget(4, 8_000_000)
+        )
+        used_bytes = sum(
+            len(part["image_url"]["url"].partition(",")[2])
+            for content in [message.get("content") for message in messages] + [parts]
+            if isinstance(content, list)
+            for part in content
+            if isinstance(part, dict)
+            and part.get("type") == "image_url"
+            and part["image_url"]["url"].startswith("data:")
+        )
+        image_parts, supplied_mcp = await mcp_image_parts(
+            mcp_images, max_images=mcp_budget, max_encoded_bytes=max(0, budget.max_encoded_bytes - used_bytes)
+        )
+        parts.extend(image_parts)
+        if supplied_mcp < len(mcp_images):
+            parts.append(
+                {
+                    "type": "text",
+                    "text": (
+                        f"{len(mcp_images) - supplied_mcp} MCP images were not supplied "
+                        "because of image limits or invalid data. "
+                        "Their raw data remains available through get_cached_result "
+                        "at the tool result's retrieval paths. "
+                        "Do not claim to have viewed these images."
+                    ),
+                }
+            )
     return [*messages, {"role": "user", "content": parts}]

@@ -15,3 +15,8 @@ icon: https://www.getunleash.io/favicon.ico
 risk_tier: high
 read_write_notes: Feature-flag changes are production-sensitive and write-heavy.
 validation_notes: Do not expose until Unleash provides a hosted public Streamable HTTP endpoint.
+
+summary: inspect and manage feature flags
+topic: features
+keywords: ['flags', 'features', 'releases']
+service: unleash

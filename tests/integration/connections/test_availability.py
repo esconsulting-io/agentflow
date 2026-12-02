@@ -23,7 +23,6 @@ from sqlalchemy import event
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import connections as connections_endpoints, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.tool_executor import _should_forward_runner_event
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.connections.availability import agent_connection_availability
 from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, Connection
@@ -356,7 +355,7 @@ async def _connection_required_event(tool_under_test: Tool, *, user_id: str) -> 
     return error
 
 
-async def test_a_missing_connection_reaches_the_chat_stream_as_a_typed_connect_card(
+async def test_missing_connections_preserve_typed_auth_diagnostics(
     providers: list[IntegrationManifest], make_tool: Any
 ) -> None:
     drive, wiki, _ = providers
@@ -393,9 +392,6 @@ async def test_a_missing_connection_reaches_the_chat_stream_as_a_typed_connect_c
             "reason": "missing_capabilities",
         },
     ]
-    assert _should_forward_runner_event(
-        error, context_verbose=False, is_sub_agent=True, is_user_interaction_event=False
-    )
 
 
 async def test_a_malformed_connection_payload_is_not_projected_as_a_card(

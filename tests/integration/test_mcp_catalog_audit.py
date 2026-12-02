@@ -8,19 +8,37 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import mcp_servers
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session
-from framework.mcp import service as mcp_service
+from framework.mcp import oauth_config, service as mcp_service
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.service import McpService
+from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_mcp_server_crud_audit_is_atomic_and_never_retains_oauth_secret(processing_tenant, monkeypatch):
+@pytest.fixture
+def configured_mcp_oauth(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "12" * 32)
+    get_encryption_service.cache_clear()
+    monkeypatch.setattr(
+        oauth_config.settings,
+        "MCP_OAUTH_PUBLIC_CALLBACK_URL",
+        "https://agentflow.audit.example/api/v1/mcp/oauth/callback",
+    )
+    monkeypatch.setattr(oauth_config.settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "https://agentflow.audit.example")
+    monkeypatch.setattr(oauth_config.settings, "MCP_OAUTH_COMPLETION_ORIGINS", "https://app.audit.example")
+    yield
+    get_encryption_service.cache_clear()
+
+
+async def test_mcp_server_crud_audit_is_atomic_and_never_retains_oauth_secret(
+    processing_tenant, configured_mcp_oauth, monkeypatch
+):
     principal = authenticated_principal_fixture(
         user_id="mcp-audit-admin",
         tenant_name=processing_tenant,
@@ -29,6 +47,7 @@ async def test_mcp_server_crud_audit_is_atomic_and_never_retains_oauth_secret(pr
     )
     set_full_context_fixture(None, processing_tenant, principal.user_id, auth_principal=principal)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(mcp_servers.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: principal
     payload = {
@@ -41,8 +60,10 @@ async def test_mcp_server_crud_audit_is_atomic_and_never_retains_oauth_secret(pr
         "oauth_client_secret": "never-retain-this-private-client-secret",
     }
     audit = mcp_service.record_catalog_mutation
+    rejected_audits = []
 
     async def unavailable(*args, **kwargs):
+        rejected_audits.append(kwargs["action"])
         raise RuntimeError("Audit store unavailable")
 
     async def audit_rows(server_id):
@@ -65,6 +86,7 @@ async def test_mcp_server_crud_audit_is_atomic_and_never_retains_oauth_secret(pr
         monkeypatch.setattr(mcp_service, "record_catalog_mutation", unavailable)
         failed = await client.post("/api/v1/mcp-servers", json=payload)
         assert failed.status_code == 500
+        assert rejected_audits == ["mcp_server.create"]
         assert await McpService.list_server_summaries(name=payload["name"], include_unavailable=True) == []
         monkeypatch.setattr(mcp_service, "record_catalog_mutation", audit)
         created = await client.post("/api/v1/mcp-servers", json=payload)
@@ -89,7 +111,6 @@ async def test_mcp_server_crud_audit_is_atomic_and_never_retains_oauth_secret(pr
                 server_id=server_id,
                 remote_tool_name="read",
                 created_by_user_id=principal.user_id,
-                credential_scope_policy="user_required",
             )
             monkeypatch.setattr(mcp_service, "record_catalog_mutation", unavailable)
             changed = await client.patch(f"/api/v1/mcp-servers/{server_id}", json={"display_name": "Changed"})
@@ -100,6 +121,7 @@ async def test_mcp_server_crud_audit_is_atomic_and_never_retains_oauth_secret(pr
             assert await McpService.get_server(server_id) is not None
             assert [tool.id for tool in await McpService.list_imported_tools(server_id)] == [imported.id]
             assert len(await audit_rows(server_id)) == 1
+            assert rejected_audits == ["mcp_server.create", "mcp_server.update", "mcp_server.delete"]
             monkeypatch.setattr(mcp_service, "record_catalog_mutation", audit)
             changed = await client.patch(f"/api/v1/mcp-servers/{server_id}", json={"display_name": "Changed"})
             assert changed.status_code == 200, changed.text

@@ -234,15 +234,17 @@ async def test_failure_after_publication_removes_and_closes_tenant_database(monk
     def fail_after_publication(*_args, **_kwargs) -> None:
         raise RuntimeError("logging failed")
 
-    monkeypatch.setattr(tenant_registry_module.logger, "info", fail_after_publication)
-
-    with pytest.raises(RuntimeError, match="logging failed"):
-        await registry.get_or_create("acme")
+    # Database fixture teardown shares this logger and must run after fault injection ends.
+    with monkeypatch.context() as logging_failure:
+        logging_failure.setattr(tenant_registry_module.logger, "info", fail_after_publication)
+        with pytest.raises(RuntimeError, match="logging failed"):
+            await registry.get_or_create("acme")
 
     assert registry.instances == {}
     assert registry._entries == {}
     assert registry._creating == set()
     assert created[0].close_calls == 1
+    await registry.shutdown()
 
 
 @pytest.mark.asyncio

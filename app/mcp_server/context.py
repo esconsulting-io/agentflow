@@ -32,6 +32,7 @@ class AgentMcpRequestContext:
     client_id: str
     resource: str
     available_tool_names: frozenset[str]
+    granted_scopes: frozenset[str]
 
 
 _current_agent_mcp_context: ContextVar[AgentMcpRequestContext | None] = ContextVar(

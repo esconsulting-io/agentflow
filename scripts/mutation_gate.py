@@ -499,18 +499,15 @@ MUTATIONS: tuple[Mutation, ...] = (
         function="ArtifactService.supersede_streamed_artifacts",
     ),
     Mutation(
-        "M103-oauth-refresh-outlives-redis-lease",
+        "M103-oauth-refresh-ownership-through-commit",
         "framework/mcp/token_refresh.py",
-        "        await active.execute(\n"
-        '            text("SELECT pg_advisory_xact_lock(hashtext(:refresh_identity))"),\n'
-        '            {"refresh_identity": identity},\n'
-        "        )\n",
+        "        await acquire_locks(active, [oauth_refresh_lock_key(credential)])\n",
         "",
-        "An expired lease permits duplicate token rotation; "
+        "Removing transaction ownership permits duplicate token rotation; "
         "the late invalid_grant disables the freshly saved credential.",
         (
             "tests/integration/test_oauth_refresh_ownership.py::"
-            "test_expired_refresh_lease_cannot_disable_a_successful_rotation",
+            "test_refresh_transaction_keeps_rotation_owned_through_commit",
         ),
         requires_database=True,
     ),

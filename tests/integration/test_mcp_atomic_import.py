@@ -25,8 +25,6 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_available_withou
         name=f"atomic_{suffix}",
         display_name="Atomic import",
         endpoint_url="https://mcp.example.com/mcp",
-        allowed_credential_scopes=("tenant",),
-        default_credential_scope="tenant",
     )
     user_id = canonical_test_user_id("svc|mcp-atomic", kind="service")
     discovery = McpDiscoveryResult(
@@ -45,7 +43,6 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_available_withou
             server_id=server.id,
             remote_tool_name="disabled",
             created_by_user_id=user_id,
-            credential_scope_policy="tenant_required",
         )
         disabled = await ToolService.update_tool(
             disabled.id, configuration_patch={"require_approval": False, "execution_timeout": 45.0}
@@ -54,7 +51,6 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_available_withou
             server_id=server.id,
             remote_tool_name="archived",
             created_by_user_id=user_id,
-            credential_scope_policy="tenant_required",
         )
         await ToolService.archive_tool(archived.id)
         archived = await ToolService.get_tool(archived.id)
@@ -73,9 +69,7 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_available_withou
         monkeypatch.setattr(ToolService, "set_tool_available", activate)
         kwargs = {
             "server": server,
-            "discovery": discovery,
             "created_by_user_id": user_id,
-            "credential_scope_policy": "tenant_required",
         }
         with pytest.raises(RuntimeError, match="failure after SQL insertion before commit"):
             await McpService.import_catalog_tools(**kwargs)
@@ -112,8 +106,6 @@ async def test_import_refresh_same_tool_uses_current_catalog_after_concurrent_re
         name=f"race_{uuid.uuid4().hex[:12]}",
         display_name="Import race",
         endpoint_url="https://mcp.example.com/mcp",
-        allowed_credential_scopes=("tenant",),
-        default_credential_scope="tenant",
     )
 
     def discovery(digest):
@@ -156,12 +148,11 @@ async def test_import_refresh_same_tool_uses_current_catalog_after_concurrent_re
             await owner.execute(sa.text("SELECT id FROM mcp_servers WHERE id = :id FOR UPDATE"), {"id": server.id})
             kwargs = {
                 "created_by_user_id": canonical_test_user_id("svc|mcp-race", kind="service"),
-                "credential_scope_policy": "tenant_required",
             }
             task = asyncio.create_task(
                 McpService.import_tool(server_id=server.id, remote_tool_name="alpha", **kwargs)
                 if mode == "single"
-                else McpService.import_catalog_tools(server=server, discovery=discovery("a"), **kwargs)
+                else McpService.import_catalog_tools(server=server, **kwargs)
             )
 
             async def reached_read_or_lock():
@@ -210,8 +201,6 @@ async def test_approval_edit_preserves_catalog_metadata_committed_while_waiting_
         name=f"approval_{uuid.uuid4().hex[:12]}",
         display_name="Approval race",
         endpoint_url="https://mcp.example.com/mcp",
-        allowed_credential_scopes=("tenant",),
-        default_credential_scope="tenant",
     )
     discovery = McpDiscoveryResult(
         "approval",
@@ -227,7 +216,6 @@ async def test_approval_edit_preserves_catalog_metadata_committed_while_waiting_
             server_id=server.id,
             remote_tool_name="alpha",
             created_by_user_id=canonical_test_user_id("svc|approval-race", kind="service"),
-            credential_scope_policy="tenant_required",
         )
         lock_requested = asyncio.Event()
 
@@ -273,8 +261,6 @@ async def test_concurrent_bulk_catalog_import_has_constant_round_trips_and_no_ag
         name=f"bulk_{uuid.uuid4().hex[:12]}",
         display_name="Bulk catalog",
         endpoint_url="https://mcp.example.com/mcp",
-        allowed_credential_scopes=("tenant",),
-        default_credential_scope="tenant",
     )
     discovery = McpDiscoveryResult(
         "bulk",
@@ -299,9 +285,7 @@ async def test_concurrent_bulk_catalog_import_has_constant_round_trips_and_no_ag
         await McpService.update_server_catalog(server.id, discovery=discovery, expected_server=server)
         kwargs = {
             "server": server,
-            "discovery": discovery,
             "created_by_user_id": canonical_test_user_id("svc|mcp-bulk", kind="service"),
-            "credential_scope_policy": "tenant_required",
         }
         sa.event.listen(db.engine.sync_engine, "before_cursor_execute", query)
         sa.event.listen(db.engine.sync_engine, "commit", commit)
@@ -313,7 +297,7 @@ async def test_concurrent_bulk_catalog_import_has_constant_round_trips_and_no_ag
             sa.event.remove(db.engine.sync_engine, "before_cursor_execute", query)
             sa.event.remove(db.engine.sync_engine, "commit", commit)
         assert sorted(map(len, results)) == [0, size]
-        assert len(queries) == 9  # two fixed four-query admissions, one catalog INSERT
+        assert len(queries) == 11  # two fixed five-query admissions including pending assignments, one INSERT
         assert len(commits) == 2
         assert sum("INSERT INTO tools" in statement for statement in queries) == 1
         assert sum("FROM mcp_servers" in statement and "FOR UPDATE" in statement for statement in queries) == 2
@@ -344,8 +328,6 @@ async def test_bulk_import_exposure_and_corrupt_saved_import_fail_before_any_new
         name=f"policy_{uuid.uuid4().hex[:12]}",
         display_name="Catalog policy",
         endpoint_url="https://mcp.example.com/mcp",
-        allowed_credential_scopes=("tenant",),
-        default_credential_scope="tenant",
     )
     user = canonical_test_user_id("svc|mcp-policy", kind="service")
     discovery = McpDiscoveryResult(
@@ -361,9 +343,7 @@ async def test_bulk_import_exposure_and_corrupt_saved_import_fail_before_any_new
         register_catalog_exposure_policy("test.bulk", hidden_tools={f"mcp_{server.name}_hidden"})
         kwargs = {
             "server": server,
-            "discovery": discovery,
             "created_by_user_id": user,
-            "credential_scope_policy": "tenant_required",
         }
         assert await McpService.import_catalog_tools(**kwargs) == [f"mcp_{server.name}_visible"]
         visible = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))["visible"]
@@ -397,8 +377,6 @@ async def test_bulk_import_unrelated_name_collision_is_loud_and_rolls_back_whole
         name=f"collision_{uuid.uuid4().hex[:12]}",
         display_name="Catalog collision",
         endpoint_url="https://mcp.example.com/mcp",
-        allowed_credential_scopes=("tenant",),
-        default_credential_scope="tenant",
     )
     user = canonical_test_user_id("svc|mcp-collision", kind="service")
     discovery = McpDiscoveryResult(
@@ -420,9 +398,7 @@ async def test_bulk_import_unrelated_name_collision_is_loud_and_rolls_back_whole
             args_schema={"type": "object"},
         )
         with pytest.raises(sa.exc.IntegrityError):
-            await McpService.import_catalog_tools(
-                server=server, discovery=discovery, created_by_user_id=user, credential_scope_policy="tenant_required"
-            )
+            await McpService.import_catalog_tools(server=server, created_by_user_id=user)
         assert await McpService.list_imported_tools(server.id) == []
         assert (await ToolService.get_tool(collision.id)).source == "custom"
     finally:

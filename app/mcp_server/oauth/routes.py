@@ -60,6 +60,8 @@ from framework.agent_mcp.contract import (
     MCP_SCOPE,
     OFFLINE_ACCESS_SCOPE,
     PUBLIC_ID_RE,
+    READ_SCOPE,
+    RUN_SCOPE,
     SUPPORTED_SCOPES,
     agent_mcp_resource_url,
 )
@@ -138,9 +140,13 @@ def _granted_scope(requested: str | None) -> str | None:
     if requested is None:
         return MCP_SCOPE
     names = requested.split(" ")
-    if any(not name for name in names) or not set(names) <= set(SUPPORTED_SCOPES):
+    if (
+        any(not name for name in names)
+        or not set(names) <= set(SUPPORTED_SCOPES)
+        or not set(names) & {MCP_SCOPE, READ_SCOPE, RUN_SCOPE}
+    ):
         return None
-    return MCP_SCOPE + (f" {OFFLINE_ACCESS_SCOPE}" if OFFLINE_ACCESS_SCOPE in names else "")
+    return " ".join(dict.fromkeys(names))
 
 
 def _with_query(uri: str, params: dict[str, str | None]) -> str:
@@ -353,7 +359,22 @@ async def auth0_callback(request: Request) -> Response:
         client = await resolve_client(txn["client_id"], allowed_redirect_uris=config.allowed_redirect_uris)
     except ClientError as exc:
         return error_page(exc.description)
-    can_run_agent = ASK_AGENT_TOOL in exposure.enabled_tools
+    requested_scopes = set(txn["scope"].split())
+    if MCP_SCOPE in requested_scopes:
+        requested_scopes.remove(MCP_SCOPE)
+        requested_scopes.add(READ_SCOPE)
+        if ASK_AGENT_TOOL in exposure.enabled_tools:
+            requested_scopes.add(RUN_SCOPE)
+    if ASK_AGENT_TOOL not in exposure.enabled_tools:
+        requested_scopes.discard(RUN_SCOPE)
+    consented_tools = tuple(
+        name
+        for name in exposure.enabled_tools
+        if (RUN_SCOPE in requested_scopes if name == ASK_AGENT_TOOL else READ_SCOPE in requested_scopes)
+    )
+    if not consented_tools:
+        return deny("None of the requested capabilities are available on this agent")
+    granted_scope = " ".join(name for name in SUPPORTED_SCOPES if name in requested_scopes)
     # Every connection must renew from current user authority, including read-only grants. The consent ticket is
     # signed rather than secret, so it carries ciphertext only.
     upstream = encrypt_upstream_token(auth0_tokens.refresh_token) if auth0_tokens.refresh_token is not None else None
@@ -367,6 +388,7 @@ async def auth0_callback(request: Request) -> Response:
         "consent",
         {
             **{key: txn[key] for key in ("client_id", "redirect_uri", "code_challenge", "scope", "resource")},
+            "scope": granted_scope,
             "state": state,
             "public_id": exposure.public_id,
             "agent_id": exposure.agent_id,
@@ -388,7 +410,7 @@ async def auth0_callback(request: Request) -> Response:
         agent_name=agent_name,
         user_label=user.email or user.name or user.subject,
         redirect_uri=redirect_uri,
-        can_run_agent=can_run_agent,
+        enabled_tools=consented_tools,
     )
 
 
@@ -492,7 +514,7 @@ def _token_response(config: OAuthServerConfig, grant: AgentMcpGrant, *, tenant: 
         public_id=grant.public_id,
         grant_id=grant.id,
         client_id=grant.client_id,
-        scope=MCP_SCOPE,
+        scope=" ".join(name for name in grant.scope.split() if name != OFFLINE_ACCESS_SCOPE),
         email=grant.user_email,
         name=grant.user_name,
         permissions=grant.user_permissions,
@@ -502,7 +524,7 @@ def _token_response(config: OAuthServerConfig, grant: AgentMcpGrant, *, tenant: 
             "access_token": access_token,
             "token_type": "Bearer",
             "expires_in": expires_in,
-            "refresh_token": refresh_token,
+            **({"refresh_token": refresh_token} if OFFLINE_ACCESS_SCOPE in grant.scope.split() else {}),
             "scope": grant.scope,
         },
         headers=_NO_STORE,

@@ -9,11 +9,13 @@ from contextvars import Context
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from anyio import CancelScope
-from mcp import ClientSession
-from mcp.types import InitializeResult
+from anyio import BrokenResourceError, CancelScope, ClosedResourceError, EndOfStream
+import httpx2 as httpx
+from mcp.shared.exceptions import MCPError
 
-Session = tuple[ClientSession, InitializeResult]
+from framework.mcp.connection import McpConnection, McpSessionInfo, TransportFailure
+
+Session = tuple[McpConnection, McpSessionInfo]
 SessionFactory = Callable[[], AbstractAsyncContextManager[Session]]
 
 
@@ -34,14 +36,21 @@ class _Entry:
     borrowers: set[CancelScope] = field(default_factory=set)
     failure: Exception | None = None
     idle: asyncio.TimerHandle | None = None
+    last_used: float = 0
 
 
 class McpSessionPool:
-    def __init__(self, *, idle_seconds: float = 60, capacity: int = 128) -> None:
+    def __init__(self, *, idle_seconds: float = 60, capacity: int = 128, capacity_wait_seconds: float = 1) -> None:
         self.idle_seconds = idle_seconds
         self.capacity = capacity
+        self.capacity_wait_seconds = capacity_wait_seconds
+        self.available = asyncio.Event()
         self.entries: dict[McpSessionScope, _Entry] = {}
         self.owners: set[asyncio.Task[None]] = set()
+
+    def _owner_done(self, owner: asyncio.Task[None]) -> None:
+        self.owners.discard(owner)
+        self.available.set()
 
     def _retire(self, key: McpSessionScope, entry: _Entry) -> None:
         if self.entries.get(key) is entry:
@@ -75,7 +84,9 @@ class McpSessionPool:
         self, key: McpSessionScope, binding: tuple[str, str, str], factory: SessionFactory
     ) -> AsyncIterator[Session]:
         loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.capacity_wait_seconds
         while True:
+            self.available.clear()
             entry = self.entries.get(key)
             if entry and entry.binding != binding:
                 self._retire(key, entry)
@@ -83,17 +94,30 @@ class McpSessionPool:
             if entry is not None:
                 break
             if len(self.owners) < self.capacity:
-                entry = self.entries[key] = _Entry(binding, loop.create_future())
+                entry = self.entries[key] = _Entry(binding, loop.create_future(), last_used=loop.time())
                 entry.owner = loop.create_task(self._own(key, entry, factory), context=Context())
                 self.owners.add(entry.owner)
-                entry.owner.add_done_callback(self.owners.discard)
+                entry.owner.add_done_callback(self._owner_done)
                 break
-            idle = next(((k, e) for k, e in self.entries.items() if not e.borrowers), None)
-            if idle is None:
+            idle = min(
+                ((k, e) for k, e in self.entries.items() if not e.borrowers),
+                key=lambda item: item[1].last_used,
+                default=None,
+            )
+            if idle is not None:
+                self._retire(*idle)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
                 raise RuntimeError("MCP session capacity reached")
-            self._retire(*idle)
-            if idle[1].owner:
-                await asyncio.shield(idle[1].owner)
+            try:
+                async with asyncio.timeout(remaining):
+                    if idle is not None and idle[1].owner is not None:
+                        # Retire only the LRU victim, but include remote DELETE cleanup in admission's deadline.
+                        await asyncio.shield(idle[1].owner)
+                    else:
+                        await self.available.wait()
+            except TimeoutError as exc:
+                raise RuntimeError("MCP session capacity reached") from exc
         if entry.idle:
             entry.idle.cancel()
             entry.idle = None
@@ -106,11 +130,18 @@ class McpSessionPool:
                 if entry.failure is not None:
                     raise entry.failure
                 raise RuntimeError("MCP session closed during request")
-        except BaseException:
+        except MCPError as exc:
+            # Retire rejected transports without authorizing an execution replay.
+            if isinstance(exc.data, TransportFailure) or exc.code in (-32700, -32600, 32600):
+                self._retire(key, entry)
+            raise
+        except (BrokenResourceError, ClosedResourceError, EndOfStream, httpx.TransportError):
             self._retire(key, entry)
             raise
         finally:
             entry.borrowers.discard(scope)
+            entry.last_used = loop.time()
+            self.available.set()
             if not entry.borrowers:
                 if self.entries.get(key) is entry:
                     entry.idle = loop.call_later(self.idle_seconds, self._retire, key, entry, context=Context())

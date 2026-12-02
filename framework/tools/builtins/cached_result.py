@@ -134,6 +134,10 @@ def _model_visible_output(part: Any, *, view: str = "result") -> Any:
     result = tool_result_from_storage(part.output_data, metadata=getattr(part, "extra_metadata", None))
     if part.part_type == "sub_agent_response":
         result = sub_agent_result_for_parent(result)
+    if part.tool_name == "read_mcp_resource" or (isinstance(result, dict) and result.get("type") == "mcp_tool_result"):
+        from framework.mcp.result_view import mcp_retrieval_view
+
+        return mcp_retrieval_view(result)
     return model_visible_tool_result(result, tool_name=part.tool_name)
 
 

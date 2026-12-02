@@ -69,13 +69,19 @@ from app.router_catalog import (
     files_router,
     goal_continuations_internal_router,
     guardrails_router,
+    integration_action_completion_router,
+    integration_actions_router,
+    integration_assignments_router,
     integrations_router,
     internal_execution_router,
     knowledge_bases_catalog_router,
     llm_internal_router,
     llm_router,
     manifests_router,
+    mcp_catalog_review_router,
+    mcp_connections_router,
     mcp_oauth_callback_router,
+    mcp_onboarding_router,
     mcp_servers_router,
     memory_router,
     mention_types_router,
@@ -182,7 +188,13 @@ _CORS_ORIGIN_REGEX = settings.CORS_ALLOWED_ORIGIN_REGEX
 if _CORS_ORIGIN_REGEX is None:
     _CORS_ORIGIN_REGEX = _DEFAULT_CORS_ORIGIN_REGEX if local_development_features_enabled() else ""
 # Response headers the API contract tells cross-origin browser clients to read.
-_CORS_EXPOSE_HEADERS = ("Retry-After", AGENTFLOW_ERROR_CODE_HEADER, "X-Next-Cursor", "X-Request-ID")
+_CORS_EXPOSE_HEADERS = (
+    "Retry-After",
+    AGENTFLOW_ERROR_CODE_HEADER,
+    "X-Next-Cursor",
+    "X-Request-ID",
+    "Mcp-Revocation-Status",
+)
 
 # Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
 # events to compress adds latency for ~zero savings on tiny payloads.
@@ -841,7 +853,13 @@ _V1_ROUTERS = (
     connections_oauth_callback_router,
     connections_router,
     mcp_oauth_callback_router,
+    integration_actions_router,
+    integration_action_completion_router,
+    integration_assignments_router,
     mcp_servers_router,
+    mcp_connections_router,
+    mcp_catalog_review_router,
+    mcp_onboarding_router,
     memory_router,
     mention_types_router,
     meta_router,

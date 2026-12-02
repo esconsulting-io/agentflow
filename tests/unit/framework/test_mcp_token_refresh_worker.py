@@ -29,8 +29,6 @@ def _server(server_id: str, **overrides: Any) -> McpServerRecord:
         "icon": None,
         "endpoint_url": "https://mcpdemo.tools/mcp",
         "available": True,
-        "allowed_credential_scopes": ("tenant", "user"),
-        "default_credential_scope": "tenant",
     }
     payload.update(overrides)
     return McpServerRecord(**payload)

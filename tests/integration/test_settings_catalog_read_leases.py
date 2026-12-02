@@ -85,7 +85,7 @@ async def catalog_fixture(monkeypatch, count):
                 await session.execute(
                     text(
                         "INSERT INTO mcp_servers "
-                        "(id,name,display_name,endpoint_url,allowed_credential_scopes,default_credential_scope) VALUES (:id,:name,'Fixture','https://fixture.example/mcp',ARRAY['tenant'],'tenant')"
+                        "(id,name,display_name,endpoint_url) VALUES (:id,:name,'Fixture','https://fixture.example/mcp')"
                     ),
                     args,
                 )

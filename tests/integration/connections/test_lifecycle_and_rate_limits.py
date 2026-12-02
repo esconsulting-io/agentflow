@@ -39,6 +39,7 @@ from tests.utils.real_data_factory import RealTestDataFactory
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
 TENANT = os.getenv("TENANT", "syncly")
+EMPTY_ATTENTION = {"count": 0, "items": [], "integration_items": [], "integration_has_more": False}
 
 
 @pytest.fixture(autouse=True)
@@ -179,7 +180,7 @@ async def test_a_dead_grant_is_audited_and_shown_as_needing_attention(
     connection_provider: IntegrationManifest, fake_provider: FakeProvider, member: Member
 ) -> None:
     summary = await _connect(member, connection_provider)
-    assert (await member.client.get("/connections/attention")).json() == {"count": 0, "items": []}
+    assert (await member.client.get("/connections/attention")).json() == EMPTY_ATTENTION
     fake_provider.reject_refresh = "invalid_grant"
 
     with pytest.raises(ConnectionReauthRequiredError):
@@ -192,6 +193,7 @@ async def test_a_dead_grant_is_audited_and_shown_as_needing_attention(
 
     attention = (await member.client.get("/connections/attention")).json()
     assert attention["count"] == 1
+    assert attention["integration_items"] == [] and attention["integration_has_more"] is False
     [item] = attention["items"]
     assert item["connection_id"] == summary["id"]
     assert item["provider_display_name"] == "Acme Docs"
@@ -201,7 +203,7 @@ async def test_a_dead_grant_is_audited_and_shown_as_needing_attention(
     fake_provider.reject_refresh = None
     reconnected = await _connect(member, connection_provider)
     assert reconnected["id"] == summary["id"] and reconnected["status"] == "active"
-    assert (await member.client.get("/connections/attention")).json()["count"] == 0
+    assert (await member.client.get("/connections/attention")).json() == EMPTY_ATTENTION
 
 
 @pytest.fixture
@@ -359,7 +361,7 @@ async def test_an_account_of_a_provider_that_is_no_longer_offered_can_only_be_di
     assert row["status"] == "provider_disabled"
     assert row["provider_display_name"] == provider_id
     assert row["actions"] == ["disconnect"]
-    assert (await member.client.get("/connections/attention")).json() == {"count": 0, "items": []}
+    assert (await member.client.get("/connections/attention")).json() == EMPTY_ATTENTION
 
     result, error = await _run(limited_tool, user_id=member.user_id)
     assert result is None and error is not None

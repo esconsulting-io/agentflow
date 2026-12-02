@@ -44,7 +44,6 @@ from framework.citations.authority import response_source_hint, tool_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
-from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     bind_client_capabilities_from_request_context,
@@ -166,6 +165,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from framework.agents.conversation_memory import ConversationMemoryManager
+    from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool_manager import ToolManager
 
 logger = get_logger()
@@ -288,20 +288,11 @@ def _should_forward_runner_event(
 ) -> bool:
     if context_verbose or is_user_interaction_event or _is_live_stream_event(event):
         return True
-    # User OAuth failures require an inline connection action even when the
-    # caller omits diagnostic tool events. Preserve the child call identity.
     if event.type == EventType.ERROR and isinstance(event.content, dict):
         content = event.content
-        if content.get("error_type") == CONNECTION_REQUIRED_ERROR_TYPE:
-            return True
         error_info = content.get("error_info")
         details = error_info.get("details") if isinstance(error_info, dict) else content.get("details")
-        if (
-            content.get("error_type") in {"MCP_AUTH_REQUIRED", "MCP_REAUTH_REQUIRED"}
-            and isinstance(details, dict)
-            and details.get("auth_type") == "oauth"
-            and details.get("credential_scope") == "user"
-        ):
+        if isinstance(details, dict) and isinstance(details.get("integration_action"), dict):
             return True
     return is_sub_agent and _is_nested_reasoning_event(event)
 
@@ -1533,19 +1524,6 @@ class ToolExecutor:
             )
         return str(child_id)
 
-    def _tool_authorization_name(self, tool_name: str) -> str:
-        """Connection-only capabilities retain their selected provider's authority."""
-        from framework.mcp.connection_prompt import McpConnectionPromptTool
-        from framework.mcp.runtime_tool import McpTool
-
-        tool = self.tool_manager.get_tool(tool_name)
-        if isinstance(tool, McpConnectionPromptTool):
-            assigned = self.tool_manager.get_tool(tool.assigned_tool_name)
-            if not isinstance(assigned, McpTool) or assigned.mcp_config.server_id != tool.server_id:
-                raise ValueError(f"Connection capability '{tool_name}' has no assigned MCP tool")
-            return assigned.name
-        return tool_name
-
     def _unavailable_sub_agent_error(self, tool_name: str, unavailable_ids: frozenset[str]) -> ToolNotFoundError:
         """The tool result for a call to a child this agent may no longer delegate to."""
         available = sorted(
@@ -1568,7 +1546,7 @@ class ToolExecutor:
 
     def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
         """Callback that revalidates one plain tool after an approval wait."""
-        authorization_name = self._tool_authorization_name(tool_name)
+        authorization_name = tool_name
         agent_id, expected = self._tool_assignment_owner(authorization_name)
         if agent_id is None:
             return None
@@ -1598,9 +1576,9 @@ class ToolExecutor:
 
         return _recheck
 
-    def _build_tool_execution_guard(self, tool_name: str) -> Any | None:
+    def _build_tool_execution_guard(self, tool_name: str, runtime: "ToolRuntimeContext") -> Any | None:
         """Build the guard Tool enters after its approval workflow returns."""
-        authorization_name = self._tool_authorization_name(tool_name)
+        authorization_name = tool_name
         agent_id, expected = self._tool_assignment_owner(authorization_name)
         if agent_id is None:
             return None
@@ -1609,6 +1587,12 @@ class ToolExecutor:
             tool_names={authorization_name},
             expected_tool_fingerprints=expected,
             runtime_tool_fingerprints=self.runtime_tool_fingerprints,
+            mcp_runtime=(
+                runtime
+                if tool_name in {"list_mcp_resources", "read_mcp_resource"}
+                or getattr(self.tool_manager.get_tool(tool_name), "source", None) == "mcp_server"
+                else None
+            ),
         )
 
     def _build_sub_agent_execution_guard(self, child_id: str) -> Any | None:
@@ -1645,7 +1629,7 @@ class ToolExecutor:
             runtime_resource_decisions,
         )
 
-        authorization_name = self._tool_authorization_name(tool_name)
+        authorization_name = tool_name
         authorization_tool = self.tool_manager.get_tool(authorization_name)
         if not executable_is_enabled_by_runtime_decisions(
             runtime_resource_decisions(get_auth_principal()),
@@ -1745,7 +1729,7 @@ class ToolExecutor:
             if tool_obj.role == ExecutionType.SUB_AGENT:
                 requested_sub_agent_ids.add(self._require_sub_agent_id(tool_obj, name))
             else:
-                requested_tool_names.add(self._tool_authorization_name(tool_obj.name))
+                requested_tool_names.add(tool_obj.name)
 
         # At most two owners (the inherited scope and this worker's own
         # background-only assignments), checked in one session.
@@ -2284,6 +2268,18 @@ class ToolExecutor:
                             "name": result["tool_name"],
                             "content": content_for_history,
                         }
+                        from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
+                        from framework.mcp.result_view import mcp_result_images
+
+                        image_blocks = (
+                            mcp_result_images(
+                                result.get("result"), tool_call_id=tool_call_id, tool_name=result.get("tool_name")
+                            )
+                            if result.get("success", True)
+                            else []
+                        )
+                        if image_blocks:
+                            history_message[TOOL_IMAGE_BLOCKS_KEY] = image_blocks
                         if isinstance(cached, dict) and cached:
                             history_message[CACHED_TOOL_RESULT_KEY] = cached
                         if result.get("success", True) and context.conversation_id:
@@ -3109,7 +3105,7 @@ class ToolExecutor:
         on_approved = self._build_tool_execution_recheck(tool_name)
         if on_approved is not None:
             run_kwargs["on_approved"] = on_approved
-        execution_guard_context = self._build_tool_execution_guard(tool_name)
+        execution_guard_context = self._build_tool_execution_guard(tool_name, runtime)
         if execution_guard_context is not None:
             run_kwargs["execution_guard"] = execution_guard_context
         dispatch_extra_config = {

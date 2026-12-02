@@ -150,7 +150,6 @@ async def test_mcp_catalog_status_controls_hydration_and_dispatch_authority(stat
                 "remote_tool_name": "lookup",
                 "input_schema": {"type": "object", "properties": {}},
                 "tool_digest": "a" * 64,
-                "credential_scope_policy": "tenant_required",
                 "catalog_status": status,
             }
         },
@@ -231,7 +230,7 @@ async def test_sub_agent_authority_rejects_changed_child_approval_policy() -> No
         ("assignment_config", {"require_approval": True}),
         ("catalog_config", {"mcp": {"tool_digest": "changed"}}),
         ("catalog_config", {"mcp": {"catalog_status": "needs_review"}}),
-        ("catalog_config", {"mcp": {"credential_scope_policy": "tenant_required"}}),
+        ("catalog_config", {"mcp": {}}),
         ("catalog_config", {"extension_policy": {"allowed": False}}),
         ("tool_contract", {"id": "replacement"}),
         ("tool_contract", {"source": "custom"}),

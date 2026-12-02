@@ -16,3 +16,8 @@ risk_tier: high
 read_write_notes: Registry describes personal API key scopes with read/write project operations.
 supports_secretless_oauth_metadata: true
 validation_notes: Catalog uses static_headers because the registry contract is bearer PAT based.
+
+summary: explore product analytics and experiments
+topic: analytics
+keywords: ['analytics', 'events', 'experiments', 'usage']
+service: posthog

@@ -16,11 +16,10 @@ from typing import Any, Literal, TypeAlias, cast
 
 import yaml
 
+from framework.integrations.directory_metadata import validate_directory_metadata
 from framework.mcp.models import (
     AuthType,
-    CredentialScope,
-    credential_scope_for_auth_type,
-    validate_allowed_credential_scopes,
+    McpServerRecord,
     validate_https_url,
     validate_mcp_display_name,
     validate_mcp_icon,
@@ -82,8 +81,10 @@ class McpCatalogManifest:
     endpoint_url: str | None
     server_name: str | None
     icon: str | None
-    allowed_credential_scopes: tuple[CredentialScope, ...] = ("tenant", "user")
-    default_credential_scope: CredentialScope = "tenant"
+    summary: str
+    topic: str
+    keywords: tuple[str, ...]
+    service: str
     oauth_issuer: str | None = None
     oauth_scopes: str | None = None
     tenant_context_header: str | None = None
@@ -94,6 +95,9 @@ class McpCatalogManifest:
     validation_notes: str = ""
 
     def __post_init__(self) -> None:
+        validate_directory_metadata(
+            summary=self.summary, topic=self.topic, keywords=self.keywords, service=self.service
+        )
         status = self.status
         if status not in _CATALOG_STATUSES:
             raise ValueError(f"Unsupported MCP catalog status {status!r}")
@@ -121,15 +125,6 @@ class McpCatalogManifest:
             raise ValueError("auth_type is not supported by AgentFlow's MCP runtime")
         if status in ("supported", "beta") and self.auth_type is None:
             raise ValueError("Installable MCP catalog entries require auth_type")
-        scopes = validate_allowed_credential_scopes(self.allowed_credential_scopes)
-        required_scope = credential_scope_for_auth_type(self.auth_type) if self.auth_type is not None else None
-        if self.auth_type is not None:
-            resolved_scope = required_scope or "tenant"
-            scopes = (resolved_scope,)
-            object.__setattr__(self, "default_credential_scope", resolved_scope)
-        object.__setattr__(self, "allowed_credential_scopes", scopes)
-        if self.default_credential_scope not in scopes:
-            raise ValueError("default_credential_scope must be allowed by the catalog entry")
         if self.oauth_issuer is not None:
             object.__setattr__(self, "oauth_issuer", validate_https_url(self.oauth_issuer, field_name="oauth_issuer"))
         if self.oauth_scopes is not None:
@@ -174,6 +169,10 @@ _MANIFESTS_DIR = Path(__file__).with_name("catalog_manifests")
 _REQUIRED_MANIFEST_FIELDS: frozenset[str] = frozenset(
     {
         "catalog_id",
+        "summary",
+        "topic",
+        "keywords",
+        "service",
         "display_name",
         "category",
         "description",
@@ -192,8 +191,6 @@ _REQUIRED_MANIFEST_FIELDS: frozenset[str] = frozenset(
 )
 _OPTIONAL_MANIFEST_FIELDS: frozenset[str] = frozenset(
     {
-        "allowed_credential_scopes",
-        "default_credential_scope",
         "oauth_issuer",
         "oauth_scopes",
         "tenant_context_header",
@@ -220,7 +217,7 @@ def _validate_manifest_payload(path: Path, payload: object) -> dict[str, Any]:
     if not isinstance(catalog_id, str) or path.stem != catalog_id:
         raise ValueError(f"MCP catalog manifest {path.name} must use catalog_id matching its filename")
 
-    for tuple_field in ("source_urls", "allowed_credential_scopes"):
+    for tuple_field in ("source_urls", "keywords"):
         if tuple_field in manifest and manifest[tuple_field] is not None:
             value = manifest[tuple_field]
             if not isinstance(value, list):
@@ -233,7 +230,13 @@ def _validate_manifest_payload(path: Path, payload: object) -> dict[str, Any]:
 def _load_mcp_catalog_manifests() -> dict[str, McpCatalogManifest]:
     manifests: dict[str, McpCatalogManifest] = {}
     for path in sorted(_MANIFESTS_DIR.glob("*.yaml")):
-        payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        node = yaml.compose(source)
+        if isinstance(node, yaml.MappingNode):
+            keys = [key.value for key, _ in node.value]
+            if len(set(keys)) != len(keys):
+                raise ValueError(f"Duplicate MCP catalog field in {path.name}")
+        payload = yaml.safe_load(source)
         manifest_payload = _validate_manifest_payload(path, payload)
         manifest = McpCatalogManifest(**manifest_payload)
         if manifest.catalog_id in manifests:
@@ -259,3 +262,21 @@ def list_mcp_catalog_manifests() -> list[McpCatalogManifest]:
 
 def get_mcp_catalog_manifest(catalog_id: str) -> McpCatalogManifest | None:
     return _get_mcp_catalog_manifests().get(catalog_id)
+
+
+def mcp_tool_requires_approval(server: McpServerRecord, annotations: dict[str, Any] | None) -> bool:
+    """Trust read-only hints only on exact, installable curated server definitions."""
+    if annotations is None or annotations.get("readOnlyHint") is not True:
+        return True
+    if annotations.get("destructiveHint", False) is not False:
+        return True
+    return not (
+        server.trust_read_only_hints
+        or any(
+            manifest.status in {"supported", "beta"}
+            and manifest.server_name == server.name
+            and manifest.endpoint_url == server.endpoint_url
+            and manifest.auth_type == server.auth_type
+            for manifest in list_mcp_catalog_manifests()
+        )
+    )

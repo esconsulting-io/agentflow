@@ -11,22 +11,26 @@ re-authorizes; an agent the user can no longer load is a 404. The MCP bearer tok
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
 from app.mcp_server.server import agent_mcp_session_manager
 from app.middleware.auth0_middleware import _apply_tenant_context, _build_user_principal
 from config.settings import AUTH0_CLAIM_NAMESPACE, settings
 from framework.agent_mcp.contract import (
+    ASK_AGENT_TOOL,
+    GET_AGENT_RUN_TOOL,
     MCP_ROUTE_PREFIX,
     MCP_SCOPE,
     MCP_SCOPES,
     PROTECTED_RESOURCE_METADATA_PREFIX,
     PUBLIC_ID_RE,
+    READ_SCOPE,
+    RUN_SCOPE,
     SUPPORTED_SCOPES,
     agent_mcp_resource_url,
     protected_resource_metadata_url,
@@ -43,18 +47,29 @@ router = APIRouter(tags=["agent-mcp"], include_in_schema=False)
 
 _RESOURCE_PATH = MCP_ROUTE_PREFIX + "/{public_id}"
 
-AsgiApp = Callable[[dict[str, Any], Callable[..., Awaitable[Any]], Callable[..., Awaitable[Any]]], Awaitable[None]]
-
 
 class _ForwardToAsgi(Response):
     """Hand the raw request to an ASGI app after FastAPI-level authentication and context binding."""
 
-    def __init__(self, app: AsgiApp) -> None:
+    def __init__(self, app: ASGIApp, *, body: bytes | None = None) -> None:
         super().__init__()
         self._app = app
+        self._body = body
 
-    async def __call__(self, scope, receive, send) -> None:  # type: ignore[override]
-        await self._app(scope, receive, send)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self._body is None:
+            await self._app(scope, receive, send)
+            return
+        delivered = False
+
+        async def receive_body() -> Message:
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": self._body, "more_body": False}
+            return await receive()
+
+        await self._app(scope, receive_body, send)
 
 
 def _allowed_origins() -> frozenset[str]:
@@ -67,13 +82,15 @@ def _not_found() -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": "Not found"})
 
 
-def _challenge_response(*, public_id: str, status_code: int, error: str | None, description: str) -> JSONResponse:
+def _challenge_response(
+    *, public_id: str, status_code: int, error: str | None, description: str, scopes: tuple[str, ...] = MCP_SCOPES
+) -> JSONResponse:
     params = []
     if error:
         params.append(f'error="{error}"')
         params.append(f'error_description="{description}"')
     params.append(f'resource_metadata="{protected_resource_metadata_url(agent_mcp_issuer(), public_id)}"')
-    params.append(f'scope="{" ".join(MCP_SCOPES)}"')
+    params.append(f'scope="{" ".join(scopes)}"')
     return JSONResponse(
         status_code=status_code,
         content={"error": error or "unauthorized", "error_description": description},
@@ -129,7 +146,7 @@ def _verify(request: Request, *, public_id: str, resource: str) -> McpAccessClai
         return _invalid_token(public_id)
     if claims.public_id != public_id:
         return _invalid_token(public_id, "The access token was issued for another MCP server")
-    if MCP_SCOPE not in claims.scopes:
+    if not claims.scopes & {MCP_SCOPE, READ_SCOPE, RUN_SCOPE}:
         return _challenge_response(
             public_id=public_id,
             status_code=403,
@@ -191,8 +208,32 @@ async def agent_mcp_endpoint(request: Request, public_id: str) -> Response:
         # connector silently broken. The caller already proved it holds a token for this URL, so nothing leaks.
         return _invalid_token(public_id, "This authorization was revoked or the agent is no longer shared")
     exposure, grant = active
-    if grant.user_id != claims.subject:
+    if grant.user_id != claims.subject or grant.client_id != claims.client_id:
         return _invalid_token(public_id)
+
+    body: bytes | None = None
+    grant_scopes = frozenset(grant.scope.split())
+    # Legacy tokens represent the capabilities snapshotted by the grant migration, never the live exposure.
+    granted_scopes = grant_scopes if MCP_SCOPE in claims.scopes else claims.scopes & grant_scopes
+    if request.method == "POST" and RUN_SCOPE not in granted_scopes:
+        body = await request.body()
+        try:
+            payload = await request.json()
+        except ValueError:
+            payload = None
+        if (
+            isinstance(payload, dict)
+            and payload.get("method") == "tools/call"
+            and isinstance(payload.get("params"), dict)
+            and payload["params"].get("name") in {ASK_AGENT_TOOL, GET_AGENT_RUN_TOOL}
+        ):
+            return _challenge_response(
+                public_id=public_id,
+                status_code=403,
+                error="insufficient_scope",
+                description="Authorize agentflow:run to run this agent",
+                scopes=(RUN_SCOPE,),
+            )
 
     try:
         principal = await _user_principal(claims)
@@ -227,7 +268,8 @@ async def agent_mcp_endpoint(request: Request, public_id: str) -> Response:
         client_id=claims.client_id,
         resource=resource,
         available_tool_names=frozenset(agent.resolve_selected_tool_names(None)),
+        granted_scopes=granted_scopes,
     )
     request.scope[AGENT_MCP_SCOPE_KEY] = context
     bind_agent_mcp_runtime(context)
-    return _ForwardToAsgi(agent_mcp_session_manager.handle_request)
+    return _ForwardToAsgi(agent_mcp_session_manager.handle_request, body=body)

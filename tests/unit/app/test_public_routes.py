@@ -44,6 +44,7 @@ def test_customer_and_operator_routes_require_a_verified_principal():
     alternate = {
         ("GET", "/api/v1/settings/defaults"),  # Static framework defaults.
         ("GET", "/api/v1/mcp/oauth/callback"),  # OAuth state check.
+        ("GET", "/api/v1/mcp/oauth/client-metadata"),  # Public CIMD document, fetched by authorization servers.
         ("GET", "/api/v1/connections/oauth/callback"),  # Connection OAuth state and PKCE check.
         ("POST", "/api/v1/auth/runtime/exchange"),  # Verifies the session exchange credential.
         ("POST", "/api/v1/slack/events"),

@@ -28,6 +28,7 @@ def _context(*, is_tenant_admin: bool) -> AgentMcpRequestContext:
         grant_user_id="user-1",
         client_id="client",
         resource="https://api.agentflow.test/mcp/x/agx_x",
+        granted_scopes=frozenset({"agentflow:read"}),
         available_tool_names=frozenset(),
     )
 

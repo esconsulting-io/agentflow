@@ -353,9 +353,10 @@ MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH
 MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECONDS", "600")
 
 # Per-user MCP tool projections are refreshed independently from OAuth tokens.
-# Conversation startup performs a bounded refresh for selected MCP servers, and
-# worker replicas keep active grants warm between conversations.
+# Worker replicas refresh stored snapshots; conversation startup performs no remote I/O.
 MCP_TOOL_PROJECTION_TTL_SECONDS = _positive_int_env("MCP_TOOL_PROJECTION_TTL_SECONDS", "900")
+# Server freshness hints control refresh scheduling, independently of authorization staleness.
+MCP_CATALOG_MAX_CACHE_SECONDS = _positive_int_env("MCP_CATALOG_MAX_CACHE_SECONDS", "3600")
 # A stale projection should trigger refresh, not immediately revoke access when
 # the provider or refresh worker has a transient outage. Exact grant IDs and
 # schema digests remain mandatory throughout this bounded grace period.
@@ -791,15 +792,15 @@ class Settings(BaseSettings):
 
     # MCP OAuth — exact-origin allowlist for interactive authorization redirect
     # URIs (comma-separated, e.g. "https://app.example.com,https://admin.example.com").
-    # The MCP OAuth start endpoint requires MCP_OAUTH_PUBLIC_CALLBACK_URL's origin
-    # to be an exact member of this list. Empty (the default) disables the flow:
-    # the start endpoint returns 503 mcp_oauth_not_configured.
+    # Empty derives the callback origin from MCP_OAUTH_PUBLIC_CALLBACK_URL, or from
+    # AGENT_MCP_PUBLIC_BASE_URL + /api/v1/mcp/oauth/callback. Explicit outbound OAuth
+    # configuration is validated at startup; installed tenants are checked at pre-warm.
     MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
     MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
     # App origins whose pages may receive the provider code from the MCP OAuth
     # callback and complete the flow as the signed-in user (comma-separated, same
-    # exact/wildcard rules as MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS). Empty disables
-    # starting flows (503 mcp_oauth_not_configured).
+    # exact/wildcard rules as MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS). Empty derives the
+    # tenant origin from AGENTFLOW_WEB_BASE_URL; missing both is a configuration error.
     MCP_OAUTH_COMPLETION_ORIGINS: str = ""
 
     # Account connections (provider OAuth). The provider redirects to

@@ -18,3 +18,8 @@ risk_tier: medium
 read_write_notes: Primarily design-context reads, with some Figma tools exempt from read rate limits.
 supports_secretless_oauth_metadata: true
 validation_notes: Unauthenticated MCP discovery returns 401; OAuth metadata discovery works without secrets.
+
+summary: inspect and work with product designs
+topic: designs
+keywords: ['designs', 'mockups', 'components', 'screens']
+service: figma

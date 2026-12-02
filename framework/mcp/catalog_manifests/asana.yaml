@@ -2,16 +2,22 @@ catalog_id: asana
 display_name: Asana
 category: project_management
 description: Asana's MCP server requires a customer-created Asana OAuth app before OAuth can start.
-status: blocked
-status_reason: Endpoint fits Streamable HTTP, but quick install lacks OAuth client config capture.
+status: beta
+status_reason: Official V2 Streamable HTTP endpoint supports pre-registered OAuth clients and PKCE.
 source_urls:
   - https://registry.modelcontextprotocol.io/v0/servers?search=asana
   - https://developers.asana.com/docs/integrating-with-asanas-mcp-server
 transport: streamable_http
 auth_type: oauth
-endpoint_url: null
-server_name: null
+endpoint_url: https://mcp.asana.com/v2/mcp
+server_name: asana
+oauth_issuer: https://app.asana.com
 icon: https://asana.com/favicon.ico
 risk_tier: high
 read_write_notes: Task and project management tools are write-capable.
-validation_notes: Do not support until install accepts and validates OAuth client id/secret setup.
+validation_notes: Create an Asana MCP app, register the callback, and save its client id and secret in server settings. Omit scopes; authenticated tools were not live-qualified.
+
+summary: manage projects and tasks
+topic: tasks
+keywords: ['tasks', 'projects', 'work']
+service: asana

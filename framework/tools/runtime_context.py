@@ -25,6 +25,7 @@ from framework.context.tool_context import (
 )
 from framework.evals.context import eval_environment_scope
 from framework.exceptions import ToolError
+from framework.execution.mcp_runtime_cache import McpRuntimeCache
 from framework.execution.runtime_context import RETIRED_RUNTIME_CONTEXT_FIELDS, RuntimeContext
 from framework.goals.outbound_actions import GoalAutonomy
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
@@ -33,6 +34,7 @@ from framework.models.memory_policy import MemoryPolicy
 
 if TYPE_CHECKING:
     from framework.connections.runtime import ToolConnections
+    from framework.integrations.oauth_continuation import _OAuthContinuationAuthority
     from framework.tools.execution_safety import ToolOperation
 
 
@@ -145,6 +147,8 @@ class ToolRuntimeContext:
     # Conversation rows this call published or consumed outside its executor's seq block.
     # The executor orders subsequent writes after them; this never enters a tool result.
     observed_seqs: list[int] = field(default_factory=list, repr=False, compare=False)
+    oauth_continuation_authority: _OAuthContinuationAuthority | None = field(default=None, repr=False, compare=False)
+    mcp_runtime_cache: McpRuntimeCache = field(default_factory=McpRuntimeCache, repr=False, compare=False)
     # The connected accounts a tool declared with ``requires=``, bound by ``Tool`` for one execution from this
     # context's principal. ``None`` for a tool without connection requirements; never serialized.
     connections: ToolConnections | None = field(default=None, repr=False, compare=False)
@@ -408,6 +412,10 @@ def build_tool_runtime_context(
         client=client,
         budget_context=budget_context,
         observed_seqs=observed_seqs if observed_seqs is not None else [],
+        mcp_runtime_cache=request_context.mcp_runtime_cache if request_context is not None else McpRuntimeCache(),
+        oauth_continuation_authority=request_context.oauth_continuation_authority
+        if request_context is not None
+        else None,
         cancellation_token=cancellation_token,
     )
 

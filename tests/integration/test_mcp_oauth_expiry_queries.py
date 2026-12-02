@@ -33,7 +33,7 @@ async def test_expired_nonrefreshable_summary_and_worker_candidates_are_consiste
                         background_safe bool NOT NULL DEFAULT false, refreshable bool NOT NULL,
                         token_expires_at timestamp, created_at timestamp NOT NULL DEFAULT now(),
                         encrypted_payload jsonb DEFAULT '{"ciphertext":"isolated-query-fixture"}'::jsonb,
-                        oauth_grant_id uuid
+                        oauth_grant_id uuid, tool_projection_refresh_after timestamp
                     ) ON COMMIT DROP
                 """)
             )

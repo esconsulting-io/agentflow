@@ -66,7 +66,7 @@ def test_cors_wraps_request_size_limit_errors():
 
 
 def test_cors_exposes_retry_contract_headers_to_allowed_origin():
-    """The SPA runs on another origin and must read the busy-turn retry contract headers."""
+    """The SPA must read busy-turn retry and MCP revocation headers across origins."""
     from fastapi import HTTPException
 
     route_path = "/_test/root-turn-busy"
@@ -87,7 +87,13 @@ def test_cors_exposes_retry_contract_headers_to_allowed_origin():
     assert response.status_code == 503
     assert response.headers["Access-Control-Allow-Origin"] == "http://localhost:8080"
     exposed = {h.strip().lower() for h in response.headers["Access-Control-Expose-Headers"].split(",")}
-    assert exposed == {"retry-after", "x-agentflow-error-code", "x-next-cursor", "x-request-id"}
+    assert exposed == {
+        "retry-after",
+        "x-agentflow-error-code",
+        "x-next-cursor",
+        "x-request-id",
+        "mcp-revocation-status",
+    }
     assert response.headers["Retry-After"] == "30"
     assert response.headers["X-AgentFlow-Error-Code"] == response.json()["code"] == "root_turn_busy"
     assert response.json()["retry_after_seconds"] == 30

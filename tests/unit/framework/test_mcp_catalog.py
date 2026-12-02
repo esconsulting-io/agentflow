@@ -69,7 +69,7 @@ def test_mcp_catalog_installable_entries_fit_current_runtime_contract() -> None:
 
 
 def test_mcp_catalog_keeps_blocked_and_unsupported_entries_non_installable() -> None:
-    blocked = {"asana", "hubspot", "metabase"}
+    blocked = {"metabase"}
     unsupported = {"snowflake", "unleash"}
 
     for catalog_id in blocked:
@@ -97,3 +97,11 @@ def test_mcp_catalog_records_validation_notes_and_official_sources() -> None:
         assert manifest.icon.startswith("https://")
         assert manifest.validation_notes
         assert manifest.read_write_notes
+
+
+def test_catalog_rejects_duplicate_yaml_fields(monkeypatch, tmp_path):
+    source = (mcp_catalog._MANIFESTS_DIR / "linear.yaml").read_text()
+    (tmp_path / "linear.yaml").write_text(source + "\nsummary: silently replaced summary\n")
+    monkeypatch.setattr(mcp_catalog, "_MANIFESTS_DIR", tmp_path)
+    with pytest.raises(ValueError, match="Duplicate MCP catalog field"):
+        mcp_catalog._load_mcp_catalog_manifests()

@@ -1,10 +1,4 @@
-"""MCP resource access for connected servers the calling agent can already use.
-
-A server is "connected" for this run when at least one of its imported tools is in
-the run's resolved tool catalog. That catalog already applies agent assignment,
-scoped-runtime enablement, and per-user OAuth visibility, and the chosen tool's
-own credential path authenticates the resource request.
-"""
+"""MCP resource access through an assigned server and the calling user's credentials."""
 
 from __future__ import annotations
 
@@ -12,17 +6,21 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework.context.tool_context import get_auth_principal, get_tools
+from framework.context.tool_context import get_auth_principal
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.mcp.client import McpResourceListKind, McpResourcePage
-from framework.mcp.runtime_tool import MCP_REQUEST_FAILURES, McpTool, mcp_request_tool_error
-from framework.mcp.service import McpService
+from framework.mcp.client import McpResourceListKind, McpResourcePage, validate_mcp_resource_uri
+from framework.mcp.runtime_tool import (
+    MCP_REQUEST_FAILURES,
+    mark_mcp_request_success,
+    mcp_request_tool_error,
+    mcp_runtime_cache_key,
+    request_mcp_server,
+)
+from framework.mcp.server_assignment import load_assigned_mcp_server
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.services.execution_guard import execution_guard
-from framework.services.tool_service import ToolService, tool_runtime_from_data
-from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.tools.runtime_context import ToolRuntimeContext
 
@@ -47,47 +45,39 @@ def _resource_error(message: str, *, tool_name: str, inputs: dict[str, Any], err
     )
 
 
-async def _connected_server_tool(server: str, *, tool_name: str, inputs: dict[str, Any]) -> McpTool:
-    """Return the assigned MCP tool whose server and credentials front ``server``."""
-    visible_tool_names = get_tools()
-    if visible_tool_names is None:
+async def _connected_server(server_name: str, *, tool_name: str, inputs: dict[str, Any], runtime: ToolRuntimeContext):
+    agent_id = runtime.identity.agent_id
+    if agent_id is None:
         raise _resource_error(
-            "MCP resources require an agent run with a resolved tool catalog.",
-            tool_name=tool_name,
-            inputs=inputs,
-            error_type="MCP_RESOURCE_CONTEXT_REQUIRED",
-        )
-    tools_by_server: dict[str, list[McpTool]] = {}
-    for tool_data in await ToolService.list_tools_by_names(sorted(visible_tool_names)):
-        if tool_data.source != MCP_SERVER_TOOL_SOURCE or not tool_data.runtime_available:
-            continue
-        mcp_tool = tool_runtime_from_data(tool_data)
-        if not isinstance(mcp_tool, McpTool):
-            raise TypeError(f"MCP catalog tool {tool_data.name!r} did not build an McpTool")
-        tools_by_server.setdefault(mcp_tool.mcp_config.server_id, []).append(mcp_tool)
-    principal = get_auth_principal()
-    connected = {
-        record.name: record
-        for record in await McpService.list_servers_by_ids(tools_by_server)
-        if record.available
-        and runtime_resource_is_enabled(
-            principal,
-            resource_type="mcp_server",
-            resource_name=record.id,
-            resource_id=record.id,
-        )
-    }
-    record = connected.get(server)
-    if record is None:
-        available = ", ".join(sorted(connected)) or "none"
-        raise _resource_error(
-            f"MCP server {server!r} is not connected for this agent. Connected servers: {available}.",
+            "MCP resources require an agent execution context",
             tool_name=tool_name,
             inputs=inputs,
             error_type="MCP_SERVER_NOT_CONNECTED",
         )
-    # OAuth credentials refuse background tools, so a blocking tool fronts the request when one exists.
-    return min(tools_by_server[record.id], key=lambda item: (item.supports_async, item.name))
+
+    async def load():
+        server = await load_assigned_mcp_server(agent_id, server_name=server_name)
+        if server is None:
+            raise _resource_error(
+                f"MCP server '{server_name}' is not assigned or is unavailable for this agent.",
+                tool_name=tool_name,
+                inputs=inputs,
+                error_type="MCP_SERVER_NOT_CONNECTED",
+            )
+        return server
+
+    cache = runtime.mcp_runtime_cache
+    server = await cache.resolve(cache.servers, mcp_runtime_cache_key(runtime, f"name:{server_name}"), load)
+    if not runtime_resource_is_enabled(
+        get_auth_principal(), resource_type="mcp_server", resource_name=server.id, resource_id=server.id
+    ):
+        raise _resource_error(
+            f"MCP server '{server_name}' is not assigned or is unavailable for this agent.",
+            tool_name=tool_name,
+            inputs=inputs,
+            error_type="MCP_SERVER_NOT_CONNECTED",
+        )
+    return server
 
 
 # Icons (often inline data: images), annotations, and _meta are client UI hints, not model context.
@@ -114,15 +104,6 @@ def _page_payload(server: str, page: McpResourcePage, *, query: str | None) -> d
         "items": items,
         "next_cursor": page.next_cursor,
     }
-
-
-def _content_for_model(content: dict[str, Any]) -> dict[str, Any]:
-    """Keep text contents; describe binary blobs instead of returning base64 to the model."""
-    projected = {key: content[key] for key in ("uri", "mimeType", "text") if key in content}
-    if "blob" in content:
-        projected["blob_omitted"] = True
-        projected["blob_base64_chars"] = len(content["blob"])
-    return projected
 
 
 @tool(
@@ -160,20 +141,24 @@ async def list_mcp_resources(
         query: Case-insensitive text that each returned entry's uri, name, title, or description contains.
     """
     inputs = {"server": server, "kind": kind, "cursor": cursor, "query": query}
-    anchor = await _connected_server_tool(server, tool_name="list_mcp_resources", inputs=inputs)
     try:
         async with execution_guard(
             agent_id=runtime.identity.agent_id,
-            tool_names=(anchor.name,) if runtime.identity.agent_id else (),
+            tool_names=("list_mcp_resources",),
+            mcp_runtime=runtime,
         ):
-            page = await anchor.request_server(
-                lambda client, endpoint_url, headers: client.list_resources(
-                    endpoint_url,
+            connected = await _connected_server(server, tool_name="list_mcp_resources", inputs=inputs, runtime=runtime)
+
+            page = await request_mcp_server(
+                lambda client, server, headers: client.list_resources(
+                    server.endpoint_url,
                     kind=kind,
                     cursor=cursor,
                     headers=headers,
                 ),
+                server=connected,
                 runtime=runtime,
+                execution_timeout=60.0,
             )
     except AgentToolAuthorityError as exc:
         raise _resource_error(
@@ -189,14 +174,17 @@ async def list_mcp_resources(
             inputs=inputs,
             call_id=runtime.execution.call_id,
         ) from exc
-    return _page_payload(server, page, query=query)
+    result = _page_payload(server, page, query=query)
+    await mark_mcp_request_success(server=connected, runtime=runtime)
+    return result
 
 
 @tool(
     label="Read MCP Resource",
     description=(
         "Read one resource from a connected MCP server by its exact URI, as listed by list_mcp_resources "
-        "or expanded from a listed URI template. Binary contents are described, not returned."
+        "or expanded from a listed URI template. Binary contents remain retrievable; "
+        "image resources can be viewed by vision models."
     ),
     tags=["mcp", "resources"],
     group="MCP",
@@ -220,15 +208,25 @@ async def read_mcp_resource(
         uri: Exact resource URI.
     """
     inputs = {"server": server, "uri": uri}
-    anchor = await _connected_server_tool(server, tool_name="read_mcp_resource", inputs=inputs)
+    try:
+        validate_mcp_resource_uri(uri)
+    except ValueError as exc:
+        raise _resource_error(
+            str(exc), tool_name="read_mcp_resource", inputs=inputs, error_type="MCP_RESOURCE_URI_INVALID"
+        ) from exc
     try:
         async with execution_guard(
             agent_id=runtime.identity.agent_id,
-            tool_names=(anchor.name,) if runtime.identity.agent_id else (),
+            tool_names=("read_mcp_resource",),
+            mcp_runtime=runtime,
         ):
-            payload = await anchor.request_server(
-                lambda client, endpoint_url, headers: client.read_resource(endpoint_url, uri=uri, headers=headers),
+            connected = await _connected_server(server, tool_name="read_mcp_resource", inputs=inputs, runtime=runtime)
+
+            payload = await request_mcp_server(
+                lambda client, server, headers: client.read_resource(server.endpoint_url, uri=uri, headers=headers),
+                server=connected,
                 runtime=runtime,
+                execution_timeout=60.0,
             )
     except AgentToolAuthorityError as exc:
         raise _resource_error(
@@ -244,9 +242,11 @@ async def read_mcp_resource(
             inputs=inputs,
             call_id=runtime.execution.call_id,
         ) from exc
-    return {
+    result = {
         "content_trust": UNTRUSTED_EXTERNAL,
         "server": server,
         "uri": uri,
-        "contents": [_content_for_model(content) for content in payload["contents"]],
+        "contents": payload["contents"],
     }
+    await mark_mcp_request_success(server=connected, runtime=runtime)
+    return result

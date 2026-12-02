@@ -60,14 +60,11 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
         async with db.async_session_factory() as session:
             for index in range(4):
                 auth_type = "static_headers" if index == 0 else "oauth"
-                credential_scope = "tenant" if index == 0 else "user"
                 server = await McpService.create_server(
                     name=f"batch_{suffix}_{index}",
                     display_name=f"Batch {suffix} {index}",
                     endpoint_url=f"https://batch-{suffix}-{index}.example.com/mcp",
                     auth_type=auth_type,
-                    allowed_credential_scopes=(credential_scope,),
-                    default_credential_scope=credential_scope,
                     session=session,
                 )
                 servers.append(server)
@@ -133,7 +130,6 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
                                 },
                                 "output_schema": None,
                                 "tool_digest": "a" * 64,
-                                "credential_scope_policy": "tenant_required",
                                 "catalog_status": "active",
                             },
                             session=session,

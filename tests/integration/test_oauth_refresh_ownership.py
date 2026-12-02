@@ -5,15 +5,19 @@ import pytest
 
 from framework.mcp import token_refresh
 from framework.mcp.service import McpService
-from tests.fixtures.oauth_refresh_ownership import credential_endpoint, observe_expired_refresh_lease
+from tests.fixtures.oauth_refresh_ownership import credential_endpoint, observe_refresh_transaction_ownership
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 
 @pytest.mark.protected_behavior("security-0061")
-async def test_expired_refresh_lease_cannot_disable_a_successful_rotation(processing_tenant, monkeypatch, tmp_path):
-    observed = await observe_expired_refresh_lease(monkeypatch, token_refresh.refresh_oauth_credential, tmp_path)
-    assert observed.dispatches == 1, "An expired Redis lease admitted a second use of the rotating refresh token"
+async def test_refresh_transaction_keeps_rotation_owned_through_commit(processing_tenant, monkeypatch, tmp_path):
+    observed = await observe_refresh_transaction_ownership(
+        monkeypatch, token_refresh.refresh_oauth_credential, tmp_path
+    )
+    assert observed.dispatches == 1, (
+        "Concurrent refresh reused the rotating refresh token before the first transaction committed"
+    )
     assert observed.waiter_blocked and observed.protected_during_persistence
     assert observed.status == "active" and observed.fresh_token
     assert not observed.second_rejected
@@ -33,10 +37,6 @@ async def test_owned_refresh_transaction_persists_only_terminal_rejection(
     async def reject(_request):
         return web.json_response({"error": error}, status=http_status)
 
-    async def no_redis():
-        return None
-
-    monkeypatch.setattr(token_refresh, "_get_redis", no_redis)
     async with credential_endpoint(monkeypatch, reject, tmp_path) as (server, credential):
         with pytest.raises(expected_exception):
             await token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="failure-probe")
@@ -62,10 +62,6 @@ async def test_refresh_cannot_replace_or_disable_a_reconnected_grant(
             return web.json_response({"access_token": "stale-result", "token_type": "Bearer", "expires_in": 3600})
         return web.json_response({"error": "invalid_grant"}, status=400)
 
-    async def no_redis():
-        return None
-
-    monkeypatch.setattr(token_refresh, "_get_redis", no_redis)
     async with credential_endpoint(monkeypatch, exchange, tmp_path) as (server, credential), asyncio.timeout(10):
         task = asyncio.create_task(
             token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="reconnect-probe")

@@ -21,9 +21,8 @@ ciphertext, then revokes the grant at the provider (RFC 7009) when the provider 
 from __future__ import annotations
 
 import asyncio
-import base64
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
 import hmac
@@ -31,7 +30,6 @@ import json
 import os
 import secrets
 from typing import Any, Literal
-from urllib.parse import urlencode
 import uuid
 
 import httpx
@@ -43,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import settings
 from framework.connections.audit import record_connection_lifecycle_event
 from framework.connections.key_provider import EncryptedSecret, get_key_provider
-from framework.connections.manifest import ConnectionProviderSpec, TokenRequestFormat, url_is_under_base
+from framework.connections.manifest import ConnectionProviderSpec, url_is_under_base
 from framework.connections.store import (
     ConnectionRecord,
     OAuthTokenSecret,
@@ -55,18 +53,20 @@ from framework.connections.store import (
     replace_connection_secret,
     save_user_oauth_connection,
 )
-from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
+from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConnectionOauthState
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import (
-    apply_token_endpoint_auth,
+    OAuthClient,
+    build_authorization_url,
     is_definitive_invalid_grant,
     oauth_http_client,
     provider_oauth_error,
     release_redis_lock,
     safe_oauth_error_code,
 )
+from framework.oauth.state import base64url_encode, derive_signing_key, sign_state, verify_state
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware
 
@@ -110,30 +110,22 @@ def _redacted(message: str) -> ConnectionFlowError:
     return ConnectionFlowError(redact_text(message))
 
 
-def _b64(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
 def _signing_key(tenant: str) -> bytes:
     secret = settings.CONNECTIONS_OAUTH_STATE_SIGNING_SECRET
     if not secret:
         raise ConnectionOAuthNotConfiguredError("CONNECTIONS_OAUTH_STATE_SIGNING_SECRET is not configured")
-    return hmac.new(
-        secret.encode("utf-8"), _STATE_PURPOSE + b":tenant:" + tenant.encode("utf-8"), hashlib.sha256
-    ).digest()
+    return derive_signing_key(secret.encode("utf-8"), purpose=_STATE_PURPOSE + b":tenant:", tenant=tenant)
 
 
 def _binding_digest(*, user_id: str, completion_url: str) -> str:
-    return _b64(hashlib.sha256(f"{user_id}\x1f{completion_url}".encode()).digest())
-
-
-def _sign(tenant: str, unsigned: str) -> str:
-    return _b64(hmac.new(_signing_key(tenant), unsigned.encode("utf-8"), hashlib.sha256).digest())
+    return base64url_encode(hashlib.sha256(f"{user_id}\x1f{completion_url}".encode()).digest())
 
 
 def _build_state(*, tenant: str, user_id: str, completion_url: str) -> str:
-    unsigned = f"{tenant}.{secrets.token_urlsafe(32)}.{_binding_digest(user_id=user_id, completion_url=completion_url)}"
-    return f"{unsigned}.{_sign(tenant, unsigned)}"
+    return sign_state(
+        (tenant, secrets.token_urlsafe(32), _binding_digest(user_id=user_id, completion_url=completion_url)),
+        key=_signing_key(tenant),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,21 +135,8 @@ class _ParsedState:
 
 
 def _parse_state(state: str) -> _ParsedState | None:
-    if not isinstance(state, str):
-        return None
-    parts = state.split(".")
-    if len(parts) != 4 or not all(parts):
-        return None
-    tenant, _nonce, binding, supplied = parts
-    try:
-        if validate_tenant_name(tenant) != tenant:
-            return None
-    except ValueError:
-        return None
-    expected = _sign(tenant, ".".join(parts[:3]))
-    if not hmac.compare_digest(supplied, expected):
-        return None
-    return _ParsedState(tenant=tenant, binding=binding)
+    parts = verify_state(state, key_for_tenant=_signing_key, component_count=3)
+    return _ParsedState(tenant=parts[0], binding=parts[2]) if parts is not None else None
 
 
 def tenant_from_connection_state(state: str) -> str | None:
@@ -205,33 +184,9 @@ def _required_env(name: str) -> str:
     return value
 
 
-@dataclass(frozen=True, slots=True)
-class _OAuthClient:
-    client_id: str
-    client_secret: str | None = field(repr=False)
-    auth_method: str
-    request_format: TokenRequestFormat
-
-    async def post(self, http: httpx.AsyncClient, url: str, data: dict[str, str]) -> httpx.Response:
-        """Send an authenticated token, refresh or revocation request in the provider's body format."""
-        body = {**data, "client_id": self.client_id}
-        headers = {"Accept": "application/json"}
-        apply_token_endpoint_auth(
-            auth_method=self.auth_method,
-            client_id=self.client_id,
-            client_secret=self.client_secret,
-            data=body,
-            headers=headers,
-        )
-        if self.request_format == "json":
-            return await http.post(url, json=body, headers=headers)
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-        return await http.post(url, data=body, headers=headers)
-
-
-def _oauth_client(spec: ConnectionProviderSpec) -> _OAuthClient:
+def _oauth_client(spec: ConnectionProviderSpec) -> OAuthClient:
     client = spec.oauth
-    return _OAuthClient(
+    return OAuthClient(
         client_id=_required_env(client.client_id_env),
         client_secret=_required_env(client.client_secret_env) if client.client_secret_env is not None else None,
         auth_method=client.token_endpoint_auth_method,
@@ -308,6 +263,7 @@ async def start_connection_flow(
     held = await held_user_capabilities(session, owner_user_id=user_id, provider_id=provider_id)
     scopes = spec.scopes_for(tuple(name for name in spec.capability_names() if name in requested or name in held))
     oauth_client = _oauth_client(spec)
+    assert oauth_client.client_id is not None
     tenant = _current_tenant()
     state = _build_state(tenant=tenant, user_id=user_id, completion_url=completion_url)
     pkce = PKCEParameters.generate()
@@ -334,19 +290,16 @@ async def start_connection_flow(
         )
     )
     await session.commit()
-    params: dict[str, str] = {
-        "response_type": "code",
-        "client_id": oauth_client.client_id,
-        "redirect_uri": redirect_uri,
-        "state": state,
-        "code_challenge": pkce.code_challenge,
-        "code_challenge_method": "S256",
-        **dict(spec.oauth.authorization_params),
-    }
-    if spec.oauth.access_model == "oauth_scopes":
-        params["scope"] = " ".join(scopes)
     return ConnectionFlowStart(
-        authorization_url=f"{spec.oauth.authorization_endpoint}?{urlencode(params)}",
+        authorization_url=build_authorization_url(
+            spec.oauth.authorization_endpoint,
+            client_id=oauth_client.client_id,
+            redirect_uri=redirect_uri,
+            state=state,
+            pkce=pkce,
+            scope=" ".join(scopes) if spec.oauth.access_model == "oauth_scopes" else None,
+            extra_params=dict(spec.oauth.authorization_params),
+        ),
         flow_id=state,
         expires_at=expires_at,
     )
@@ -500,18 +453,18 @@ async def complete_connection_flow(
         raise ConnectionFlowError("Authorization code must be a non-empty string")
     consumed = await _consume_flow(session, state=state, user_id=user_id)
     manifest, spec = _provider(consumed.provider_id)
-    data = {
-        "grant_type": "authorization_code",
-        "code": code,
-        "redirect_uri": consumed.redirect_uri,
-        "code_verifier": consumed.code_verifier,
-    }
     oauth_client = _oauth_client(spec)
     owns_client = http is None
     client = http or oauth_http_client()
     try:
         try:
-            response = await oauth_client.post(client, spec.oauth.token_endpoint, data)
+            response = await oauth_client.exchange_code(
+                client,
+                spec.oauth.token_endpoint,
+                code=code,
+                redirect_uri=consumed.redirect_uri,
+                code_verifier=consumed.code_verifier,
+            )
         except httpx.HTTPError as exc:
             raise _redacted(f"OAuth token exchange request failed: {exc}") from exc
         if response.status_code != 200:
@@ -561,6 +514,13 @@ async def complete_connection_flow(
             "offline": record.offline,
         },
     )
+    from framework.integrations.action_completion import complete_bound_oauth_action_in_session
+    from framework.integrations.failure_ledger import record_integration_success
+
+    await record_integration_success(
+        session, user_id=consumed.user_id, entry_id=f"connection:{consumed.provider_id}", auth_succeeded=True
+    )
+    await complete_bound_oauth_action_in_session(session, flow_id=state, user_id=user_id, connection_id=record.id)
     await session.commit()
     logger.info(
         f"Connected a {manifest.display_name} account",
@@ -642,10 +602,8 @@ async def _refresh_under_lock(
         client = http or oauth_http_client()
         try:
             try:
-                response = await oauth_client.post(
-                    client,
-                    spec.oauth.token_endpoint,
-                    {"grant_type": "refresh_token", "refresh_token": secret.refresh_token},
+                response = await oauth_client.refresh(
+                    client, spec.oauth.token_endpoint, refresh_token=secret.refresh_token
                 )
             except httpx.HTTPError as exc:
                 raise ConnectionRefreshError(redact_text(f"OAuth token refresh request failed: {exc}")) from exc
@@ -839,7 +797,7 @@ async def disconnect_user_connection(
 
 
 async def _revoke(
-    oauth_client: _OAuthClient,
+    oauth_client: OAuthClient,
     *,
     revocation_endpoint: str,
     secret: OAuthTokenSecret,
@@ -854,7 +812,7 @@ async def _revoke(
     owns_client = http is None
     client = http or oauth_http_client()
     try:
-        response = await oauth_client.post(client, revocation_endpoint, {"token": token, "token_type_hint": hint})
+        response = await oauth_client.revoke(client, revocation_endpoint, token=token, token_type_hint=hint)
     except httpx.HTTPError as exc:
         logger.warning(
             "Connection token revocation request failed",

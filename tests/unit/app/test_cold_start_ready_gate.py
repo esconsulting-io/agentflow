@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import datetime
 import json
 from types import SimpleNamespace
@@ -568,6 +569,12 @@ class TestExplicitAgentCacheInvalidation:
 # ===========================================================================
 
 
+@asynccontextmanager
+async def _empty_mcp_catalog_session():
+    """The unit database has no installed OAuth server requiring configuration admission."""
+    yield SimpleNamespace(scalar=AsyncMock(return_value=False))
+
+
 @pytest.mark.asyncio
 async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch):
     from framework.bootstrap.startup import Application
@@ -581,7 +588,7 @@ async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch)
             return_value=SimpleNamespace(name="MainAgent", _db_agent_id="saved-root", get_tools=lambda: [])
         ),
     )
-    db = SimpleNamespace(health_check=AsyncMock(return_value=True))
+    db = SimpleNamespace(health_check=AsyncMock(return_value=True), async_session_factory=_empty_mcp_catalog_session)
     tool_state = SimpleNamespace(active_tool_assignment_count=lambda: 0, list_user_tools=lambda: [])
     bootstrap = AsyncMock(side_effect=AssertionError("startup cannot write the managed catalog"))
     monkeypatch.setattr("framework.bootstrap.startup.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
@@ -610,6 +617,10 @@ async def test_concurrent_tenant_prewarm_keeps_each_database_handle_isolated(mon
     class TenantDB:
         def __init__(self, tenant: str):
             self.tenant = tenant
+
+        def async_session_factory(self):
+            assert get_current_tenant() == self.tenant
+            return _empty_mcp_catalog_session()
 
         async def health_check(self) -> bool:
             entered[self.tenant].set()

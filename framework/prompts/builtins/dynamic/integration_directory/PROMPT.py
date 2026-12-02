@@ -1,0 +1,44 @@
+"""Tenant-cached, status-free directory for integration suggestions."""
+
+from xml.sax.saxutils import escape
+
+from framework.context.tool_context import get_tools
+from framework.database.connection import get_database
+from framework.integrations.directory import get_integration_directory
+from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block
+
+
+def _visibility_key() -> str:
+    names = get_tools()
+    return "enabled" if names is not None and "suggest_integrations" in names else "disabled"
+
+
+@prompt_block(
+    scope="conversation",
+    configurable=True,
+    category="context",
+    order=250,
+    ttl=300,
+    cache_scope="tenant",
+    agent_cache_scope="agent",
+    scope_key=_visibility_key,
+    description="Available integration services users can connect or add when the agent lacks tools.",
+)
+async def render(ctx: PromptContext) -> str:
+    if ctx.available_tool_names is None or "suggest_integrations" not in ctx.available_tool_names:
+        raise PromptBlockEmpty()
+    async with (await get_database()).async_session_factory() as session:
+        entries = await get_integration_directory(session)
+    if not entries:
+        raise PromptBlockEmpty()
+    lines = [
+        "<integration_directory>",
+        "When a request needs an integration you lack, use suggest_integrations with an exact id below. "
+        "Say one sentence; the card handles setup. Never ask for secrets in chat.",
+    ]
+    lines.extend(
+        f"{escape(entry.entry_id)} | {escape(entry.display_name)} | {escape(entry.topic)} | {escape(entry.summary)}"
+        for entry in entries
+    )
+    lines.append("</integration_directory>")
+    return "\n".join(lines)

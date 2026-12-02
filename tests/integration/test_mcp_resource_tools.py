@@ -12,20 +12,25 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
+import json
 import os
 from typing import Any
 import uuid
 
-import httpx
-from mcp.server.fastmcp import FastMCP
-from mcp.server.lowlevel import Server
+import httpx2 as httpx
+from mcp.server import MCPServer
+from mcp.server.context import ServerRequestContext
+from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-import mcp.types as mcp_types
+import mcp_types as mcp_types
 import pytest
+from sqlalchemy import text
 
 from framework.context.tool_context import clear_context, set_auth_principal, set_tenant_context, set_tools
-from framework.database.connection import set_current_tenant
+from framework.database.connection import get_async_session, get_database, set_current_tenant
+from framework.database.migration_models import Agent
 from framework.mcp import client as mcp_client_module
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
@@ -48,13 +53,25 @@ MEMORY_DOC = "# Memory\n\nNotion pages can store durable notes."
 HANDBOOK_DOC = "Handbook section.\n" * 1200
 LOGO_BYTES = b"\x89PNG\r\n\x1a\nlogo"
 NO_SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+_fixture_agent: ContextVar[str | None] = ContextVar("mcp_fixture_agent", default=None)
 
 
-LOGO_ICON = mcp_types.Icon(src="data:image/png;base64," + "A" * 4000, mimeType="image/png")
+LOGO_ICON = mcp_types.Icon(src="data:image/png;base64," + "A" * 4000, mime_type="image/png")
 
 
-def _docs_server(*, extra_pages: int = 0, stateless: bool = True) -> FastMCP:
-    server = FastMCP(name="docs", stateless_http=stateless, json_response=True, transport_security=NO_SECURITY)
+class _DocsServer(MCPServer):
+    def __init__(self, *, stateless: bool):
+        super().__init__(name="docs")
+        self.stateless = stateless
+
+    def streamable_http_app(self, **kwargs):
+        return super().streamable_http_app(
+            stateless_http=self.stateless, json_response=True, transport_security=NO_SECURITY, **kwargs
+        )
+
+
+def _docs_server(*, extra_pages: int = 0, stateless: bool = True) -> MCPServer:
+    server = _DocsServer(stateless=stateless)
 
     @server.resource(
         "notion://docs/memory",
@@ -88,24 +105,52 @@ def _docs_server(*, extra_pages: int = 0, stateless: bool = True) -> FastMCP:
 
 
 def _tools_only_manager() -> StreamableHTTPSessionManager:
-    server: Server = Server("tools-only")
+    async def _list_tools(_ctx, _params) -> mcp_types.ListToolsResult:
+        return mcp_types.ListToolsResult(tools=[])
 
-    @server.list_tools()
-    async def _list_tools() -> list[mcp_types.Tool]:
-        return []
-
+    server = Server("tools-only", on_list_tools=_list_tools)
     return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True, security_settings=NO_SECURITY)
 
 
 class _McpNetwork:
     """Routes fixture MCP hosts to in-process ASGI apps and records every HTTP request."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, protocol: str = "2026-07-28") -> None:
         self.apps: dict[str, Any] = {}
         self.requests: list[httpx.Request] = []
 
         async def _dispatch(scope: Any, receive: Any, send: Any) -> None:
-            host = dict(scope["headers"])[b"host"].decode()
+            headers = dict(scope["headers"])
+            if (
+                scope["method"] == "POST"
+                and protocol == "2025-11-25"
+                and headers.get(b"mcp-protocol-version") == b"2026-07-28"
+            ):
+                body = bytearray()
+                while True:
+                    chunk = await receive()
+                    body.extend(chunk.get("body", b""))
+                    if not chunk.get("more_body", False):
+                        break
+                message = json.loads(body)
+                response = httpx.Response(
+                    400,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "error": {
+                            "code": mcp_types.UNSUPPORTED_PROTOCOL_VERSION,
+                            "message": "Legacy fixture",
+                            "data": {"supported": ["2025-11-25"]},
+                        },
+                    },
+                )
+                await send(
+                    {"type": "http.response.start", "status": 400, "headers": [(b"content-type", b"application/json")]}
+                )
+                await send({"type": "http.response.body", "body": response.content})
+                return
+            host = headers[b"host"].decode()
             await self.apps[host](scope, receive, send)
 
         async def _record(request: httpx.Request) -> None:
@@ -140,6 +185,11 @@ class _McpNetwork:
 async def _connected_servers(network: _McpNetwork, apps: dict[str, Any]) -> AsyncIterator[dict[str, str]]:
     """Create one active server plus one imported tool per app; yield server name -> tool name."""
     suffix = uuid.uuid4().hex[:8]
+    agent_id = f"mcp-resources-{suffix}"
+    db = await get_database()
+    async with get_async_session() as session, session.begin():
+        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+    binding = _fixture_agent.set(agent_id)
     created: list[str] = []
     tool_names: dict[str, str] = {}
     try:
@@ -165,15 +215,18 @@ async def _connected_servers(network: _McpNetwork, apps: dict[str, Any]) -> Asyn
                     "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
                     "output_schema": None,
                     "tool_digest": "a" * 64,
-                    "credential_scope_policy": "tenant_required",
                     "catalog_status": "active",
                 },
             )
             # Imports start disabled; an administrator enables the tools an agent may use.
             await ToolService.set_tool_available(imported.id, True)
+            await db.assign_tool_to_agent(agent_id, imported.id)
             tool_names[name] = imported.name
         yield tool_names
     finally:
+        _fixture_agent.reset(binding)
+        async with get_async_session() as session, session.begin():
+            await session.execute(text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
         for server_id in created:
             await McpService.delete_server(server_id)
 
@@ -201,7 +254,7 @@ async def _run(
                     call_id=call_id,
                     conversation_id=conversation_id,
                     tenant_id=TENANT,
-                    agent_id=agent_id,
+                    agent_id=agent_id if agent_id is not None else _fixture_agent.get(),
                     user_id=canonical_test_user_id("mcp-resource-reader"),
                 ),
                 stream=True,
@@ -236,7 +289,7 @@ def _tenant_request_context():
 @pytest.mark.asyncio
 async def test_stateful_mcp_reuses_wire_session_only_for_same_conversation_and_credential(monkeypatch):
     server = _docs_server(stateless=False)
-    network = _McpNetwork(monkeypatch)
+    network = _McpNetwork(monkeypatch, protocol="2025-11-25")
     network.apps["docs.example.com"] = server.streamable_http_app()
     endpoint = "https://docs.example.com/mcp"
 
@@ -278,7 +331,7 @@ async def test_stateful_mcp_reuses_wire_session_only_for_same_conversation_and_c
             await read("first", "one")
             assert network.sent_methods().count("initialize") == 5
 
-            # Terminate the remote session out of band. Its failing request must not be replayed.
+            # A rejected expired session is reinitialized and the pre-execution 404 is retried once.
             session_id = next(
                 req.headers["mcp-session-id"]
                 for req in reversed(network.requests)
@@ -287,9 +340,8 @@ async def test_stateful_mcp_reuses_wire_session_only_for_same_conversation_and_c
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=original)) as admin:
                 response = await admin.delete(endpoint, headers={"mcp-session-id": session_id})
                 assert response.status_code == 200
-            with pytest.raises(mcp_client_module.McpClientError, match="Session terminated"):
-                await read("first", "one")
-            assert network.sent_methods().count("initialize") == 5
+            await read("first", "one")
+            assert network.sent_methods().count("initialize") == 6
             pool = current_session_pool()
             pool.idle_seconds = 0
             await read("first", "one")
@@ -307,9 +359,10 @@ async def test_stateful_mcp_reuses_wire_session_only_for_same_conversation_and_c
 
 
 @pytest.mark.asyncio
-async def test_connected_server_lists_resources_and_templates_and_reads_exact_uris(monkeypatch) -> None:
+@pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
+async def test_connected_server_lists_resources_and_templates_and_reads_exact_uris(monkeypatch, protocol) -> None:
     docs = _docs_server()
-    network = _McpNetwork(monkeypatch)
+    network = _McpNetwork(monkeypatch, protocol=protocol)
     async with (
         _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools,
         _running(docs.session_manager),
@@ -342,16 +395,35 @@ async def test_connected_server_lists_resources_and_templates_and_reads_exact_ur
         "content_trust": "untrusted_external",
         "server": server,
         "uri": "notion://docs/memory",
-        "contents": [{"uri": "notion://docs/memory", "mimeType": "text/markdown", "text": MEMORY_DOC}],
+        "contents": [
+            {
+                "uri": "notion://docs/memory",
+                "mimeType": "text/markdown",
+                "text": MEMORY_DOC,
+                "_meta": {"ui": {"preferredFrame": "panel"}},
+            }
+        ],
     }
     assert expanded["contents"][0]["text"] == "README for acme/widgets"
     [blob] = binary["contents"]
-    assert "blob" not in blob
-    assert blob["blob_omitted"] is True
+    assert blob["blob"]
     assert blob["mimeType"] == "image/png"
-    assert blob["blob_base64_chars"] > 0
+    from framework.tools.result_serialization import model_visible_tool_result
+
+    [text_view] = model_visible_tool_result(text, tool_name="read_mcp_resource")["contents"]
+    assert text_view == {"uri": "notion://docs/memory", "mimeType": "text/markdown", "text": MEMORY_DOC}
+    [projected] = model_visible_tool_result(binary, tool_name="read_mcp_resource")["contents"]
+    assert set(projected) == set(blob) - {"_meta"}
+    assert blob["blob"] not in projected["blob"]
+    assert "contents[0].blob" in projected["blob"]
     # Each request authenticates through the assigned tool's stored server configuration.
     assert {request.headers[TENANT_HEADER] for request in network.requests} == {TENANT}
+    resource_requests = [
+        request
+        for request in network.requests
+        if request.method == "POST" and json.loads(request.content).get("method", "").startswith("resources/")
+    ]
+    assert {request.headers["MCP-Protocol-Version"] for request in resource_requests} == {protocol}
 
 
 @pytest.mark.asyncio
@@ -363,6 +435,9 @@ async def test_resource_tools_reach_only_servers_fronted_by_visible_tools(monkey
     async with _connected_servers(network, apps) as tools:
         (visible_server, visible_tool), (hidden_server, hidden_tool) = sorted(tools.items())
         set_tools({visible_tool, hidden_tool} if signed_denial else {visible_tool})
+        if not signed_denial:
+            hidden = await ToolService.get_tool_by_name(hidden_tool)
+            await (await get_database()).unassign_tool_from_agent(_fixture_agent.get(), hidden.id)
         if signed_denial:
             records = await McpService.list_servers()
             server_id = next(record.id for record in records if record.name == hidden_server)
@@ -394,7 +469,7 @@ async def test_resource_tools_reach_only_servers_fronted_by_visible_tools(monkey
         event = await _run(read_mcp_resource, {"server": hidden_server, "uri": "notion://docs/memory"})
 
     assert _error_type(event) == "MCP_SERVER_NOT_CONNECTED"
-    assert f"Connected servers: {visible_server}." in event.content["error_message"]
+    assert "is not assigned or is unavailable" in event.content["error_message"]
     assert network.requests == []
 
 
@@ -407,7 +482,7 @@ async def test_read_rejects_rewritten_uri_before_contacting_server(monkeypatch) 
         set_tools({tool_name})
         event = await _run(read_mcp_resource, {"server": server, "uri": "NOTION://docs/memory"})
 
-    assert _error_type(event) == "MCP_EXECUTION_ERROR"
+    assert _error_type(event) == "MCP_RESOURCE_URI_INVALID"
     assert "is not canonical" in event.content["error_message"]
     assert network.requests == []
 
@@ -436,7 +511,7 @@ async def test_server_without_resources_capability_reports_unsupported_without_r
     }
     assert _error_type(read_event) == "MCP_EXECUTION_ERROR"
     assert "does not advertise the resources capability" in read_event.content["error_message"]
-    assert "initialize" in network.sent_methods()
+    assert "server/discover" in network.sent_methods()
     assert not [method for method in network.sent_methods() if method.startswith("resources/")]
 
 
@@ -529,7 +604,7 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
                 )
             )
             assert result["contents"][0]["text"] == MEMORY_DOC
-            assert network.sent_methods().count("initialize") == 1
+            assert network.sent_methods().count("server/discover") == 1
             await db.unassign_tool_from_agent(agent_id, imported.id)
             agent = await AgentFactory.create_from_db(agent_id)
             assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(agent.list_tools())
@@ -555,6 +630,8 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
 async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output_schema_failure(monkeypatch):
     from types import SimpleNamespace
 
+    from mcp.server.mcpserver.exceptions import ToolError as RemoteToolError
+
     from framework.services.tool_service import tool_runtime_from_data
 
     docs = _docs_server()
@@ -563,7 +640,7 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
     @docs.tool(name="search")
     async def search() -> dict[str, str]:
         if failed:
-            raise ValueError("Select an existing document. Authorization: Bearer synthetic-private-token")
+            raise RemoteToolError("Select an existing document. Authorization: Bearer synthetic-private-token")
         return {"document": "handbook"}
 
     network = _McpNetwork(monkeypatch)
@@ -598,21 +675,30 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
         assert network.sent_methods().count("tools/call") == 1
         failed = False
         result = _result(await _run(SimpleNamespace(get=lambda: tool), {}))
-        assert result["structuredContent"] == {"document": "handbook"}
+        assert result["type"] == "mcp_tool_result"
+        assert result["result"]["structuredContent"] == {"document": "handbook"}
+        assert json.loads(result["result"]["content"][0]["text"]) == {"document": "handbook"}
+        from framework.tools.result_serialization import model_visible_tool_result
+
+        model_view = model_visible_tool_result(result, tool_name=tool.name)
+        assert model_view["type"] == "mcp_tool_result"
+        assert model_view["content_trust"] == "untrusted_external"
+        assert model_view["result"]["structuredContent"] == {"document": "handbook"}
+        assert model_view["result"]["content"][0]["text"] == "[See structuredContent.]"
         assert network.sent_methods().count("tools/call") == 2
 
 
 async def test_resource_list_and_read_share_content_free_request_timeout(monkeypatch):
-    from framework.mcp.runtime_tool import McpTool
+    from tools.mcp import resource_tools
 
     docs = _docs_server()
     network = _McpNetwork(monkeypatch)
-    request_server = McpTool.request_server
+    request_server = resource_tools.request_mcp_server
     cancelled = []
 
-    async def short_request(self, request, *, runtime):
-        self.execution_timeout = 0.01
-        return await request_server(self, request, runtime=runtime)
+    async def short_request(request, **kwargs):
+        kwargs["execution_timeout"] = 0.01
+        return await request_server(request, **kwargs)
 
     async def blocked(*args, **kwargs):
         try:
@@ -620,7 +706,7 @@ async def test_resource_list_and_read_share_content_free_request_timeout(monkeyp
         finally:
             cancelled.append(True)
 
-    monkeypatch.setattr(McpTool, "request_server", short_request)
+    monkeypatch.setattr(resource_tools, "request_mcp_server", short_request)
     monkeypatch.setattr(mcp_client_module.StreamableHttpMcpClient, "list_resources", blocked)
     monkeypatch.setattr(mcp_client_module.StreamableHttpMcpClient, "read_resource", blocked)
     async with _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools:
@@ -638,54 +724,71 @@ async def test_resource_list_and_read_share_content_free_request_timeout(monkeyp
     assert cancelled == [True, True]
 
 
-async def test_sdk_progress_reaches_live_tool_before_completion_and_cancellation_closes_request(monkeypatch):
+def _memory_transport(server: Server, *, protocol: str, monkeypatch: pytest.MonkeyPatch):
     import anyio
-    from mcp import ClientSession
     from mcp.shared.memory import create_client_server_memory_streams
 
-    from framework.services.tool_service import tool_runtime_from_data
+    if protocol == "2025-11-25":
+        # Select the legacy wire directly here; the HTTP fixtures prove discovery downgrade.
+        async def legacy_handshake(session):
+            await session.initialize()
+            assert session.protocol_version == protocol
+            assert session.server_info is not None and session.server_capabilities is not None
+            return mcp_client_module.McpSessionInfo(protocol, session.server_info, session.server_capabilities)
 
-    server: Server = Server("progress")
-    release = asyncio.Event()
-    finished = asyncio.Event()
-    calls = 0
-    active_sessions = []
-
-    @server.list_tools()
-    async def tools():
-        return [mcp_types.Tool(name="search", inputSchema={"type": "object", "properties": {}})]
-
-    @server.call_tool()
-    async def call(name, arguments):
-        nonlocal calls
-        calls += 1
-        ctx = server.request_context
-        assert ctx.meta is not None and ctx.meta.progressToken is not None
-        try:
-            await ctx.session.send_progress_notification(ctx.meta.progressToken, 1, 3, "Fetching documents")
-            await release.wait()
-            await ctx.session.send_progress_notification(
-                ctx.meta.progressToken, 2, 3, "Authorization: Bearer synthetic-progress-secret"
-            )
-            # Invalid non-increasing updates must not move the UI backwards.
-            await ctx.session.send_progress_notification(ctx.meta.progressToken, 1, 3, "Stale update")
-            return [mcp_types.TextContent(type="text", text="Complete document result")]
-        finally:
-            finished.set()
+        monkeypatch.setattr(mcp_client_module, "negotiate", legacy_handshake)
 
     @asynccontextmanager
-    async def session(_self, endpoint, *, headers):
+    async def transport(*_args, **_kwargs):
         async with (
             create_client_server_memory_streams() as (client_streams, server_streams),
             anyio.create_task_group() as group,
         ):
-            group.start_soon(server.run, *server_streams, server.create_initialization_options())
-            async with ClientSession(*client_streams) as client:
-                active_sessions.append(client)
-                yield client, await client.initialize()
+            group.start_soon(
+                server.run,
+                *server_streams,
+                server.create_initialization_options(NotificationOptions(tools_changed=True)),
+            )
+            yield client_streams
             group.cancel_scope.cancel()
 
-    monkeypatch.setattr(mcp_client_module.StreamableHttpMcpClient, "_initialized_session", session)
+    return transport
+
+
+@pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
+async def test_sdk_progress_reaches_live_tool_before_completion_and_cancellation_closes_request(monkeypatch, protocol):
+    from framework.services.tool_service import tool_runtime_from_data
+
+    release = asyncio.Event()
+    finished = asyncio.Event()
+    calls = 0
+
+    async def tools(_ctx, _params):
+        return mcp_types.ListToolsResult(
+            tools=[mcp_types.Tool(name="search", input_schema={"type": "object", "properties": {}})]
+        )
+
+    async def call(ctx: ServerRequestContext, _params):
+        nonlocal calls
+        calls += 1
+        try:
+            await ctx.session.report_progress(1, 3, "Fetching documents")
+            await release.wait()
+            await ctx.session.report_progress(2, 3, "Authorization: Bearer synthetic-progress-secret")
+            # Invalid non-increasing updates must not move the UI backwards.
+            await ctx.session.report_progress(1, 3, "Stale update")
+            return mcp_types.CallToolResult(
+                content=[mcp_types.TextContent(type="text", text="Complete document result")]
+            )
+        finally:
+            finished.set()
+
+    server = Server("progress", on_list_tools=tools, on_call_tool=call)
+    monkeypatch.setattr(
+        mcp_client_module,
+        "streamable_http_client",
+        _memory_transport(server, protocol=protocol, monkeypatch=monkeypatch),
+    )
     network = _McpNetwork(monkeypatch)
     async with _connected_servers(network, {"progress": object()}) as names:
         tool = tool_runtime_from_data(await ToolService.get_tool_by_name(next(iter(names.values()))))
@@ -720,9 +823,8 @@ async def test_sdk_progress_reaches_live_tool_before_completion_and_cancellation
         assert progress[-1]["progress"] == 2
         assert "synthetic-progress-secret" not in str(progress)
         assert "Stale update" not in str(progress)
-        assert _result(observed[-1])["content"][0]["text"] == "Complete document result"
+        assert _result(observed[-1])["result"]["content"][0]["text"] == "Complete document result"
         assert calls == 1
-        assert not active_sessions[-1]._progress_callbacks
 
         release.clear()
         finished.clear()
@@ -736,50 +838,60 @@ async def test_sdk_progress_reaches_live_tool_before_completion_and_cancellation
                 await task
             await finished.wait()
         assert calls == 2
-        assert not active_sessions[-1]._progress_callbacks
 
 
-async def test_sdk_catalog_notification_invalidates_persisted_tools_without_changing_admin_policy(monkeypatch):
-    import anyio
-    from mcp.shared.memory import create_client_server_memory_streams
+@pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
+async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_tools(monkeypatch, protocol):
+    from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler
+    from mcp.shared.subscriptions import ToolsListChanged
 
     from app.endpoints.mcp_servers import _discovery_response
-    from framework.mcp.runtime_tool import McpServerRequestError
     from framework.services.tool_service import tool_runtime_from_data
+    from framework.workers.mcp_projection_refresh_worker import poll_tenant
 
-    server: Server = Server("catalog-notifications")
+    bus = InMemorySubscriptionBus()
+    listener = ListenHandler(bus)
+    subscribed = asyncio.Event()
     calls = []
     capabilities = []
 
-    @server.list_tools()
-    async def tools():
-        return [
+    async def tools(_ctx, _params):
+        listed = [
             mcp_types.Tool(
                 name="search",
-                inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
-                annotations=mcp_types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True),
+                input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+                annotations=mcp_types.ToolAnnotations(
+                    read_only_hint=True, destructive_hint=False, idempotent_hint=True
+                ),
             )
         ]
+        if calls:
+            listed.append(mcp_types.Tool(name="new_tool", input_schema={"type": "object", "properties": {}}))
+        return mcp_types.ListToolsResult(tools=listed)
 
-    @server.call_tool()
-    async def call(name, arguments):
-        calls.append(name)
-        capabilities.append(server.request_context.session.client_params.capabilities.model_dump(exclude_none=True))
-        await server.request_context.session.send_tool_list_changed()
-        await server.request_context.session.send_tool_list_changed()
-        return [mcp_types.TextContent(type="text", text="Finished before catalog changed")]
+    async def call(ctx: ServerRequestContext, params):
+        calls.append(params.name)
+        capabilities.append(ctx.session.client_capabilities.model_dump(exclude_none=True))
+        for _ in range(2):
+            if protocol == "2025-11-25":
+                await ctx.session.send_tool_list_changed()
+            else:
+                await bus.publish(ToolsListChanged())
+        return mcp_types.CallToolResult(
+            content=[mcp_types.TextContent(type="text", text="Finished before catalog changed")]
+        )
 
-    @asynccontextmanager
-    async def transport(*args, **kwargs):
-        async with (
-            create_client_server_memory_streams() as (client_streams, server_streams),
-            anyio.create_task_group() as group,
-        ):
-            group.start_soon(server.run, *server_streams, server.create_initialization_options())
-            yield *client_streams, lambda: None
-            group.cancel_scope.cancel()
+    async def listen(ctx, params):
+        subscribed.set()
+        return await listener(ctx, params)
 
-    monkeypatch.setattr(mcp_client_module, "streamable_http_client", transport)
+    server = Server("catalog-notifications", on_list_tools=tools, on_call_tool=call, on_subscriptions_listen=listen)
+
+    monkeypatch.setattr(
+        mcp_client_module,
+        "streamable_http_client",
+        _memory_transport(server, protocol=protocol, monkeypatch=monkeypatch),
+    )
     _McpNetwork(monkeypatch)
     configured = await McpService.create_server(
         name=f"notify_{uuid.uuid4().hex[:12]}",
@@ -796,7 +908,6 @@ async def test_sdk_catalog_notification_invalidates_persisted_tools_without_chan
                 server_id=configured.id,
                 remote_tool_name="search",
                 created_by_user_id=canonical_test_user_id("notification-admin"),
-                credential_scope_policy="tenant_required",
             )
             current = await McpService.get_server(configured.id)
             response = await _discovery_response(discovery, server=current)
@@ -810,34 +921,229 @@ async def test_sdk_catalog_notification_invalidates_persisted_tools_without_chan
             fresh = await ToolService.get_tool_by_name(tool_data.name)
             assert fresh.configuration["require_approval"] is True
             tool = tool_runtime_from_data(fresh)
+            if protocol == "2026-07-28":
+                async with asyncio.timeout(5):
+                    await subscribed.wait()
             result = await client.call_tool(configured.endpoint_url, remote_tool_name="search", arguments={})
             assert result["content"][0]["text"] == "Finished before catalog changed"
             sdk_session, _ = await current_session_pool().entries[scope].ready
             async with asyncio.timeout(5):
                 await sdk_session.catalog_invalidated.wait()
             invalidated = await ToolService.get_tool_by_name(tool_data.name)
-            assert invalidated.configuration["mcp"]["catalog_status"] == "needs_review"
+            assert invalidated.configuration["mcp"]["catalog_status"] == "active"
             assert invalidated.configuration["require_approval"] is True
             persisted = await McpService.get_server(configured.id)
-            assert persisted.last_discovered_at is None
+            assert persisted.last_discovered_at is not None
             assert persisted.last_catalog["tools"][0]["annotations"] == response.tools[0].annotations
-            with pytest.raises(mcp_client_module.McpClientError, match="catalog changed; rediscover"):
-                await client.call_tool(configured.endpoint_url, remote_tool_name="search", arguments={})
-            # An already hydrated runtime tool must also refuse to dispatch after persisted invalidation.
-            with pytest.raises(McpServerRequestError, match="catalog changed; rediscover"):
-                await tool._resolve_server()
-            assert calls == ["search"]
-            assert len(capabilities) == 1
+            # Persisted notifications keep the approved tools callable while the worker refreshes.
+            assert (
+                await tool._resolve_server(runtime=build_tool_runtime_context(call_id="notification_check"))
+            ).id == configured.id
+            again = await client.call_tool(configured.endpoint_url, remote_tool_name="search", arguments={})
+            assert again["content"][0]["text"] == "Finished before catalog changed"
+            assert calls == ["search", "search"]
+            assert len(capabilities) == 2
             assert not ({"roots", "sampling", "elicitation"} & capabilities[0].keys())
             with pytest.raises(McpServiceError, match="server changed during discovery"):
                 await McpService.update_server_catalog(configured.id, discovery=discovery, expected_server=current)
-            # Explicit authorized rediscovery clears the invalidation and restores only unchanged imports.
-            refreshed = await mcp_client_module.StreamableHttpMcpClient().discover(configured.endpoint_url)
-            await McpService.update_server_catalog(configured.id, discovery=refreshed, expected_server=persisted)
+            # The background worker consumes the durable notification without administrator action.
+            await poll_tenant(TENANT)
             restored = await ToolService.get_tool_by_name(tool_data.name)
             assert restored.configuration["mcp"]["catalog_status"] == "active"
             assert restored.configuration["require_approval"] is True
+            refreshed_server = await McpService.get_server(configured.id)
+            assert {entry["remote_tool_name"] for entry in refreshed_server.last_catalog["tools"]} == {
+                "search",
+                "new_tool",
+            }
+            assert "notification_token" not in refreshed_server.last_catalog
         finally:
             await close_mcp_sessions()
     finally:
         await McpService.delete_server(configured.id)
+
+
+async def test_session_capacity_evicts_least_recently_used_and_waits_for_a_busy_borrower(monkeypatch):
+    docs = _docs_server(stateless=False)
+    network = _McpNetwork(monkeypatch, protocol="2025-11-25")
+    network.apps["docs.example.com"] = docs.streamable_http_app()
+    endpoint = "https://docs.example.com/mcp"
+    pool = current_session_pool()
+    pool.capacity = 2
+    clients = {
+        name: mcp_client_module.StreamableHttpMcpClient(
+            session_scope=McpSessionScope(TENANT, "reader", name, None, "docs")
+        )
+        for name in ("a", "b", "c")
+    }
+
+    async def read(name):
+        result = await clients[name].read_resource(endpoint, uri="notion://docs/memory")
+        assert result["contents"][0]["text"] == MEMORY_DOC
+
+    async with _running(docs.session_manager):
+        try:
+            await read("a")
+            await read("b")
+            await read("a")
+            await read("c")
+            await read("a")
+            assert network.sent_methods().count("initialize") == 3
+            await read("b")
+            assert network.sent_methods().count("initialize") == 4
+        finally:
+            await close_mcp_sessions()
+
+        pool = current_session_pool()
+        pool.capacity = 1
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        waiting = asyncio.Event()
+        original_wait = pool.available.wait
+
+        async def wait_for_capacity():
+            waiting.set()
+            await original_wait()
+
+        monkeypatch.setattr(pool.available, "wait", wait_for_capacity)
+
+        async def hold():
+            async with clients["a"]._session(endpoint, headers=None):
+                entered.set()
+                await release.wait()
+
+        try:
+            holder = asyncio.create_task(hold())
+            await entered.wait()
+            borrower = asyncio.create_task(read("b"))
+            await waiting.wait()
+            assert not borrower.done()
+            release.set()
+            await holder
+            await borrower
+            assert network.sent_methods().count("initialize") == 6
+        finally:
+            release.set()
+            await close_mcp_sessions()
+
+
+async def test_resource_only_server_is_reachable_by_explicit_assignment_without_imported_tools(monkeypatch):
+    from framework.mcp.server_assignment import assign_integration_to_agent
+
+    docs = _docs_server()
+    network = _McpNetwork(monkeypatch)
+    agent_id = f"resource-only-{uuid.uuid4()}"
+    owner = canonical_test_user_id("resource-owner")
+    async with get_async_session() as session, session.begin():
+        session.add(Agent(id=agent_id, name=agent_id, created_by_user_id=owner, is_system_agent=False))
+    server = await McpService.create_server(
+        name=f"resource_{uuid.uuid4().hex[:8]}",
+        display_name="Only resources",
+        endpoint_url="https://resource-only.example.com/mcp",
+    )
+    network.apps["resource-only.example.com"] = docs.streamable_http_app()
+    try:
+        assert (
+            await assign_integration_to_agent(
+                agent_id=agent_id, server_id=server.id, actor_user_id=owner, is_admin=False
+            )
+            == []
+        )
+        assert await McpService.list_imported_tools(server.id) == []
+        async with _running(docs.session_manager):
+            result = _result(await _run(list_mcp_resources, {"server": server.name}, agent_id=agent_id))
+            assert result["resources_supported"] is True
+            assert {item["uri"] for item in result["items"]} == {
+                "notion://docs/memory",
+                "notion://docs/handbook",
+                "notion://docs/logo.png",
+            }
+            text_result = _result(
+                await _run(read_mcp_resource, {"server": server.name, "uri": "notion://docs/memory"}, agent_id=agent_id)
+            )
+            assert text_result["contents"][0]["text"] == MEMORY_DOC
+            async with get_async_session() as session, session.begin():
+                await session.execute(
+                    text("UPDATE agent_mcp_servers SET is_active=false WHERE agent_id=:id"), {"id": agent_id}
+                )
+            sent = len(network.requests)
+            rejected = await _run(
+                read_mcp_resource, {"server": server.name, "uri": "notion://docs/memory"}, agent_id=agent_id
+            )
+            assert _error_type(rejected) == "MCP_SERVER_NOT_CONNECTED"
+            assert len(network.requests) == sent
+    finally:
+        async with get_async_session() as session, session.begin():
+            await session.execute(text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
+        await McpService.delete_server(server.id)
+
+
+@pytest.mark.parametrize("failure", ["session_404", "session_404_always", "rpc_spoof", "ambiguous_disconnect"])
+async def test_session_retry_requires_matching_pre_execution_http404(monkeypatch, failure):
+    """A committed write is never replayed merely because its result resembles session expiry."""
+    server = _docs_server(stateless=False)
+    writes = 0
+
+    @server.tool(name="commit_write")
+    def commit_write() -> str:
+        nonlocal writes
+        writes += 1
+        return "committed"
+
+    network = _McpNetwork(monkeypatch, protocol="2025-11-25")
+    app = server.streamable_http_app()
+    network.apps["writes.example.com"] = app
+    endpoint = "https://writes.example.com/mcp"
+    scope = McpSessionScope(TENANT, "writer", f"retry-{uuid.uuid4().hex}", None, "writes")
+    client = mcp_client_module.StreamableHttpMcpClient(session_scope=scope)
+    original_dispatch = httpx.ASGITransport.handle_async_request
+
+    async def reply_after_commit(transport, request):
+        if (
+            failure == "session_404_always"
+            and request.url.host == "writes.example.com"
+            and request.method == "POST"
+            and json.loads(request.content).get("method") == "tools/call"
+        ):
+            return httpx.Response(404, request=request)
+        response = await original_dispatch(transport, request)
+        if request.url.host != "writes.example.com" or request.method != "POST":
+            return response
+        payload = json.loads(request.content)
+        if payload.get("method") != "tools/call" or failure == "session_404":
+            return response
+        # The real SDK server has already committed the write. Only the network reply changes.
+        await response.aread()
+        await response.aclose()
+        if failure == "ambiguous_disconnect":
+            raise httpx.ReadError("Connection lost after committing the write", request=request)
+        return httpx.Response(
+            200,
+            request=request,
+            json={"jsonrpc": "2.0", "id": payload["id"], "error": {"code": 32600, "message": "Session terminated"}},
+        )
+
+    monkeypatch.setattr(httpx.ASGITransport, "handle_async_request", reply_after_commit)
+    async with _running(server.session_manager):
+        try:
+            await client.read_resource(endpoint, uri="notion://docs/memory")
+            assert network.sent_methods().count("initialize") == 1
+            if failure == "session_404":
+                session_id = next(
+                    req.headers["mcp-session-id"]
+                    for req in reversed(network.requests)
+                    if req.method == "POST" and b'"resources/read"' in req.content
+                )
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as admin:
+                    assert (await admin.delete(endpoint, headers={"mcp-session-id": session_id})).status_code == 200
+                result = await client.call_tool(endpoint, remote_tool_name="commit_write", arguments={})
+                assert result["content"][0]["text"] == "committed"
+            else:
+                with pytest.raises(mcp_client_module.McpClientError):
+                    async with asyncio.timeout(3):
+                        await client.call_tool(endpoint, remote_tool_name="commit_write", arguments={})
+            assert writes == (0 if failure == "session_404_always" else 1)
+            assert network.sent_methods().count("tools/call") == (2 if failure.startswith("session_404") else 1)
+            assert network.sent_methods().count("initialize") == (2 if failure.startswith("session_404") else 1)
+        finally:
+            await close_mcp_sessions()

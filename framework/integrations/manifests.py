@@ -17,6 +17,7 @@ import re
 from typing import Any, Literal
 
 from framework.connections.manifest import ConnectionProviderSpec
+from framework.integrations.directory_metadata import validate_directory_metadata
 
 IntegrationAuthScheme = Literal[
     "api_key",
@@ -209,6 +210,11 @@ class IntegrationManifest:
     credential_mode: IntegrationCredentialMode = "external_api_key"
     agent_bindings: tuple[IntegrationAgentBinding, ...] = ()
     connection: ConnectionProviderSpec | None = None
+    summary: str | None = None
+    topic: str | None = None
+    keywords: tuple[str, ...] = ()
+    service: str | None = None
+    capability_labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_identifier("provider_id", self.provider_id)
@@ -258,6 +264,17 @@ class IntegrationManifest:
             )
         if self.connection is None:
             return
+        validate_directory_metadata(
+            summary=self.summary, topic=self.topic, keywords=self.keywords, service=self.service
+        )
+        if (
+            not isinstance(self.capability_labels, tuple)
+            or len(self.capability_labels) != len(self.capabilities)
+            or any(
+                not isinstance(label, str) or not label or label != label.strip() for label in self.capability_labels
+            )
+        ):
+            raise ValueError("connection manifests require one human-readable label per capability")
         if not isinstance(self.connection, ConnectionProviderSpec):
             raise ValueError("manifest connection must be a ConnectionProviderSpec")
         if self.auth_scheme != "oauth_authorization_code":

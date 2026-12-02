@@ -16,3 +16,8 @@ risk_tier: high
 read_write_notes: Catalog uses narrow APM/LLM Observability toolsets to avoid broad write surfaces.
 supports_secretless_oauth_metadata: true
 validation_notes: Unauthenticated MCP discovery returns 401; OAuth metadata discovery works without secrets.
+
+summary: investigate service metrics and incidents
+topic: monitoring
+keywords: ['metrics', 'logs', 'incidents', 'alerts']
+service: datadog

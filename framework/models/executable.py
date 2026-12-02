@@ -107,6 +107,7 @@ class EventType(str, Enum):
     QUESTION_REQUIRED = "question_required"
     QUESTION_ANSWERED = "question_answered"
     QUESTION_TIMEOUT = "question_timeout"
+    INTEGRATION_ACTION = "integration_action"
 
     REFINEMENT = "refinement"
 
@@ -135,6 +136,7 @@ USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
         EventType.QUESTION_REQUIRED,
         EventType.QUESTION_ANSWERED,
         EventType.QUESTION_TIMEOUT,
+        EventType.INTEGRATION_ACTION,
     }
 )
 

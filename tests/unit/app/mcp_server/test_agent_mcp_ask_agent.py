@@ -56,6 +56,8 @@ class _Runs:
             id=run_id, grant_id=old.grant_id, conversation_id=conversation_id, status=status, result=result, stale=False
         )
 
+        return True
+
     async def get_run(self, *, run_id: str, grant_id: str) -> AgentMcpRun | None:
         run = self.rows.get(run_id)
         return run if run is not None and run.grant_id == grant_id else None
@@ -115,13 +117,14 @@ def _context(enabled_tools: tuple[str, ...] = ("get_prompt", "ask_agent")) -> Ag
         client_id="client",
         resource="https://api.agentflow.test/mcp/x/agx_x",
         available_tool_names=frozenset(),
+        granted_scopes=frozenset({"agentflow:read", "agentflow:run"}),
     )
 
 
 def test_get_agent_run_is_listed_only_alongside_ask_agent() -> None:
     assert tools.visible_tool_names(_context(("get_prompt",))) == ("get_prompt",)
     assert tools.visible_tool_names(_context()) == ("get_prompt", "ask_agent", "get_agent_run")
-    assert tools.tool_definition("ask_agent").annotations.readOnlyHint is False
+    assert tools.tool_definition("ask_agent").annotations.read_only_hint is False
 
 
 async def test_ask_agent_runs_one_turn_as_the_signed_in_user(world: _World) -> None:
@@ -286,3 +289,31 @@ async def test_a_token_for_a_different_user_is_never_used(stored: dict[str, Any]
 
     with pytest.raises(UpstreamDelegationError, match="Reconnect"):
         await delegation.delegated_user(grant_id=GRANT_ID, user_id=USER_ID, tenant=TENANT)
+
+
+async def test_losing_lease_cancels_detached_turn_and_reports_uncertain_completion(world: _World, monkeypatch) -> None:
+    world.release.clear()
+    monkeypatch.setattr(tools, "RUN_HEARTBEAT_SECONDS", 0.001)
+
+    async def lost_lease(*, run_id: str) -> bool:
+        assert run_id in world.runs.rows
+        return False
+
+    monkeypatch.setattr(tools, "renew_run_lease", lost_lease)
+    result = await tools.TOOL_HANDLERS["ask_agent"](_context(), {"message": "Create Acme"})
+    assert len(world.chat_calls) == 1
+    assert (result["status"], result["completion_uncertain"]) == ("failed", True)
+    assert "answer" not in result
+    assert world.runs.finished[-1]["result"]["completion_uncertain"] is True
+
+
+async def test_late_result_cannot_report_success_after_lease_fence_rejects_its_write(
+    world: _World, monkeypatch
+) -> None:
+    async def rejected_finish(**_kwargs) -> bool:
+        return False
+
+    monkeypatch.setattr(tools, "finish_run", rejected_finish)
+    result = await tools.TOOL_HANDLERS["ask_agent"](_context(), {"message": "Create Acme"})
+    assert (result["status"], result["completion_uncertain"]) == ("failed", True)
+    assert "answer" not in result

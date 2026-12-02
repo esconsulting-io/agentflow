@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
+from app.mcp_server.delegation import end_upstream_session
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import settings
 from framework.agent_mcp.contract import (
@@ -25,11 +28,13 @@ from framework.agent_mcp.exposure_service import (
     validate_enabled_tools,
     validate_server_name,
 )
+from framework.agent_mcp.grant_service import list_user_connected_apps, revoke_user_connected_app
+from framework.identity.principal import normalize_issuer
 from framework.services.admin_audit_log_service import record_audit_event
 
 _ADMIN_MESSAGE = "Tenant admin permission required for agent changes."
 
-router = APIRouter(prefix="/agents", tags=["agent-mcp-server"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["agent-mcp-server"], dependencies=[Depends(get_current_user)])
 
 
 class AgentMcpExposureUpdate(BaseModel):
@@ -128,7 +133,7 @@ def _response(*, agent_db_id: str, agent_name: str, exposure: AgentMcpExposure |
     )
 
 
-@router.get("/{agent_id}/mcp-server", response_model=AgentMcpExposureResponse)
+@router.get("/agents/{agent_id}/mcp-server", response_model=AgentMcpExposureResponse)
 async def get_agent_mcp_server(
     agent_id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -139,7 +144,7 @@ async def get_agent_mcp_server(
     return _response(agent_db_id=view.agent_id, agent_name=view.agent_name, exposure=view.exposure)
 
 
-@router.put("/{agent_id}/mcp-server", response_model=AgentMcpExposureResponse)
+@router.put("/agents/{agent_id}/mcp-server", response_model=AgentMcpExposureResponse)
 async def put_agent_mcp_server(
     update: AgentMcpExposureUpdate,
     agent_id: str = Path(..., description="The agent ID"),
@@ -173,7 +178,7 @@ async def put_agent_mcp_server(
     return response
 
 
-@router.delete("/{agent_id}/mcp-server", status_code=204)
+@router.delete("/agents/{agent_id}/mcp-server", status_code=204)
 async def delete_agent_mcp_server(
     agent_id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -193,3 +198,56 @@ async def delete_agent_mcp_server(
         before=None,
         after=None,
     )
+
+
+class AgentMcpConnectedAppResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    agent_id: str
+    agent_name: str
+    client_id: str
+    client_name: str | None
+    scope: str
+    created_at: datetime
+    last_used_at: datetime
+
+
+def _connection_subject(current_user: AuthenticatedPrincipal) -> str:
+    require_user_principal(current_user, detail="A signed-in user is required")
+    issuer = settings.AGENT_MCP_AUTH0_ISSUER
+    if (
+        current_user.token_use == "runtime_session"
+        or not issuer
+        or current_user.identity.issuer != normalize_issuer(issuer)
+    ):
+        raise HTTPException(status_code=403, detail="This sign-in cannot manage MCP connections")
+    # OAuth grants store the verified upstream subject, while REST uses canonical provider-qualified identities.
+    return current_user.identity.subject
+
+
+@router.get("/agent-mcp-connections", response_model=list[AgentMcpConnectedAppResponse])
+async def get_my_mcp_connections(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[AgentMcpConnectedAppResponse]:
+    """The signed-in user's external MCP clients, across all agent exposures."""
+    subject = _connection_subject(current_user)
+    return [
+        AgentMcpConnectedAppResponse.model_validate(app, from_attributes=True)
+        for app in await list_user_connected_apps(user_id=subject, limit=limit, offset=offset)
+    ]
+
+
+@router.delete("/agent-mcp-connections/{grant_id}", status_code=204)
+async def delete_my_mcp_connection(
+    grant_id: Annotated[UUID, Path()],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> None:
+    """Revoke a connection belonging to the signed-in user, including its upstream session."""
+    subject = _connection_subject(current_user)
+    revoked = await revoke_user_connected_app(grant_id=str(grant_id), user_id=subject)
+    if revoked is None:
+        raise HTTPException(status_code=404, detail="MCP connection not found")
+    await end_upstream_session(revoked.upstream_refresh_token_encrypted)

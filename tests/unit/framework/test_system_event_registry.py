@@ -158,6 +158,7 @@ def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
         "goal_completed",
         "goal_transition",
         "history_compaction",
+        "integration_connected",
         "model_fallback",
         "model_setting_omitted",
         "question_answered",

@@ -22,7 +22,6 @@ async def test_mcp_settings_metadata_excludes_catalog_and_secret_payloads(monkey
                 text(
                     "UPDATE mcp_servers SET last_catalog=CAST(:catalog AS jsonb), "
                     "oauth_client_secret_encrypted=:secret, auth_type='oauth', "
-                    "allowed_credential_scopes=ARRAY['user'], default_credential_scope='user', "
                     "oauth_issuer='https://fixture.example/oauth', oauth_client_id='fixture-client' "
                     "WHERE id=ANY(:ids)"
                 ),

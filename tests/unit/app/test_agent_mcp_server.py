@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 import json
 from types import SimpleNamespace
@@ -89,7 +90,12 @@ def _auth(token: str | None = None) -> dict[str, str]:
 
 class _State:
     def __init__(self) -> None:
-        self.active: tuple[AgentMcpExposure, Any] | None = (_exposure(), SimpleNamespace(user_id=USER_ID))
+        self.active: tuple[AgentMcpExposure, Any] | None = (
+            _exposure(),
+            SimpleNamespace(
+                user_id=USER_ID, client_id="https://claude.ai/oauth/mcp-client.json", scope="agentflow:mcp"
+            ),
+        )
         self.grant_lookups: list[tuple[str, str]] = []
         self.agent_error: HTTPException | None = None
         self.loaded_agents: list[str] = []
@@ -156,7 +162,18 @@ def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
         app.include_router(routes.router)
         async with manager.run():
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+
+            async def modern_headers(request: httpx.Request) -> None:
+                if request.headers.get("MCP-Protocol-Version") == "2026-07-28":
+                    body = json.loads(request.content)
+                    request.headers["Mcp-Method"] = body["method"]
+                    name = body["params"].get("name")
+                    if name is not None:
+                        request.headers["Mcp-Name"] = name
+
+            async with httpx.AsyncClient(
+                transport=transport, base_url=BASE_URL, event_hooks={"request": [modern_headers]}
+            ) as client:
                 yield client
 
     return open_client, state
@@ -164,6 +181,16 @@ def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
 
 def _rpc(method: str, params: dict[str, Any] | None = None, request_id: int = 1) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
+
+
+def _versioned_rpc(protocol: str, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    message = _rpc(method, params)
+    if protocol == "2026-07-28":
+        message["params"]["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": protocol,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+    return message
 
 
 def _rpc_result(response: httpx.Response) -> dict[str, Any]:
@@ -182,7 +209,7 @@ async def test_protected_resource_metadata_names_agentflow_without_a_lookup(mcp_
         assert response.json() == {
             "resource": RESOURCE,
             "authorization_servers": [BASE_URL],
-            "scopes_supported": ["agentflow:mcp", "offline_access"],
+            "scopes_supported": ["agentflow:read", "agentflow:run", "agentflow:mcp", "offline_access"],
             "bearer_methods_supported": ["header"],
             "resource_name": "AgentFlow agent",
         }
@@ -239,7 +266,12 @@ async def test_inactive_grants_force_reauthorization_and_inaccessible_agents_are
         state.active = (_exposure(), SimpleNamespace(user_id="auth0|someone-else"))
         assert (await client.post(PATH, json=_rpc("tools/list"), headers=_auth())).status_code == 401
 
-        state.active = (_exposure(), SimpleNamespace(user_id=USER_ID))
+        state.active = (
+            _exposure(),
+            SimpleNamespace(
+                user_id=USER_ID, client_id="https://claude.ai/oauth/mcp-client.json", scope="agentflow:mcp"
+            ),
+        )
         state.agent_error = HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
         assert (await client.post(PATH, json=_rpc("tools/list"), headers=_auth())).status_code == 404
         assert state.loaded_agents == [AGENT_ID]
@@ -260,39 +292,78 @@ async def test_the_principal_is_the_users_auth0_identity_and_never_carries_the_m
     assert (principal.email, principal.name, principal.token_scopes) == ("pat@acme.test", "Pat Doe", ("read:agents",))
 
 
-async def test_initialize_lists_enabled_tools_and_dispatches_calls(mcp_client):
-    open_client, _state = mcp_client
+@pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
+async def test_initialize_lists_enabled_tools_and_dispatches_calls(mcp_client, protocol):
+    open_client, state = mcp_client
+    exposure, grant = state.active
+    state.active = (
+        replace(exposure, enabled_tools=("get_prompt", "list_skills", "ask_agent")),
+        SimpleNamespace(user_id=grant.user_id, client_id=grant.client_id, scope="agentflow:read"),
+    )
     async with open_client() as client:
-        initialized = _rpc_result(
-            await client.post(
-                PATH,
-                json=_rpc(
-                    "initialize",
-                    {
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {},
-                        "clientInfo": {"name": "claude-code", "version": "2.0.0"},
-                    },
-                ),
-                headers=_auth(),
+        headers = {**_auth(_token(scope="agentflow:read")), "MCP-Protocol-Version": protocol}
+        if protocol == "2025-11-25":
+            initialized = _rpc_result(
+                await client.post(
+                    PATH,
+                    json=_versioned_rpc(
+                        protocol,
+                        "initialize",
+                        {
+                            "protocolVersion": protocol,
+                            "capabilities": {},
+                            "clientInfo": {"name": "claude-code", "version": "2.0.0"},
+                        },
+                    ),
+                    headers=headers,
+                )
             )
-        )
-        assert initialized["result"]["serverInfo"]["name"] == "sales-agent"
-        assert initialized["result"]["instructions"] == "Helps the sales team."
+            assert initialized["result"]["serverInfo"]["name"] == "sales-agent"
+            assert initialized["result"]["instructions"] == "Helps the sales team."
+        else:
+            discovered = _rpc_result(
+                await client.post(PATH, json=_versioned_rpc(protocol, "server/discover"), headers=headers)
+            )["result"]
+            assert discovered["instructions"] == "Helps the sales team."
+            assert discovered["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "sales-agent"
 
-        listed = _rpc_result(await client.post(PATH, json=_rpc("tools/list"), headers=_auth()))
+        listed = _rpc_result(await client.post(PATH, json=_versioned_rpc(protocol, "tools/list"), headers=headers))
         assert [tool["name"] for tool in listed["result"]["tools"]] == ["get_prompt", "list_skills"]
+
+        forbidden = await client.post(
+            PATH,
+            json=_versioned_rpc(protocol, "tools/call", {"name": "ask_agent", "arguments": {"message": "Run"}}),
+            headers=headers,
+        )
+        assert forbidden.status_code == 403
+        assert forbidden.json()["error"] == "insufficient_scope"
 
         disabled = _rpc_result(
             await client.post(
-                PATH, json=_rpc("tools/call", {"name": "get_skill", "arguments": {"name": "x"}}), headers=_auth()
+                PATH,
+                json=_versioned_rpc(protocol, "tools/call", {"name": "get_skill", "arguments": {"name": "x"}}),
+                headers=headers,
             )
         )
         assert disabled["result"]["isError"] is True
         assert disabled["result"]["content"][0]["text"] == "Unknown tool: get_skill"
 
+        invalid = _rpc_result(
+            await client.post(
+                PATH,
+                json=_versioned_rpc(protocol, "tools/call", {"name": "get_prompt", "arguments": {"unexpected": True}}),
+                headers=headers,
+            )
+        )
+        assert invalid["result"]["isError"] is True
+        assert "Input validation error" in invalid["result"]["content"][0]["text"]
+
         called = _rpc_result(
-            await client.post(PATH, json=_rpc("tools/call", {"name": "get_prompt", "arguments": {}}), headers=_auth())
+            await client.post(
+                PATH,
+                json=_versioned_rpc(protocol, "tools/call", {"name": "get_prompt", "arguments": {}}),
+                headers=headers,
+            )
         )
         assert called["result"]["isError"] is False
         assert called["result"]["structuredContent"] == {
@@ -303,9 +374,37 @@ async def test_initialize_lists_enabled_tools_and_dispatches_calls(mcp_client):
         }
 
         prompt = _rpc_result(
-            await client.post(PATH, json=_rpc("prompts/get", {"name": "agent-system-prompt"}), headers=_auth())
+            await client.post(
+                PATH, json=_versioned_rpc(protocol, "prompts/get", {"name": "agent-system-prompt"}), headers=headers
+            )
         )
         assert prompt["result"]["messages"][0]["content"]["text"] == "You sell."
+
+
+@pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
+async def test_shared_protocol_server_does_not_cache_another_exposures_identity(mcp_client, protocol):
+    open_client, state = mcp_client
+    async with open_client() as client:
+        headers = {**_auth(), "MCP-Protocol-Version": protocol}
+        for name in ("sales-agent", "support-agent"):
+            exposure, grant = state.active
+            state.active = (replace(exposure, server_name=name, instructions=f"Instructions for {name}"), grant)
+            method = "initialize" if protocol == "2025-11-25" else "server/discover"
+            params = (
+                {"protocolVersion": protocol, "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
+                if method == "initialize"
+                else {}
+            )
+            result = _rpc_result(
+                await client.post(PATH, json=_versioned_rpc(protocol, method, params), headers=headers)
+            )["result"]
+            info = (
+                result["serverInfo"]
+                if method == "initialize"
+                else result["_meta"]["io.modelcontextprotocol/serverInfo"]
+            )
+            assert info["name"] == name
+            assert result["instructions"] == f"Instructions for {name}"
 
 
 async def test_rest_api_rejects_agent_mcp_tokens(monkeypatch):
@@ -357,6 +456,7 @@ def _context(available: frozenset[str]) -> AgentMcpRequestContext:
         client_id="client",
         resource=RESOURCE,
         available_tool_names=available,
+        granted_scopes=frozenset({"agentflow:read"}),
     )
 
 
@@ -431,7 +531,7 @@ async def test_knowledge_base_tools_run_the_agents_retrieval_and_document_tools(
     open_client, state = mcp_client
     state.active = (
         _exposure(tools_enabled=("list_knowledgebases", "search_knowledgebase", "read_knowledgebase_document")),
-        SimpleNamespace(user_id=USER_ID),
+        SimpleNamespace(user_id=USER_ID, client_id="https://claude.ai/oauth/mcp-client.json", scope="agentflow:mcp"),
     )
     search_result = {"results": [{"source": "kb://kb-1/doc-1", "chunks": []}], "truncated": False}
     registry = _RecordingRegistry({"retrieval": search_result, "read_kb_document": "line 1\nline 2"})

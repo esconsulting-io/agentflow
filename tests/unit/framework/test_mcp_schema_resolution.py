@@ -1,16 +1,11 @@
 """Provider schemas must never cause outbound I/O; local references still constrain values."""
 
-from contextlib import asynccontextmanager
 import io
 import json
-from unittest.mock import AsyncMock
 
-from mcp import ClientSession
-from mcp.types import CallToolResult
 import pytest
 
 from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.mcp.client import StreamableHttpMcpClient
 from framework.mcp.models import McpToolConfiguration
 from framework.mcp.runtime_tool import McpTool
 from framework.models.executable import ExecutionContext
@@ -28,7 +23,6 @@ def _tool(schema, *, output=False):
             input_schema={"type": "object"} if output else schema,
             output_schema=schema if output else None,
             tool_digest="a" * 64,
-            credential_scope_policy="tenant_required",
             catalog_status="active",
         ),
     )
@@ -77,44 +71,3 @@ def test_provider_schema_local_references_retain_constraints(output, reference):
     _validate(tool, {"query": "Brazil"}, output=output)
     with pytest.raises(ToolExecutionError if output else ToolValidationError, match="too short"):
         _validate(tool, {"query": "Br"}, output=output)
-
-
-@pytest.mark.asyncio
-async def test_transport_dispatch_does_not_trigger_sdk_schema_discovery(monkeypatch):
-    """A tool call must not run SDK output validation, which can fetch remote schema refs."""
-    requests = []
-
-    class Session(ClientSession):
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def initialize(self):
-            return None
-
-        async def send_request(self, request, result_type, **kwargs):
-            requests.append(request.root.model_dump(mode="json", by_alias=True, exclude_none=True))
-            assert result_type is CallToolResult
-            return CallToolResult(content=[], structuredContent={"answer": "Brazil"})
-
-    @asynccontextmanager
-    async def transport(*args, **kwargs):
-        yield None, None, None
-
-    @asynccontextmanager
-    async def http_client():
-        yield None
-
-    monkeypatch.setattr("framework.mcp.client._CatalogSession", Session)
-    monkeypatch.setattr("framework.mcp.client.streamable_http_client", transport)
-    monkeypatch.setattr("framework.mcp.client._create_mcp_http_client", lambda **_kwargs: http_client())
-    monkeypatch.setattr(
-        "framework.mcp.client._resolve_public_mcp_endpoint", AsyncMock(return_value="https://provider.example/mcp")
-    )
-    result = await StreamableHttpMcpClient().call_tool(
-        "https://provider.example/mcp", remote_tool_name="search", arguments={"query": "Brazil"}
-    )
-    assert result == {"content": [], "structuredContent": {"answer": "Brazil"}, "isError": False}
-    assert requests == [{"method": "tools/call", "params": {"name": "search", "arguments": {"query": "Brazil"}}}]

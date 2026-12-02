@@ -208,7 +208,7 @@ async def test_metadata_advertises_what_claude_needs_to_use_cimd_and_pkce(world:
     assert body["client_id_metadata_document_supported"] is True
     assert body["token_endpoint_auth_methods_supported"] == ["none"]
     assert body["code_challenge_methods_supported"] == ["S256"]
-    assert body["scopes_supported"] == ["agentflow:mcp", "offline_access"]
+    assert body["scopes_supported"] == ["agentflow:read", "agentflow:run", "agentflow:mcp", "offline_access"]
 
 
 async def test_full_flow_issues_resource_bound_tokens_and_rotating_refresh(world: _World) -> None:
@@ -257,7 +257,7 @@ async def test_full_flow_issues_resource_bound_tokens_and_rotating_refresh(world
         assert exchanged.headers["cache-control"] == "no-store"
         tokens = exchanged.json()
         assert tokens["token_type"] == "Bearer"
-        assert tokens["scope"] == "agentflow:mcp offline_access"
+        assert tokens["scope"] == "agentflow:read offline_access"
         claims = verify_access_token(tokens["access_token"], resource=RESOURCE)
         assert (claims.subject, claims.tenant, claims.public_id, claims.client_id) == (
             "auth0|user-1",
@@ -480,3 +480,40 @@ async def test_auth0_session_is_kept_encrypted_for_read_only_and_execution_grant
     assert "auth0-refresh-token" not in stored and "auth0-refresh-token" not in callback.text
     assert get_encryption_service().decrypt(stored) == "auth0-refresh-token"
     assert "run this agent as you" in callback.text
+    assert read_only["scope"] == "agentflow:read offline_access"
+    assert can_run["scope"] == "agentflow:read agentflow:run offline_access"
+
+
+async def test_consent_snapshot_does_not_widen_and_no_offline_request_issues_no_refresh(world: _World) -> None:
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        started = await browser.get("/oauth/authorize", params=_authorize_params(client_id, scope="agentflow:read"))
+        callback = await browser.get(
+            "/oauth/callback/auth0",
+            params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]},
+        )
+        assert callback.status_code == 200
+        assert "read this agent's prompt" in callback.text
+        assert "skills</li>" not in callback.text
+        assert "knowledge bases" not in callback.text
+        assert "run this agent as you" not in callback.text
+        world.enabled_tools = ("get_prompt", "ask_agent")
+        approved = await browser.post(
+            "/oauth/consent", data={"ticket": _consent_ticket(callback.text), "decision": "approve"}
+        )
+        exchanged = await browser.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": _query(approved.headers["location"])["code"],
+                "redirect_uri": LOOPBACK_REDIRECT,
+                "client_id": client_id,
+                "code_verifier": VERIFIER,
+                "resource": RESOURCE,
+            },
+        )
+        assert exchanged.status_code == 200
+        tokens = exchanged.json()
+        assert tokens["scope"] == "agentflow:read"
+        assert "refresh_token" not in tokens
+        assert verify_access_token(tokens["access_token"], resource=RESOURCE).scopes == frozenset({"agentflow:read"})

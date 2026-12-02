@@ -144,6 +144,7 @@ class McpCredentialRecord:
     token_expires_at: datetime | None = None
     oauth_grant_id: str | None = None
     tool_projection_refreshed_at: datetime | None = None
+    tool_projection_refresh_after: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -173,6 +174,10 @@ class McpCredentialRecord:
             self.tool_projection_refreshed_at, datetime
         ):
             raise McpCredentialError("MCP tool_projection_refreshed_at must be a datetime when provided")
+        if self.tool_projection_refresh_after is not None and not isinstance(
+            self.tool_projection_refresh_after, datetime
+        ):
+            raise McpCredentialError("MCP tool_projection_refresh_after must be a datetime when provided")
         if self.oauth_grant_id is not None:
             object.__setattr__(
                 self,

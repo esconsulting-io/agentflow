@@ -102,9 +102,11 @@ managed separately through the existing MCP settings.
 
 ## Discovery and model arguments
 
-Successful discovery and credential reconnects import new tools into the tenant catalog, but never assign
-those tools to MainAgent or any other agent. Administrators choose the tools each agent can use. Existing
-assignments are preserved; this change does not revoke tools assigned by previous discovery runs.
+Successful discovery imports neutral definitions into the tenant catalog. An owner or workspace administrator
+explicitly adds an installed integration to one agent; no other agent receives its tools. The first catalog may
+arrive after an OAuth Add click: `agent_mcp_servers.initial_import_pending` records that choice, and the first
+successful full import assigns that initial set atomically, then clears the marker. Later discoveries do not
+assign newly added tools automatically. Existing inactive assignments and approval overrides remain durable.
 
 Auto-import locks the server and reads its latest stored catalog, then inserts all new definitions in one
 transaction. Concurrent imports recheck saved rows; disabled and archived imports keep the administrator's
@@ -127,21 +129,30 @@ results when the connection configuration is unchanged.
 
 Agents read MCP resources with two tools. `list_mcp_resources(server, kind, cursor)` lists either the
 resources or the URI templates (`kind="templates"`) a server publishes. `read_mcp_resource(server, uri)` reads one
-URI. A server counts as connected for a run only when at least one enabled tool imported from it is in that run's
-tool catalog. That catalog already applies agent assignment, scoped-runtime `mcp_server` enablement, and per-user
-OAuth visibility. The resource request then goes through that tool's server record and credential path: OAuth
-refresh, interactive-only enforcement, grant access checks, and marking the credential `needs_reauth` on a 401.
-A server that has no tools assigned to the agent is unreachable. Assigning any MCP-server tool to an agent, through
-the single-tool enable endpoint or a tool snapshot, converges both resource tools onto it (the Tools UI labels them
-"required for MCP servers").
+URI. A server is reachable when the agent has an active explicit server assignment or an active imported tool
+assignment from that server. The server and agent must also remain available, and the signed runtime must permit
+the server. Resource-only servers need no imported anchor tool. Both resource readers converge as required tools
+for explicit server assignments and legacy direct MCP tool assignments.
+
+Tool calls and resource reads share the server request path, credentials, refresh deadlines and error mapping.
+OAuth resources use only the calling user's grant and preserve interactive-only and reauthorization checks;
+resource access does not borrow a different user's tool projection. URI validation happens before network I/O.
+
+`Add to agent` performs set-based assignment and retains existing per-tool choices. Curated exact-match server
+manifests and an explicit admin trust switch may use `readOnlyHint` with no destructive hint to disable approval
+only on first import. Rediscovery never rewrites tool or per-agent approval choices. Changed assigned definitions
+remain callable with their previously approved schema until exact-digest review; review metadata records the
+actual approved title and annotations separately from administrator display labels. Unknown legacy metadata is
+reported explicitly unless a complete prior catalog digest proves it.
 
 The URI must be sent exactly as the server listed it, or exactly as expanded from a listed template. The MCP SDK
 serializes URIs canonically, so a non-canonical URI (for example an uppercase scheme) is rejected before any request
 is sent. Servers that do not advertise the `resources` capability return `resources_supported: false` from
 `list_mcp_resources` without sending a list request. Listings keep only `uri`/`uriTemplate`, `name`, `title`,
 `description`, `mimeType`, and `size`; icons (often inline `data:` images), annotations, and `_meta` are client UI
-hints. Read contents keep `uri`, `mimeType`, and `text`; binary (`blob`) contents are described by MIME type and size
-instead of being returned as base64. `list_mcp_resources` takes an optional `query` that keeps only entries whose
+hints. Read results preserve complete text and binary contents in storage and cached retrieval. The model sees
+MIME type, encoded size and retrieval paths instead of base64 text; vision models also receive supported image
+resources through the shared native-image budget. `list_mcp_resources` takes an optional `query` that keeps only entries whose
 URI, name, title, or description contains it (case-insensitive). The filter applies to the returned page, and the
 response reports `page_item_count`. The hosted Svelte server, for example, publishes 204 resources in one page
 (about 46 KB), and `query="routing"` narrows that to the routing docs. Neither tool caches, chunks, or caps its
@@ -161,3 +172,12 @@ user, conversation, agent and server scope share a session for up to 60 seconds 
 checks server access and resolves current credentials before every operation. A changed endpoint or credential
 opens a fresh session. Failed requests surface to the caller without automatic replay. Catalog discovery and
 calls without an identified conversation use a single-operation session.
+
+## Implementation boundaries
+
+`app/endpoints/mcp_server_contracts.py` owns management request/response models and shared guards.
+`mcp_server_oauth.py` owns user OAuth routes and the public callback handoff;
+`mcp_server_provisioning.py` owns discovery, catalog admission and credential projection orchestration.
+`mcp_servers.py` composes the existing router exports with server/credential CRUD and catalog management.
+Admin/self credential responses expose canonical `pending_projection` state while projection is being prepared;
+My connections exposes that state as `connecting` for its separate member contract.

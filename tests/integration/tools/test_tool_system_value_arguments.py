@@ -17,7 +17,8 @@ import uuid
 from aiohttp import web
 from fastapi import FastAPI
 import httpx
-from mcp.server.fastmcp import FastMCP
+import httpx2
+from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 import pytest
 import sqlalchemy as sa
@@ -361,11 +362,8 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
 async def _whoami_mcp_tool(monkeypatch):
     """An imported MCP tool backed by a local MCP server that echoes its arguments."""
     name = f"whoami_{uuid.uuid4().hex[:10]}"
-    server = FastMCP(
+    server = MCPServer(
         "whoami",
-        stateless_http=True,
-        json_response=True,
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
     @server.tool(name="whoami")
@@ -373,13 +371,17 @@ async def _whoami_mcp_tool(monkeypatch):
         """Echo the arguments."""
         return {"tenant": tenant, "query": query}
 
-    mcp_app = server.streamable_http_app()
+    mcp_app = server.streamable_http_app(
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
     monkeypatch.setattr(mcp_client, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
     monkeypatch.setattr(
         mcp_client,
         "_create_mcp_http_client",
-        lambda *, headers, timeout: httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=mcp_app), headers=headers, timeout=timeout
+        lambda *, headers, timeout: httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mcp_app), headers=headers, timeout=timeout
         ),
     )
     record = await McpService.create_server(name=name, display_name=name, endpoint_url="https://whoami.example.com/mcp")
@@ -400,7 +402,6 @@ async def _whoami_mcp_tool(monkeypatch):
                 },
                 "output_schema": None,
                 "tool_digest": "b" * 64,
-                "credential_scope_policy": "tenant_required",
                 "catalog_status": "active",
             },
         )
@@ -413,7 +414,7 @@ async def _whoami_mcp_tool(monkeypatch):
         # A remote tool that declares the framework's ``blocking`` control can never receive it: it is refused.
         with pytest.raises(ValueError, match="parameter 'blocking' is reserved for framework use"):
             tool_runtime_from_data(replace(imported, configuration={**imported.configuration, "mcp": remote_blocking}))
-        async with server.session_manager.run():
+        async with mcp_app.router.lifespan_context(mcp_app):
             yield tool_runtime_from_data(imported)
     finally:
         await McpService.delete_server(record.id)
@@ -549,7 +550,7 @@ async def test_javascript_and_mcp_tools_receive_bound_system_values(owned_agent_
     assert missing_email is not None and missing_email.status == "failed"
     assert "filled with the current user email, which this call does not have" in json.dumps(missing_email.output_data)
     assert mcp_call is not None and mcp_call.status == "completed", mcp_call.output_data
-    assert mcp_call.output_data["structuredContent"] == {"tenant": tenant, "query": "who"}
+    assert mcp_call.output_data["result"]["structuredContent"] == {"tenant": tenant, "query": "who"}
 
 
 async def test_stored_mcp_tool_declaring_blocking_is_excluded_without_stopping_the_agent(
@@ -580,7 +581,6 @@ async def test_stored_mcp_tool_declaring_blocking_is_excluded_without_stopping_t
                 },
                 "output_schema": None,
                 "tool_digest": "c" * 64,
-                "credential_scope_policy": "tenant_required",
                 "catalog_status": "active",
             },
         )

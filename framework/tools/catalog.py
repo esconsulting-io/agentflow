@@ -39,6 +39,7 @@ MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
     {
         "ask_question",
+        "suggest_integrations",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",

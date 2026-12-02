@@ -15,7 +15,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, status
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.shared import get_agent_registry
@@ -109,6 +109,8 @@ class ConnectionAttentionItem(BaseModel):
 class ConnectionAttention(BaseModel):
     count: int
     items: list[ConnectionAttentionItem]
+    integration_items: list[dict[str, JsonValue]] = Field(default_factory=list)
+    integration_has_more: bool = False
 
 
 class ConnectionRequirementAvailability(BaseModel):
@@ -133,6 +135,9 @@ class AgentConnectionAvailability(BaseModel):
 class ConnectionOauthFlowStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    integration_action_id: str | None = Field(
+        default=None, pattern=r"^ia_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    )
     provider_id: str = Field(min_length=1)
     capabilities: list[str] = Field(min_length=1, description="Manifest capabilities to grant.")
     completion_url: str = Field(
@@ -230,7 +235,11 @@ async def accessible_agent_tools(
 
 
 def _require_member(current_user: AuthenticatedPrincipal) -> str:
-    if current_user.principal_kind != "human" or current_user.identity.provider in {"slack", "teams"}:
+    if (
+        current_user.principal_kind != "human"
+        or current_user.token_use == "runtime_session"
+        or current_user.identity.provider in {"slack", "teams"}
+    ):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "permission_denied",
@@ -347,7 +356,21 @@ async def list_connections_needing_attention(
         for record in records
         if record.provider_id in CONNECTION_PROVIDERS
     ]
-    return ConnectionAttention(count=len(items), items=items)
+    from framework.integrations.attention import list_integration_attention
+
+    async with (await get_database()).async_session_factory() as session:
+        integration_items, has_more = await list_integration_attention(
+            session,
+            principal=current_user,
+            limit=min(limit, 100),
+            exclude_connection_providers=frozenset(item.provider_id for item in items),
+        )
+    return ConnectionAttention(
+        count=len(items) + len(integration_items),
+        items=items,
+        integration_items=integration_items,
+        integration_has_more=has_more,
+    )
 
 
 @router.get(
@@ -395,6 +418,24 @@ async def start_connection_oauth_flow(body: ConnectionOauthFlowStart, current_us
         raise _not_configured(str(exc)) from exc
     except ConnectionFlowError as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "connection_oauth_failed", str(exc)) from exc
+    if body.integration_action_id is not None:
+        from framework.integrations.action_completion import (
+            IntegrationActionConflict,
+            IntegrationActionNotFound,
+            bind_integration_action_flow,
+        )
+
+        try:
+            await bind_integration_action_flow(
+                request_id=body.integration_action_id,
+                flow_id=started.flow_id,
+                principal=current_user,
+                provider_id=body.provider_id,
+            )
+        except IntegrationActionNotFound as exc:
+            raise ApiError(404, "integration_action_not_found", "Integration action request was not found") from exc
+        except IntegrationActionConflict as exc:
+            raise ApiError(409, "integration_action_conflict", str(exc)) from exc
     return ConnectionOauthFlow(
         authorization_url=started.authorization_url, flow_id=started.flow_id, expires_at=started.expires_at
     )

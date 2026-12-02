@@ -16,3 +16,8 @@ risk_tier: medium
 read_write_notes: Workspace content access can include mutations depending on Notion-granted capabilities.
 supports_secretless_oauth_metadata: true
 validation_notes: Unauthenticated MCP discovery returns 401; OAuth metadata discovery works without secrets.
+
+summary: search and work with workspace pages
+topic: documents
+keywords: ['documents', 'pages', 'notes', 'wiki', 'plans']
+service: notion

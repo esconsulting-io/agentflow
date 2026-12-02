@@ -67,6 +67,7 @@ def share_provider(connection_environment: None) -> Iterator[IntegrationManifest
     manifest = dataclasses.replace(
         base,
         capabilities=("docs.read", "docs.write", "docs.share"),
+        capability_labels=("Read documents", "Update documents", "Share documents"),
         connection=dataclasses.replace(
             base.connection,
             capabilities=(

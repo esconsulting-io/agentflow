@@ -26,15 +26,11 @@ MCP_CONFIG_KEY = "mcp"
 
 CredentialScope: TypeAlias = Literal["tenant", "user"]
 AuthType: TypeAlias = Literal["none", "static_headers", "oauth"]
-CredentialScopePolicy: TypeAlias = Literal["tenant_required", "user_required", "tenant_default_user_override"]
 CatalogStatus: TypeAlias = Literal["active", "unavailable", "needs_review"]
 McpCredentialStatus: TypeAlias = Literal["active", "disabled", "needs_reauth", "pending_projection"]
 
 CREDENTIAL_SCOPES: frozenset[str] = frozenset(("tenant", "user"))
 AUTH_TYPES: frozenset[str] = frozenset(("none", "static_headers", "oauth"))
-CREDENTIAL_SCOPE_POLICIES: frozenset[str] = frozenset(
-    ("tenant_required", "user_required", "tenant_default_user_override")
-)
 CATALOG_STATUSES: frozenset[str] = frozenset(("active", "unavailable", "needs_review"))
 MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled", "needs_reauth", "pending_projection"))
 
@@ -148,8 +144,6 @@ def validate_streamable_http_endpoint(endpoint_url: Any) -> str:
         raise ValueError(str(exc)) from exc
     if not parsed.netloc:
         raise ValueError("endpoint_url must include a host")
-    if not parsed.path or parsed.path == "/":
-        raise ValueError("endpoint_url must include the Streamable HTTP path, for example /mcp")
     if parsed.path.rstrip("/").endswith("/sse"):
         raise ValueError("endpoint_url must be a Streamable HTTP endpoint, not an /sse endpoint")
     if parsed.params or parsed.fragment:
@@ -220,71 +214,18 @@ def validate_json_schema(schema: Any, *, field_name: str, require_object: bool =
     return copy.deepcopy(schema)
 
 
-def validate_allowed_credential_scopes(value: Any) -> tuple[CredentialScope, ...]:
-    if not isinstance(value, list | tuple) or not value:
-        raise ValueError("allowed_credential_scopes must be a non-empty list")
-    seen: set[str] = set()
-    scopes: list[CredentialScope] = []
-    for scope in value:
-        literal = cast(
-            CredentialScope,
-            _require_literal(scope, field_name="credential_scope", allowed=CREDENTIAL_SCOPES),
-        )
-        if literal in seen:
-            raise ValueError("allowed_credential_scopes entries must be unique")
-        seen.add(literal)
-        scopes.append(literal)
-    return tuple(scopes)
-
-
-def validate_credential_scope_allowed(
-    *,
-    credential_scope: CredentialScope,
-    allowed_credential_scopes: tuple[CredentialScope, ...],
-    field_name: str = "credential_scope",
-) -> None:
-    if credential_scope not in allowed_credential_scopes:
-        allowed_values = ", ".join(allowed_credential_scopes)
-        raise ValueError(f"{field_name} must be allowed by the MCP server; allowed scopes: {allowed_values}")
-
-
-def required_scopes_for_policy(policy: CredentialScopePolicy) -> tuple[CredentialScope, ...]:
-    literal = cast(
-        CredentialScopePolicy,
-        _require_literal(policy, field_name="credential_scope_policy", allowed=CREDENTIAL_SCOPE_POLICIES),
-    )
-    if literal == "tenant_required":
-        return ("tenant",)
-    if literal == "user_required":
-        return ("user",)
-    return ("tenant", "user")
-
-
-def validate_credential_scope_policy_allowed(
-    *,
-    credential_scope_policy: CredentialScopePolicy,
-    allowed_credential_scopes: tuple[CredentialScope, ...],
-) -> None:
-    missing = [
-        scope for scope in required_scopes_for_policy(credential_scope_policy) if scope not in allowed_credential_scopes
-    ]
-    if missing:
-        allowed_values = ", ".join(allowed_credential_scopes)
-        missing_values = ", ".join(missing)
-        raise ValueError(
-            f"credential_scope_policy requires unavailable MCP credential scopes: {missing_values}; "
-            f"allowed scopes: {allowed_values}"
-        )
-
-
 def tool_digest(
     *,
     remote_tool_name: str,
     description: str | None,
     input_schema: dict[str, Any],
     output_schema: Any,
+    title: str | None = None,
+    annotations: dict[str, Any] | None = None,
 ) -> str:
     payload = {
+        "title": title,
+        "annotations": annotations,
         "description": description,
         "input_schema": input_schema,
         "output_schema": output_schema,
@@ -435,6 +376,7 @@ def validate_oauth_credential_payload(payload: Any) -> None:
         "authorization_server",
         "resource",
         "token_endpoint",
+        "revocation_endpoint",
         "grant_types_supported",
     }
     extras = sorted(set(payload) - allowed_keys)
@@ -459,6 +401,10 @@ def validate_oauth_credential_payload(payload: Any) -> None:
     if resource is not None and not isinstance(resource, str):
         raise ValueError("oauth payload resource must be a string when provided")
 
+    revocation_endpoint = payload.get("revocation_endpoint")
+    if revocation_endpoint is not None:
+        validate_https_url(revocation_endpoint, field_name="oauth payload revocation_endpoint")
+
     token_endpoint = payload.get("token_endpoint")
     if token_endpoint is not None:
         validate_https_url(token_endpoint, field_name="oauth payload token_endpoint")
@@ -472,9 +418,8 @@ class McpServerRecord:
     description: str | None
     endpoint_url: str
     available: bool
-    allowed_credential_scopes: tuple[CredentialScope, ...]
-    default_credential_scope: CredentialScope
     auth_type: AuthType = "none"
+    trust_read_only_hints: bool = False
     tenant_context_header: str | None = None
     icon: str | None = None
     oauth_issuer: str | None = None
@@ -486,6 +431,8 @@ class McpServerRecord:
     catalog_digest: str | None = None
     last_discovered_at: Any | None = None
     discovery_configuration_fingerprint: str | None = field(default=None, repr=False)
+    catalog_id: str | None = None
+    directory_topic: str = "tools"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", validate_uuid_string(self.id, field_name="server.id"))
@@ -504,19 +451,8 @@ class McpServerRecord:
             _require_literal(self.auth_type, field_name="server.auth_type", allowed=AUTH_TYPES),
         )
         object.__setattr__(self, "auth_type", auth_type)
-        scopes = validate_allowed_credential_scopes(list(self.allowed_credential_scopes))
-        object.__setattr__(self, "allowed_credential_scopes", scopes)
-        default_scope = cast(
-            CredentialScope,
-            _require_literal(
-                self.default_credential_scope,
-                field_name="server.default_credential_scope",
-                allowed=CREDENTIAL_SCOPES,
-            ),
-        )
-        if default_scope not in scopes:
-            raise ValueError("default_credential_scope must be included in allowed_credential_scopes")
-        object.__setattr__(self, "default_credential_scope", default_scope)
+        if not isinstance(self.trust_read_only_hints, bool):
+            raise ValueError("server.trust_read_only_hints must be a boolean")
         if self.tenant_context_header is not None:
             object.__setattr__(
                 self,
@@ -549,17 +485,15 @@ class McpServerRecord:
                 "oauth_resource",
                 validate_https_url(self.oauth_resource, field_name="server.oauth_resource"),
             )
-        if (self.oauth_issuer is None) != (self.oauth_client_id is None):
-            raise ValueError("server.oauth_issuer and server.oauth_client_id must be configured together")
+        if self.oauth_client_id is not None and self.oauth_issuer is None:
+            raise ValueError("server.oauth_client_id requires server.oauth_issuer")
         if auth_type != "oauth" and any(
             value is not None for value in (self.oauth_issuer, self.oauth_client_id, self.oauth_scopes)
         ):
             raise ValueError("server OAuth client configuration requires auth_type='oauth'")
-        if self.oauth_scopes is not None and self.oauth_issuer is None:
-            raise ValueError("server.oauth_scopes requires server.oauth_issuer and server.oauth_client_id")
         if not isinstance(self.has_oauth_client_secret, bool):
             raise ValueError("server.has_oauth_client_secret must be a boolean")
-        if self.has_oauth_client_secret and self.oauth_issuer is None:
+        if self.has_oauth_client_secret and self.oauth_client_id is None:
             raise ValueError("server.has_oauth_client_secret requires OAuth issuer/client configuration")
 
     @property
@@ -581,8 +515,8 @@ class McpToolConfiguration:
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None
     tool_digest: str
-    credential_scope_policy: CredentialScopePolicy
     catalog_status: CatalogStatus
+    approved_metadata: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "server_id", validate_uuid_string(self.server_id, field_name="mcp.server_id"))
@@ -602,20 +536,17 @@ class McpToolConfiguration:
                 "output_schema",
                 validate_json_schema(self.output_schema, field_name="mcp.output_schema"),
             )
+        if self.approved_metadata is not None:
+            if not isinstance(self.approved_metadata, dict) or set(self.approved_metadata) != {"title", "annotations"}:
+                raise ValueError("mcp.approved_metadata must contain exactly title and annotations")
+            title = self.approved_metadata["title"]
+            annotations = self.approved_metadata["annotations"]
+            if title is not None and not isinstance(title, str):
+                raise TypeError("mcp.approved_metadata.title must be a string or null")
+            if annotations is not None and not isinstance(annotations, dict):
+                raise TypeError("mcp.approved_metadata.annotations must be an object or null")
         if not isinstance(self.tool_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", self.tool_digest):
             raise ValueError("mcp.tool_digest must be a lowercase SHA-256 hex digest")
-        object.__setattr__(
-            self,
-            "credential_scope_policy",
-            cast(
-                CredentialScopePolicy,
-                _require_literal(
-                    self.credential_scope_policy,
-                    field_name="mcp.credential_scope_policy",
-                    allowed=CREDENTIAL_SCOPE_POLICIES,
-                ),
-            ),
-        )
         object.__setattr__(
             self,
             "catalog_status",
@@ -651,6 +582,7 @@ class ImportedMcpTool:
                 input_schema=discovered_schema.input_schema,
                 output_schema=discovered_schema.output_schema,
                 tool_digest=discovered_schema.tool_digest,
+                approved_metadata=discovered_schema.approved_metadata,
             )
         updated_mcp_configuration["catalog_status"] = next_status
         updated_configuration = dict(self.configuration)
@@ -668,17 +600,17 @@ def parse_mcp_tool_configuration(configuration: Any) -> McpToolConfiguration:
         raise ValueError("MCP tools require configuration.mcp")
     allowed_keys = {
         "catalog_status",
-        "credential_scope_policy",
         "input_schema",
         "output_schema",
         "remote_tool_name",
         "server_id",
         "tool_digest",
+        "approved_metadata",
     }
     extras = sorted(set(raw) - allowed_keys)
     if extras:
         raise ValueError(f"Unsupported configuration.mcp keys: {extras}")
-    missing = sorted(allowed_keys - {"output_schema"} - set(raw))
+    missing = sorted(allowed_keys - {"output_schema", "approved_metadata"} - set(raw))
     if missing:
         raise ValueError(f"Missing configuration.mcp keys: {missing}")
     return McpToolConfiguration(
@@ -687,8 +619,8 @@ def parse_mcp_tool_configuration(configuration: Any) -> McpToolConfiguration:
         input_schema=raw["input_schema"],
         output_schema=raw.get("output_schema"),
         tool_digest=raw["tool_digest"],
-        credential_scope_policy=raw["credential_scope_policy"],
         catalog_status=raw["catalog_status"],
+        approved_metadata=raw.get("approved_metadata"),
     )
 
 

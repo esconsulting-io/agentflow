@@ -45,6 +45,7 @@ class ExecutionFrame(_Frame):
         EventType.APPROVAL_CANCELLED,
         EventType.APPROVAL_ESCALATED,
         EventType.APPROVAL_PENDING,
+        EventType.INTEGRATION_ACTION,
         EventType.QUESTION_REQUIRED,
         EventType.QUESTION_ANSWERED,
         EventType.QUESTION_TIMEOUT,

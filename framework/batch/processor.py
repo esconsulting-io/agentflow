@@ -2667,7 +2667,9 @@ async def process_artifact_goal_follow_up_job(
         trigger_artifact_action_follow_up,
         trigger_goal_progress_after_artifact_action,
     )
+    from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+    from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
     from framework.services.question_answer_follow_up import (
         QUESTION_ANSWER_FOLLOW_UP_OPERATION,
         trigger_question_answer_follow_up,
@@ -2741,6 +2743,14 @@ async def process_artifact_goal_follow_up_job(
                             ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
                         ),
                         knowledge_base_scope=knowledge_base_scope,
+                    )
+            elif operation == INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION:
+                with runtime_model_policy_overlay_scope(model_policy_overlay):
+                    await trigger_integration_connected_follow_up(
+                        conversation_id=require_non_empty_str(
+                            request_payload.get("conversation_id"), "conversation_id"
+                        ),
+                        request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
                     )
             elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
                 with runtime_model_policy_overlay_scope(model_policy_overlay):

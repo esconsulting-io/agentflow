@@ -17,3 +17,8 @@ risk_tier: high
 read_write_notes: OAuth scopes include write; keep approval required before broad auto-use.
 supports_secretless_oauth_metadata: true
 validation_notes: US and EU hosted endpoints exist; catalog defaults to the US endpoint.
+
+summary: explore product analytics and usage
+topic: analytics
+keywords: ['analytics', 'usage', 'metrics', 'events']
+service: amplitude

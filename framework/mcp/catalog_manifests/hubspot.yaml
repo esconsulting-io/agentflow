@@ -1,18 +1,24 @@
 catalog_id: hubspot
 display_name: HubSpot
 category: crm
-description: HubSpot appears to host an MCP endpoint, but evidence is not enough for quick install.
-status: blocked
-status_reason: OAuth metadata is reachable, but DCR and official endpoint docs are incomplete.
+description: HubSpot's hosted MCP server for CRM records, activities, and account context.
+status: beta
+status_reason: Official hosted Streamable HTTP endpoint supports pre-registered MCP connector credentials and PKCE.
 source_urls:
   - https://registry.modelcontextprotocol.io/v0/servers?search=hubspot
-  - https://developers.hubspot.com/
+  - https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server
 transport: streamable_http
 auth_type: oauth
-endpoint_url: null
-server_name: null
+endpoint_url: https://mcp.hubspot.com
+server_name: hubspot
+oauth_issuer: https://mcp.hubspot.com
 icon: https://www.hubspot.com/favicon.ico
 risk_tier: high
 read_write_notes: CRM tools are likely write-capable and tenant-sensitive.
 supports_secretless_oauth_metadata: true
-validation_notes: Keep blocked until install captures OAuth client config and endpoint docs are confirmed.
+validation_notes: Create a HubSpot MCP connector, register the callback, and save its client id and secret in server settings. Users choose permissions during installation; authenticated tools were not live-qualified.
+
+summary: work with customer and sales records
+topic: customers
+keywords: ['customers', 'sales', 'contacts', 'deals']
+service: hubspot

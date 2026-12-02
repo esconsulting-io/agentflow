@@ -891,7 +891,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
     import psycopg
     from psycopg.rows import dict_row
 
-    from scripts.kb_owner_inventory import _canonical_manifest, apply_manifest
+    from scripts.kb_owner_inventory import ManifestApplyError, _canonical_manifest, apply_manifest, inventory_tenant
 
     ids = []
     try:
@@ -903,15 +903,13 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
                 ids.append(uuid.UUID(await kb.save_to_database(is_active=False)))
             finally:
                 await kb.close()
-        async with store.sessions() as session:
-            rows = (
-                await session.execute(
-                    sa.select(KnowledgeBaseModel.id, KnowledgeBaseModel.updated_at).where(
-                        KnowledgeBaseModel.id.in_(ids)
-                    )
-                )
-            ).all()
-        timestamps = {row.id: row.updated_at.isoformat() for row in rows}
+
+        def inventory():
+            with psycopg.connect(os.environ["BUDGET_TEST_DATABASE_URL"], row_factory=dict_row) as connection:
+                report = inventory_tenant(connection, "scope_guard", declared_system_kb_ids=frozenset({str(ids[0])}))
+            return {row["kb_id"]: row for row in report["knowledge_bases"]}
+
+        rows = await asyncio.to_thread(inventory)
         manifest, digest = _canonical_manifest(
             {
                 "version": 1,
@@ -923,14 +921,14 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
                         "kb_id": str(ids[0]),
                         "action": "assign",
                         "owner": {"provider": "legacy", "scope_type": "product", "scope_id": "legacy"},
-                        "expected_updated_at": timestamps[ids[0]],
+                        "expected_updated_at": rows[str(ids[0])]["updated_at"],
                         "evidence": "Reviewed code declaration",
                     },
                     {
                         "tenant": "scope_guard",
                         "kb_id": str(ids[1]),
                         "action": "quarantine",
-                        "expected_updated_at": timestamps[ids[1]],
+                        "expected_updated_at": rows[str(ids[1])]["updated_at"],
                         "evidence": "No ownership evidence",
                         "reason": "Reviewed quarantine",
                     },
@@ -938,7 +936,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
             }
         )
 
-        def apply():
+        def apply(*, batch_size=1):
             return apply_manifest(
                 manifest,
                 digest,
@@ -946,10 +944,29 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
                 connector=lambda _tenant, _env, _read_only: psycopg.connect(
                     os.environ["BUDGET_TEST_DATABASE_URL"], row_factory=dict_row
                 ),
-                batch_size=1,
+                batch_size=batch_size,
                 declared_system_kb_ids_by_tenant={"scope_guard": frozenset({str(ids[0])})},
             )
 
+        async with store.sessions.begin() as session:
+            await session.execute(
+                sa.update(KnowledgeBaseModel)
+                .where(KnowledgeBaseModel.id == ids[0])
+                .values(description="Changed after inventory")
+            )
+        with pytest.raises(ManifestApplyError, match="KB changed after inventory"):
+            await asyncio.to_thread(apply, batch_size=2)
+        async with store.sessions() as session:
+            unchanged = await session.execute(
+                sa.select(KnowledgeBaseModel.owner_provider, KnowledgeBaseModel.owner_quarantine_receipt).where(
+                    KnowledgeBaseModel.id.in_(ids)
+                )
+            )
+            assert unchanged.all() == [(None, None), (None, None)]
+        rows = await asyncio.to_thread(inventory)
+        for entry in manifest["classifications"]:
+            entry["expected_updated_at"] = rows[entry["kb_id"]]["updated_at"]
+        manifest, digest = _canonical_manifest(manifest)
         assert await asyncio.to_thread(apply) == [{"tenant": "scope_guard", "applied": 2, "already_applied": 0}]
         assert await asyncio.to_thread(apply) == [{"tenant": "scope_guard", "applied": 0, "already_applied": 2}]
         async with store.sessions() as session:

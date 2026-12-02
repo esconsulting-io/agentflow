@@ -16,3 +16,8 @@ risk_tier: high
 read_write_notes: Jira and Confluence actions can mutate project data; keep approval required.
 supports_secretless_oauth_metadata: true
 validation_notes: The older /v1/mcp endpoint did not advertise OAuth metadata; /v1/mcp/authv2 did.
+
+summary: search issues and workspace knowledge
+topic: issues
+keywords: ['issues', 'tickets', 'wiki', 'projects', 'shipped']
+service: atlassian

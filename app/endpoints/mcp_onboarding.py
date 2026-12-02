@@ -1,0 +1,64 @@
+"""Read-only setup probe for remote Streamable HTTP servers."""
+
+import asyncio
+import re
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, status
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from app.api_errors import ApiError, api_error_responses
+from app.endpoints.mcp_server_contracts import _require_mcp_admin
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.mcp.client import McpClientError, StreamableHttpMcpClient
+from framework.mcp.models import validate_streamable_http_endpoint
+from framework.security.redaction import redact_text
+
+router = APIRouter(tags=["mcp-servers"])
+
+
+class McpProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endpoint_url: str
+
+    @field_validator("endpoint_url")
+    @classmethod
+    def validate_endpoint(cls, value: str) -> str:
+        return validate_streamable_http_endpoint(value)
+
+
+class McpProbeResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    display_name: str
+    auth_type: Literal["none", "oauth", "static_headers"]
+
+
+@router.post("/mcp-servers/probe", response_model=McpProbeResult, responses=api_error_responses(403, 422, 504))
+async def probe_mcp_server(
+    body: McpProbeRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> McpProbeResult:
+    await _require_mcp_admin(current_user)
+    host = urlsplit(body.endpoint_url).hostname
+    assert host is not None  # URL validation requires an HTTPS public host.
+    name = "mcp_" + re.sub(r"[^a-z0-9_]", "_", host.lower())[:59]
+    try:
+        async with asyncio.timeout(10):
+            discovery = await StreamableHttpMcpClient(timeout_seconds=10, read_timeout_seconds=10).discover(
+                body.endpoint_url
+            )
+    except TimeoutError as exc:
+        raise ApiError(status.HTTP_504_GATEWAY_TIMEOUT, "mcp_probe_timeout", "The MCP setup probe timed out.") from exc
+    except McpClientError as exc:
+        if exc.status_code == 401:
+            return McpProbeResult(
+                name=name,
+                display_name=host,
+                auth_type="oauth" if exc.resource_metadata_url is not None else "static_headers",
+            )
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_probe_failed", redact_text(str(exc))) from exc
+    return McpProbeResult(
+        name=name, display_name=discovery.server_name if discovery.server_name is not None else host, auth_type="none"
+    )

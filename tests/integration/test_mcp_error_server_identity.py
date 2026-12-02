@@ -13,7 +13,7 @@ import os
 from typing import Any
 import uuid
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from framework.context.tool_context import clear_context, set_tenant_context
@@ -90,14 +90,11 @@ def rejecting_network(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
 @asynccontextmanager
 async def _server(*, auth_type: str) -> AsyncIterator[McpServerRecord]:
     suffix = uuid.uuid4().hex[:8]
-    scope = "user" if auth_type == "oauth" else "tenant"
     server = await McpService.create_server(
         name=f"identity_{suffix}",
         display_name=f"Identity Docs {suffix}",
         endpoint_url=f"https://identity-{suffix}.example.com/mcp",
         auth_type=auth_type,
-        allowed_credential_scopes=(scope,),
-        default_credential_scope=scope,
     )
     try:
         yield server
@@ -117,7 +114,6 @@ def _tool(server: McpServerRecord) -> McpTool:
             "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
             "output_schema": None,
             "tool_digest": "a" * 64,
-            "credential_scope_policy": "tenant_required",
             "catalog_status": "active",
         },
     )

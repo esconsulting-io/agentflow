@@ -43,6 +43,7 @@ class SystemEventKind(StrEnum):
     MODEL_FALLBACK = "model_fallback"
     MODEL_SETTING_OMITTED = "model_setting_omitted"
     QUESTION_ANSWERED_ASYNC = "question_answered_async"
+    INTEGRATION_CONNECTED = "integration_connected"
     USER_CANCELLATION = "user_cancellation"
     WIKI_UPDATE = "wiki_update"
 
@@ -59,6 +60,7 @@ class SystemEventTriggerType(StrEnum):
     MODEL_FALLBACK = "model_fallback"
     MODEL_SETTING_OMITTED = "model_setting_omitted"
     QUESTION_ANSWERED = "question_answered"
+    INTEGRATION_CONNECTED = "integration_connected"
     USER_CANCELLATION = "user_cancellation"
     WIKI_UPDATE = "wiki_update"
 
@@ -256,6 +258,14 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
         timeline_string_fields=("summary_text", "trigger_reason"),
         timeline_integer_fields=("covered_until_seq", "compacted_count"),
         required_timeline_fields=frozenset({"covered_until_seq", "compacted_count"}),
+    ),
+    SystemEventKind.INTEGRATION_CONNECTED: SystemEventDefinition(
+        trigger_type=SystemEventTriggerType.INTEGRATION_CONNECTED,
+        block_name="integration_connected",
+        show_in_timeline=True,
+        show_in_history=True,
+        timeline_string_fields=("integration_action_request_id", "entry_id", "display_name", "account_label"),
+        required_timeline_fields=frozenset({"integration_action_request_id", "entry_id", "display_name"}),
     ),
     SystemEventKind.QUESTION_ANSWERED_ASYNC: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.QUESTION_ANSWERED,

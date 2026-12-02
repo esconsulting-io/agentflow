@@ -67,7 +67,6 @@ async def fixture() -> AsyncIterator[_Fixture]:
             "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
             "output_schema": None,
             "tool_digest": "a" * 64,
-            "credential_scope_policy": "tenant_required",
             "catalog_status": "active",
         },
     )

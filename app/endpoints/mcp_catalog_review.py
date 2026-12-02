@@ -1,0 +1,59 @@
+"""Administrator review of changed, assigned MCP definitions."""
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Response
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from app.api_errors import ApiError, api_error_responses
+from app.endpoints.mcp_server_contracts import _require_mcp_admin
+from app.endpoints.mcp_server_provisioning import _invalidate_mcp_catalog_caches
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.mcp.service import McpService, McpServiceError
+
+router = APIRouter(tags=["mcp-servers"])
+CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+
+
+class CatalogReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tool_id: UUID
+    name: str
+    approved: dict[str, JsonValue]
+    proposed: dict[str, JsonValue] | None
+
+
+class CatalogApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_digest: str = Field(pattern=r"^[0-9a-f]{64}$", strict=True)
+
+
+@router.get(
+    "/mcp-servers/{server_id}/catalog-reviews",
+    response_model=list[CatalogReview],
+    responses=api_error_responses(403, 404),
+)
+async def list_reviews(server_id: UUID, current_user: CurrentUser) -> list[CatalogReview]:
+    await _require_mcp_admin(current_user)
+    try:
+        return [CatalogReview.model_validate(item) for item in await McpService.list_catalog_reviews(str(server_id))]
+    except McpServiceError as exc:
+        raise ApiError(404, "mcp_server_not_found", str(exc)) from exc
+
+
+@router.post(
+    "/mcp-servers/{server_id}/catalog-reviews/{tool_id}/approve",
+    status_code=204,
+    responses=api_error_responses(403, 409),
+)
+async def approve_review(server_id: UUID, tool_id: UUID, body: CatalogApproval, current_user: CurrentUser) -> Response:
+    await _require_mcp_admin(current_user)
+    try:
+        await McpService.approve_catalog_tool(
+            str(server_id), str(tool_id), expected_digest=body.expected_digest, audit_principal=current_user
+        )
+    except McpServiceError as exc:
+        raise ApiError(409, "mcp_catalog_review_conflict", str(exc)) from exc
+    await _invalidate_mcp_catalog_caches(str(server_id))
+    return Response(status_code=204)

@@ -754,6 +754,7 @@ async def _run_conversation_run_reaper() -> None:
     it by a minute costs nothing, while a tight loop would spend queries on a
     table that is empty of stale rows on a healthy deployment.
     """
+    from framework.agent_mcp.run_service import maintain_runs
     from framework.database.connection import tenant_context
     from framework.workers.conversation_run_reaper import poll_tenant
 
@@ -769,6 +770,13 @@ async def _run_conversation_run_reaper() -> None:
                 async with sem, tenant_context(name):
                     try:
                         await asyncio.wait_for(poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
+                        expired, deleted = await asyncio.wait_for(maintain_runs(), timeout=PER_TENANT_TIMEOUT)
+                        if expired or deleted:
+                            logger.info(
+                                "Agent MCP run maintenance completed",
+                                event="agent_mcp.runs.maintained",
+                                data={"tenant": name, "expired": expired, "deleted": deleted},
+                            )
                     except asyncio.TimeoutError:
                         logger.warning(f"Conversation run reaper timed out for tenant {name}")
                     except Exception:

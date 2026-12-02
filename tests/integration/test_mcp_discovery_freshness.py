@@ -30,8 +30,6 @@ async def test_discovery_rejects_server_edits_before_publishing_catalog_or_proje
         display_name="Discovery fence",
         endpoint_url="https://old.example.com/mcp",
         auth_type="oauth",
-        allowed_credential_scopes=("user",),
-        default_credential_scope="user",
         oauth_issuer="https://auth.example.com",
         oauth_client_id="fixture",
         oauth_client_secret="old-secret",
@@ -56,7 +54,6 @@ async def test_discovery_rejects_server_edits_before_publishing_catalog_or_proje
             server_id=server.id,
             remote_tool_name="alpha",
             created_by_user_id=user_id,
-            credential_scope_policy="user_required",
             available=True,
         )
         credential = await McpService.upsert_credential(
@@ -130,8 +127,6 @@ async def test_same_server_user_projection_batch_preserves_both_users_access(
         display_name="Shared OAuth connection",
         endpoint_url="https://shared.example.com/mcp",
         auth_type="oauth",
-        allowed_credential_scopes=("user",),
-        default_credential_scope="user",
     )
     credentials = []
     users = [canonical_test_user_id(f"projection-batch-{index}") for index in range(2)]
@@ -226,8 +221,6 @@ async def test_catalog_notification_expires_only_bound_user_and_rejects_pre_noti
         display_name="Notification scopes",
         endpoint_url="https://notification.example.com/mcp",
         auth_type="oauth",
-        allowed_credential_scopes=("user",),
-        default_credential_scope="user",
     )
     discovery = McpDiscoveryResult("notification", "1", "2025-11-25", [], "a" * 64)
     users = [canonical_test_user_id(f"notification-owner-{index}") for index in range(2)]

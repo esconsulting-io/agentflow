@@ -459,7 +459,6 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
             "remote_tool_name": "remote_read",
             "input_schema": {"type": "object", "properties": {}},
             "tool_digest": "a" * 64,
-            "credential_scope_policy": "tenant_required",
             "catalog_status": "unavailable",
         }
     }
@@ -511,7 +510,7 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
             await session.execute(
                 text(
                     "UPDATE tools SET configuration = "
-                    "jsonb_set(configuration, '{mcp,credential_scope_policy}', CAST(:policy AS jsonb)) "
+                    "jsonb_set(configuration, '{mcp,catalog_status}', CAST(:policy AS jsonb)) "
                     "WHERE id = :tool"
                 ),
                 {"tool": tool_ids[2], "policy": json.dumps("invalid")},

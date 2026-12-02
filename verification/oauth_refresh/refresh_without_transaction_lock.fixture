@@ -1,0 +1,18 @@
+async def _perform_refresh(
+    *,
+    server: McpServerRecord,
+    credential: McpCredentialRecord,
+    reason: str,
+    skew_seconds: int,
+    session: AsyncSession | None,
+    http: httpx.AsyncClient | None,
+) -> McpCredentialRecord:
+    """Counterexample: the real refresh core runs without transaction ownership."""
+    return await _refresh_credential_after_lock(
+        server=server,
+        credential=credential,
+        reason=reason,
+        skew_seconds=skew_seconds,
+        session=session,
+        http=http,
+    )

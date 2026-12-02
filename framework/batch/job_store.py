@@ -100,6 +100,7 @@ _INTERNAL_WAKE_OPERATIONS = frozenset(
         "artifact_action_follow_up",
         "goal_progress_after_artifact_action",
         "question_answer_follow_up",
+        "integration_connected_follow_up",
         "agent_lab_lane",
         "foreground_approval",
         "foreground_continuation",

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from framework.services.tool_service import ToolData
+    from framework.tools.runtime_context import ToolRuntimeContext
 
 from sqlalchemy import text
 
@@ -77,6 +78,7 @@ async def get_active_agent_tool_assignments(
     agent_ids: Collection[str] | None = None,
     *,
     session: Any | None = None,
+    mcp_runtime: "ToolRuntimeContext | None" = None,
 ) -> dict[str, ActiveAgentToolAssignments]:
     """Return active direct tool assignments keyed by active agent ID.
 
@@ -87,7 +89,15 @@ async def get_active_agent_tool_assignments(
     ``session`` shares one caller-owned session so batched authority reads pay a
     single connection checkout instead of one per query.
     """
-    rows = await _load_active_agent_tool_rows(db, agent_ids, session=session)
+    rows = await _load_active_agent_tool_rows(db, agent_ids, session=session, mcp_runtime=mcp_runtime)
+    if mcp_runtime is not None and rows:
+        from framework.mcp.runtime_tool import mcp_runtime_cache_key
+
+        mcp_runtime.mcp_runtime_cache.observe_authorization(
+            mcp_runtime_cache_key(mcp_runtime, "")[:4],
+            rows[0].mcp_authorization_generation,
+            authority_agent_id=rows[0].agent_id,
+        )
     return _active_agent_tool_assignments_from_rows(rows)
 
 
@@ -131,11 +141,36 @@ async def _load_active_agent_tool_rows(
     *,
     session: Any | None,
     include_catalog: bool = False,
+    mcp_runtime: "ToolRuntimeContext | None" = None,
 ) -> list[Any]:
     requested_ids = list(agent_ids) if agent_ids is not None else None
     if requested_ids == []:
         return []
 
+    authorization_column = ""
+    parameters: dict[str, Any] = {"agent_ids": requested_ids}
+    if mcp_runtime is not None:
+        from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+        from framework.mcp.server_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
+
+        parameters.update(
+            mcp_user_id=mcp_runtime.identity.user_id, projection_max_stale=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+        )
+        authorization_column = f"""
+            , CASE WHEN row_number() OVER (PARTITION BY a.id ORDER BY t.name) = 1 THEN (
+                SELECT COALESCE(jsonb_agg(jsonb_build_array(
+                    s.id, s.updated_at, s.available, c.id, c.updated_at, c.status,
+                    c.oauth_grant_id, c.tool_projection_refreshed_at,
+                    c.tool_projection_refreshed_at > (statement_timestamp() AT TIME ZONE 'UTC')
+                        - make_interval(secs => :projection_max_stale)
+                ) ORDER BY s.id, c.id), '[]'::jsonb)
+                FROM mcp_servers s
+                LEFT JOIN mcp_credentials c ON c.server_id = s.id AND (
+                    c.credential_scope = 'tenant' OR
+                    (c.credential_scope = 'user' AND c.user_id = CAST(:mcp_user_id AS text)))
+                WHERE ({_EFFECTIVE_SERVER_ASSIGNMENT})
+            ) END AS mcp_authorization_generation
+        """
     catalog_columns = (
         """
             , t.created_at AS tool_created_at, t.updated_at AS tool_updated_at,
@@ -164,6 +199,7 @@ async def _load_active_agent_tool_rows(
                         'created_by_user_id', t.created_by_user_id
                     ) AS tool_contract
                     {catalog_columns}
+                    {authorization_column}
                 FROM agents a
                 LEFT JOIN agent_tools at
                   ON at.agent_id = a.id
@@ -178,7 +214,7 @@ async def _load_active_agent_tool_rows(
                   )
                 ORDER BY a.id, t.name
             """),
-            {"agent_ids": requested_ids},
+            parameters,
         )
         return list(result.fetchall())
 
@@ -229,6 +265,7 @@ async def require_active_agent_tools(
     *,
     session: Any | None = None,
     runtime_fingerprints: Mapping[str, str] | None = None,
+    mcp_runtime: "ToolRuntimeContext | None" = None,
 ) -> None:
     """Recheck assigned authority and narrowly scoped Standard run grants."""
     requested = set(tool_names)
@@ -241,7 +278,9 @@ async def require_active_agent_tools(
         requested -= runtime_names
     if not requested:
         return
-    assignments = (await get_active_agent_tool_assignments(db, [agent_id], session=session)).get(agent_id)
+    assignments = (
+        await get_active_agent_tool_assignments(db, [agent_id], session=session, mcp_runtime=mcp_runtime)
+    ).get(agent_id)
     active = set(assignments.tool_names) if assignments is not None else set()
     unavailable = requested - active
     if assignments is not None and expected_fingerprints is not None:

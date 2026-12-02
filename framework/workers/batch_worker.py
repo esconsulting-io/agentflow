@@ -39,6 +39,7 @@ from framework.batch.processor import (
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
 from framework.database.errors import DatabaseBusyError
 from framework.evals.run_job import evaluation_run_job_processor
+from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
@@ -58,6 +59,7 @@ _ROOT_FOLLOW_UP_OPERATIONS = frozenset(
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
         GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
         QUESTION_ANSWER_FOLLOW_UP_OPERATION,
+        INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION,
     }
 )
 _KB_INDEX_OPERATIONS = frozenset({"kb_refresh", "kb_reindex"})
