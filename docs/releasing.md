@@ -1,7 +1,8 @@
 # Releasing AgentFlow Core
 
-Status: **proposal**, 2026-11-30. Nothing here is switched on yet. Section 6 lists the decisions that need a human;
-where a default is marked **(default)**, the plan proceeds with it unless someone overrides it.
+Status: stages 0 and 1 are **live** (2026-12-02); stage 3's machinery is merged and waits for its first rc (see
+"Stage 3" below). Section 6 lists the decisions that need a human; where a default is marked **(default)**, the plan
+proceeds with it unless someone overrides it. Section 4a is the operating procedure.
 
 Evidence for every claim about today's state is in the 2026-11-30 audit (`release-process.md` and `core.md` in the
 ES open-source audit folder). This document is the plan.
@@ -119,9 +120,14 @@ public registry, and Syncly's AWS and environment specifics.
   | stable | `0.3.0`, patches `0.3.1` | Production and public users | promotion of a qualified rc |
 
   The `aN` stream continues only until `0.3.0rc1`. Switching straight to `.devN` now would sort *below* `0.3.0a196`
-  under PEP 440, so dev builds start on the next minor line after 0.3.0 ships.
-- **Patches** are main-first: the fix merges to `main`, the cut workflow cherry-picks it onto `release/X.Y` and cuts
-  `X.Y.Z+1`. A conflicting fix waits for the next minor.
+  under PEP 440, so dev builds start on the next minor line. The rc's commit is the candidate, and `main` moves on
+  to the next minor when the rc's Release PR merges (2.3), so on-demand builds become `0.4.0.devN` right after
+  `0.3.0rc1`, not only after `0.3.0` ships. Until that PR merges, `main` cannot cut on demand (only another rc).
+- A **stable** release is a promotion: the tag `X.Y.Z` goes on the exact commit of a qualified rc, so the stable
+  version always equals `pyproject.toml` at that commit. Nothing is rebuilt from a different commit.
+- Bumping the minor (beyond the automatic one) or the major is a human PR to `pyproject.toml` and `uv.lock`.
+- **Patches** are main-first: the fix merges to `main`, then a PR cherry-picks it onto `release/X.Y`, and Release cut
+  runs on that branch to cut `X.Y.Z+1rcN` and promote it (section 4a). A conflicting fix waits for the next minor.
 - Numbers come from tags already in the repo (`max + 1`). A failed cut keeps its tag and draft release; the next attempt
   gets a new number.
 - **Previews (experiments).** Hand-tagged alphas used to double as the way to try out a long-running branch. That
@@ -134,14 +140,16 @@ public registry, and Syncly's AWS and environment specifics.
 
 ### 2.2 Compatibility policy (published with the first rc)
 
+Published as [`docs/compatibility.md`](compatibility.md). In short:
+
 - **HTTP API:** additive changes in a minor; removals only after one minor of deprecation (the API-contract workflows
   already detect breaking changes on PRs).
 - **Extension contract:** while Core is `0.x`, only `framework.extensions` is supported, and a minor may break the
   rest. `EXTENSION_API_VERSION` bumps on any breaking change to it. 1.0 requires a declared extension surface
   (audit finding E-1) and the `agentflow.` package namespace (E-2).
 - **Migrations:** supported upgrades are from the previous two minors and every version a known consumer pins.
-  Downgrades are refused: the runtime already refuses to start against a newer schema; rollback means redeploying the
-  previous image on a schema it still supports, which the rehearsal checks (stage 3).
+  Downgrades are refused. The runtime's readiness check accepts a newer schema so that rollback stays possible;
+  rollback means redeploying the previous image on the new schema, which the rehearsal checks (stage 3).
 
 ### 2.3 Release notes
 
@@ -149,7 +157,9 @@ public registry, and Syncly's AWS and environment specifics.
   (`.github/release.yml` categories), and puts them in the GitHub Release body. No fragments, no new tool: about half
   of PR titles are conventional commits, so commit-message parsing (release-please) would miss half.
 - For an rc or stable cut, the workflow also opens a "Release X.Y.Z" PR that writes that section into `CHANGELOG.md`
-  and sets the next `pyproject.toml` version. The stable tag is cut from the merged PR's commit.
+  (flagged **migration-risky** when the rehearsal says so) and, the first time a base is cut, moves `main`'s
+  `pyproject.toml` to the next minor. The stable tag is not cut from that PR: it promotes the rc's commit, and its
+  Release PR records the notes afterwards.
 
 ### 2.4 Artifacts and publishing
 
@@ -272,7 +282,24 @@ into a base other than `main` (or a `release/X.Y` branch later) for a week.
 - Publish the compatibility policy (section 2.2).
 
 **Qualified when:** `0.3.0rc1` is cut, rehearsed and running on Syncly dev-next and Honeycomb dev, then `0.3.0` is
-promoted from a qualified rc.
+promoted from a qualified rc. (Honeycomb is not a priority; Syncly dev-next alone qualifies.)
+
+**Status 2026-12-02:** merged and waiting for its first rc.
+
+| Piece | State |
+|---|---|
+| Channels: `alpha` (`aN`, then `.devN`), `rc`, `stable` by promotion; `release/X.Y` refs accepted | Merged (`scripts/release/next_version.py`, `release-cut.yml`) |
+| Weekly rc, Monday 13:00 UTC, skipped when `main` has not changed since the last rc | Merged, **paused**: runs only while `WEEKLY_RC_ENABLED=true` |
+| Stable promotion: refuses an rc without passed rehearsal and full e2e, or with less than three working days since it was published; records the Syncly dev-next link and who promoted | Merged (`scripts/release/evidence.py promote`) |
+| Release PRs into `CHANGELOG.md` (and the next-minor bump) | Merged (`scripts/release/changelog.py`). Opened with the release App token if the App has Pull requests: write, else with the workflow token (close and reopen to start CI) |
+| Rehearsal (clean install; upgrades from last stable, previous rc and Syncly's pin; previous version starts on the new schema, else migration-risky) | Merged (`scripts/release/rehearse.py`): each baseline's published wheel migrates a fresh tenant database with `agentflow-migrate-tenants`, the candidate upgrades it, then the baseline's `agentflow-serve` must reach `/ready`. Migration-risky also when an applied migration declares `backward_compatible = False`. rc and stable cuts need `SYNCLY_PIN_READ_TOKEN` in the `release` environment and fail closed without it (dry runs warn and skip Syncly's pin) |
+| Full e2e suite before tagging | Not wired yet: waits for the stage 2 reusable workflow. Evidence records `not-wired`, so no rc can be promoted to stable until it is |
+| Manifest v2 (sdist, channel, source branch, evidence) | Merged for rc, stable and dev builds; alphas stay v1 for consumers. Syncly's `fetch-core-release.py` must accept v2 and the new version forms before it can pin them |
+| GHCR multi-arch image | Not started; proposed as a follow-up (stage 4 needs it) |
+| Compatibility policy | Published: [`docs/compatibility.md`](compatibility.md) |
+
+Admin steps still open: add `release/*` to the `release` environment's deployment branches (patch cuts), give the
+App Pull requests: write (Release PRs that start CI), create `SYNCLY_PIN_READ_TOKEN`.
 
 ### Stage 4: consumers on versions
 
@@ -342,6 +369,34 @@ merges it, which deploys Syncly dev-next.
 - **Support window:** the latest minor gets patches; the previous minor gets security fixes for 30 days.
 - **Release owner:** approves stable promotion, owns failed cuts and decides on rc blockers. Proposed: Ghvstcode
   (Tobi), with a named backup.
+
+## 4a. Running a release
+
+Everything goes through **Release cut** (`.github/workflows/release-cut.yml`). Every run first plans and prints the
+version; `dry_run: true` stops after the build and rehearsal and creates nothing, which is how to check an rc or a
+promotion before doing it.
+
+| I want to | Dispatch Release cut on | Inputs |
+|---|---|---|
+| An on-demand build for a consumer | `main` | `channel: alpha` → `0.3.0aN` until `0.3.0rc1`, then `X.Y.Z.devN` |
+| A release candidate now (the weekly one runs by itself while `WEEKLY_RC_ENABLED=true`) | `main` | `channel: rc` |
+| Promote an rc to stable (release owner) | `main` (or the rc's `release/X.Y`) | `channel: stable`, `rc_tag: v0.3.0rc1`, `soak_evidence:` link to the Syncly dev-next rollout that ran it |
+| A patch | `release/X.Y` | `channel: rc`, then promote it as above |
+
+Pause or resume the weekly rc with the repository variable `WEEKLY_RC_ENABLED` (`true` runs it; anything else pauses).
+
+**Patch releases.** After `X.Y.0` ships and a fix is needed before the next minor:
+
+1. A person with write access creates `release/X.Y` from the stable tag: `git push origin vX.Y.0^{commit}:refs/heads/release/X.Y`
+   (once per minor; branch creation is not restricted, and the tag rulesets are unchanged).
+2. A PR into `release/X.Y` sets `pyproject.toml` (and `uv.lock`) to `X.Y.1`. Later patches bump again the same way.
+3. The fix merges to `main` first, then a PR cherry-picks it onto `release/X.Y`. A fix that does not cherry-pick
+   cleanly waits for the next minor.
+4. Dispatch Release cut on `release/X.Y` with `channel: rc` (`X.Y.1rc1`), let it run on dev-next, then promote it.
+   Its Release PR adds the notes to `main`'s `CHANGELOG.md` and leaves `main`'s version alone.
+
+**Bumping the version.** `main` moves to the next minor automatically with the first rc's Release PR. A bigger jump
+(say to `1.0.0`) is a human PR that edits `pyproject.toml` and the `agentflow-backend` entry in `uv.lock`.
 
 ## 5. What we are deliberately not doing
 

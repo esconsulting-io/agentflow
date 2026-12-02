@@ -1,8 +1,12 @@
-name: Core alpha package
+name: Core release package
+
+# Publishes the immutable GitHub Release for a tag that Release cut created (docs/releasing.md). Every channel:
+# alpha `X.Y.ZaN` (manifest v1, unchanged for consumers), dev `X.Y.Z.devN`, rc `X.Y.ZrcN` and stable `X.Y.Z`
+# (manifest v2 with the sdist and the evidence Release cut recorded in the annotated tag).
 
 on:
   push:
-    tags: ['v*.*.*a*']
+    tags: ['v*']
   pull_request:
     paths:
       - '.github/workflows/alpha-release.yml'
@@ -54,8 +58,16 @@ jobs:
           ALPHA_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.3.0a1' }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           args=(--tag "$ALPHA_TAG" --commit "$GITHUB_SHA" --output dist/alpha)
-          if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--shared-release); fi
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            args+=(--shared-release)
+            if ! [[ "$ALPHA_TAG" =~ a[1-9][0-9]*$ ]]; then
+              # v2 releases carry the evidence Release cut wrote into the annotated tag, and come from its branch.
+              python scripts/release/evidence.py from-tag --tag "$ALPHA_TAG" --output "$RUNNER_TEMP/release-evidence.json"
+              args+=(--evidence "$RUNNER_TEMP/release-evidence.json" --source-ref "$(jq -r .source_ref "$RUNNER_TEMP/release-evidence.json")")
+            fi
+          fi
           python scripts/build_alpha.py "${args[@]}"
       - name: Install outside the core checkout
         run: |
@@ -96,7 +108,7 @@ jobs:
         with:
           name: core-alpha-${{ github.sha }}
           path: dist/alpha
-      - name: Publish a new private prerelease without replacing assets
+      - name: Publish a new private release without replacing assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -109,25 +121,49 @@ jobs:
             echo '::error::Enable immutable releases, then set CORE_ALPHA_RELEASES_ENABLED=true before publishing.'
             exit 1
           fi
-          expected_sha="$(jq -r .source_sha dist/alpha/core-release.json)"
+          manifest=dist/alpha/core-release.json
+          expected_sha="$(jq -r .source_sha "$manifest")"
           actual_sha="$(gh api "repos/$GH_REPO/commits/$ALPHA_TAG" --jq .sha)"
           test "$actual_sha" = "$expected_sha"
-          test "$(jq -r .source_ref dist/alpha/core-release.json)" = refs/heads/main
-          test "$(jq -r .shared_head_sha dist/alpha/core-release.json)" = "$expected_sha"
-          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
-          test "$shared_sha" = "$expected_sha"
+          schema="$(jq -r .schema_version "$manifest")"
+          if [ "$schema" = 1 ]; then
+            channel=alpha source_ref=refs/heads/main
+            test "$(jq -r .source_ref "$manifest")" = refs/heads/main
+            test "$(jq -r .shared_head_sha "$manifest")" = "$expected_sha"
+          else
+            channel="$(jq -r .channel "$manifest")" source_ref="$(jq -r .source_ref "$manifest")"
+          fi
+          branch="${source_ref#refs/heads/}"
+          # Alphas and dev builds ship only the current main head; an rc or stable ships a commit on its branch.
+          on_branch() {
+            if [ "$channel" = alpha ]; then
+              test "$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha)" = "$expected_sha"
+            else
+              status="$(gh api "repos/$GH_REPO/compare/$expected_sha...$branch" --jq .status)"
+              test "$status" = ahead -o "$status" = identical
+            fi
+          }
+          on_branch
           # create fails if a release already exists; never use upload --clobber.
-          # Enable immutable releases in repository settings before the first tag.
-          # Notes list the PRs merged since the previous alpha, grouped by .github/release.yml.
-          previous="$(git tag --list 'v*.*.*a*' --sort=-v:refname --merged "$GITHUB_SHA" | grep -vx "$ALPHA_TAG" | head -n 1 || true)"
+          # Notes list the PRs merged since the previous release of the same channel, grouped by .github/release.yml.
+          previous="$(python scripts/release/next_version.py --previous-of "$ALPHA_TAG")"
           notes_range=()
           if [ -n "$previous" ]; then notes_range=(--notes-start-tag "$previous"); fi
-          gh release create "$ALPHA_TAG" dist/alpha/* --verify-tag --draft --prerelease --latest=false \
-            --title "Core $ALPHA_TAG" --generate-notes "${notes_range[@]}" \
-            --notes "Core package from \`$GITHUB_SHA\`. Consumer deployment is separate."
-          # A shared-branch advance during upload leaves this version reserved as a draft.
-          shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
-          test "$shared_sha" = "$expected_sha"
+          kind=(--prerelease --latest=false)
+          if [ "$channel" = stable ]; then kind=(--latest); fi
+          notes="Core package from \`$GITHUB_SHA\`. Consumer deployment is separate."
+          if [ "$schema" = 2 ]; then
+            notes+=$'\n\n'"Rehearsal: $(jq -r .evidence.rehearsal.result "$manifest"). Full e2e: $(jq -r .evidence.e2e.result "$manifest"). Evidence: \`release-evidence.json\`."
+            if [ "$(jq -r .evidence.migration_risky "$manifest")" = true ]; then
+              notes+=$'\n\n'"**Migration-risky:** the previous release does not start on this release's schema. Roll back by redeploying a version that supports it, not by downgrading the database."
+            fi
+            promoted="$(jq -r '.evidence.promotion.rc_tag // empty' "$manifest")"
+            if [ -n "$promoted" ]; then notes+=$'\n\n'"Promoted from $promoted ($(jq -r .evidence.promotion.soak_evidence "$manifest"))."; fi
+          fi
+          gh release create "$ALPHA_TAG" dist/alpha/* --verify-tag --draft "${kind[@]}" \
+            --title "Core $ALPHA_TAG" --generate-notes "${notes_range[@]}" --notes "$notes"
+          # A branch change during upload leaves this version reserved as a draft.
+          on_branch
           gh release edit "$ALPHA_TAG" --draft=false
           immutable="$(gh api "repos/$GH_REPO/releases/tags/$ALPHA_TAG" --jq '.immutable')"
           if [ "$immutable" != true ]; then

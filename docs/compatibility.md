@@ -1,0 +1,72 @@
+# AgentFlow Core compatibility policy
+
+Status: **in force from `0.3.0rc1`**. This is the policy `docs/releasing.md` section 2.2 promised to publish with the
+first release candidate. Release cut enforces the parts that a machine can check; the rest is review discipline.
+
+## What a version number tells you
+
+Core follows [PEP 440](https://peps.python.org/pep-0440/) with semantic-versioning intent. While Core is `0.x`, a
+**minor** (`0.3` → `0.4`) may break things listed below as "may break in a minor"; a **patch** (`0.3.0` → `0.3.1`)
+never breaks anything and adds no migration that a previous patch of the same minor cannot run against.
+
+| Form | Example | Meaning | Use it in production? |
+|---|---|---|---|
+| `X.Y.ZaN` | `0.3.0a216` | On-demand build from `main` before `0.3.0rc1` (the legacy alpha stream) | Only with your own qualification, as today |
+| `X.Y.Z.devN` | `0.4.0.dev3` | On-demand build from `main` after the previous minor's first rc | No |
+| `X.Y.ZrcN` | `0.3.0rc1` | Weekly release candidate: rehearsed and e2e-tested before tagging | In dev / staging, to qualify it |
+| `X.Y.Z` | `0.3.0` | Stable: an rc promoted after three working days on Syncly dev-next | Yes |
+| `X.Y.Z.devN+g<sha>` | `0.4.0.dev17+gabc123` | Preview of a branch, never a release | Never (and never against a shared database if it carries off-`main` migrations) |
+
+Pin an exact version. Every release is an immutable GitHub Release whose `core-release.json` lists the sha256 of each
+file. rc and stable manifests (`schema_version: 2`) also carry the release evidence: rehearsal and e2e results and,
+for stable, the promotion record.
+
+## HTTP API
+
+- A minor may **add** endpoints, fields and enum values. Clients ignore fields they do not know.
+- A minor may **remove or change** something only after one full minor of deprecation: the deprecation is announced in
+  the release notes (label `breaking-change` puts it under "Breaking changes") and the API keeps working until the
+  next minor. The API-contract workflows (`api-contract-impact.yml`) flag breaking changes on every PR.
+- A patch never changes the API, except to fix a bug that contradicts the documented contract.
+
+## Extension contract
+
+- While Core is `0.x`, only `framework.extensions` (the `AgentFlowExtension` contract loaded from
+  `AGENTFLOW_EXTENSION_MODULES`) is supported. Importing anything else from Core is at your own risk and may break in
+  any minor.
+- `EXTENSION_API_VERSION` (`framework/extensions/contracts.py`) increases on any breaking change to that contract, and
+  the release notes say what changed.
+- 1.0 requires a declared extension surface and the `agentflow.` package namespace; until then there is no 1.x
+  promise.
+
+## Migrations
+
+- **Supported upgrade paths** to a release are from: the last stable release, the previous release candidate, every
+  version a known consumer pins (today Syncly's `agentflow-package.lock`), and the previous two minors once they exist.
+  Release cut proves this for every rc and stable before the tag exists: it installs each of those versions' published
+  wheels in a clean environment, migrates a disposable Postgres to their head, then upgrades it with the candidate.
+  The result is in the release's `release-evidence.json`.
+- **Downgrades are refused**: migrations only go forward. A rollback is a redeploy of a previous version on the
+  current schema. The runtime's readiness check (`/ready`, `check_migrations_current`) deliberately accepts a schema
+  newer than it knows, so that rollback is possible, but that alone does not prove the old code works on it. Release
+  cut therefore starts each previous version on the upgraded schema and waits for `/ready`, and it reads every applied
+  migration's `backward_compatible` flag. The release is **migration-risky** (in its notes and `CHANGELOG.md` entry)
+  when a previous version cannot start, or when any applied migration declares `backward_compatible = False`. For a migration-risky release, the only rollback is forward (a fix release), or restoring a database
+  backup taken before the upgrade.
+- Historical migration files are never edited or deleted, and the chain is not squashed before 1.0 (every consumer
+  upgrades along it).
+- A patch release adds a migration only when the fix needs one, and then only an additive migration that the previous
+  patch of the same minor can run against.
+
+## Python and dependencies
+
+- Python 3.11.5 through 3.12 (`requires-python` in `pyproject.toml`). Dropping a Python version is a minor change and
+  is announced in the notes.
+- Each release ships `core-requirements.txt`, the exact dependency set it was tested with. Install it together with
+  the wheel; a looser dependency set is not supported.
+
+## Support window
+
+- The latest minor gets fixes as patch releases cut from `release/X.Y` (see `docs/releasing.md`, "Patch releases").
+- The previous minor gets security fixes for 30 days after the next minor's stable release.
+- Release candidates, dev builds and alphas get no fixes: the next one replaces them.

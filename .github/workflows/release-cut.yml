@@ -1,18 +1,50 @@
 name: Release cut
 
-# The only way to cut a Core release (docs/releasing.md, stage 1). A person dispatches this; nobody picks a
-# number or pushes a tag. The workflow takes the release branch head, allocates the next number from existing
-# tags, refuses a commit that is already released, builds and smoke-tests that exact commit, and only then has the release App create the tag.
-# The tag starts alpha-release.yml, which builds again from the tag and publishes the immutable release.
+# The only way to cut a Core release (docs/releasing.md). Nobody picks a number or pushes a tag.
 #
-# Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for
-# the agentflow-release GitHub App (contents: write on this repository). Without them the cut fails before
+#   alpha  (default) on-demand build from main: 0.3.0aN until 0.3.0rc1, then X.Y.Z.devN.
+#   rc     release candidate from main (weekly, Monday) or from a release/X.Y patch branch: X.Y.ZrcN.
+#   stable promotion of an existing rc's exact commit (input rc_tag), after it passed rehearsal and the full e2e
+#          suite and ran three working days on Syncly dev-next (input soak_evidence links where it ran).
+#
+# plan picks the version and refuses what the policy forbids; candidate builds and smoke-tests that exact commit and,
+# for rc and stable, rehearses migration upgrades from every supported prior version; tag records the evidence in an
+# annotated tag that only the release App can create. The tag starts alpha-release.yml, which publishes the immutable
+# release. For rc and stable, release-pr opens "Release X.Y.Z", which writes CHANGELOG.md and moves main on.
+# dry_run runs plan, candidate and rehearsal and creates nothing.
+#
+# The weekly rc runs only while the repository variable WEEKLY_RC_ENABLED is `true`; set it to anything else to pause.
+#
+# Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for the
+# agentflow-release GitHub App, and for rc and stable SYNCLY_PIN_READ_TOKEN (contents: read on
+# SynclyUS/agentflow-extensions) so the rehearsal can upgrade from Syncly's pin. Without them the cut fails before
 # anything is created.
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'alpha (on demand), rc, or stable (promote rc_tag)'
+        type: choice
+        options: [alpha, rc, stable]
+        default: alpha
+      rc_tag:
+        description: 'stable only: the rc to promote, like v0.3.0rc1'
+        type: string
+        default: ''
+      soak_evidence:
+        description: 'stable only: link to the Syncly dev-next rollout/deployment that ran the rc'
+        type: string
+        default: ''
+      dry_run:
+        description: 'Plan, build and rehearse only; create no tag and no PR'
+        type: boolean
+        default: false
+  schedule:
+    # Weekly release candidate, Monday 13:00 UTC (section 4). Paused unless WEEKLY_RC_ENABLED is true.
+    - cron: '0 13 * * 1'
   # Register the dispatcher with Actions without requiring a default-branch copy.
-  # Registration runs cannot publish: the release job is dispatch-only.
+  # Registration runs cannot publish: every job is dispatch- or schedule-only.
   push:
     branches: [main]
     paths: ['.github/workflows/release-cut.yml']
@@ -29,31 +61,170 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cut:
-    name: Cut a Core alpha
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'esconsulting-io/agentflow'
+  plan:
+    name: Plan the release
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      github.repository == 'esconsulting-io/agentflow'
     runs-on: ubicloud-standard-2
-    environment: release
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      channel: ${{ steps.plan.outputs.channel }}
+      source_ref: ${{ steps.plan.outputs.source_ref }}
+      baselines: ${{ steps.plan.outputs.baselines }}
+      promoted_from: ${{ steps.plan.outputs.promoted_from }}
+      dry_run: ${{ steps.inputs.outputs.dry_run }}
     steps:
-      - name: Only the release branch can be cut
+      - name: Read the request
+        id: inputs
         env:
+          EVENT: ${{ github.event_name }}
+          WEEKLY: ${{ vars.WEEKLY_RC_ENABLED }}
+          CHANNEL: ${{ inputs.channel }}
+          DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
         run: |
-          # The publish job accepts only the current main head (docs/releasing.md).
-          if [ "$REF" != refs/heads/main ]; then
-            echo "::error::Cut releases from main, not $REF. Use Preview build for anything else."
+          set -euo pipefail
+          if [ "$EVENT" = schedule ]; then
+            channel=rc dry_run=false
+            if [ "$WEEKLY" != true ]; then
+              echo "paused=true" >> "$GITHUB_OUTPUT"
+              echo "Weekly rc is paused (WEEKLY_RC_ENABLED is not true). Nothing was cut." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            channel="${CHANNEL:-alpha}" dry_run="${DRY_RUN:-false}"
+          fi
+          # main cuts every channel; a release/X.Y branch cuts rc and stable patches (next_version.py checks which).
+          if [ "$REF" != refs/heads/main ] && ! [[ "$REF" =~ ^refs/heads/release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Cut releases from main or a release/X.Y branch, not $REF. Use Preview build for anything else."
             exit 1
           fi
+          { echo "channel=$channel"; echo "dry_run=$dry_run"; } >> "$GITHUB_OUTPUT"
 
-      - name: Check release App configuration
+      - uses: actions/checkout@v6
+        if: steps.inputs.outputs.paused != 'true'
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: steps.inputs.outputs.paused != 'true'
+        with:
+          python-version-file: .python-version
+
+      - name: Pick the version
+        id: plan
+        env:
+          PAUSED: ${{ steps.inputs.outputs.paused }}
+          CHANNEL: ${{ steps.inputs.outputs.channel }}
+          EVENT: ${{ github.event_name }}
+          RC_TAG: ${{ inputs.rc_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$PAUSED" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          args=(--channel "$CHANNEL" --commit "$GITHUB_SHA" --ref "$GITHUB_REF" --github-output "$GITHUB_OUTPUT")
+          if [ "$CHANNEL" = stable ]; then args+=(--rc-tag "$RC_TAG"); fi
+          # The weekly rc does nothing when main has not changed since the last rc.
+          if [ "$EVENT" = schedule ]; then args+=(--skip-unchanged); fi
+          python scripts/release/next_version.py "${args[@]}"
+
+      - name: Check the rc qualifies for stable
+        if: steps.plan.outputs.skip != 'true' && steps.plan.outputs.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_TAG: ${{ steps.plan.outputs.promoted_from }}
+          SOAK: ${{ inputs.soak_evidence }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python scripts/release/evidence.py promote --rc-tag "$RC_TAG" --soak-evidence "$SOAK" \
+            --approved-by "$ACTOR" --output evidence/promotion.json
+
+      - uses: actions/upload-artifact@v7
+        if: steps.plan.outputs.skip != 'true' && steps.plan.outputs.channel == 'stable'
+        with:
+          name: release-promotion
+          path: evidence/promotion.json
+          if-no-files-found: error
+
+      - name: Summary
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          SHA: ${{ steps.plan.outputs.commit }}
+          CHANNEL: ${{ steps.plan.outputs.channel }}
+          BASELINES: ${{ steps.plan.outputs.baselines }}
+          DRY_RUN: ${{ steps.inputs.outputs.dry_run }}
+        run: |
+          {
+            echo "## Plan: $TAG ($CHANNEL)$([ "$DRY_RUN" = true ] && echo ' — dry run, nothing will be created')"
+            echo
+            echo "- Commit: \`$SHA\` on \`$GITHUB_REF\`"
+            if [ "$CHANNEL" != alpha ]; then echo "- Rehearsal baselines from tags: ${BASELINES:-none} (plus Syncly's pin)"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  candidate:
+    name: Build, smoke-test and rehearse
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    # Service containers (the rehearsal's disposable Postgres) need a GitHub-hosted runner.
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      # The previous release's server needs Redis to start (budget runtime) for the start check.
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.commit }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      SOURCE_REF: ${{ needs.plan.outputs.source_ref }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+    steps:
+      - name: Check release configuration
         env:
           CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
           PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          PIN_TOKEN: ${{ secrets.SYNCLY_PIN_READ_TOKEN }}
         run: |
           if [ -z "$CLIENT_ID" ] || [ -z "$PRIVATE_KEY" ]; then
             echo "::error::The release environment needs RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY. Nothing was created."
             exit 1
+          fi
+          if [ "$CHANNEL" != alpha ] && [ -z "$PIN_TOKEN" ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::No SYNCLY_PIN_READ_TOKEN: this dry run rehearses without Syncly's pin. A real $CHANNEL cut fails here."
+            else
+              echo "::error::An $CHANNEL cut rehearses an upgrade from Syncly's pin; the release environment needs SYNCLY_PIN_READ_TOKEN. Nothing was created."
+              exit 1
+            fi
           fi
 
       - uses: actions/checkout@v6
@@ -70,23 +241,17 @@ jobs:
         with:
           version: '0.13.4'
 
-      - name: Pick the next number for the branch head
-        id: plan
-        run: python scripts/release/next_version.py --commit "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
-
-      - name: Build and smoke-test the exact commit before tagging
+      - name: Build the exact commit before tagging
         env:
-          TAG: ${{ steps.plan.outputs.tag }}
-          SHA: ${{ steps.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
-        # --shared-release refuses a commit that is no longer the main head, as publishing will.
-        run: python scripts/build_alpha.py --tag "$TAG" --commit "$SHA" --output dist/alpha --shared-release
+        # --shared-release refuses an alpha that is no longer the main head, and an rc or stable not on its branch.
+        run: python scripts/build_alpha.py --tag "$TAG" --commit "$SHA" --source-ref "$SOURCE_REF" --output dist/release --shared-release
 
       - name: Install outside the core checkout
         run: |
-          uv venv "$RUNNER_TEMP/alpha-env"
-          uv pip install --python "$RUNNER_TEMP/alpha-env/bin/python" -r dist/alpha/core-requirements.txt dist/alpha/*.whl
-          uv pip check --python "$RUNNER_TEMP/alpha-env/bin/python"
+          uv venv "$RUNNER_TEMP/release-env"
+          uv pip install --python "$RUNNER_TEMP/release-env/bin/python" -r dist/release/core-requirements.txt dist/release/*.whl
+          uv pip check --python "$RUNNER_TEMP/release-env/bin/python"
 
       - name: Verify installed runtime
         working-directory: ${{ runner.temp }}
@@ -96,8 +261,145 @@ jobs:
           DD_TRACE_ENABLED: 'false'
           ENVIRONMENT: development
           LITELLM_LOCAL_MODEL_COST_MAP: 'true'
-        run: '"$RUNNER_TEMP/alpha-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
+        run: '"$RUNNER_TEMP/release-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
 
+      - name: Read Syncly's pin
+        id: pins
+        if: needs.plan.outputs.channel != 'alpha'
+        env:
+          GH_TOKEN: ${{ secrets.SYNCLY_PIN_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then echo "- Syncly's pin: **not read** (dry run without token)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          pin="$(gh api repos/SynclyUS/agentflow-extensions/contents/agentflow-package.lock --jq .content | base64 -d | tr -d '[:space:]')"
+          echo "syncly=$pin" >> "$GITHUB_OUTPUT"
+          echo "- Syncly pins \`$pin\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Rehearse upgrades from every supported prior version
+        if: needs.plan.outputs.channel != 'alpha'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINES: ${{ needs.plan.outputs.baselines }}
+          SYNCLY_PIN: ${{ steps.pins.outputs.syncly }}
+        run: |
+          set -euo pipefail
+          args=()
+          for version in $BASELINES $SYNCLY_PIN; do
+            # A pin can equal the candidate (a promotion after the rc soaked on dev-next): nothing to upgrade from.
+            if [ "$version" != "${TAG#v}" ]; then args+=(--baseline "$version"); fi
+          done
+          python scripts/release/rehearse.py --candidate-dir dist/release "${args[@]}" \
+            --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \
+            --redis-url redis://localhost:6379/0 --log-dir dist/rehearsal-logs --output dist/rehearsal.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-candidate
+          path: |
+            dist/release/
+            dist/rehearsal.json
+            dist/rehearsal-logs/
+          if-no-files-found: error
+
+  # Full stack e2e suite (stage 2) runs here for rc and stable, before the tag, once its reusable workflow exists.
+  # Until then the evidence records e2e as "not-wired", and a stable promotion refuses such an rc.
+
+  tag:
+    name: Record evidence and create the tag
+    needs: [plan, candidate]
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubicloud-standard-2
+    environment: release
+    timeout-minutes: 10
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.commit }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      SOURCE_REF: ${{ needs.plan.outputs.source_ref }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-candidate
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        if: needs.plan.outputs.channel == 'stable'
+        with:
+          name: release-promotion
+          path: evidence
+
+      - name: Assemble the release evidence
+        run: |
+          set -euo pipefail
+          args=(--tag "$TAG" --commit "$SHA" --channel "$CHANNEL" --source-ref "$SOURCE_REF" --e2e not-wired)
+          if [ -f dist/rehearsal.json ]; then args+=(--rehearsal dist/rehearsal.json); fi
+          if [ -f evidence/promotion.json ]; then args+=(--promotion evidence/promotion.json); fi
+          python scripts/release/evidence.py assemble "${args[@]}" --output dist/release-evidence.json \
+            --tag-message dist/tag-message.txt
+          {
+            echo "## Evidence for $TAG"
+            echo
+            echo '```json'
+            cat dist/release-evidence.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Get a release App token
+        id: app-token
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Create the tag
+        if: needs.plan.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          # An annotated tag carries the evidence; only the release App may create v* tags, and nobody may move them.
+          # Push with the App so the tag push starts alpha-release.yml.
+          git config user.name 'agentflow-release[bot]'
+          git config user.email 'agentflow-release[bot]@users.noreply.github.com'
+          git tag --annotate --cleanup=verbatim --file dist/tag-message.txt "$TAG" "$SHA"
+          gh auth setup-git
+          git push origin "refs/tags/$TAG"
+          {
+            echo "## Cut $TAG"
+            echo
+            echo "- Commit: \`$SHA\` ($CHANNEL, from \`$SOURCE_REF\`)"
+            echo "- The tag started **Core release package**, which publishes the immutable release:"
+            echo "  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/alpha-release.yml"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release-pr:
+    name: Open the Release PR
+    needs: [plan, tag]
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.dry_run != 'true' && needs.plan.outputs.channel != 'alpha'
+    runs-on: ubicloud-standard-2
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE_REF: ${{ needs.plan.outputs.source_ref }}
+    steps:
       - name: Get a release App token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -106,21 +408,56 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
 
-      - name: Create the tag
+      - name: Get a release App token that may open PRs
+        id: pr-token
+        # Needs Pull requests: write on the App. Without it the PR is opened with the workflow token, and a person
+        # closes and reopens it to start CI (events from the workflow token start no workflows).
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ steps.app-token.outputs.token }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
+      - name: Write CHANGELOG.md and move main on
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          TAG: ${{ steps.plan.outputs.tag }}
-          SHA: ${{ steps.plan.outputs.commit }}
+          PR_TOKEN: ${{ steps.pr-token.outputs.token || github.token }}
         run: |
           set -euo pipefail
-          # Push with the release App so the tag push starts alpha-release.yml.
-          # A normal tag push cannot replace an existing tag; tag rules also disallow updates.
-          gh auth setup-git
-          git push origin "$SHA:refs/tags/$TAG"
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          previous="$(python scripts/release/next_version.py --previous-of "$TAG")"
+          request=(-f tag_name="$TAG")
+          if [ -n "$previous" ]; then request+=(-f previous_tag_name="$previous"); fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${request[@]}" --jq .body > "$RUNNER_TEMP/notes.md"
+          risky=()
+          python scripts/release/evidence.py from-tag --tag "$TAG" --output "$RUNNER_TEMP/evidence.json"
+          if [ "$(jq -r .migration_risky "$RUNNER_TEMP/evidence.json")" = true ]; then risky=(--migration-risky); fi
+          python scripts/release/changelog.py --tag "$TAG" --notes "$RUNNER_TEMP/notes.md" \
+            --date "$(date -u +%F)" --source-ref "$SOURCE_REF" "${risky[@]}" | tee "$RUNNER_TEMP/changes.txt"
+          branch="changelog/$TAG"
+          git config user.name 'agentflow-release[bot]'
+          git config user.email 'agentflow-release[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git commit -am "Release $VERSION"
+          git push origin "$branch"
           {
-            echo "## Cut $TAG"
+            echo "Records the published release $TAG in \`CHANGELOG.md\` (docs/releasing.md, 2.3)."
             echo
-            echo "- Commit: \`$SHA\`"
-            echo "- The tag started **Core alpha package**, which publishes the immutable release:"
-            echo "  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/alpha-release.yml"
-          } >> "$GITHUB_STEP_SUMMARY"
+            sed 's/^/- /' "$RUNNER_TEMP/changes.txt"
+            echo
+            echo "Merge after the release is published: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+            echo "Opened by Release cut: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/body.md"
+          GH_TOKEN="$PR_TOKEN" gh pr create --base main --head "$branch" --title "Release $VERSION" --body-file "$RUNNER_TEMP/body.md"
