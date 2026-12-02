@@ -19,6 +19,10 @@ def alpha_version(tag: str) -> str:
     return tag[1:]
 
 
+def alpha_base(tag: str) -> str:
+    return alpha_version(tag).split("a", 1)[0]
+
+
 def verify_shared_head(source_sha: str) -> None:
     """Refuse publication of a feature, legacy, or superseded shared commit."""
     shared = json.loads(
@@ -97,6 +101,11 @@ def build(tag: str, commit: str, output: Path, *, shared_release: bool = False) 
         manifest_path = source / "pyproject.toml"
         original = manifest_path.read_text()
         old_version = tomllib.loads(original)["project"]["version"]
+        if old_version != alpha_base(tag):
+            raise ValueError(
+                f"Tag {tag} does not match pyproject.toml version {old_version}; "
+                "bump pyproject.toml in a PR before cutting a new base version"
+            )
         original = original.replace(f'version = "{old_version}"', f'version = "{version}"', 1)
         if tomllib.loads(original)["project"]["version"] != version:
             raise ValueError("Could not set the alpha build version")
