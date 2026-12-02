@@ -1,0 +1,17 @@
+# Groups the generated notes on Core releases (alpha-release.yml uses --generate-notes).
+# Only about half of PR titles follow conventional commits, so notes group by label, not by title.
+changelog:
+  exclude:
+    labels: [skip-changelog]
+    authors: [dependabot, renovate]
+  categories:
+    - title: Breaking changes
+      labels: [breaking-change, breaking]
+    - title: Migrations
+      labels: [migration, database]
+    - title: Features
+      labels: [feature, enhancement]
+    - title: Fixes
+      labels: [bug, fix]
+    - title: Other changes
+      labels: ["*"]

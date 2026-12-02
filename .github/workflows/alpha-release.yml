@@ -6,7 +6,10 @@ on:
   pull_request:
     paths:
       - '.github/workflows/alpha-release.yml'
+      - '.github/workflows/release-cut.yml'
+      - '.github/release.yml'
       - 'scripts/build_alpha.py'
+      - 'scripts/release/**'
       - 'tests/release/**'
 
 permissions:
@@ -84,6 +87,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: core-alpha-${{ github.sha }}
@@ -110,8 +118,13 @@ jobs:
           test "$shared_sha" = "$expected_sha"
           # create fails if a release already exists; never use upload --clobber.
           # Enable immutable releases in repository settings before the first tag.
+          # Notes list the PRs merged since the previous alpha, grouped by .github/release.yml.
+          previous="$(git tag --list 'v*.*.*a*' --sort=-v:refname --merged "$GITHUB_SHA" | grep -vx "$ALPHA_TAG" | head -n 1 || true)"
+          notes_range=()
+          if [ -n "$previous" ]; then notes_range=(--notes-start-tag "$previous"); fi
           gh release create "$ALPHA_TAG" dist/alpha/* --verify-tag --draft --prerelease --latest=false \
-            --title "Core $ALPHA_TAG" --notes "Experimental core package from $GITHUB_SHA. Consumer deployment is separate."
+            --title "Core $ALPHA_TAG" --generate-notes "${notes_range[@]}" \
+            --notes "Core package from \`$GITHUB_SHA\`. Consumer deployment is separate."
           # A shared-branch advance during upload leaves this version reserved as a draft.
           shared_sha="$(gh api "repos/$GH_REPO/git/ref/heads/alpha/shared" --jq .object.sha)"
           test "$shared_sha" = "$expected_sha"

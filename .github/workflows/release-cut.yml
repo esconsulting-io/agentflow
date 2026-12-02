@@ -1,0 +1,117 @@
+name: Release cut
+
+# The only way to cut a Core release (docs/releasing.md, stage 1). A person dispatches this; nobody picks a
+# number or pushes a tag. The workflow takes the release branch head, allocates the next number from existing
+# tags, refuses a commit that is already released, builds and smoke-tests that exact commit, and only then has the release App create the tag.
+# The tag starts alpha-release.yml, which builds again from the tag and publishes the immutable release.
+#
+# Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for
+# the agentflow-release GitHub App (contents: write on this repository). Without them the cut fails before
+# anything is created.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One cut at a time, so two runs can never allocate the same number.
+  group: release-cut
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    name: Cut a Core alpha
+    if: github.repository == 'esconsulting-io/agentflow'
+    runs-on: ubicloud-standard-2
+    environment: release
+    timeout-minutes: 30
+    steps:
+      - name: Only the release branch can be cut
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          # The publish job accepts only the current alpha/shared head (docs/releasing.md). The branch-retirement
+          # transition PR switches this, the publisher and the build check to main together.
+          if [ "$REF" != refs/heads/alpha/shared ]; then
+            echo "::error::Cut releases from alpha/shared, not $REF. Use Preview build for anything else."
+            exit 1
+          fi
+
+      - name: Check release App configuration
+        env:
+          CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$CLIENT_ID" ] || [ -z "$PRIVATE_KEY" ]; then
+            echo "::error::The release environment needs RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY. Nothing was created."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: '0.13.4'
+
+      - name: Pick the next number for the branch head
+        id: plan
+        run: python scripts/release/next_version.py --commit "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+
+      - name: Build and smoke-test the exact commit before tagging
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          SHA: ${{ steps.plan.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        # --shared-release refuses a commit that is no longer the alpha/shared head, as publishing will.
+        run: python scripts/build_alpha.py --tag "$TAG" --commit "$SHA" --output dist/alpha --shared-release
+
+      - name: Install outside the core checkout
+        run: |
+          uv venv "$RUNNER_TEMP/alpha-env"
+          uv pip install --python "$RUNNER_TEMP/alpha-env/bin/python" -r dist/alpha/core-requirements.txt dist/alpha/*.whl
+          uv pip check --python "$RUNNER_TEMP/alpha-env/bin/python"
+
+      - name: Verify installed runtime
+        working-directory: ${{ runner.temp }}
+        env:
+          AGENTFLOW_ALLOW_NO_DATABASE: 'true'
+          CUSTOMER_TOOLKITS_ENABLED: 'false'
+          DD_TRACE_ENABLED: 'false'
+          ENVIRONMENT: development
+          LITELLM_LOCAL_MODEL_COST_MAP: 'true'
+        run: '"$RUNNER_TEMP/alpha-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
+
+      - name: Get a release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Create the tag
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          SHA: ${{ steps.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # Creating a ref that already exists fails, so a race can never move a tag.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" > /dev/null
+          {
+            echo "## Cut $TAG"
+            echo
+            echo "- Commit: \`$SHA\`"
+            echo "- The tag started **Core alpha package**, which publishes the immutable release:"
+            echo "  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/alpha-release.yml"
+          } >> "$GITHUB_STEP_SUMMARY"
