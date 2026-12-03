@@ -326,19 +326,19 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 30
       redis:
         image: redis:7
         ports:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 30
 
     steps:
       - uses: actions/checkout@v6
@@ -348,6 +348,7 @@ jobs:
       - uses: ./.github/actions/test-environment
         with:
           restartable-redis: 'true'
+          redis-service-container: ${{ job.services.redis.id }}
 
       - name: Run serial database and security shard
         env:
@@ -365,6 +366,8 @@ jobs:
           # gates this same flag — see app/endpoints/principal_guards.py.
           DEV_AUTH_BYPASS: "true"
           CI_TEST_SHARD: serial
+          # The unit shards run the tree-wide skip-policy check.
+          CI_CHECK_TEST_SKIPS: "0"
           CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
           CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}

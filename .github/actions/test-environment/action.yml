@@ -9,13 +9,28 @@ inputs:
     description: Install a native Redis server for literal process crash and restart tests.
     required: false
     default: 'false'
+  redis-service-container:
+    description: >-
+      ID of a running redis service container (job.services.redis.id). With restartable-redis, its
+      redis-server binary is copied out instead of installing the distribution package (about 18 s faster).
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
     - name: Provision restartable Redis
       if: inputs.restartable-redis == 'true'
       shell: bash
+      env:
+        REDIS_SERVICE_CONTAINER: ${{ inputs.redis-service-container }}
       run: |
+        if [[ -n "$REDIS_SERVICE_CONTAINER" ]] && ! command -v redis-server >/dev/null; then
+          mkdir -p "$RUNNER_TEMP/redis-bin"
+          docker cp "$REDIS_SERVICE_CONTAINER:/usr/local/bin/redis-server" "$RUNNER_TEMP/redis-bin/redis-server"
+          echo "$RUNNER_TEMP/redis-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/redis-bin/redis-server" --version
+          exit 0
+        fi
         if ! command -v redis-server >/dev/null; then
           timeout 120s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
           timeout 120s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends redis-server

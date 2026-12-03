@@ -51,7 +51,11 @@ mkdir -p "${CI_REPORT_DIR}"
 # Shared CI test command used by both GitHub Actions and local agents.
 # Keep this as the single source of truth for blocking CI test selection.
 # First enforce skip policy so new unconditional skips cannot silently enter CI.
-"${PYTHON_CMD[@]}" scripts/check_unconditional_test_skips.py
+# The check reads the whole tree, so one lane running it suffices: the
+# database/security shards set CI_CHECK_TEST_SKIPS=0 and leave it to the unit shards.
+if [[ "${CI_CHECK_TEST_SKIPS:-1}" != "0" ]]; then
+  "${PYTHON_CMD[@]}" scripts/check_unconditional_test_skips.py
+fi
 
 "${PYTHON_CMD[@]}" -m pytest tests/ \
   -o "addopts=--strict-markers" \
