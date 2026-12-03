@@ -393,6 +393,16 @@ def pytest_configure(config):
     # Import-owned prompt registrations must precede tests that replace their registry.
     register_agent_implementations()
 
+    from framework.extensions.loader import load_configured_extensions
+    from framework.tools.discovery import import_tool_modules
+
+    # Extension tools and discovered tool modules otherwise register lazily, on the first
+    # tenant bootstrap or tool-state load. When that first load runs inside a test that
+    # swaps ``tool_registry``'s dicts for copies, those tools are dropped at teardown and
+    # every later tenant bootstrap fails on unregistered tool defaults.
+    load_configured_extensions()
+    import_tool_modules()
+
     from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
     load_artifact_defaults()

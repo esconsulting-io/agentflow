@@ -18,6 +18,7 @@ from sqlalchemy import text
 
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
+from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import ConversationPart
@@ -27,10 +28,17 @@ from tests.fixtures.principals import authenticated_principal_fixture
 
 @asynccontextmanager
 async def bound_session_tenant() -> AsyncIterator[str]:
-    """Bind the pytest session's migrated tenant for one test."""
+    """Bind the pytest session's migrated tenant for one test, its guardrail catalog resolved under its own policy.
+
+    Tenant bootstrap writes each built-in guardrail's default model from the model policy in force when it runs.
+    The session tenant is shared, and its first bootstrap may run inside an earlier test that stands in a narrower or
+    wider model policy, leaving a default model this tenant cannot run. Converging the catalog again here makes
+    these suites independent of which test bootstrapped the tenant first.
+    """
     name = os.environ["TENANT"]
     set_current_tenant(name)
     await close_database()
+    await _sync_guardrail_catalog(await get_database(), name)
     try:
         yield name
     finally:

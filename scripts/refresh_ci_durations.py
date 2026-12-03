@@ -1,7 +1,10 @@
 """Rebuild a CI partition's recorded durations from its shards' JUnit reports.
 
-Download every ``ci-test-reports-<partition>-*`` artifact of one CI run, then
-pass their ``pytest-junit.xml`` files::
+Download every ``ci-test-reports-<partition>-*`` artifact of one or more CI
+runs, then pass their ``pytest-junit.xml`` files. A test reported by several
+runs is recorded at its mean duration; run-to-run noise in a single run can
+move a whole module's weight by tens of seconds, so averaging two or three
+recent main runs balances the serial shards better::
 
     gh run download <run-id> -R esconsulting-io/agentflow -p 'ci-test-reports-serial-*' -D /tmp/serial-reports
     uv run python -m scripts.refresh_ci_durations serial /tmp/serial-reports/*/pytest-junit.xml
@@ -57,7 +60,7 @@ def junit_nodeid(*, classname: str, name: str, root_dir: Path) -> str | None:
 def recorded_durations(
     *, junit_paths: list[Path], root_dir: Path, threshold_seconds: float, record_modules: bool = False
 ) -> dict[str, object]:
-    seconds: dict[str, float] = {}
+    samples: dict[str, list[float]] = {}
     removed_modules: set[str] = set()
     for junit_path in junit_paths:
         for case in ET.parse(junit_path).getroot().iter("testcase"):
@@ -65,9 +68,10 @@ def recorded_durations(
             if nodeid is None:
                 removed_modules.add(case.attrib["classname"])
                 continue
-            seconds[nodeid] = float(case.attrib["time"])
+            samples.setdefault(nodeid, []).append(float(case.attrib["time"]))
     if removed_modules:
         print(f"Left out tests from {len(removed_modules)} removed test classes or modules", file=sys.stderr)
+    seconds = {nodeid: sum(values) / len(values) for nodeid, values in samples.items()}
     unrecorded = [value for value in seconds.values() if value < threshold_seconds]
     payload: dict[str, object] = {
         "default_seconds": round(sum(unrecorded) / len(unrecorded), 3) if unrecorded else threshold_seconds,

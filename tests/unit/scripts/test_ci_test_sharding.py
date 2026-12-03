@@ -334,6 +334,29 @@ def test_checked_in_durations_load(path: Path) -> None:
     assert all(module.startswith("tests/") and module.endswith(".py") for module in durations.modules)
 
 
+def test_durations_average_a_test_reported_by_several_runs(tmp_path: Path) -> None:
+    module = tmp_path / "tests" / "integration" / "test_noisy.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    junit_paths = []
+    for run, seconds in enumerate(["4.0", "2.0"]):
+        root = ET.Element("testsuites")
+        suite = ET.SubElement(root, "testsuite", name="pytest")
+        ET.SubElement(suite, "testcase", classname="tests.integration.test_noisy", name="test_noisy", time=seconds)
+        ET.SubElement(suite, "testcase", classname="tests.integration.test_noisy", name="test_quick", time="0.5")
+        junit_path = tmp_path / f"run-{run}.xml"
+        ET.ElementTree(root).write(junit_path, encoding="utf-8", xml_declaration=True)
+        junit_paths.append(junit_path)
+
+    payload = recorded_durations(junit_paths=junit_paths, root_dir=tmp_path, threshold_seconds=1.0, record_modules=True)
+
+    assert payload == {
+        "default_seconds": 0.5,
+        "seconds": {"tests/integration/test_noisy.py::test_noisy": 3.0},
+        "modules": {"tests/integration/test_noisy.py": 3.5},
+    }
+
+
 def test_serial_durations_record_every_module_total(tmp_path: Path) -> None:
     module = tmp_path / "tests" / "integration" / "test_slow.py"
     module.parent.mkdir(parents=True)
