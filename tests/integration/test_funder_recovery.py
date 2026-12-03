@@ -44,6 +44,308 @@ async def test_completed_resume_cannot_overwrite_later_charges(monkeypatch):
             await rebuild_funder(sessions, authority, fence, actor="qa", reason="invalid initialize", initial=True)
 
 
+async def test_bounded_recovery_renews_its_live_owner_without_multiplying_generations(monkeypatch):
+    from framework.budget import funder_rebuild as rebuild
+
+    monkeypatch.setattr(rebuild, "PAGE_SIZE", 1)
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        await record(await enroll(sessions, authority, fence, context))
+        await enroll(sessions, authority, fence, context)
+        await expire_operator_lease(sessions)
+        with pytest.raises(rebuild.RebuildPending) as pending:
+            await rebuild.rebuild_funder(sessions, authority, fence, actor="qa", reason="bounded", max_pages=1)
+        run_id = pending.value.run_id
+        guard = fence.prefix + ":recovery"
+        for page in range(2):
+            # Advance this owned lease near its deadline without a wall-clock sleep.
+            async with sessions() as session:
+                deadline = await session.scalar(
+                    sa.text(
+                        "UPDATE funder_authorities SET lease_until=clock_timestamp()+interval '30 seconds' "
+                        "RETURNING lease_until"
+                    )
+                )
+                await session.commit()
+            await authority.redis.hset(guard, "until", str(int(deadline.timestamp()) - 5))
+            if page == 0:
+                with pytest.raises(rebuild.RebuildPending) as resumed:
+                    await rebuild.rebuild_funder(
+                        sessions, authority, fence, actor="qa", reason="bounded", resume_run_id=run_id, max_pages=1
+                    )
+                assert resumed.value.run_id == run_id
+            else:
+                target = await rebuild.rebuild_funder(
+                    sessions, authority, fence, actor="qa", reason="bounded", resume_run_id=run_id, max_pages=1
+                )
+            async with sessions() as session:
+                renewed = await session.scalar(sa.text("SELECT lease_until FROM funder_authorities"))
+            assert (renewed - deadline).total_seconds() > 500
+            assert int(await authority.redis.hget(guard, "until")) == int(renewed.timestamp()) - 5
+            if page == 0:
+                owner = await authority.redis.hgetall(guard)
+                assert (
+                    await authority.redis.eval(
+                        rebuild._BEGIN,
+                        3,
+                        guard,
+                        fence.state_key,
+                        fence.prefix + ":generation:" + owner["generation"] + ":build",
+                        owner["epoch"],
+                        owner["token"],
+                        owner["generation"],
+                        int(owner["until"]) - 5,
+                        "ignored-replayed-checksum",
+                        0,
+                        0,
+                        0,
+                    )
+                    == "existing"
+                )
+                assert await authority.redis.hgetall(guard) == owner
+        state = await authority.read(target)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_rebuild_runs")) == 2
+        # A completed resume may finish a lost OPEN, but cannot prolong ownership.
+        await rebuild.rebuild_funder(sessions, authority, target, actor="qa", reason="lost open", resume_run_id=run_id)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT lease_until FROM funder_authorities")) == renewed
+
+
+@pytest.mark.parametrize(
+    "ownership_change",
+    ["lease_until=clock_timestamp()-interval '1 second'", "epoch=epoch+1", "opening_revision=opening_revision+1"],
+)
+async def test_resume_cannot_renew_expired_or_superseded_ownership(monkeypatch, ownership_change):
+    from framework.budget import funder_rebuild as rebuild
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        await enroll(sessions, authority, fence, context)
+        await expire_operator_lease(sessions)
+        with pytest.raises(rebuild.RebuildPending) as pending:
+            await rebuild.rebuild_funder(sessions, authority, fence, actor="qa", reason="bounded", max_pages=1)
+        async with sessions() as session:
+            before = (
+                (await session.execute(sa.text(f"UPDATE funder_authorities SET {ownership_change} RETURNING *")))
+                .mappings()
+                .one()
+            )
+            await session.commit()
+        guard = await authority.redis.hgetall(fence.prefix + ":recovery")
+        with pytest.raises(AuthorityUnavailable, match="current unexpired rebuild lease"):
+            await rebuild.rebuild_funder(
+                sessions, authority, fence, actor="qa", reason="stale resume", resume_run_id=pending.value.run_id
+            )
+        async with sessions() as session:
+            assert (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one() == before
+        assert await authority.redis.hgetall(fence.prefix + ":recovery") == guard
+
+
+async def test_worker_retires_abandoned_generations_only_after_audited_replacement(monkeypatch):
+    from framework.budget import funder_rebuild as rebuild
+    from framework.budget.funder_retirement import retire_due_funder_generations
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        attempt = await enroll(sessions, authority, fence, context)
+        await record(attempt)
+        await enroll(sessions, authority, fence, context)
+        await expire_operator_lease(sessions)
+        with pytest.raises(rebuild.RebuildPending):
+            await rebuild.rebuild_funder(sessions, authority, fence, actor="qa", reason="abandoned", max_pages=1)
+        assert await retire_due_funder_generations(sessions, authority, limit=1) == "idle"
+        await expire_operator_lease(sessions)
+        target = await rebuild.rebuild_funder(sessions, authority, fence, actor="qa", reason="replacement")
+        assert await retire_due_funder_generations(sessions, authority, limit=1) == "idle"
+        await expire_operator_lease(sessions)
+        pattern = fence.prefix + ":generation:*"
+        before = {key async for key in authority.redis.scan_iter(match=pattern)}
+        async with sessions() as session:
+            await session.execute(sa.text("UPDATE funder_authorities SET opening_revision=opening_revision+1"))
+            await session.commit()
+        assert await retire_due_funder_generations(sessions, authority, limit=1) == "idle"
+        assert {key async for key in authority.redis.scan_iter(match=pattern)} == before
+        async with sessions() as session:
+            await session.execute(sa.text("UPDATE funder_authorities SET opening_revision=opening_revision-1"))
+            await session.commit()
+        for _ in range(12):
+            outcome = await retire_due_funder_generations(sessions, authority, limit=1)
+            after = {key async for key in authority.redis.scan_iter(match=pattern)}
+            # One binding, one correction and at most one build key per page.
+            assert len(before - after) <= 3
+            assert before >= after
+            before = after
+            if outcome == "idle":
+                break
+        else:
+            pytest.fail("Obsolete receipt retirement did not finish its bounded pages")
+        assert len(after) == 3  # Two current receipts and their current build checkpoint.
+        assert all(f":generation:{target.generation}:" in key for key in after)
+        state = await authority.read(target)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 2
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_delivery_events")) == 1
+            assert (
+                await session.scalar(sa.text("SELECT delivered_generation FROM funder_delivery_events"))
+                == target.generation
+            )
+
+
+async def test_full_cache_recovers_at_fixed_capacity_and_repeated_rebuilds_plateau(monkeypatch):
+    from redis.exceptions import OutOfMemoryError
+
+    from framework.budget import funder_retirement as retirement
+    from framework.budget.funder_delivery import fence_from_row
+    from framework.budget.funder_rebuild import RebuildPending
+    from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR, reconcile_due_funders
+    from framework.workers import funder_recovery_worker as worker
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        await record(await enroll(sessions, authority, fence, context))
+        await enroll(sessions, authority, fence, context)
+        # Enough obsolete receipts to reclaim both dataset space and the fixed
+        # command/script overhead of a fresh worker; the limit never increases.
+        abandoned_generations = 256
+        for _ in range(abandoned_generations):
+            await expire_operator_lease(sessions)
+            with pytest.raises(RebuildPending):
+                await rebuild_funder(
+                    sessions, authority, fence, actor=RECONCILIATION_ACTOR, reason="interrupted", max_pages=1
+                )
+        await expire_operator_lease(sessions)
+        redis = authority.redis
+        guard = fence.prefix + ":recovery"
+        await redis.hset(guard, "until", str(int((await redis.time())[0]) - 1))
+        original_limit = (await redis.config_get("maxmemory"))["maxmemory"]
+        memory = await redis.info("memory")
+        fixed_limit = memory["used_memory"] - memory["mem_not_counted_for_evict"] - 65536
+        await redis.config_set("maxmemory", fixed_limit)
+        try:
+            with pytest.raises(OutOfMemoryError):
+                await redis.set("retention-probe", "must-not-fit")
+            # A newly started worker must be able to connect even while writes fail.
+            async with FunderRedisAuthority.connect(os.environ["BUDGET_TEST_REDIS_URL"], max_connections=2):
+                pass
+            # Production kept advancing durable owners after Redis BEGIN writes
+            # failed. The retained Redis closure can belong to an older epoch.
+            for _ in range(2):
+                await expire_operator_lease(sessions)
+                with pytest.raises(OutOfMemoryError):
+                    await rebuild_funder(
+                        sessions, authority, fence, actor=RECONCILIATION_ACTOR, reason="OOM before Redis BEGIN"
+                    )
+            async with sessions() as session:
+                deadline = await session.scalar(
+                    sa.text(
+                        "UPDATE funder_authorities SET lease_until=clock_timestamp()+interval '30 seconds' "
+                        "RETURNING lease_until"
+                    )
+                )
+                run_id = await session.scalar(sa.text("SELECT lease_token FROM funder_authorities"))
+                await session.commit()
+            with pytest.raises(OutOfMemoryError):
+                await rebuild_funder(
+                    sessions,
+                    authority,
+                    fence,
+                    actor=RECONCILIATION_ACTOR,
+                    reason="OOM resume must not renew",
+                    resume_run_id=run_id,
+                )
+            async with sessions() as session:
+                assert await session.scalar(sa.text("SELECT lease_until FROM funder_authorities")) == deadline
+            await expire_operator_lease(sessions)
+            monkeypatch.setattr(retirement, "RECLAIM_MAX_PAGES", 1, raising=False)
+            monkeypatch.setattr(worker, "get_async_session", sessions)
+            before = {key async for key in redis.scan_iter(match=fence.prefix + ":generation:*")}
+            token = worker._authority.set(authority)
+            try:
+                result = await worker.handle_funder_hourly_reconciliation("budget-disposable", {})
+            finally:
+                worker._authority.reset(token)
+            assert result == {"generation_retirement": "reclaiming"}
+            after = {key async for key in redis.scan_iter(match=fence.prefix + ":generation:*")}
+            assert len(before - after) <= 201
+            # Reclamation does not allocate another reconstruction or acknowledge evidence.
+            async with sessions() as session:
+                assert (
+                    await session.scalar(sa.text("SELECT count(*) FROM funder_rebuild_runs"))
+                    == abandoned_generations + 3
+                )
+                assert await session.scalar(sa.text("SELECT delivered_generation FROM funder_delivery_events")) is None
+            for _ in range(abandoned_generations + 3):
+                if await retirement.retire_due_funder_generations(sessions, authority) != "reclaiming":
+                    break
+            else:
+                pytest.fail("Closed obsolete generations did not drain")
+            assert await reconcile_due_funders(sessions, authority) == {"checkpointed": 1}
+            assert await reconcile_due_funders(sessions, authority) == {"recovered": 1}
+            # Several further recoveries must finish and return to one retained generation.
+            for _ in range(3):
+                async with sessions() as session:
+                    row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+                current = fence_from_row(row)
+                assert (await authority.read(current)).reserved_usd == 1
+                await expire_operator_lease(sessions)
+                await retirement.retire_due_funder_generations(sessions, authority)
+                keys = [key async for key in redis.scan_iter(match=fence.prefix + ":generation:*")]
+                assert len(keys) == 3
+                assert (await redis.config_get("maxmemory"))["maxmemory"] == str(fixed_limit)
+                target = await rebuild_funder(sessions, authority, current, actor="qa", reason="repeat recovery")
+                state = await authority.read(target)
+                assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
+            await expire_operator_lease(sessions)
+            await retirement.retire_due_funder_generations(sessions, authority)
+            assert len([key async for key in redis.scan_iter(match=fence.prefix + ":generation:*")]) == 3
+        finally:
+            await redis.config_set("maxmemory", original_limit)
+            await redis.delete("retention-probe")
+
+
+@pytest.mark.parametrize("closure", ["lost", "wrong-token", "unknown-run", "wrong-generation", "unexpired"])
+async def test_closed_reclamation_requires_absent_or_matching_expired_redis_state(monkeypatch, closure):
+    from framework.budget.funder_delivery import fence_from_row
+    from framework.budget.funder_rebuild import RebuildPending
+    from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR, reconcile_due_funders
+    from framework.budget.funder_retirement import retire_due_funder_generations
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        await record(await enroll(sessions, authority, fence, context))
+        await enroll(sessions, authority, fence, context)
+        await expire_operator_lease(sessions)
+        with pytest.raises(RebuildPending):
+            await rebuild_funder(
+                sessions, authority, fence, actor=RECONCILIATION_ACTOR, reason="interrupted", max_pages=1
+            )
+        await expire_operator_lease(sessions)
+        redis = authority.redis
+        guard = fence.prefix + ":recovery"
+        if closure == "lost":
+            await redis.delete(guard, fence.state_key)
+            assert await retire_due_funder_generations(sessions, authority) == "completed"
+            assert await reconcile_due_funders(sessions, authority) == {"checkpointed": 1}
+            assert await reconcile_due_funders(sessions, authority) == {"recovered": 1}
+            async with sessions() as session:
+                row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+            state = await authority.read(fence_from_row(row))
+            assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
+        else:
+            if closure == "wrong-token":
+                await redis.hset(guard, mapping={"token": str(uuid.uuid4()), "until": "1"})
+            elif closure == "unknown-run":
+                token = str(uuid.uuid4())
+                await redis.hset(guard, mapping={"token": token, "until": "1"})
+                await redis.hset(fence.state_key, "blocked", token)
+            elif closure == "wrong-generation":
+                await redis.hset(guard, mapping={"generation": str(uuid.uuid4()), "until": "1"})
+            before = {key async for key in redis.scan_iter(match=fence.prefix + ":generation:*")}
+            with pytest.raises(AuthorityUnavailable, match="matching expired Redis closure"):
+                await retire_due_funder_generations(sessions, authority)
+            assert {key async for key in redis.scan_iter(match=fence.prefix + ":generation:*")} == before
+            async with sessions() as session:
+                assert await session.scalar(sa.text("SELECT delivered_generation FROM funder_delivery_events")) is None
+
+
 async def test_outcome_committing_after_rebuild_cutoff_delivers_to_new_generation(monkeypatch):
     from framework.budget import funder_rebuild as rebuild
 

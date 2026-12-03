@@ -5,14 +5,36 @@ checkpoints and the current generation (including unknown exposure) are retained
 """
 
 from dataclasses import replace
+import time
 import uuid
 
 import sqlalchemy as sa
 
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import SessionFactory, bounded_session, require_batch, require_tenant
+from framework.budget.funder_delivery import (
+    SessionFactory,
+    bounded_session,
+    fence_from_row,
+    require_batch,
+    require_tenant,
+)
 from framework.budget.funder_rebuild import require_recovery_role
 from framework.database.connection import get_current_tenant
+
+RECLAIM_MAX_PAGES = 64
+RECLAIM_SECONDS = 5
+
+# A closed, expired owner cannot serve admission or finish its snapshot. Its
+# obsolete predecessors can be removed from retained SQL evidence before a new
+# snapshot allocates space. Active authorities still need a covering certificate.
+_RETIRABLE = """
+    a.lease_until<clock_timestamp() AND r.previous_generation<>r.generation
+    AND r.previous_generation<>a.generation AND r.epoch<=c.epoch
+    AND ((a.status='active' AND c.completed_at IS NOT NULL
+        AND c.opening_revision=a.opening_revision AND r.event_cutoff<=c.event_cutoff
+        AND r.enrollment_cutoff<=c.enrollment_cutoff AND r.event_cutoff<=a.replay_cutoff)
+      OR (a.status='rebuilding' AND c.completed_at IS NULL))
+"""
 
 
 async def retire_funder_generation(
@@ -23,10 +45,11 @@ async def retire_funder_generation(
     run_id: uuid.UUID,
     limit: int = 100,
 ) -> bool:
-    """One page per invocation, <=202 same-slot keys, no SCAN or financial TTL.
+    """One page per invocation, <=201 same-slot keys, no SCAN or financial TTL.
 
-    A completed rebuild is the replacement proof. The operator lease must expire
-    first, so delayed old rebuild commands cannot recreate retired receipts.
+    Active authorities require a completed covering replacement. A closed,
+    expired reconstruction may reclaim its obsolete predecessors first, without
+    acknowledging any financial outcome. SQL evidence and current keys remain.
     Repeated or concurrent pages delete exactly the same obsolete keys.
     """
     require_batch(limit)
@@ -37,14 +60,20 @@ async def retire_funder_generation(
         run = (
             (
                 await session.execute(
-                    sa.text("""
-                SELECT r.*, a.generation AS current_generation FROM funder_rebuild_runs r
+                    sa.text(
+                        """
+                SELECT r.*, a.generation AS current_generation, a.epoch AS current_epoch,
+                    a.lease_until AS current_lease_until,
+                    a.status='active' AS replacement_ready
+                FROM funder_rebuild_runs r
                 JOIN funder_authorities a USING(subject_key, period_start)
+                JOIN funder_rebuild_runs c ON c.run_id=a.lease_token AND c.generation=a.generation
+                    AND c.epoch=a.epoch
                 WHERE r.run_id=:run AND a.tenant_name=:tenant AND a.subject_key=:subject
-                  AND a.period_start=:period AND r.completed_at IS NOT NULL
-                  AND r.epoch<=a.epoch AND r.event_cutoff<=a.replay_cutoff AND a.status='active'
-                  AND a.lease_until < clock_timestamp()
-            """),
+                  AND a.period_start=:period AND
+            """
+                        + _RETIRABLE
+                    ),
                     {"run": run_id, "tenant": tenant, "subject": fence.subject_key, "period": fence.period_start},
                 )
             )
@@ -52,9 +81,7 @@ async def retire_funder_generation(
             .one_or_none()
         )
         if run is None or run["current_generation"] != fence.generation:
-            raise AuthorityUnavailable("Retirement requires the current audited replacement and expired operator lease")
-        if run["previous_generation"] == run["generation"]:
-            raise AuthorityUnavailable("Initialization does not authorize deleting the active generation")
+            raise AuthorityUnavailable("Retirement requires current expired ownership and safe replacement state")
         if run["retired_at"] is not None:
             return True
         bindings = (
@@ -100,6 +127,61 @@ async def retire_funder_generation(
     # A newer rebuild can only make this older generation more obsolete. It never
     # makes an old UUID active again. Ordinary engine writes carry the generation.
     old = replace(fence, generation=run["previous_generation"])
+    if not run["replacement_ready"]:
+        # These reads and UNLINK remain available at Redis maxmemory. Never use
+        # an allocating script, reset a balance, or reopen admission to reclaim.
+        async with authority.redis.pipeline(transaction=False) as pipe:
+            pipe.hmget(fence.prefix + ":recovery", "epoch", "token", "generation", "until")
+            pipe.hget(fence.state_key, "blocked")
+            pipe.exists(fence.state_key)
+            pipe.time()
+            guard, blocked, state_exists, clock = await pipe.execute()
+        epoch, token, generation, deadline = guard
+        # After Redis state loss, no authority can admit work. The durable
+        # expired deadline also fences delayed BEGINs, so absent closure keys
+        # must not prevent reconstruction from the retained SQL ledger.
+        state_lost = guard == [None, None, None, None] and not state_exists
+        if state_lost:
+            if run["current_lease_until"].timestamp() > clock[0]:
+                raise AuthorityUnavailable("Reclamation requires expired ownership on both clocks")
+        elif (
+            not epoch
+            or not epoch.isascii()
+            or not epoch.isdecimal()
+            or int(epoch) > run["current_epoch"]
+            or blocked != token
+            or not deadline
+            or not deadline.isascii()
+            or not deadline.isdecimal()
+            or int(deadline) > clock[0]
+        ):
+            raise AuthorityUnavailable("Reclamation requires the matching expired Redis closure")
+        else:
+            # OOM may have prevented BEGIN for newer SQL owners. The older
+            # expired Redis closure must still identify a retained durable run.
+            try:
+                owner_token, owner_generation = uuid.UUID(token), uuid.UUID(generation)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise AuthorityUnavailable("Reclamation requires the matching expired Redis closure") from exc
+            if str(owner_token) != token or str(owner_generation) != generation:
+                raise AuthorityUnavailable("Reclamation requires the matching expired Redis closure")
+            async with bounded_session(sessions) as session:
+                known = await session.scalar(
+                    sa.text("""
+                    SELECT EXISTS(SELECT FROM funder_rebuild_runs WHERE subject_key=:subject
+                        AND period_start=:period AND run_id=:token
+                        AND epoch=:epoch AND generation=:generation)
+                """),
+                    {
+                        "subject": fence.subject_key,
+                        "period": fence.period_start,
+                        "token": owner_token,
+                        "epoch": int(epoch),
+                        "generation": owner_generation,
+                    },
+                )
+            if not known:
+                raise AuthorityUnavailable("Reclamation requires the matching expired Redis closure")
     keys = [old.attempt_key(row["attempt_id"]) for row in bindings]
     keys += [old.correction_key(row["event_id"]) for row in events if row["previous_digest"] is not None]
     done = len(bindings) < limit and len(events) < limit
@@ -110,19 +192,20 @@ async def retire_funder_generation(
     async with bounded_session(sessions) as session:
         # Remove cutoff-covered intents from the due index in bounded pages.
         # Post-cutoff outcomes must still be delivered; never acknowledge those.
-        await session.execute(
-            sa.text("""
+        if run["replacement_ready"]:
+            await session.execute(
+                sa.text("""
             UPDATE funder_delivery_events SET delivered_generation=:generation,
                 claim_token=NULL, claim_until=NULL
             WHERE event_id=ANY(CAST(:ids AS uuid[])) AND sequence<=:cutoff
               AND delivered_generation IS NULL
         """),
-            {
-                "generation": run["generation"],
-                "ids": [row["event_id"] for row in events],
-                "cutoff": run["event_cutoff"],
-            },
-        )
+                {
+                    "generation": run["current_generation"],
+                    "ids": [row["event_id"] for row in events],
+                    "cutoff": run["event_cutoff"],
+                },
+            )
         await session.execute(
             sa.text("""
             UPDATE funder_rebuild_runs SET
@@ -140,3 +223,50 @@ async def retire_funder_generation(
         )
         await session.commit()
     return done
+
+
+async def retire_due_funder_generations(
+    sessions: SessionFactory, authority: FunderRedisAuthority, *, limit: int = 100
+) -> str:
+    """Drain closed predecessors before reconstruction; active cleanup stays one page."""
+    require_batch(limit)
+    tenant = get_current_tenant()
+    require_tenant(tenant)
+    deadline = time.monotonic() + RECLAIM_SECONDS
+    reclaimed = False
+    for _ in range(RECLAIM_MAX_PAGES):
+        async with bounded_session(sessions) as session:
+            await require_recovery_role(session)
+            row = (
+                (
+                    await session.execute(
+                        sa.text(
+                            """
+                SELECT a.*,r.run_id FROM funder_rebuild_runs r
+                JOIN funder_authorities a USING(subject_key,period_start)
+                JOIN funder_rebuild_runs c ON c.run_id=a.lease_token AND c.generation=a.generation
+                    AND c.epoch=a.epoch
+                WHERE a.tenant_name=:tenant AND r.retired_at IS NULL AND
+            """
+                            + _RETIRABLE
+                            + """
+                ORDER BY r.started_at,r.run_id LIMIT 1
+            """
+                        ),
+                        {"tenant": tenant},
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            return "completed" if reclaimed else "idle"
+        done = await retire_funder_generation(
+            sessions, authority, fence_from_row(row), run_id=row["run_id"], limit=limit
+        )
+        if row["status"] == "active":
+            return "completed" if done else "checkpointed"
+        reclaimed = True
+        if time.monotonic() >= deadline:
+            break
+    return "reclaiming"

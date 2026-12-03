@@ -23,6 +23,7 @@ from framework.budget.funder_enrollment_requests import reconcile_requested_fund
 from framework.budget.funder_period_retirement import retire_closed_funder_receipts
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
 from framework.budget.funder_reconciliation import reconcile_due_funders
+from framework.budget.funder_retirement import retire_due_funder_generations
 from framework.budget.funder_rollover import roll_over_due_funders
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.initialization_status import inspect_budget_initialization
@@ -178,6 +179,9 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
     Each step is isolated: a failed enrollment or diagnostic is logged and reported in the result without
     undoing the steps around it.
     """
+    generations = await retire_due_funder_generations(get_async_session, _authority.get())
+    if generations == "reclaiming":
+        return {"generation_retirement": generations}
     users = await _reconcile_user_counters(tenant_id)
     runs = await _reconcile_run_counters(tenant_id)
     try:
@@ -242,6 +246,7 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
         "rollover": rollover,
         "reconciliation": reconciliation,
         "receipt_retirement": retirement,
+        "generation_retirement": generations,
     }
 
 
