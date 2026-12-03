@@ -1,26 +1,35 @@
 """Rehearse the candidate's migrations from each published baseline before the release is tagged.
 
 For every baseline the rehearsal downloads the published release, checks its bytes against its `core-release.json`,
-installs it and the candidate into separate clean environments outside the checkout, migrates a fresh disposable
-database to the baseline's head with the baseline's own `agentflow-migrate-tenants`, upgrades that database with the
-candidate's `agentflow-migrate-tenants`, and then starts the baseline's `agentflow-serve` on the upgraded database to
-see whether the previous version still becomes ready (`/ready`) on the new schema.
+installs it and the candidate into separate clean environments outside the checkout, and migrates a fresh disposable
+database to the baseline's head with the baseline's own `agentflow-migrate-tenants`. It then starts the baseline's
+`agentflow-serve` and populates the tenant through that version's own API (`populate.py`: users, agents,
+conversations with chat turns, memories, MCP servers, a skill, wiki pages, settings, a question set, budget rows and,
+with object storage, a knowledge base with ingested files and an attachment), and counts the rows of every table.
+It upgrades that populated database with the candidate's `agentflow-migrate-tenants`, counts again, starts the
+candidate's server and reads every seeded object back through its API, and finally starts the baseline's
+`agentflow-serve` on the upgraded database to see whether the previous version still becomes ready (`/ready`).
 
-A failed upgrade fails the rehearsal (the JSON is still written first). A baseline that cannot start on the new
-schema, or an applied revision that declares `backward_compatible = False`, only marks the cut migration-risky.
+A failed upgrade fails the rehearsal (the JSON is still written first), and so does seeded data the candidate cannot
+read back after the upgrade, or a baseline whose own API cannot be populated. A baseline that cannot start on the new
+schema, an applied revision that declares `backward_compatible = False`, or a table that lost rows only marks the cut
+migration-risky.
 
 Usage (the release cut runs this after building the candidate, with Postgres and Redis service containers):
 
     python scripts/release/rehearse.py --candidate-dir dist/release --baseline 0.3.0a214 [--baseline ...] \\
         --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \\
-        --redis-url redis://localhost:6379/0 --output dist/rehearsal.json
+        --redis-url redis://localhost:6379/0 [--s3-endpoint-url http://127.0.0.1:4566] --output dist/rehearsal.json
 
 Only the standard library is used: the script runs with the runner's plain `python`. It needs `uv` and an
-authenticated `gh` (GH_TOKEN) on PATH.
+authenticated `gh` (GH_TOKEN) on PATH, and this checkout (for `tests/stack_e2e/fake_llm_provider.py`, the scripted
+model the seeded chat turns and knowledge-base embeddings use; nothing leaves the host). Without `--s3-endpoint-url`
+the knowledge base and attachment are not seeded and the report says so.
 """
 
 import argparse
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
@@ -36,6 +45,11 @@ import time
 import urllib.error
 from urllib.parse import urlsplit, urlunsplit
 import urllib.request
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.release import populate  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 RELEASE_REPOSITORY = "esconsulting-io/agentflow"
@@ -80,6 +94,42 @@ RECREATE_DATABASE = (
     "    if sys.argv[2] == 'create':\n"
     "        conn.execute(sql.SQL('CREATE DATABASE {}').format(name))\n"
 )
+# Rows per table in the tenant database, to compare before and after the upgrade.
+TABLE_COUNTS = (
+    "import json, os, psycopg\n"
+    "from psycopg import sql\n"
+    "with psycopg.connect(os.environ['REHEARSAL_DATABASE_URL']) as conn:\n"
+    "    tables = [row[0] for row in conn.execute(\n"
+    "        \"SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename\")]\n"
+    "    count = sql.SQL('SELECT count(*) FROM {}')\n"
+    "    print(json.dumps({t: conn.execute(count.format(sql.Identifier(t))).fetchone()[0] for t in tables}))\n"
+)
+# Run by the baseline's interpreter: a KB row made by that release's own model, for releases whose create route fails.
+CREATE_KB_ROW = (
+    "import asyncio, os, sys\n"
+    "from config.settings import DEFAULT_EMBEDDING_MODEL\n"
+    "from framework.knowledge.kb_config import KnowledgeBaseSettings\n"
+    "from framework.knowledge.knowledge_base import KnowledgeBase\n"
+    "from framework.database.connection import close_database, tenant_context\n"
+    "async def main():\n"
+    "    async with tenant_context(os.environ['TENANT']):\n"
+    "        config = {'embedding_model': DEFAULT_EMBEDDING_MODEL}\n"
+    "        settings = KnowledgeBaseSettings.model_validate(config, strict=False)\n"
+    "        kb = KnowledgeBase(sys.argv[1], 'Seeded by the migration rehearsal', tenant=os.environ['TENANT'],\n"
+    "                           settings=settings, is_public=True)\n"
+    "        print(await kb.save_to_database())\n"
+    "    await close_database()\n"
+    "asyncio.run(main())\n"
+)
+ENSURE_BUCKET = (
+    "import asyncio, os\n"
+    "from framework.services.s3_service import S3Service\n"
+    "asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())\n"
+)
+# Fixed, development-only key for the seeded tenant's encrypted columns (the stack e2e uses the same).
+REHEARSAL_ENCRYPTION_KEY = "0123456789abcdef" * 4  # pragma: allowlist secret
+FAKE_PROVIDER_DIR = REPOSITORY / "tests" / "stack_e2e"
+
 DATABASE_REVISION = (
     "import os, psycopg\n"
     "with psycopg.connect(os.environ['REHEARSAL_DATABASE_URL']) as conn:\n"
@@ -161,11 +211,16 @@ def verify_release_files(directory: Path, *, version: str | None = None) -> tupl
 
 
 def classify(baselines: Sequence[Mapping]) -> dict[str, object]:
-    """Fail on any failed upgrade; mark risky when a rehearsed baseline cannot run on the upgraded schema."""
-    failed = any(baseline["upgrade"] != "passed" for baseline in baselines)
+    """Fail on a failed upgrade or lost seeded data; mark risky when a baseline cannot run on the upgraded schema,
+    applies a revision declared not backward compatible, or leaves a table with fewer rows."""
+    failed = any(baseline["upgrade"] != "passed" or baseline.get("data_check") == "failed" for baseline in baselines)
     risky = any(
         baseline["upgrade"] == "passed"
-        and (baseline["previous_starts_on_new_schema"] is not True or baseline["backward_incompatible_revisions"])
+        and (
+            baseline["previous_starts_on_new_schema"] is not True
+            or baseline["backward_incompatible_revisions"]
+            or (baseline.get("row_changes") or {}).get("tables_with_fewer_rows")
+        )
         for baseline in baselines
     )
     return {"result": "failed" if failed else "passed", "migration_risky": risky}
@@ -200,13 +255,17 @@ def render_summary(report: Mapping) -> str:
         return "\n".join(lines) + "\n"
     lines += [
         "",
-        "| Baseline | Baseline head | Upgrade | Previous starts on new schema | Seconds | Detail |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Baseline | Baseline head | Seeded through its API | Upgrade | Seeded data after upgrade "
+        "| Previous starts on new schema | Seconds | Detail |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for baseline in baselines:
         starts = baseline["previous_starts_on_new_schema"]
+        seeded = baseline.get("seeded")
         lines.append(
-            f"| {baseline['version']} | `{baseline['baseline_head']}` | {baseline['upgrade']} | "
+            f"| {baseline['version']} | `{baseline['baseline_head']}` | "
+            f"{populate.summarize(seeded) if seeded else 'nothing (empty database)'} | {baseline['upgrade']} | "
+            f"{baseline.get('data_check', 'not-run')} | "
             f"{'n/a' if starts is None else 'yes' if starts else 'no'} | {baseline['duration_seconds']} | "
             f"{_cell(baseline['detail'])} |"
         )
@@ -276,8 +335,12 @@ def download_release(version: str, destination: Path, *, repository: str, log: P
 
 
 def install(release_dir: Path, wheel: Path, venv: Path, *, python_version: str, log: Path) -> None:
-    """`uv venv` + `uv pip install -r core-requirements.txt <wheel>` + `uv pip check`, as release-cut.yml does."""
-    env = dict(os.environ)
+    """`uv venv` + `uv pip install -r core-requirements.txt <wheel>` + `uv pip check`, as release-cut.yml does.
+
+    Each release installs exactly as published: `UV_NO_CONFIG` keeps this checkout's `[tool.uv]` settings (such as
+    `constraint-dependencies` raised for a CVE after an older release was cut) out of its resolution.
+    """
+    env = dict(os.environ, UV_NO_CONFIG="1")
     _run(["uv", "venv", "--python", python_version, venv], log=log, env=env, what="Creating a venv")
     python = venv / "bin" / "python"
     _run(
@@ -377,35 +440,37 @@ def _ready(port: int) -> tuple[bool, str]:
     return False, f"HTTP {status}: {reason or body[:200]}"
 
 
-def start_check(
-    baseline: Installed, tenant: str, *, admin_url: str, redis_url: str, work: Path, log: Path, timeout: float
-) -> tuple[bool, str]:
-    """Start the baseline's `agentflow-serve` on the upgraded database and wait for `/ready` to say ready."""
+@contextlib.contextmanager
+def serve(release: Installed, env: Mapping[str, str], *, work: Path, log: Path, timeout: float) -> Iterator[str]:
+    """Run `release`'s `agentflow-serve` until `/ready`; yield its base URL, then stop it.
+
+    Raises RehearsalError when it exits or is not ready within `timeout`.
+    """
     port = _free_port()
-    env = runtime_env(os.environ, DATABASE_URL=database_url(admin_url, tenant), TENANT=tenant, REDIS_URL=redis_url)
     log.parent.mkdir(parents=True, exist_ok=True)
-    command = [str(baseline.command("agentflow-serve")), "--host", "127.0.0.1", "--port", str(port)]
+    command = [str(release.command("agentflow-serve")), "--host", "127.0.0.1", "--port", str(port)]
     with log.open("a") as stream:
         stream.write(f"$ {' '.join(command)}\n")
         stream.flush()
-        process = subprocess.Popen(
-            command,
-            env=env,
-            cwd=work,
-            stdout=stream,
-            stderr=subprocess.STDOUT,
-        )
+        process = subprocess.Popen(command, env=dict(env), cwd=work, stdout=stream, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + timeout
             last = "not started"
-            while time.monotonic() < deadline:
+            while True:
                 if process.poll() is not None:
-                    return False, f"agentflow-serve exited ({process.returncode}) before ready:\n{log_tail(log)}"
+                    raise RehearsalError(
+                        f"agentflow-serve {release.version} exited ({process.returncode}) before ready:\n"
+                        + log_tail(log)
+                    )
                 ready, last = _ready(port)
                 if ready:
-                    return True, f"agentflow-serve {baseline.version} reported /ready on the upgraded schema"
+                    break
+                if time.monotonic() >= deadline:
+                    raise RehearsalError(
+                        f"agentflow-serve {release.version} not ready after {timeout:.0f}s; last /ready: {last}"
+                    )
                 time.sleep(1)
-            return False, f"agentflow-serve {baseline.version} not ready after {timeout:.0f}s; last /ready: {last}"
+            yield f"http://127.0.0.1:{port}"
         finally:
             process.terminate()
             try:
@@ -413,6 +478,139 @@ def start_check(
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def start_check(
+    baseline: Installed, tenant: str, *, admin_url: str, redis_url: str, work: Path, log: Path, timeout: float
+) -> tuple[bool, str]:
+    """Start the baseline's `agentflow-serve` on the upgraded database and wait for `/ready` to say ready."""
+    env = runtime_env(os.environ, DATABASE_URL=database_url(admin_url, tenant), TENANT=tenant, REDIS_URL=redis_url)
+    try:
+        with serve(baseline, env, work=work, log=log, timeout=timeout):
+            return True, f"agentflow-serve {baseline.version} reported /ready on the upgraded schema"
+    except RehearsalError as exc:
+        return False, str(exc)
+
+
+def seed_env(
+    tenant: str, *, admin_url: str, redis_url: str, provider_url: str, s3_endpoint_url: str | None
+) -> dict[str, str]:
+    """A dev-bypass server for one tenant whose only model provider is the local scripted one."""
+    extra = {
+        "DATABASE_URL": database_url(admin_url, tenant),
+        "TENANT": tenant,
+        "TENANT_NAMES": tenant,
+        "DEV_TENANT_NAME": tenant,
+        "REDIS_URL": redis_url,
+        "LOCAL_DEVELOPMENT": "true",
+        "DEV_AUTH_BYPASS": "true",
+        "WORKER_MODE": "both",
+        "ENCRYPTION_KEY": REHEARSAL_ENCRYPTION_KEY,
+        "ANTHROPIC_API_KEY": "rehearsal-fake-anthropic",
+        "ANTHROPIC_API_BASE": provider_url,
+        "OPENAI_API_KEY": "rehearsal-fake-openai",
+        "OPENAI_BASE_URL": f"{provider_url}/v1",
+        "AWS_EC2_METADATA_DISABLED": "true",
+    }
+    if s3_endpoint_url:
+        extra.update(
+            S3_ENDPOINT_URL=s3_endpoint_url,
+            S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT="true",
+            S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS=urlsplit(s3_endpoint_url).hostname or "",
+            AWS_ACCESS_KEY_ID="test",
+            AWS_SECRET_ACCESS_KEY="test",  # pragma: allowlist secret
+            AWS_REGION="us-east-1",
+        )
+    return runtime_env(os.environ, **extra)
+
+
+@contextlib.contextmanager
+def fake_provider(candidate: Installed, *, work: Path, log: Path) -> Iterator[str]:
+    """The stack e2e's scripted LLM provider (Anthropic messages, OpenAI embeddings), run by the candidate's Python."""
+    port = _free_port()
+    command = [
+        str(candidate.python), "-m", "uvicorn", "--app-dir", str(FAKE_PROVIDER_DIR),
+        "fake_llm_provider:app", "--host", "127.0.0.1", "--port", str(port),
+    ]  # fmt: skip
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a") as stream:
+        process = subprocess.Popen(
+            command, env=runtime_env(os.environ), cwd=work, stdout=stream, stderr=subprocess.STDOUT
+        )
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                if process.poll() is not None:
+                    raise RehearsalError(f"the scripted provider exited ({process.returncode}):\n{log_tail(log)}")
+                with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=1):
+                    break
+                if time.monotonic() >= deadline:
+                    raise RehearsalError("the scripted provider did not listen within 60s")
+                time.sleep(0.5)
+            yield f"http://127.0.0.1:{port}"
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def table_counts(tool: Installed, url: str, *, work: Path, log: Path) -> dict[str, int]:
+    output = _run(
+        [tool.python, "-I", "-c", TABLE_COUNTS],
+        log=log,
+        env=runtime_env(os.environ, REHEARSAL_DATABASE_URL=url),
+        cwd=work,
+        what="Counting rows",
+    )
+    return json.loads(output.strip().splitlines()[-1])
+
+
+def compare_counts(before: Mapping[str, int], after: Mapping[str, int]) -> dict[str, object]:
+    """Tables that lost rows, and tables the upgrade dropped (with the rows they held)."""
+    shrunk = {
+        table: [count, after[table]] for table, count in before.items() if table in after and after[table] < count
+    }
+    dropped = {table: count for table, count in before.items() if table not in after}
+    return {"tables_with_fewer_rows": shrunk, "dropped_tables": dropped}
+
+
+def populate_baseline(
+    baseline: Installed, tenant: str, *, env: Mapping[str, str], storage: bool, work: Path, log: Path, timeout: float
+) -> dict[str, object]:
+    """Seed the tenant through the baseline's own server; returns the manifest `populate.verify` reads back."""
+    if storage:
+        _run(
+            [baseline.python, "-I", "-c", ENSURE_BUCKET], log=log, env=env, cwd=work, what="Creating the tenant bucket"
+        )
+
+    def create_kb_row(name: str) -> str:
+        output = _run(
+            [baseline.python, "-I", "-c", CREATE_KB_ROW, name], log=log, env=env, cwd=work, what="Creating the KB row"
+        )
+        return output.strip().splitlines()[-1]
+
+    with serve(baseline, env, work=work, log=log, timeout=timeout) as url:
+        try:
+            return populate.seed(populate.Api(url, tenant), storage=storage, create_kb_row=create_kb_row)
+        except populate.PopulateError as exc:
+            raise RehearsalError(str(exc)) from exc
+
+
+def verify_candidate(
+    candidate: Installed,
+    tenant: str,
+    manifest: Mapping,
+    *,
+    env: Mapping[str, str],
+    work: Path,
+    log: Path,
+    timeout: float,
+) -> list[str]:
+    with serve(candidate, env, work=work, log=log, timeout=timeout) as url:
+        return populate.verify(populate.Api(url, tenant), manifest)
 
 
 def rehearse_baseline(
@@ -423,6 +621,7 @@ def rehearse_baseline(
     args: argparse.Namespace,
     work: Path,
     logs: Path,
+    provider_url: str | None = None,
 ) -> dict[str, object]:
     """Rehearse one baseline and return its evidence; errors become a failed upgrade with the reason."""
     started = time.monotonic()
@@ -434,10 +633,15 @@ def rehearse_baseline(
         "previous_starts_on_new_schema": None,
         "applied_revisions": [],
         "backward_incompatible_revisions": [],
+        "seeded": None,
+        "data_check": "not-run",
+        "data_problems": [],
+        "row_changes": None,
         "detail": "",
         "duration_seconds": 0.0,
     }
-    tenant = f"rehearsal_{index}"
+    # Unique per run: the tenant's budget state lives in Redis too, and a reused name meets an earlier run's state.
+    tenant = f"rehearsal_{args.run_id}_{index}"
     log = logs / f"{version}.log"
     stage = "download"
     created = False
@@ -457,6 +661,27 @@ def rehearse_baseline(
         at = database_revision(candidate, tenant_url, work=work, log=log)
         if at != baseline.head:
             raise RehearsalError(f"after the baseline migration the database is at {at!r}, not {baseline.head!r}")
+        before = None
+        if provider_url is not None:
+            stage = "populating through the baseline's API"
+            env = seed_env(
+                tenant,
+                admin_url=args.admin_database_url,
+                redis_url=args.redis_url,
+                provider_url=provider_url,
+                s3_endpoint_url=args.s3_endpoint_url,
+            )
+            manifest = populate_baseline(
+                baseline,
+                tenant,
+                env=env,
+                storage=bool(args.s3_endpoint_url),
+                work=work,
+                log=log,
+                timeout=args.start_timeout,
+            )
+            evidence["seeded"] = manifest["counts"]
+            before = table_counts(candidate, tenant_url, work=work, log=log)
         stage = "upgrade plan"
         pending = pending_after(candidate, baseline.head, work=work, log=log)
         evidence["applied_revisions"] = [revision for revision, _ in pending]
@@ -467,6 +692,14 @@ def rehearse_baseline(
         if at != candidate.head:
             raise RehearsalError(f"after the candidate upgrade the database is at {at!r}, not {candidate.head!r}")
         evidence["upgrade"] = "passed"
+        if before is not None:
+            stage = "data check"
+            evidence["row_changes"] = compare_counts(before, table_counts(candidate, tenant_url, work=work, log=log))
+            problems = verify_candidate(
+                candidate, tenant, manifest, env=env, work=work, log=log, timeout=args.start_timeout
+            )
+            evidence["data_problems"] = problems
+            evidence["data_check"] = "failed" if problems else "passed"
         stage = "start check"
         if baseline.head == candidate.head:
             starts, reason = True, "same migration head; the upgrade applied no revisions"
@@ -483,6 +716,11 @@ def rehearse_baseline(
         evidence["previous_starts_on_new_schema"] = starts
         incompatible = evidence["backward_incompatible_revisions"]
         evidence["detail"] = reason + (f"; declared backward_compatible=False: {incompatible}" if incompatible else "")
+        if evidence["data_problems"]:
+            evidence["detail"] += f"; seeded data missing after the upgrade: {evidence['data_problems']}"
+        shrunk = (evidence["row_changes"] or {}).get("tables_with_fewer_rows")
+        if shrunk:
+            evidence["detail"] += f"; tables with fewer rows after the upgrade: {shrunk}"
     except (RehearsalError, OSError, ValueError, KeyError) as exc:
         evidence["detail"] = f"{stage}: {exc}"
     finally:
@@ -534,10 +772,21 @@ def rehearse(args: argparse.Namespace, work: Path) -> dict[str, object]:
         report = build_report(candidate_info, [])
         report["result"] = "failed"
         return report
-    evidence = [
-        rehearse_baseline(version, index, candidate, args=args, work=work, logs=logs)
-        for index, version in enumerate(baselines, start=1)
-    ]
+    candidate_info["populated"] = args.populate
+    with contextlib.ExitStack() as stack:
+        provider_url = None
+        if args.populate and baselines:
+            try:
+                provider_url = stack.enter_context(fake_provider(candidate, work=work, log=logs / "provider.log"))
+            except RehearsalError as exc:
+                candidate_info["error"] = f"scripted provider: {exc}"
+                report = build_report(candidate_info, [])
+                report["result"] = "failed"
+                return report
+        evidence = [
+            rehearse_baseline(version, index, candidate, args=args, work=work, logs=logs, provider_url=provider_url)
+            for index, version in enumerate(baselines, start=1)
+        ]
     return build_report(candidate_info, evidence)
 
 
@@ -559,8 +808,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--step-timeout", type=float, default=1800.0, help="seconds per migration run")
     parser.add_argument("--start-timeout", type=float, default=180.0, help="seconds to wait for /ready")
     parser.add_argument("--keep-databases", action="store_true", help="leave the rehearsal databases in place")
+    parser.add_argument(
+        "--s3-endpoint-url", help="S3-compatible storage (LocalStack) for the seeded knowledge base and attachment"
+    )
+    parser.add_argument(
+        "--no-populate",
+        dest="populate",
+        action="store_false",
+        help="upgrade an empty database (no seeding through the baseline's API, no data check)",
+    )
     args = parser.parse_args(argv)
     args.python = args.python or default_python()
+    args.run_id = uuid.uuid4().hex[:8]
     dedupe_baselines(args.baseline)
     if shutil.which("uv") is None:
         parser.error("uv must be on PATH")

@@ -8,7 +8,8 @@ name: Release cut
 #          suite and ran three working days on Syncly dev-next (input soak_evidence links where it ran).
 #
 # plan picks the version and refuses what the policy forbids; candidate builds and smoke-tests that exact commit and,
-# for rc and stable, rehearses migration upgrades from every supported prior version; tag records the evidence in an
+# for rc and stable, rehearses migration upgrades of a tenant populated through each supported prior version's own API
+# (scripts/release/rehearse.py) and checks the data survived; tag records the evidence in an
 # annotated tag that only the release App can create. The tag starts alpha-release.yml, which publishes the immutable
 # release. For rc and stable, release-pr opens "Release X.Y.Z", which writes CHANGELOG.md and moves main on.
 # dry_run runs plan, candidate and rehearsal and creates nothing.
@@ -174,7 +175,8 @@ jobs:
     # Service containers (the rehearsal's disposable Postgres) need a GitHub-hosted runner.
     runs-on: ubuntu-latest
     environment: release
-    timeout-minutes: 60
+    # The rehearsal populates, upgrades and reads back a tenant from each of up to seven baselines.
+    timeout-minutes: 120
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -264,6 +266,21 @@ jobs:
           echo "syncly=$pin" >> "$GITHUB_OUTPUT"
           echo "- Syncly pins \`$pin\`" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Start object storage for the rehearsal
+        # LocalStack S3, so the seeded tenant gets a file-backed knowledge base and an attachment, as stack e2e does.
+        if: needs.plan.outputs.channel != 'alpha'
+        run: |
+          set -euo pipefail
+          docker run -d --rm --name rehearsal-s3 -e SERVICES=s3 -e AWS_DEFAULT_REGION=us-east-1 \
+            -p 127.0.0.1:4566:4566 localstack/localstack:4.14.0 >/dev/null
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4566/_localstack/health | grep -Eq '"s3": *"(available|running)"'; then exit 0; fi
+            sleep 2
+          done
+          echo "LocalStack S3 did not become available" >&2
+          docker logs rehearsal-s3 | tail -40 >&2
+          exit 1
+
       - name: Rehearse upgrades from every supported prior version
         if: needs.plan.outputs.channel != 'alpha'
         env:
@@ -280,7 +297,8 @@ jobs:
           done
           python scripts/release/rehearse.py --candidate-dir dist/release "${args[@]}" \
             --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \
-            --redis-url redis://localhost:6379/0 --log-dir dist/rehearsal-logs --output dist/rehearsal.json
+            --redis-url redis://localhost:6379/0 --s3-endpoint-url http://127.0.0.1:4566 \
+            --log-dir dist/rehearsal-logs --output dist/rehearsal.json
 
       - uses: actions/upload-artifact@v7
         # The full e2e suite installs exactly these two files from this run.
@@ -291,6 +309,16 @@ jobs:
             dist/release/*.whl
             dist/release/core-requirements.txt
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        # A failed rehearsal still leaves its report and per-baseline logs.
+        if: failure() && needs.plan.outputs.channel != 'alpha'
+        with:
+          name: rehearsal-logs
+          path: |
+            dist/rehearsal.json
+            dist/rehearsal-logs/
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:

@@ -37,6 +37,9 @@ def risk_details(evidence: dict) -> list[str]:
         if incompatible:
             names = ", ".join(f"`{name}`" for name in incompatible)
             reasons.append(f"applies migrations declared not backward compatible: {names}")
+        shrunk = sorted((baseline.get("row_changes") or {}).get("tables_with_fewer_rows") or {})
+        if shrunk:
+            reasons.append(f"leaves fewer rows in {', '.join(f'`{name}`' for name in shrunk)}")
         if reasons:
             lines.append(f"From `{baseline['version']}`: {'; '.join(reasons)}.")
     return lines

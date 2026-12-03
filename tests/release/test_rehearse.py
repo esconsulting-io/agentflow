@@ -145,8 +145,11 @@ class SummaryTest(unittest.TestCase):
         summary = render_summary(report)
         self.assertIn("## Migration rehearsal for 0.3.0rc2: failed", summary)
         self.assertIn("Migration-risky: **yes**", summary)
-        self.assertIn("| 0.3.0rc1 | `0441_a` | passed | no | 12.5 | detail \\| with pipe |", summary)
-        self.assertIn("| 0.3.0a214 | `0441_a` | failed | n/a |", summary)
+        self.assertIn(
+            "| 0.3.0rc1 | `0441_a` | nothing (empty database) | passed | not-run | no | 12.5 | detail \\| with pipe |",
+            summary,
+        )
+        self.assertIn("| 0.3.0a214 | `0441_a` | nothing (empty database) | failed | not-run | n/a |", summary)
 
     def test_summary_keeps_only_the_first_line_of_a_long_detail(self):
         failed = evidence("0.3.0a214", upgrade="failed") | {"detail": "candidate upgrade: failed\n" + "log " * 200}

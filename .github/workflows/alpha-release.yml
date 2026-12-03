@@ -157,13 +157,26 @@ jobs:
             notes+="## ⚠️ Migration-risky"$'\n\n'
             notes+="Rolling back to an older release after upgrading to this one may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database."$'\n\n'
             notes+="$(jq -r '.evidence.rehearsal.baselines[]
-              | select(.upgrade == "passed" and ((.previous_starts_on_new_schema != true) or ((.backward_incompatible_revisions // []) | length > 0)))
+              | ((.row_changes.tables_with_fewer_rows // {}) | keys) as $shrunk
+              | select(.upgrade == "passed" and ((.previous_starts_on_new_schema != true) or ((.backward_incompatible_revisions // []) | length > 0) or ($shrunk | length > 0)))
               | "- From `\(.version)`: " + (if .previous_starts_on_new_schema != true then "the previous server does not start on the upgraded schema. " else "" end)
-                + (if ((.backward_incompatible_revisions // []) | length > 0) then "Applies migrations declared not backward compatible: " + ((.backward_incompatible_revisions | map("`" + . + "`")) | join(", ")) + "." else "" end)' "$manifest")"$'\n\n'
+                + (if ((.backward_incompatible_revisions // []) | length > 0) then "Applies migrations declared not backward compatible: " + ((.backward_incompatible_revisions | map("`" + . + "`")) | join(", ")) + ". " else "" end)
+                + (if ($shrunk | length > 0) then "Tables with fewer rows after the upgrade: " + ($shrunk | map("`" + . + "`") | join(", ")) + "." else "" end)
+              | rtrimstr(" ")' "$manifest")"$'\n\n'
           fi
           notes+="Core package from \`$GITHUB_SHA\`. Consumer deployment is separate."
           if [ "$schema" = 2 ]; then
-            notes+=$'\n\n'"Rehearsal: $(jq -r .evidence.rehearsal.result "$manifest") (upgrades from $(jq -r '[.evidence.rehearsal.baselines[].version] | join(", ")' "$manifest")). Full e2e: $(jq -r .evidence.e2e.result "$manifest"). Evidence: \`release-evidence.json\`."
+            notes+=$'\n\n'"Rehearsal: $(jq -r .evidence.rehearsal.result "$manifest"). Full e2e: $(jq -r .evidence.e2e.result "$manifest"). Evidence: \`release-evidence.json\`."
+            if [ "$(jq '.evidence.rehearsal.baselines // [] | length' "$manifest")" -gt 0 ]; then
+              # Each baseline populated a tenant through its own API; the upgrade then had to keep all of it readable.
+              notes+=$'\n\n'"| Upgraded from | Seeded through its API | Upgrade | Seeded data after upgrade | Previous version starts |"
+              notes+=$'\n'"| --- | --- | --- | --- | --- |"$'\n'
+              notes+="$(jq -r '.evidence.rehearsal.baselines[]
+                | "| `\(.version)` | "
+                  + (if .seeded then "\(.seeded.users) users, \(.seeded.agents) agents, \(.seeded.conversations) conversations (\(.seeded.chat_turns) turns), \(.seeded.memories) memories, \(.seeded.mcp_servers) MCP servers, \(.seeded.knowledge_bases) KB (\(.seeded.kb_files) files), \(.seeded.attachments) attachment" else "nothing (empty database)" end)
+                  + " | \(.upgrade) | \(.data_check // "not-run") | "
+                  + (if .previous_starts_on_new_schema == true then "yes" elif .previous_starts_on_new_schema == false then "no" else "n/a" end) + " |"' "$manifest")"
+            fi
             promoted="$(jq -r '.evidence.promotion.rc_tag // empty' "$manifest")"
             if [ -n "$promoted" ]; then notes+=$'\n\n'"Promoted from $promoted ($(jq -r .evidence.promotion.soak_evidence "$manifest"))."; fi
           fi

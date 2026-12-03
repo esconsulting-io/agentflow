@@ -115,6 +115,12 @@ class RiskDetailsTest(unittest.TestCase):
                         "backward_incompatible_revisions": ["0439_remove_mcp_credential_scope_policy"],
                     },
                     {"version": "0.3.0a200", "upgrade": "passed", "previous_starts_on_new_schema": False},
+                    {
+                        "version": "0.3.0a199",
+                        "upgrade": "passed",
+                        "previous_starts_on_new_schema": True,
+                        "row_changes": {"tables_with_fewer_rows": {"memories": [6, 4]}},
+                    },
                 ]
             },
         }
@@ -124,6 +130,7 @@ class RiskDetailsTest(unittest.TestCase):
                 "From `0.3.0a211`: applies migrations declared not backward compatible: "
                 "`0439_remove_mcp_credential_scope_policy`.",
                 "From `0.3.0a200`: the previous server does not start on the upgraded schema.",
+                "From `0.3.0a199`: leaves fewer rows in `memories`.",
             ],
         )
         self.assertEqual(risk_details({}), [])
