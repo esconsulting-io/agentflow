@@ -88,6 +88,31 @@ async def prepare_attempt_in_session(
     return attempt_id
 
 
+async def claim_prepared_attempt_in_session(
+    session: Any, *, attempt_id: uuid.UUID, tenant_id: str, usage_event_key: str
+) -> bool:
+    """Advance a prepared attempt exactly once, appending its dispatch transition atomically."""
+    _require_tenant(tenant_id)
+    claimed = await session.scalar(
+        sa.text("""
+            WITH transition AS (
+                INSERT INTO provider_attempt_transitions(attempt_id, phase, payload)
+                SELECT attempt_id, 'dispatchable', '{}'::jsonb
+                FROM provider_attempt_evidence
+                WHERE attempt_id=:id AND tenant_name=:tenant AND usage_event_key=:key
+                      AND phase='pre_dispatch'
+                FOR UPDATE
+                RETURNING attempt_id
+            )
+            UPDATE provider_attempt_evidence SET phase='dispatchable'
+            WHERE attempt_id IN (SELECT attempt_id FROM transition)
+            RETURNING attempt_id
+        """),
+        {"id": attempt_id, "tenant": tenant_id, "key": usage_event_key},
+    )
+    return claimed is not None
+
+
 async def transition_attempt_in_session(
     session: Any,
     *,
@@ -128,7 +153,7 @@ async def transition_attempt_in_session(
         funding = AttemptFundingEvidence.model_validate(dispatch["funding"])
         if event.tenant_name != tenant_id or event.usage_event_key != usage_event_key:
             raise ValueError("Attempt outcome identity mismatch")
-        if funding.attribute(event).to_payload() != event.to_payload():
+        if not funding.matches(event):
             raise ValueError("Attempt outcome differs from captured funding identity")
         if (event.price_snapshot.to_payload() if event.price_snapshot is not None else None) != dispatch.get(
             "price_snapshot"
@@ -147,28 +172,31 @@ async def transition_attempt_in_session(
             raise ValueError("Settled attempt requires measured charge evidence")
         if phase == "rejected" and (event.success or event.execution_charge is not None):
             raise ValueError("Rejected attempt cannot contain a paid outcome")
-    existing = (
-        await session.execute(
-            sa.text("SELECT payload FROM provider_attempt_transitions WHERE attempt_id = :id AND phase = :phase"),
-            {"id": params["id"], "phase": phase},
-        )
-    ).scalar_one_or_none()
-    if existing is not None:
-        if existing != payload:
-            raise ValueError("Attempt transition conflicts with immutable outcome")
-        return False
     if phase not in _NEXT[row["phase"]]:
+        # The locked, acyclic phase projection proves a forward transition has
+        # not happened before. Only a replay needs the prior immutable payload.
+        # Keep this a separate READ COMMITTED statement: a caller that waited
+        # for the attempt lock must see the preceding writer's committed row.
+        existing = (
+            await session.execute(
+                sa.text("SELECT payload FROM provider_attempt_transitions WHERE attempt_id = :id AND phase = :phase"),
+                {"id": params["id"], "phase": phase},
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if existing != payload:
+                raise ValueError("Attempt transition conflicts with immutable outcome")
+            return False
         raise ValueError(f"Invalid attempt transition from {row['phase']} to {phase}")
     await session.execute(
         sa.text(
+            "WITH transition AS ("
             "INSERT INTO provider_attempt_transitions(attempt_id, phase, payload) "
-            "VALUES (:id, :phase, CAST(:payload AS jsonb))"
+            "VALUES (:id, :phase, CAST(:payload AS jsonb)) RETURNING attempt_id"
+            ") UPDATE provider_attempt_evidence SET phase = :phase "
+            "WHERE attempt_id IN (SELECT attempt_id FROM transition)"
         ),
         {"id": params["id"], "phase": phase, "payload": json.dumps(payload, allow_nan=False)},
-    )
-    await session.execute(
-        sa.text("UPDATE provider_attempt_evidence SET phase = :phase WHERE attempt_id = :id"),
-        {"id": params["id"], "phase": phase},
     )
     from framework.budget.funder_delivery import append_funder_outcome_in_session
 

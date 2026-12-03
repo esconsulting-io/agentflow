@@ -13,7 +13,7 @@ from config.settings import DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY
 from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
 from framework.billing.errors import LLMUsageAccountingError
 from framework.billing.execution_charges import ExecutionCharge, canonical_decimal, require_exact_string
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload, _non_negative_cost
 from framework.billing.pricing import get_pricing_version
 from framework.billing.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
@@ -249,6 +249,11 @@ async def record_llm_usage_event(
             else {"kind": "none", "removed_tokens": 0}
         )
     captured_agent = getattr(provider_dispatch_attempt, "agent_attribution", None)
+    usage_identity = (
+        provider_dispatch_attempt.funding.usage_identity_for_tenant(tenant_id)
+        if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None
+        else {"user_id": get_usage_principal_id(), "principal_type": get_usage_principal_type()}
+    )
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=resolve_usage_event_key(usage_event_key),
         created_at=event_created_at
@@ -258,8 +263,7 @@ async def record_llm_usage_event(
             else datetime.now(timezone.utc)
         ),
         tenant_name=tenant_id,
-        user_id=get_usage_principal_id(),
-        principal_type=get_usage_principal_type(),
+        **usage_identity,
         agent_id=captured_agent.agent_id if captured_agent is not None else _resolve_usage_agent_id(context),
         agent_name=captured_agent.agent_name if captured_agent is not None else _resolve_usage_agent_name(context),
         conversation_id=conversation_id,
@@ -271,11 +275,11 @@ async def record_llm_usage_event(
         cached_tokens=cached_tokens,
         cache_write_tokens=cache_write_tokens,
         reasoning_tokens=reasoning_tokens,
-        input_cost_usd=input_cost_usd,
-        output_cost_usd=output_cost_usd,
-        cached_cost_usd=cached_cost_usd,
-        cache_write_cost_usd=cache_write_cost_usd,
-        total_cost_usd=total_cost_usd,
+        input_cost_usd=_non_negative_cost(input_cost_usd, "input_cost_usd"),
+        output_cost_usd=_non_negative_cost(output_cost_usd, "output_cost_usd"),
+        cached_cost_usd=_non_negative_cost(cached_cost_usd, "cached_cost_usd"),
+        cache_write_cost_usd=_non_negative_cost(cache_write_cost_usd, "cache_write_cost_usd"),
+        total_cost_usd=_non_negative_cost(total_cost_usd, "total_cost_usd"),
         pricing_version=pricing_version,
         pricing_basis=pricing_basis if pricing_basis is not None else {},
         duration_ms=duration_ms,
@@ -292,8 +296,6 @@ async def record_llm_usage_event(
         resolved_model_name=canonical_resolved_model,
         served_model_name=canonical_served_model or canonical_model,
     )
-    if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None:
-        usage_event = provider_dispatch_attempt.funding.attribute(usage_event)
     payload = usage_event.to_payload()
     usage_recorded = await _enqueue_llm_usage_event_payload(
         tenant_id=tenant_id,

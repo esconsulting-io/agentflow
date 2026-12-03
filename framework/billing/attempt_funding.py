@@ -1,7 +1,7 @@
 """Immutable call-time funding evidence; independent of the admission authority."""
 
 from dataclasses import replace
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -52,13 +52,31 @@ class AttemptFundingEvidence(BaseModel):
         return self
 
     def attribute(self, event: LlmUsageOutboxPayload) -> LlmUsageOutboxPayload:
-        if event.tenant_name != self.tenant_id:
+        return replace(event, **self.usage_identity_for_tenant(event.tenant_name))
+
+    def usage_identity_for_tenant(self, tenant_id: str) -> dict[str, Any]:
+        """Apply captured identity before constructing a usage receipt once."""
+        if tenant_id != self.tenant_id:
             raise ValueError("Attempt funding tenant does not match usage tenant")
-        event = replace(event, user_id=self.user_id, principal_type=self.principal_type)
+        return self._usage_identity()
+
+    def matches(self, event: LlmUsageOutboxPayload) -> bool:
+        """Compare captured attribution without reconstructing a validated receipt.
+
+        The usage boundary has already validated the whole event. Only the
+        captured identity changes during attribution; pricing, quantities and
+        receipt metadata must not be decoded/normalized again to compare it.
+        """
+        return event.tenant_name == self.tenant_id and all(
+            getattr(event, key) == value for key, value in self._usage_identity().items()
+        )
+
+    def _usage_identity(self) -> dict[str, Any]:
+        identity = {"user_id": self.user_id, "principal_type": self.principal_type}
         context = self.context
         if context is None:
-            return replace(
-                event,
+            return dict(
+                identity,
                 budget_provider=None,
                 budget_subject_type=None,
                 budget_subject_id=None,
@@ -73,8 +91,8 @@ class AttemptFundingEvidence(BaseModel):
             )
         funder = context.funder_subject
         attribution = context.effective_attribution_subject
-        return replace(
-            event,
+        return dict(
+            identity,
             budget_provider=context.provider,
             budget_subject_type=funder.subject_type,
             budget_subject_id=funder.subject_id,

@@ -13,6 +13,7 @@ from typing import Any
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.engine import RowMapping
 
 from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
@@ -61,22 +62,14 @@ def fence_from_row(row: Any) -> FunderFence:
     )
 
 
-async def enroll_funder_attempt_in_session(
-    session: Any, *, tenant_id: str, attempt_id: uuid.UUID, fence: FunderFence
-) -> str:
-    """Commit before reserve; this is not permission to dispatch a provider.
-
-    Shared scope lock fences a rebuild cutoff without serializing unrelated attempt
-    writes. A replay must never become permission for a second provider dispatch.
-    """
+async def _lock_enrollment_attempt(session: Any, *, tenant_id: str, attempt_id: uuid.UUID) -> RowMapping:
     require_tenant(tenant_id)
-    # Match terminal writers: attempt first, then scope. Taking these in the
-    # reverse order can deadlock with a queued exclusive rebuild scope lock.
-    evidence = (
+    return (
         (
             await session.execute(
                 sa.text("""
-        SELECT budget_subject_key, budget_period_start, evidence_digest, reserved_ceiling_usd, phase
+        SELECT attempt_id, tenant_name, budget_subject_key, budget_period_start,
+               evidence_digest, reserved_ceiling_usd, phase
         FROM provider_attempt_evidence WHERE attempt_id=:attempt AND tenant_name=:tenant FOR UPDATE
     """),
                 {"attempt": attempt_id, "tenant": tenant_id},
@@ -85,6 +78,14 @@ async def enroll_funder_attempt_in_session(
         .mappings()
         .one()
     )
+
+
+async def _check_enrollment_authority(session: Any, attempt: RowMapping, fence: FunderFence) -> Decimal:
+    """Lock the authority after the caller has locked the attempt in this transaction."""
+    tenant_id = attempt["tenant_name"]
+    require_tenant(tenant_id)
+    # Match terminal writers: attempt first, then scope. Taking these in the
+    # reverse order can deadlock with a queued exclusive rebuild scope lock.
     authority = (
         (
             await session.execute(
@@ -103,30 +104,22 @@ async def enroll_funder_attempt_in_session(
         raise AuthorityUnavailable("Funder enrollment requires an active durable generation")
     if fence_from_row(authority) != fence:
         raise AuthorityUnavailable("Funder enrollment generation or policy changed")
-    if evidence["budget_subject_key"] != fence.subject_key or evidence["budget_period_start"] != fence.period_start:
+    return _enrollment_ceiling(attempt, fence)
+
+
+def _enrollment_ceiling(attempt: RowMapping, fence: FunderFence) -> Decimal:
+    if attempt["budget_subject_key"] != fence.subject_key or attempt["budget_period_start"] != fence.period_start:
         raise ValueError("Funder enrollment differs from captured attempt identity")
-    if evidence["phase"] not in {"pre_dispatch", "dispatchable"}:
+    if attempt["phase"] not in {"pre_dispatch", "dispatchable"}:
         raise ValueError("Cannot enroll a terminal or uncertain attempt")
-    ceiling = evidence["reserved_ceiling_usd"]
+    ceiling = attempt["reserved_ceiling_usd"]
     if ceiling is None:
         raise ValueError("Funder enrollment requires an exact captured ceiling")
     usd_units(ceiling)
-    await session.execute(
-        sa.text("""
-        INSERT INTO funder_attempt_bindings
-            (attempt_id, subject_key, period_start, generation, evidence_digest, ceiling_usd)
-        VALUES (:attempt, :subject, :period, :generation, :digest, :ceiling)
-        ON CONFLICT(attempt_id) DO NOTHING
-    """),
-        {
-            "attempt": attempt_id,
-            "subject": fence.subject_key,
-            "period": fence.period_start,
-            "generation": fence.generation,
-            "digest": evidence["evidence_digest"],
-            "ceiling": ceiling,
-        },
-    )
+    return ceiling
+
+
+async def _read_enrollment(session: Any, attempt_id: uuid.UUID) -> Any:
     stored = (
         (
             await session.execute(
@@ -137,8 +130,14 @@ async def enroll_funder_attempt_in_session(
             )
         )
         .mappings()
-        .one()
+        .one_or_none()
     )
+    if stored is None:
+        raise AuthorityUnavailable("Attempt requires a committed funder enrollment")
+    return stored
+
+
+def _checked_enrollment(stored: Any, evidence: Any, ceiling: Decimal, fence: FunderFence) -> str:
     if (stored["generation"], stored["evidence_digest"], stored["ceiling_usd"]) != (
         fence.generation,
         evidence["evidence_digest"],
@@ -146,6 +145,61 @@ async def enroll_funder_attempt_in_session(
     ):
         raise AuthorityUnavailable("Attempt enrollment belongs to a different generation or evidence")
     return evidence["evidence_digest"]
+
+
+async def enroll_funder_attempt_in_session(
+    session: Any, *, tenant_id: str, attempt_id: uuid.UUID, fence: FunderFence
+) -> str:
+    """Commit the immutable binding before Redis reserve; never dispatch permission."""
+    attempt = await _lock_enrollment_attempt(session, tenant_id=tenant_id, attempt_id=attempt_id)
+    return await enroll_locked_funder_attempt_in_session(session, attempt, fence)
+
+
+async def enroll_locked_funder_attempt_in_session(session: Any, attempt: RowMapping, fence: FunderFence) -> str:
+    """Enroll the attempt selected FOR UPDATE on this session's active transaction."""
+    await _check_enrollment_authority(session, attempt, fence)
+    return await bind_funder_attempt_in_session(session, attempt, fence)
+
+
+async def bind_funder_attempt_in_session(session: Any, attempt: RowMapping, fence: FunderFence) -> str:
+    """Bind a locked attempt after the caller validates and locks its current authority."""
+    require_tenant(attempt["tenant_name"])
+    ceiling = _enrollment_ceiling(attempt, fence)
+    attempt_id = attempt["attempt_id"]
+    inserted = await session.execute(
+        sa.text("""
+        INSERT INTO funder_attempt_bindings
+            (attempt_id, subject_key, period_start, generation, evidence_digest, ceiling_usd)
+        VALUES (:attempt, :subject, :period, :generation, :digest, :ceiling)
+        ON CONFLICT(attempt_id) DO NOTHING
+        RETURNING generation, evidence_digest, ceiling_usd
+    """),
+        {
+            "attempt": attempt_id,
+            "subject": fence.subject_key,
+            "period": fence.period_start,
+            "generation": fence.generation,
+            "digest": attempt["evidence_digest"],
+            "ceiling": ceiling,
+        },
+    )
+    stored = inserted.mappings().one_or_none()
+    if stored is None:
+        # A replay must validate the committed existing binding. Keep this
+        # separate from INSERT: its fresh READ COMMITTED snapshot sees a row
+        # whose concurrent insert the conflict check may have waited for.
+        stored = await _read_enrollment(session, attempt_id)
+    return _checked_enrollment(stored, attempt, ceiling, fence)
+
+
+async def verify_funder_enrollment_in_session(
+    session: Any, *, tenant_id: str, attempt_id: uuid.UUID, fence: FunderFence
+) -> str:
+    """After Redis, recheck the existing binding and current authority without inserting."""
+    attempt = await _lock_enrollment_attempt(session, tenant_id=tenant_id, attempt_id=attempt_id)
+    ceiling = await _check_enrollment_authority(session, attempt, fence)
+    stored = await _read_enrollment(session, attempt_id)
+    return _checked_enrollment(stored, attempt, ceiling, fence)
 
 
 async def append_funder_outcome_in_session(

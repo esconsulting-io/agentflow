@@ -10,9 +10,15 @@ from typing import Any, Mapping
 
 def _reject_non_string_mapping_keys(value: object, *, path: str = "$", active: set[int] | None = None) -> None:
     """Reject keys that JSON would silently coerce to strings before hashing."""
+    value_type = type(value)
+    # Most of a price/usage receipt consists of scalar leaves. They cannot
+    # contain mapping keys; avoid two ABC traversals and a set allocation per
+    # leaf while preserving the general Mapping/Sequence contract below.
+    if value_type in (str, int, float, bool, type(None), bytes, bytearray):
+        return
     if active is None:
         active = set()
-    if isinstance(value, MappingABC):
+    if isinstance(value, (dict, MappingABC)):
         identity = id(value)
         if identity in active:
             return
@@ -24,7 +30,9 @@ def _reject_non_string_mapping_keys(value: object, *, path: str = "$", active: s
                 _reject_non_string_mapping_keys(item, path=f"{path}.{key}", active=active)
         finally:
             active.remove(identity)
-    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+    elif isinstance(value, (list, tuple)) or (
+        isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+    ):
         identity = id(value)
         if identity in active:
             return

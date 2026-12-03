@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch, usage_recording
+from framework.billing import provider_dispatch_attempt as dispatch, usage_recording
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
@@ -76,13 +76,10 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
-    arm = AsyncMock(return_value=attempt)
-    monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_attempt", arm)
-    fence, authority = object(), object()
-    admit = AsyncMock(return_value=True)
+    authority = object()
+    admit = AsyncMock(return_value=attempt)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
-    monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=fence))
-    monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
+    monkeypatch.setattr("framework.budget.funder_admission.prepare_and_admit_provider_attempt", admit)
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_kwargs: 100)
 
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
@@ -112,10 +109,11 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
     )
 
     assert result is attempt
-    admit.assert_awaited_once_with(get_async_session, authority, attempt, fence)
     admit.assert_awaited_once()
-    assert admit.await_args.args[1:] == (authority, attempt, fence)
-    evidence = arm.await_args.kwargs["dispatch_evidence"]
+    assert admit.await_args.args == (get_async_session, authority)
+    assert admit.await_args.kwargs["tenant_id"] == "tenant-a"
+    assert admit.await_args.kwargs["usage_event_key"] == "usage-1"
+    evidence = admit.await_args.kwargs["dispatch_evidence"]
     assert evidence["funding"]["tenant_id"] == "tenant-a"
     assert evidence["funding"]["context"]["funderSubject"]["subjectId"] == "hq-a"
     assert evidence["funding"]["context"]["attributionSubject"]["subjectId"] == "account-a"
@@ -132,8 +130,8 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
     assert evidence["installation_id"] is None
     assert evidence["principal_type"] in {"human", "service", "system"}
     assert len(evidence["request_digest"]) == 64
-    assert "sk-provider-secret" not in repr(arm.await_args)
-    assert "sensitive prompt" not in repr(arm.await_args)
+    assert "sk-provider-secret" not in repr(admit.await_args)
+    assert "sensitive prompt" not in repr(admit.await_args)
 
 
 async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evidence(

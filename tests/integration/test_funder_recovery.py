@@ -10,7 +10,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import dispatch_admission
+from framework.billing import provider_dispatch_attempt
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import deliver_funder_events, enroll_funder_attempt_in_session
 from framework.budget.funder_enrollment import enroll_funder
@@ -663,12 +663,12 @@ async def test_99_stale_dispatches_retain_exposure_without_99_fake_charges(monke
         # Use the eligibility clock, not a zero-grace race between host and DB.
         async with sessions() as session:
             stale_at = await session.scalar(sa.text("SELECT now()-interval '10 minutes'"))
-        arm_attempt = dispatch_admission.arm_provider_dispatch_attempt
+        arm_attempt = provider_dispatch_attempt.arm_provider_dispatch_attempt
 
         async def arm_stale_attempt(**kwargs):
             return await arm_attempt(**{**kwargs, "now": stale_at})
 
-        monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_attempt", arm_stale_attempt)
+        monkeypatch.setattr(provider_dispatch_attempt, "arm_provider_dispatch_attempt", arm_stale_attempt)
         for _ in range(99):
             await enroll(sessions, authority, fence, context)
         assert await delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable", limit=50) == 50

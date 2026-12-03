@@ -41,6 +41,11 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
             "ensure_runtime_fence",
             AsyncMock(side_effect=funder_runtime.AuthorityNotEnrolled("not enrolled")),
         )
+        # Use a real unenrolled funder rather than replacing the old preflight helper:
+        # both preflight and atomic-in-session fence reads must refuse before committing intent.
+        context = context.model_copy(
+            update={"funder_subject": context.funder_subject.model_copy(update={"subject_id": uuid.uuid4().hex})}
+        )
         kwargs = {
             "tenant_id": "budget-disposable",
             "model": "openai/gpt-5.4-mini",

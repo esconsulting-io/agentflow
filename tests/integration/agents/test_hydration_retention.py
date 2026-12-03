@@ -1027,6 +1027,7 @@ async def _arm_dispatch(
     with monkeypatch.context() as clock:
         clock.setattr(llm, "datetime", DispatchClock)
         clock.setattr(provider_dispatch_attempt, "datetime", DispatchClock)
+        clock.setattr(dispatch_admission, "datetime", DispatchClock)
         plan = await llm._capture_chat_charge_plan(
             model=model,
             tenant_id=tenant,
@@ -1176,7 +1177,7 @@ async def test_only_cache_eligible_dispatch_evidence_keeps_results_warm(
             user_id=None,
             principal_type="system",
         )
-        recent = await dispatch_admission.arm_provider_dispatch_attempt(
+        recent = await provider_dispatch_attempt.arm_provider_dispatch_attempt(
             tenant_id=processing_tenant,
             usage_event_key=uuid.uuid4().hex,
             dispatch_evidence={

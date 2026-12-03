@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from config import settings as config_settings
-from framework.billing import dispatch_admission, provider_usage_pricing
+from framework.billing import provider_usage_pricing
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.extensions import ExtensionModelPricingSource, register_platform_model_policy
@@ -236,7 +236,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     )
     captured: dict[str, object] = {}
 
-    async def arm(**kwargs):
+    async def arm(*_args, **kwargs):
         captured.update(kwargs)
         snapshot = kwargs["dispatch_evidence"]["price_snapshot"]
         return ProviderDispatchAttempt(
@@ -246,9 +246,8 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
             price_snapshot=AttemptPriceSnapshot.from_payload(snapshot),
         )
 
-    mark = AsyncMock(return_value=True)
-    monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_attempt", arm)
-    monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", mark)
+    mark = AsyncMock(side_effect=arm)
+    monkeypatch.setattr("framework.budget.funder_admission.prepare_and_admit_provider_attempt", mark)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: object())
     monkeypatch.setattr("framework.budget.funder_first_use.ensure_runtime_fence", AsyncMock(return_value=object()))
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
@@ -274,7 +273,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     assert attempt.price_snapshot.source_version == "fabrikam-bedrock-2026-08-01"
     assert attempt.price_snapshot.digest
     mark.assert_awaited_once()
-    assert mark.await_args.args[2] is attempt
+    assert captured["dispatch_evidence"]["price_snapshot"] == attempt.price_snapshot.to_payload()
 
 
 async def test_success_pricing_uses_captured_schedule_after_registry_becomes_unavailable(monkeypatch) -> None:

@@ -15,7 +15,11 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch, usage_recording
+from framework.billing import (
+    provider_dispatch_attempt as dispatch,
+    provider_dispatch_attempt as dispatch_attempts,
+    usage_recording,
+)
 from framework.billing.attempt_evidence import transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
@@ -218,7 +222,7 @@ async def arm(context, *, ceiling=None, dispatchable=True):
         user_id=None,
         principal_type="system",
     )
-    attempt = await dispatch_admission.arm_provider_dispatch_attempt(
+    attempt = await dispatch_attempts.arm_provider_dispatch_attempt(
         tenant_id="budget-disposable",
         usage_event_key=uuid.uuid4().hex,
         dispatch_evidence={

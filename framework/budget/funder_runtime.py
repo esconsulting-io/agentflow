@@ -138,33 +138,39 @@ async def close_funder_runtime() -> None:
 
 
 async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext, instant: datetime) -> FunderFence:
+    require_tenant(get_current_tenant())
+    async with bounded_session(sessions) as session:
+        return await load_runtime_fence_in_session(session, context=context, instant=instant)
+
+
+async def load_runtime_fence_in_session(session: Any, *, context: BudgetContext, instant: datetime) -> FunderFence:
+    """Read the current fence in the caller's transaction; enrollment owns its authority lock/revalidation."""
     tenant = get_current_tenant()
     require_tenant(tenant)
     if tenant is None:
         raise AuthorityUnavailable("Budget admission requires a tenant database")
-    async with bounded_session(sessions) as session:
-        row = (
-            (
-                await session.execute(
-                    sa.text("""
-            SELECT (SELECT provider FROM budget_funding_provider WHERE tenant_name=:tenant) AS funding_provider,
-                a.tenant_name, a.environment, a.shard_key, a.subject_key, a.period_start,
-                a.generation, a.policy_digest, a.cap_usd, a.status, a.epoch, a.policy_template_id,
-                a.has_cap_override,
-                (a.lease_token IS NULL AND a.opening_revision=0 AND a.lease_until > now()) AS first_use_pending
-            FROM (SELECT 1) AS lookup LEFT JOIN funder_authorities a
-                ON a.tenant_name=:tenant AND a.subject_key=:subject AND a.period_start=:period
-        """),
-                    {
-                        "tenant": tenant,
-                        "subject": canonical_budget_subject_key(context),
-                        "period": BudgetPeriod.from_instant(instant).period_start,
-                    },
-                )
+    row = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT (SELECT provider FROM budget_funding_provider WHERE tenant_name=:tenant) AS funding_provider,
+            a.tenant_name, a.environment, a.shard_key, a.subject_key, a.period_start,
+            a.generation, a.policy_digest, a.cap_usd, a.status, a.epoch, a.policy_template_id,
+            a.has_cap_override,
+            (a.lease_token IS NULL AND a.opening_revision=0 AND a.lease_until > now()) AS first_use_pending
+        FROM (SELECT 1) AS lookup LEFT JOIN funder_authorities a
+            ON a.tenant_name=:tenant AND a.subject_key=:subject AND a.period_start=:period
+    """),
+                {
+                    "tenant": tenant,
+                    "subject": canonical_budget_subject_key(context),
+                    "period": BudgetPeriod.from_instant(instant).period_start,
+                },
             )
-            .mappings()
-            .one()
         )
+        .mappings()
+        .one()
+    )
     require_funding_provider(tenant=tenant, recorded=row["funding_provider"], context=context)
     if row["subject_key"] is None:
         raise AuthorityNotEnrolled(

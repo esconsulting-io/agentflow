@@ -174,17 +174,19 @@ def _decode_payload(
     return tenant_id, usage_event_key, phase, evidence, snapshot
 
 
-async def arm_provider_dispatch_attempt(
+async def prepare_provider_dispatch_attempt_in_session(
+    session: Any,
     *,
     tenant_id: str | None,
     usage_event_key: str,
     dispatch_evidence: dict[str, Any],
     now: datetime | None = None,
 ) -> ProviderDispatchAttempt:
-    """Commit the attempt's durable evidence before the provider can receive a request."""
+    """Insert validated evidence in the caller's tenant transaction; never commit or observe it here."""
     if not isinstance(tenant_id, str) or not tenant_id:
         raise ValueError("Provider dispatch requires an explicit tenant")
-    scope = _dispatch_tenant(tenant_id)
+    if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() != tenant_id:
+        raise ValueError("Provider dispatch tenant differs from the active tenant context")
     created_at = now or datetime.now(timezone.utc)
     if created_at.tzinfo is None:
         raise ValueError("Provider dispatch attempt time must be timezone-aware")
@@ -200,17 +202,13 @@ async def arm_provider_dispatch_attempt(
     if funding.tenant_id != tenant_id:
         raise ValueError("Attempt funding tenant does not match dispatch tenant")
 
-    async with scope:
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            attempt_id = await prepare_attempt_in_session(
-                session,
-                tenant_id=tenant_id,
-                usage_event_key=payload["usage_event_key"],
-                evidence=payload,
-                created_at=created_at,
-            )
-            await session.commit()
+    attempt_id = await prepare_attempt_in_session(
+        session,
+        tenant_id=tenant_id,
+        usage_event_key=payload["usage_event_key"],
+        evidence=payload,
+        created_at=created_at,
+    )
     attempt = ProviderDispatchAttempt(
         attempt_id=attempt_id,
         tenant_id=tenant_id,
@@ -219,9 +217,38 @@ async def arm_provider_dispatch_attempt(
         funding=funding,
         agent_attribution=AgentUsageAttribution.from_evidence(dispatch_evidence),
     )
+    return attempt
+
+
+def observe_prepared_provider_dispatch_attempt(attempt: ProviderDispatchAttempt) -> None:
+    """Register only committed attempts with the active dispatch observer."""
     observed = _observed_attempts.get()
     if observed is not None:
         observed.append(attempt)
+
+
+async def arm_provider_dispatch_attempt(
+    *,
+    tenant_id: str | None,
+    usage_event_key: str,
+    dispatch_evidence: dict[str, Any],
+    now: datetime | None = None,
+) -> ProviderDispatchAttempt:
+    """Commit the attempt's durable evidence before the provider can receive a request."""
+    if not isinstance(tenant_id, str) or not tenant_id:
+        raise ValueError("Provider dispatch requires an explicit tenant")
+    async with _dispatch_tenant(tenant_id):
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            attempt = await prepare_provider_dispatch_attempt_in_session(
+                session,
+                tenant_id=tenant_id,
+                usage_event_key=usage_event_key,
+                dispatch_evidence=dispatch_evidence,
+                now=now,
+            )
+            await session.commit()
+    observe_prepared_provider_dispatch_attempt(attempt)
     return attempt
 
 

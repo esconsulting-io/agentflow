@@ -4,12 +4,13 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 import uuid
 
 import sqlalchemy as sa
 
 from config import settings as config
-from framework.billing.attempt_evidence import transition_attempt_in_session
+from framework.billing.attempt_evidence import claim_prepared_attempt_in_session, transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
@@ -24,8 +25,9 @@ from framework.budget.funder_authority import (
 from framework.budget.funder_delivery import (
     SessionFactory,
     bounded_session,
-    enroll_funder_attempt_in_session,
+    enroll_locked_funder_attempt_in_session,
     require_tenant,
+    verify_funder_enrollment_in_session,
 )
 from framework.budget.funder_runtime import load_runtime_fence
 from framework.budget.identity import TenantShardIdentity
@@ -176,96 +178,161 @@ async def _reserve_opening_unused_projection(
 
 
 async def _admit_prepared_attempt(
+    sessions: SessionFactory, authority: FunderRedisAuthority, attempt: ProviderDispatchAttempt, fence: FunderFence
+) -> None:
+    require_tenant(attempt.tenant_id)
+    async with bounded_session(sessions) as session:
+        prepared = await _capture_admission_in_session(session, attempt, fence)
+        await session.commit()
+    await _reserve_and_claim(sessions, authority, prepared)
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedAdmission:
+    attempt: ProviderDispatchAttempt
+    fence: FunderFence
+    snapshot: AttemptPriceSnapshot
+    funding: AttemptFundingEvidence
+    digest: str
+    user_cap: Decimal | None
+
+
+async def _capture_admission_in_session(
+    session: Any, attempt: ProviderDispatchAttempt, fence: FunderFence
+) -> _PreparedAdmission:
+    attempt_id = uuid.UUID(attempt.attempt_id)
+    row = (
+        (
+            await session.execute(
+                sa.text("""
+            SELECT attempt_id, tenant_name, budget_subject_key, budget_period_start,
+                   evidence_digest, reserved_ceiling_usd, phase, evidence FROM provider_attempt_evidence
+            WHERE attempt_id=:id AND tenant_name=:tenant AND usage_event_key=:key FOR UPDATE
+        """),
+                {"id": attempt_id, "tenant": attempt.tenant_id, "key": attempt.usage_event_key},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None or row["phase"] != "pre_dispatch":
+        raise AuthorityConflict("Admission requires an unclaimed pre-dispatch attempt")
+    raw_snapshot = row["evidence"]["dispatch_evidence"].get("price_snapshot")
+    snapshot = AttemptPriceSnapshot.from_payload(raw_snapshot) if raw_snapshot is not None else None
+    if snapshot is None or (snapshot.conservative and snapshot.ceiling_usd <= 0):
+        raise AuthorityConflict("Admission requires a captured request reservation")
+    if not snapshot.conservative:
+        from framework.billing.request_price_ceiling import (
+            estimate_chat_reservation,
+            estimate_image_reservation,
+            estimate_provider_batch_reservation,
+        )
+
+        estimate = row["evidence"]["dispatch_evidence"].get("reservation_estimate")
+        if not isinstance(estimate, dict):
+            raise AuthorityConflict("Admission requires captured request estimate inputs")
+        if snapshot.operation == "image_generation":
+            expected = estimate_image_reservation(snapshot, estimate)
+        elif set(estimate) == {"input_tokens", "output_tokens"}:
+            expected = estimate_chat_reservation(
+                snapshot,
+                input_tokens=estimate["input_tokens"],
+                request_params={"max_tokens": estimate["output_tokens"]},
+            )
+        elif set(estimate) == {"item_input_tokens", "output_tokens"}:
+            expected = estimate_provider_batch_reservation(
+                snapshot,
+                item_input_tokens=estimate["item_input_tokens"],
+                output_tokens=estimate["output_tokens"],
+            )
+        else:
+            raise AuthorityConflict("Admission requires captured request estimate inputs")
+        if expected.digest != snapshot.digest:
+            raise AuthorityConflict("Captured reservation does not match the request estimate")
+    funding = AttemptFundingEvidence.model_validate(row["evidence"]["dispatch_evidence"]["funding"])
+    if funding.tenant_id != attempt.tenant_id:
+        raise AuthorityConflict("Captured user admission tenant differs from the attempt")
+    await lock_user_policy_in_session(session, funding=funding)
+    digest = await enroll_locked_funder_attempt_in_session(session, row, fence)
+    try:
+        user_cap = await user_cap_in_session(session, funding=funding)
+    except AuthorityConflict:
+        raise
+    except (ReservationDenied, AuthorityUnavailable):
+        await transition_attempt_in_session(
+            session,
+            attempt_id=attempt.attempt_id,
+            tenant_id=attempt.tenant_id,
+            usage_event_key=attempt.usage_event_key,
+            phase="rejected",
+            payload={"reason": "user_admission_did_not_authorize_dispatch"},
+        )
+        await session.commit()
+        raise
+    return _PreparedAdmission(attempt, fence, snapshot, funding, digest, user_cap)
+
+
+async def prepare_and_admit_provider_attempt(
     sessions: SessionFactory,
     authority: FunderRedisAuthority,
-    attempt: ProviderDispatchAttempt,
-    fence: FunderFence,
-) -> None:
-    """Return provider permission only after reserve + a single durable dispatch CAS.
+    *,
+    tenant_id: str,
+    usage_event_key: str,
+    dispatch_evidence: dict[str, Any],
+) -> ProviderDispatchAttempt:
+    """Commit one new intent and its validated enrollment before reserving in Redis.
 
-    The attempt must contain a captured reservation; a chat priced at zero
-    holds zero. Chat holds are request estimates, not certified worst-case
-    spend bounds. A lost
-    reserve reply is not permission: a no-spend transition fences this owner and
-    the existing delivery worker releases any hold idempotently. An `existing`
-    reservation belongs to another invocation and never authorizes a replay.
+    First use rolls back preparation before the existing single-flight initializer runs.
+    No database lease survives a Redis operation. Current policy locks, estimates and final
+    dispatch CAS remain shared with admission of already-prepared attempts.
     """
-    require_tenant(attempt.tenant_id)
-    attempt_id = uuid.UUID(attempt.attempt_id)
-    async with bounded_session(sessions) as session:
-        row = (
-            (
-                await session.execute(
-                    sa.text("""
-                SELECT phase, evidence FROM provider_attempt_evidence
-                WHERE attempt_id=:id AND tenant_name=:tenant AND usage_event_key=:key FOR UPDATE
-            """),
-                    {"id": attempt_id, "tenant": attempt.tenant_id, "key": attempt.usage_event_key},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None or row["phase"] != "pre_dispatch":
-            raise AuthorityConflict("Admission requires an unclaimed pre-dispatch attempt")
-        raw_snapshot = row["evidence"]["dispatch_evidence"].get("price_snapshot")
-        snapshot = AttemptPriceSnapshot.from_payload(raw_snapshot) if raw_snapshot is not None else None
-        if snapshot is None or (snapshot.conservative and snapshot.ceiling_usd <= 0):
-            raise AuthorityConflict("Admission requires a captured request reservation")
-        if not snapshot.conservative:
-            from framework.billing.request_price_ceiling import (
-                estimate_chat_reservation,
-                estimate_image_reservation,
-                estimate_provider_batch_reservation,
-            )
+    from framework.billing.provider_dispatch_attempt import (
+        observe_prepared_provider_dispatch_attempt,
+        prepare_provider_dispatch_attempt_in_session,
+    )
+    from framework.budget.funder_first_use import ensure_runtime_fence
+    from framework.budget.funder_runtime import (
+        AuthorityInitializing,
+        AuthorityNotEnrolled,
+        load_runtime_fence_in_session,
+    )
 
-            estimate = row["evidence"]["dispatch_evidence"].get("reservation_estimate")
-            if not isinstance(estimate, dict):
-                raise AuthorityConflict("Admission requires captured request estimate inputs")
-            if snapshot.operation == "image_generation":
-                expected = estimate_image_reservation(snapshot, estimate)
-            elif set(estimate) == {"input_tokens", "output_tokens"}:
-                expected = estimate_chat_reservation(
-                    snapshot,
-                    input_tokens=estimate["input_tokens"],
-                    request_params={"max_tokens": estimate["output_tokens"]},
-                )
-            elif set(estimate) == {"item_input_tokens", "output_tokens"}:
-                expected = estimate_provider_batch_reservation(
-                    snapshot,
-                    item_input_tokens=estimate["item_input_tokens"],
-                    output_tokens=estimate["output_tokens"],
-                )
-            else:
-                raise AuthorityConflict("Admission requires captured request estimate inputs")
-            if expected.digest != snapshot.digest:
-                raise AuthorityConflict("Captured reservation does not match the request estimate")
-        funding = AttemptFundingEvidence.model_validate(row["evidence"]["dispatch_evidence"]["funding"])
-        if funding.tenant_id != attempt.tenant_id:
-            raise AuthorityConflict("Captured user admission tenant differs from the attempt")
-        await lock_user_policy_in_session(session, funding=funding)
-        digest = await enroll_funder_attempt_in_session(
-            session,
-            tenant_id=attempt.tenant_id,
-            attempt_id=attempt_id,
-            fence=fence,
-        )
-        try:
-            user_cap = await user_cap_in_session(session, funding=funding)
-        except AuthorityConflict:
-            raise
-        except (ReservationDenied, AuthorityUnavailable):
-            await transition_attempt_in_session(
+    require_tenant(tenant_id)
+    captured = AttemptFundingEvidence.model_validate(dispatch_evidence["funding"])
+    context = captured.context
+    if context is None:
+        raise AuthorityUnavailable("Redis admission requires a trusted funding context")
+
+    async def prepare() -> _PreparedAdmission:
+        async with bounded_session(sessions) as session:
+            attempt = await prepare_provider_dispatch_attempt_in_session(
                 session,
-                attempt_id=attempt.attempt_id,
-                tenant_id=attempt.tenant_id,
-                usage_event_key=attempt.usage_event_key,
-                phase="rejected",
-                payload={"reason": "user_admission_did_not_authorize_dispatch"},
+                tenant_id=tenant_id,
+                usage_event_key=usage_event_key,
+                dispatch_evidence=dispatch_evidence,
+                now=captured.captured_at,
             )
+            fence = await load_runtime_fence_in_session(session, context=context, instant=captured.captured_at)
+            prepared = await _capture_admission_in_session(session, attempt, fence)
             await session.commit()
-            raise
-        await session.commit()
+        observe_prepared_provider_dispatch_attempt(attempt)
+        return prepared
+
+    try:
+        prepared = await prepare()
+    except (AuthorityNotEnrolled, AuthorityInitializing):
+        await ensure_runtime_fence(sessions, authority, context=context, instant=captured.captured_at)
+        prepared = await prepare()
+    await _reserve_and_claim(sessions, authority, prepared)
+    return prepared.attempt
+
+
+async def _reserve_and_claim(
+    sessions: SessionFactory, authority: FunderRedisAuthority, prepared: _PreparedAdmission
+) -> None:
+    attempt, fence, snapshot, funding = prepared.attempt, prepared.fence, prepared.snapshot, prepared.funding
+    digest, user_cap = prepared.digest, prepared.user_cap
+    attempt_id = uuid.UUID(attempt.attempt_id)
     try:
         if funding.run_budget is not None:
             run_budget = funding.run_budget
@@ -335,7 +402,7 @@ async def _admit_prepared_attempt(
             await lock_user_policy_in_session(session, funding=funding)
             # Same attempt -> authority lock order as enrollment and recovery.
             # Recheck after Redis: a policy/rebuild may have fenced the caller.
-            await enroll_funder_attempt_in_session(
+            await verify_funder_enrollment_in_session(
                 session,
                 tenant_id=attempt.tenant_id,
                 attempt_id=attempt_id,
@@ -343,13 +410,8 @@ async def _admit_prepared_attempt(
             )
             if await user_cap_in_session(session, funding=funding) != user_cap:
                 raise AuthorityUnavailable("User cap changed during admission; retry with current policy")
-            changed = await transition_attempt_in_session(
-                session,
-                attempt_id=attempt.attempt_id,
-                tenant_id=attempt.tenant_id,
-                usage_event_key=attempt.usage_event_key,
-                phase="dispatchable",
-                payload={},
+            changed = await claim_prepared_attempt_in_session(
+                session, attempt_id=attempt_id, tenant_id=attempt.tenant_id, usage_event_key=attempt.usage_event_key
             )
             if not changed:
                 raise AuthorityConflict("Attempt dispatch permission was already consumed")

@@ -14,7 +14,7 @@ from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissin
 from framework.billing.execution_charges import canonical_decimal
 from framework.billing.model_spec_pricing import published_catalog_rate_card
 from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, arm_provider_dispatch_attempt
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_rate_cards import ProviderRateCardPricingError
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.billing.usage_recording import (
@@ -92,7 +92,6 @@ async def arm_provider_dispatch_accounting(
         data=budget_log_data,
     )
     from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_first_use import ensure_runtime_fence
     from framework.budget.funder_runtime import runtime_authority
     from framework.database.connection import get_async_session, tenant_context
 
@@ -100,10 +99,6 @@ async def arm_provider_dispatch_accounting(
         admission_authority = runtime_authority()
         if funding.context is None:
             raise AuthorityUnavailable("Redis admission requires a trusted funding context")
-        async with tenant_context(tenant_id):
-            admission_fence = await ensure_runtime_fence(
-                get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
-            )
     except AuthorityUnavailable as exc:
         # Without enrollment an uncertain provider outcome cannot retain a hold
         # and would hard-stop recovery of every paid operation in this pool.
@@ -277,46 +272,48 @@ async def arm_provider_dispatch_accounting(
             data={**budget_log_data, "reason": str(exc)},
         )
         raise BudgetEnforcementUnavailable(str(exc)) from exc
-    attempt = await arm_provider_dispatch_attempt(
-        tenant_id=tenant_id,
-        usage_event_key=usage_event_key,
-        dispatch_evidence={
-            "agent_attribution": agent_attribution,
-            "funding": funding.model_dump(mode="json", by_alias=True),
-            "provider": provider,
-            "model_name": canonical_model,
-            "requested_model_name": canonical_requested_model or canonical_model,
-            "resolved_model_name": canonical_resolved_model,
-            "operation": operation,
-            "pricing_operation": charge_plan.operation,
-            "installation_id": charge_plan.installation_id,
-            "billing_scope_id": billing_scope_id,
-            "credential_version_id": credential_version_id,
-            "principal_type": get_usage_principal_type(),
-            "rate_card_id": charge_plan.rate_card_id,
-            # Exposure evidence only: uncertainty is never measured spend.
-            "reservation_ceiling_usd": reservation_ceiling,
-            "price_snapshot": price_snapshot.to_payload(),
-            "reservation_estimate": reservation_estimate,
-            "provider_request_id": provider_request_id,
-            "conversation_id": _resolve_usage_conversation_id(context),
-            "request_digest": await asyncio.to_thread(
-                provider_request_digest, request_params or {"model": canonical_model}
-            ),
-        },
-    )
-    from framework.budget.funder_admission import admit_prepared_attempt
+    dispatch_evidence = {
+        "agent_attribution": agent_attribution,
+        "funding": funding.model_dump(mode="json", by_alias=True),
+        "provider": provider,
+        "model_name": canonical_model,
+        "requested_model_name": canonical_requested_model or canonical_model,
+        "resolved_model_name": canonical_resolved_model,
+        "operation": operation,
+        "pricing_operation": charge_plan.operation,
+        "installation_id": charge_plan.installation_id,
+        "billing_scope_id": billing_scope_id,
+        "credential_version_id": credential_version_id,
+        "principal_type": get_usage_principal_type(),
+        "rate_card_id": charge_plan.rate_card_id,
+        # Exposure evidence only: uncertainty is never measured spend.
+        "reservation_ceiling_usd": reservation_ceiling,
+        "price_snapshot": price_snapshot.to_payload(),
+        "reservation_estimate": reservation_estimate,
+        "provider_request_id": provider_request_id,
+        "conversation_id": _resolve_usage_conversation_id(context),
+        "request_digest": await asyncio.to_thread(
+            provider_request_digest, request_params or {"model": canonical_model}
+        ),
+    }
+    from framework.budget.funder_admission import prepare_and_admit_provider_attempt
     from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
     from framework.budget.user_redis import UserReservationDenied
 
     try:
         async with tenant_context(tenant_id):
-            await admit_prepared_attempt(get_async_session, admission_authority, attempt, admission_fence)
+            attempt = await prepare_and_admit_provider_attempt(
+                get_async_session,
+                admission_authority,
+                tenant_id=tenant_id,
+                usage_event_key=usage_event_key,
+                dispatch_evidence=dispatch_evidence,
+            )
     except ReservationDenied as exc:
         logger.warning(
             "Provider budget admission blocked",
             event="chat_budget_admission_blocked",
-            data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
+            data={**budget_log_data, "reason": str(exc)},
         )
         if isinstance(exc, RunReservationDenied):
             raise RunBudgetReached() from exc
@@ -327,7 +324,7 @@ async def arm_provider_dispatch_accounting(
         logger.warning(
             "Provider budget admission blocked",
             event="chat_budget_admission_blocked",
-            data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
+            data={**budget_log_data, "reason": str(exc)},
         )
         raise BudgetEnforcementUnavailable(str(exc)) from exc
     logger.info(
