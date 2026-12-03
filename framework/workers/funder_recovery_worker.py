@@ -32,10 +32,11 @@ from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.unknown_holds import settle_unknown_from_openrouter
 from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
+from framework.workers.outbox_worker import IDLE_POLL_SECONDS, run_financial_projection_worker as _projection_loop
 from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
 
 logger = get_logger()
@@ -250,57 +251,103 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
     }
 
 
+async def _delivery_loop(tenant_names: Callable[[], Collection[str]]) -> None:
+    """Drain committed outcomes fairly without waiting for a cron occurrence.
+
+    Each tenant retains the existing 100-event claim and twenty-second Redis
+    budget. Progress triggers another bounded pass, including ordered successors
+    of partially filled batches; empty/error passes idle instead of busy-polling.
+    """
+    while True:
+        names = sorted(tenant_names())
+        delivered = 0
+        for start in range(0, len(names), TENANT_CONCURRENCY):
+
+            async def drain(name: str) -> int:
+                try:
+                    async with asyncio.timeout(TENANT_POLL_TIMEOUT_SECONDS), tenant_context(name):
+                        await _reconcile_user_counters(name, only_missing=True)
+                        await _reconcile_run_counters(name, only_missing=True)
+                        return await deliver_funder_events(get_async_session, _authority.get(), tenant_id=name)
+                except Exception:
+                    logger.error("Funder settlement delivery failed", data={"tenant": name}, exc_info=True)
+                    return 0
+
+            delivered += sum(await asyncio.gather(*(drain(name) for name in names[start : start + TENANT_CONCURRENCY])))
+        await asyncio.sleep(0 if delivered else IDLE_POLL_SECONDS)
+
+
+async def _scheduled_loop(tenant_names: Callable[[], Collection[str]]) -> None:
+    while True:
+        # Chunk tasks, not merely a semaphore over every known tenant.
+        names = sorted(tenant_names())
+        for start in range(0, len(names), TENANT_CONCURRENCY):
+
+            async def poll(name: str) -> None:
+                try:
+                    await asyncio.wait_for(
+                        poll_tenant(name, lane=ScheduledJobLane.FUNDER_RECOVERY), timeout=TENANT_POLL_TIMEOUT_SECONDS
+                    )
+                except Exception:
+                    logger.error("Funder recovery tenant poll failed", data={"tenant": name}, exc_info=True)
+
+            await asyncio.gather(*(poll(name) for name in names[start : start + TENANT_CONCURRENCY]))
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+
 def register_funder_handlers() -> None:
     """Register the funder job handlers; the Redis authority they use is bound per worker task."""
     register_job_handler("funder_reservation_recovery", handle_funder_reservation_recovery)
-    register_job_handler("funder_settlement_delivery", handle_funder_settlement_delivery)
     register_job_handler("funder_hourly_reconciliation", handle_funder_hourly_reconciliation)
 
 
-async def run_funder_recovery_worker(redis_url: str, tenant_names: Callable[[], Collection[str]]) -> None:
-    """Run the funder recovery lane for every tenant, without provider calls.
+async def run_funder_recovery_worker(
+    redis_url: str,
+    tenant_names: Callable[[], Collection[str]],
+    *,
+    project_financial_outbox: bool = True,
+) -> None:
+    """Reconcile missing primary funding and existing authorities without provider calls.
 
-    Saved primary budgets are enrolled with their historical charges. Existing funders receive hourly evidence
-    reconciliation, bounded generation recovery and, when enabled, rollover into the current month that
-    revalidates their policy and scope-owned cap. Reporting and the generic outbox never run in this lane.
+    Saved primary budgets are enrolled with their historical charges. Existing
+    funders receive hourly evidence reconciliation and
+    bounded generation recovery. Financial receipt projection uses a fixed handler
+    allowlist; reporting, provider jobs and arbitrary callbacks remain excluded.
+    Enabled compositions also advance previously cut-over funders into the
+    current month, revalidating their current policy and scope-owned cap.
 
-    At most ``TENANT_CONCURRENCY`` tenant polls (and Redis connections) run at once, in chunks rather than under a
-    semaphore over every tenant. Scheduled execution claims and per-event claims make multiple replicas safe
-    without duplicate effects. While the Redis authority is unavailable the lane waits and reconnects; it has no
-    fallback.
+    Independent settlement, projection and scheduled lanes each visit at most two tenants
+    concurrently, with four Redis connections shared by the worker. Recovery
+    cannot hold up committed settlements. Existing scheduled execution leases
+    and per-event claims allow multiple worker replicas without duplicate effects.
+
+    The full application worker starts its own projection lane alongside the general
+    outbox worker. Standalone recovery owns financial projection independently of Redis.
     """
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(_run_funder_redis_lanes(redis_url, tenant_names))
+        if project_financial_outbox:
+            tasks.create_task(_projection_loop(tenant_names), name="funder-financial-projection")
+
+
+async def _run_funder_redis_lanes(redis_url: str, tenant_names: Callable[[], Collection[str]]) -> None:
     while True:
         try:
-            async with FunderRedisAuthority.connect(redis_url, max_connections=TENANT_CONCURRENCY) as authority:
+            async with FunderRedisAuthority.connect(redis_url, max_connections=2 * TENANT_CONCURRENCY) as authority:
                 register_funder_handlers()
-                _authority.set(authority)
-                while True:
-                    names = sorted(tenant_names())
-                    for start in range(0, len(names), TENANT_CONCURRENCY):
-                        await asyncio.gather(
-                            *(_poll_funder_tenant(name) for name in names[start : start + TENANT_CONCURRENCY])
-                        )
-                    await asyncio.sleep(POLL_INTERVAL_SECONDS)
+                token = _authority.set(authority)
+                try:
+                    async with asyncio.TaskGroup() as tasks:
+                        tasks.create_task(_delivery_loop(tenant_names), name="funder-settlement-delivery")
+                        tasks.create_task(_scheduled_loop(tenant_names), name="funder-scheduled-recovery")
+                finally:
+                    _authority.reset(token)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - reconnect after the Redis authority becomes available again.
+        except Exception:
             logger.error(
                 "Funder recovery Redis authority unavailable; no fallback",
                 event="funder_recovery_authority_unavailable",
                 exc_info=True,
             )
             await asyncio.sleep(AUTHORITY_RETRY_SECONDS)
-
-
-async def _poll_funder_tenant(name: str) -> None:
-    try:
-        await asyncio.wait_for(
-            poll_tenant(name, lane=ScheduledJobLane.FUNDER_RECOVERY), timeout=TENANT_POLL_TIMEOUT_SECONDS
-        )
-    except Exception:  # noqa: BLE001 - one tenant must not stop the lane.
-        logger.error(
-            "Funder recovery tenant poll failed",
-            event="funder_recovery_tenant_poll_failed",
-            data={"tenant": name},
-            exc_info=True,
-        )

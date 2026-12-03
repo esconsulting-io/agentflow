@@ -81,7 +81,7 @@ async def test_worker_lanes_claim_only_their_allowed_jobs(monkeypatch, lane):
 
     # Keep expected ownership independent of the production partition: widening
     # that partition must not silently move reporting or provider work to recovery.
-    recovery_jobs = {"funder_reservation_recovery", "funder_settlement_delivery", "funder_hourly_reconciliation"}
+    recovery_jobs = {"funder_reservation_recovery", "funder_hourly_reconciliation"}
     general_jobs = {"usage_summary_daily", "account_summary_refresh"}
     names = general_jobs | recovery_jobs
     monkeypatch.setattr(worker, "_HANDLERS", {name: AsyncMock() for name in names})

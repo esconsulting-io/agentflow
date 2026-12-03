@@ -103,11 +103,11 @@ async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_ot
         "_HANDLERS",
         {
             "sleep_time_memory_recovery": forbidden_handler,
-            "funder_settlement_delivery": forbidden_handler,
+            "funder_reservation_recovery": forbidden_handler,
         },
     )
     db = await get_database()
-    job_types = ("usage_summary_daily", "sleep_time_memory_recovery", "funder_settlement_delivery")
+    job_types = ("usage_summary_daily", "sleep_time_memory_recovery", "funder_reservation_recovery")
     ids = {name: uuid4() for name in job_types}
     due = datetime.now(timezone.utc) - timedelta(minutes=1)
     try:
@@ -144,7 +144,7 @@ async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_ot
             assert statuses == {
                 "stale:usage_summary_daily": "failed",
                 "stale:sleep_time_memory_recovery": "running",
-                "stale:funder_settlement_delivery": "running",
+                "stale:funder_reservation_recovery": "running",
             }
             # Move only this fixture's reporting occurrence due, simulating the next minute/hour.
             await session.execute(
@@ -331,7 +331,7 @@ async def test_claim_due_job_does_not_duplicate_an_existing_execution(
 async def test_each_lane_reaps_only_its_own_stale_executions(processing_tenant: str) -> None:
     """Fails when a lane marks another lane's stale execution failed (for example funder reaping general work)."""
     db = await get_database()
-    job_types = ("sleep_time_memory_recovery", "funder_settlement_delivery")
+    job_types = ("sleep_time_memory_recovery", "funder_reservation_recovery")
     ids = {name: uuid4() for name in job_types}
     due = datetime.now(timezone.utc) + timedelta(hours=1)
     keys = {name: f"stale-lane:{uuid4()}:{name}" for name in job_types}
@@ -363,12 +363,12 @@ async def test_each_lane_reaps_only_its_own_stale_executions(processing_tenant: 
         await scheduled_job_worker.reap_stale_executions(
             processing_tenant, lane=scheduled_job_worker.ScheduledJobLane.FUNDER_RECOVERY
         )
-        assert await statuses() == {"sleep_time_memory_recovery": "running", "funder_settlement_delivery": "failed"}
+        assert await statuses() == {"sleep_time_memory_recovery": "running", "funder_reservation_recovery": "failed"}
 
         await scheduled_job_worker.reap_stale_executions(
             processing_tenant, lane=scheduled_job_worker.ScheduledJobLane.GENERAL
         )
-        assert await statuses() == {"sleep_time_memory_recovery": "failed", "funder_settlement_delivery": "failed"}
+        assert await statuses() == {"sleep_time_memory_recovery": "failed", "funder_reservation_recovery": "failed"}
     finally:
         await _delete_jobs(db, *ids.values())
 

@@ -650,3 +650,91 @@ class TestRecordLlmUsageHandler:
         # and the 99.00 row from the previous month are the only exclusions.
         assert tenant_spend == Decimal("89.25")
         assert user_spend == Decimal("89.25")
+
+
+async def test_financial_only_workers_project_paid_receipts_without_running_foreign_jobs(monkeypatch, funded_payload):
+    """Competing financial owners still project exactly once while Redis startup is blocked."""
+    from contextlib import asynccontextmanager, suppress
+    from unittest.mock import AsyncMock
+
+    from framework.services import outbox_service
+    from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+    from framework.workers import funder_recovery_worker as worker
+    from tests.integration.test_llm_request_snapshots import _payload as snapshot_payload
+
+    tenant = get_current_tenant()
+    callback = AsyncMock()
+    monkeypatch.setitem(outbox_service._handlers, "test_foreign_provider_callback", callback)
+    usage_key = "usage_financial_only"
+    payload = await funded_payload(usage_event_key=usage_key)
+    await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload, apply_inline=False)
+    await enqueue_outbox(
+        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+        snapshot_payload(messages=[{"role": "user", "content": "local proof"}], usage_event_key=usage_key),
+        apply_inline=False,
+    )
+    foreign_id = await enqueue_outbox("test_foreign_provider_callback", {}, apply_inline=False)
+    cancelled = []
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        try:
+            yield await asyncio.Future()
+        finally:
+            cancelled.append(True)
+
+    monkeypatch.setattr(worker.FunderRedisAuthority, "connect", connect)
+    tasks = [
+        asyncio.create_task(worker.run_funder_recovery_worker("redis://unused", lambda: [tenant])) for _ in range(2)
+    ]
+    db = await get_database()
+    try:
+        async with asyncio.timeout(5):
+            while True:
+                async with db.async_session_factory() as session:
+                    pending = await session.scalar(
+                        sa.text(
+                            "SELECT count(*) FROM persistence_outbox WHERE handler != 'test_foreign_provider_callback'"
+                        )
+                    )
+                if pending == 0:
+                    break
+                await asyncio.sleep(0.01)
+        async with db.async_session_factory() as session:
+            rows = (
+                (
+                    await session.execute(
+                        sa.text("SELECT total_cost_usd FROM llm_usage_events WHERE usage_event_key=:key"),
+                        {"key": usage_key},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert rows == [Decimal("0.01206")]
+            assert (
+                await session.scalar(
+                    sa.text("SELECT count(*) FROM llm_request_snapshots WHERE usage_event_key=:key"), {"key": usage_key}
+                )
+                == 1
+            )
+            foreign = (
+                await session.execute(
+                    sa.text("SELECT attempts, last_error FROM persistence_outbox WHERE id=CAST(:id AS uuid)"),
+                    {"id": str(foreign_id)},
+                )
+            ).one()
+            assert foreign == (0, None)
+        callback.assert_not_awaited()
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("DELETE FROM llm_request_snapshots WHERE usage_event_key=:key"), {"key": usage_key}
+            )
+            await session.commit()
+    assert len(cancelled) == 2

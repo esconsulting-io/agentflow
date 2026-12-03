@@ -158,75 +158,82 @@ async def lifespan(app: FastAPI):
 
     register_app_job_runtimes()
 
-    # WORKER_MODE controls which background tasks run in this process:
-    #   "web"    — HTTP only, no background workers
-    #   "both"   — HTTP serving + background workers
-    #   "worker" — background workers only (still serves /health for probes)
-    if worker_mode in ("both", "worker"):
-        await _initialize_worker_tenant_names()
-
     app.state.worker_tasks = []
-
-    if worker_mode in ("both", "worker"):
-        if settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
-            from framework.database.tenant_provisioning_jobs import run_tenant_provisioning_worker
-
-            app.state.worker_tasks.append(asyncio.create_task(run_tenant_provisioning_worker()))
-        app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
-        logger.info("Worker tenant discovery refresh started")
-
-        app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
-        logger.info("Background batch worker started")
-
-        app.state.worker_tasks.append(asyncio.create_task(_run_approval_cleanup()))
-        logger.info("Approval cleanup task started")
-
-        app.state.worker_tasks.append(asyncio.create_task(_run_expired_cache_cleanup()))
-        logger.info("Expired cache cleanup task started")
-
-        app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
-        logger.info("Scheduled job worker started")
-
-        if REDIS_URL:
-            from framework.workers.funder_recovery_worker import run_funder_recovery_worker
-
-            app.state.worker_tasks.append(
-                asyncio.create_task(run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names))
-            )
-            logger.info("Dedicated funder reconciliation lane started; saved primary budgets initialize automatically")
-
-        app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
-        logger.info("Persistence outbox worker started")
-
-        app.state.worker_tasks.append(asyncio.create_task(_run_conversation_run_reaper()))
-        logger.info("Conversation run reaper started")
-
-        from config.settings import (
-            MCP_TOKEN_REFRESH_WORKER_ENABLED,
-            MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED,
-        )
-
-        if MCP_TOKEN_REFRESH_WORKER_ENABLED:
-            app.state.worker_tasks.append(asyncio.create_task(_run_mcp_token_refresh_worker()))
-            logger.info("MCP OAuth token refresh worker started")
-        else:
-            logger.info("MCP OAuth token refresh worker disabled (MCP_TOKEN_REFRESH_WORKER_ENABLED=false)")
-        if MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED:
-            app.state.worker_tasks.append(asyncio.create_task(_run_mcp_projection_refresh_worker()))
-            logger.info("MCP user tool projection refresh worker started")
-        else:
-            logger.info(
-                "MCP user tool projection refresh worker disabled (MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED=false)"
-            )
-    else:
-        logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
-
-    logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
-
     try:
         from framework.budget.funder_runtime import start_funder_runtime
 
         await start_funder_runtime()
+        # WORKER_MODE controls which background tasks run in this process:
+        #   "web"    — HTTP only, no background workers
+        #   "both"   — HTTP serving + background workers
+        #   "worker" — background workers only (still serves /health for probes)
+        if worker_mode in ("both", "worker"):
+            await _initialize_worker_tenant_names()
+
+        if worker_mode in ("both", "worker"):
+            if settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
+                from framework.database.tenant_provisioning_jobs import run_tenant_provisioning_worker
+
+                app.state.worker_tasks.append(asyncio.create_task(run_tenant_provisioning_worker()))
+            app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
+            logger.info("Worker tenant discovery refresh started")
+
+            app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
+            logger.info("Background batch worker started")
+
+            app.state.worker_tasks.append(asyncio.create_task(_run_approval_cleanup()))
+            logger.info("Approval cleanup task started")
+
+            app.state.worker_tasks.append(asyncio.create_task(_run_expired_cache_cleanup()))
+            logger.info("Expired cache cleanup task started")
+
+            app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
+            logger.info("Scheduled job worker started")
+
+            if REDIS_URL:
+                from framework.workers.funder_recovery_worker import run_funder_recovery_worker
+
+                app.state.worker_tasks.append(
+                    asyncio.create_task(
+                        run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names, project_financial_outbox=False)
+                    )
+                )
+                logger.info(
+                    "Dedicated funder reconciliation lane started; saved primary budgets initialize automatically"
+                )
+
+            from framework.workers.outbox_worker import run_financial_projection_worker
+
+            app.state.worker_tasks.append(asyncio.create_task(run_financial_projection_worker(_get_all_tenant_names)))
+            app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
+            logger.info("Persistence outbox worker started")
+
+            app.state.worker_tasks.append(asyncio.create_task(_run_conversation_run_reaper()))
+            logger.info("Conversation run reaper started")
+
+            from config.settings import (
+                MCP_TOKEN_REFRESH_WORKER_ENABLED,
+                MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED,
+            )
+
+            if MCP_TOKEN_REFRESH_WORKER_ENABLED:
+                app.state.worker_tasks.append(asyncio.create_task(_run_mcp_token_refresh_worker()))
+                logger.info("MCP OAuth token refresh worker started")
+            else:
+                logger.info("MCP OAuth token refresh worker disabled (MCP_TOKEN_REFRESH_WORKER_ENABLED=false)")
+            if MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED:
+                app.state.worker_tasks.append(asyncio.create_task(_run_mcp_projection_refresh_worker()))
+                logger.info("MCP user tool projection refresh worker started")
+            else:
+                logger.info(
+                    "MCP user tool projection refresh worker disabled "
+                    "(MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED=false)"
+                )
+        else:
+            logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
+
+        logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
+
         async with _agent_mcp_server_lifespan():
             yield
     finally:
@@ -712,38 +719,41 @@ async def _run_scheduled_job_worker() -> None:
 async def _run_outbox_worker() -> None:
     """Drain persistence_outbox rows across all known tenants concurrently.
 
-    Short poll interval (10s) because outbox rows represent writes a user
-    has already observed — leaving them pending too long means the next
-    LLM turn's history rebuild could see a gap. Tightly bounded per-tenant
-    time budget so one slow tenant can't starve the rest.
+    Productive passes continue draining. Empty/error passes idle for ten seconds.
+    Bound both tenant task count and per-tenant time so one slow tenant cannot
+    starve other tenants or strand newly committed projections behind a timer.
     """
-    from framework.workers.outbox_worker import poll_tenant
+    from framework.services.outbox_service import OutboxQueue
+    from framework.workers.outbox_worker import IDLE_POLL_SECONDS, poll_tenant
 
-    POLL_INTERVAL = 10
     PER_TENANT_TIMEOUT = 30
-    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
 
     while True:
+        processed = 0
         try:
-            tenant_names = _get_all_tenant_names()
+            tenant_names = sorted(_get_all_tenant_names())
 
-            async def _poll_one(name: str) -> None:
-                async with sem:
-                    try:
-                        await asyncio.wait_for(poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
-                    except asyncio.TimeoutError:
-                        logger.warning(f"Outbox worker poll timed out for tenant {name}")
-                    except Exception:
-                        logger.error(f"Outbox worker poll failed for tenant {name}", exc_info=True)
+            async def _poll_one(name: str) -> int:
+                try:
+                    return await asyncio.wait_for(
+                        poll_tenant(name, queue=OutboxQueue.GENERAL), timeout=PER_TENANT_TIMEOUT
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(f"Outbox worker poll timed out for tenant {name}")
+                except Exception:
+                    logger.error(f"Outbox worker poll failed for tenant {name}", exc_info=True)
+                return 0
 
-            if tenant_names:
-                await asyncio.gather(*[_poll_one(t) for t in sorted(tenant_names)])
+            for start in range(0, len(tenant_names), _WORKER_CONCURRENCY):
+                processed += sum(
+                    await asyncio.gather(*(_poll_one(t) for t in tenant_names[start : start + _WORKER_CONCURRENCY]))
+                )
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.error("Outbox worker poll error", exc_info=True)
 
-        await asyncio.sleep(POLL_INTERVAL)
+        await asyncio.sleep(0 if processed else IDLE_POLL_SECONDS)
 
 
 async def _run_conversation_run_reaper() -> None:

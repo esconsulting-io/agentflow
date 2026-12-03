@@ -21,7 +21,7 @@ from framework.services import background_follow_up_jobs
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import OutboxQueue, enqueue_outbox
 from framework.utils import async_tasks
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker
@@ -50,7 +50,7 @@ async def outbox_row(outbox_id: str) -> dict | None:
 
 async def cold_poll(state: CompletionIntent) -> int:
     clear_context()
-    processed = await poll_tenant(state.tenant)
+    processed = await poll_tenant(state.tenant, queue=OutboxQueue.GENERAL)
     set_current_tenant(state.tenant)
     return processed
 

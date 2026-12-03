@@ -231,3 +231,24 @@ publisher rollout therefore requires an exact-target operational retry after the
 drain; do not assume storage convergence from migration adoption alone. No hosted
 publisher inventory or drain has been performed here. Aggregate member/run
 identities and immutable SQL audit history still have their existing retention.
+
+
+### Continuous settlement and receipt projection
+
+Committed settlement events drain on a lane independent of scheduled recovery. Each pass visits at most two
+tenants concurrently, claims at most 100 events per tenant and retains the existing 20-second Redis I/O budget.
+Productive passes continue; empty/error passes wait ten seconds, without committing an empty claim. The worker
+uses four Redis connections across settlement and scheduled recovery.
+
+Financial receipt projection runs independently of Redis connectivity. It claims only `record_llm_usage`,
+`record_llm_request_snapshot` and `release_llm_budget_reservations`. Full workers run that lane separately from
+the general outbox; financial-only and reporting-only workers also own it. Arbitrary callbacks and provider jobs
+remain excluded. Current outbox writer grants, per-row claims, retries and commit boundaries are unchanged.
+
+Migration `0445_financial_projection_queue` creates the fixed-handler partial index concurrently and repairs an
+invalid interrupted build. It does not disable existing settlement schedules, so an older worker can still run
+its scheduled handler during an application rollback. New workers no longer register that obsolete handler.
+
+The current optimistic inline receipt application remains enabled. Newer cost summaries and foreground recovery
+consume these projections before publishing their results. The independent financial worker provides durable
+retry and financial-only/reporting composition; it does not remove the current fast path.

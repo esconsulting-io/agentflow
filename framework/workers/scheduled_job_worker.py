@@ -35,9 +35,7 @@ STALE_EXECUTION_AFTER_SECONDS = HANDLER_TIMEOUT_SECONDS + 300
 POLL_TENANT_TIMEOUT_SECONDS = (HANDLER_TIMEOUT_SECONDS * CLAIM_LIMIT) + 60
 STALE_QUEUED_EXECUTION_AFTER_SECONDS = POLL_TENANT_TIMEOUT_SECONDS + 300
 
-FUNDER_RECOVERY_JOB_TYPES = frozenset(
-    {"funder_reservation_recovery", "funder_settlement_delivery", "funder_hourly_reconciliation"}
-)
+FUNDER_RECOVERY_JOB_TYPES = frozenset({"funder_reservation_recovery", "funder_hourly_reconciliation"})
 REPORTING_JOB_TYPES = frozenset({"usage_summary_daily", "provider_cost_reconciliation_daily"})
 
 

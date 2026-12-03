@@ -397,9 +397,9 @@ async def deliver_funder_events(
             .mappings()
             .all()
         )
+        if not rows:
+            return 0
         await session.commit()
-    if not rows:
-        return 0
     succeeded = []
     deadline = time.monotonic() + 20
     for row in rows:

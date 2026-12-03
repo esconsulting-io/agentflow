@@ -2,7 +2,7 @@
 """Run existing scheduled reporting for one configured tenant, without paid jobs.
 
 Uses the existing usage_summary_daily schedule and atomic execution claims.
-Does not activate jobs, migrate, enroll funders, or drain persistence_outbox.
+Projects financial receipts only; does not activate jobs, migrate, enroll funders, or execute arbitrary handlers.
 """
 
 import argparse
@@ -15,15 +15,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.extensions.loader import load_configured_extensions
 from framework.logging.enhanced_logger import get_logger
+from framework.services.outbox_service import OutboxQueue
+from framework.workers.outbox_worker import poll_tenant as poll_financial_outbox, run_financial_projection_worker
 from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
 
 logger = get_logger()
 
 
-async def run(tenant: str, *, once: bool = False) -> None:
-    load_configured_extensions()
-    register_job_handler("usage_summary_daily", handle_usage_summary_daily)
-    logger.info("Reporting-only worker started", data={"tenant": tenant, "once": once})
+async def _reporting_loop(tenant: str, *, once: bool = False) -> None:
     while True:
         try:
             # One tenant and one claimed job at a time; the handler owns bounded,
@@ -38,6 +37,19 @@ async def run(tenant: str, *, once: bool = False) -> None:
         if once:
             return
         await asyncio.sleep(10)
+
+
+async def run(tenant: str, *, once: bool = False) -> None:
+    load_configured_extensions()
+    register_job_handler("usage_summary_daily", handle_usage_summary_daily)
+    logger.info("Reporting-only worker started", data={"tenant": tenant, "once": once})
+    if once:
+        await poll_financial_outbox(tenant, queue=OutboxQueue.FINANCIAL_PROJECTIONS)
+        await _reporting_loop(tenant, once=True)
+        return
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(run_financial_projection_worker(lambda: [tenant]), name="reporting-financial-projection")
+        tasks.create_task(_reporting_loop(tenant), name="reporting-scheduled-rollup")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
 from dataclasses import dataclass
+from enum import Enum
 from inspect import Parameter, signature
 import json
 import time
@@ -601,8 +602,29 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, _payload: dict[st
         )
 
 
-async def drain_outbox(limit: int = 50) -> int:
+class OutboxQueue(Enum):
+    """Worker-owned queues; financial workers cannot execute arbitrary handlers."""
+
+    ALL = "all"
+    FINANCIAL_PROJECTIONS = "financial_projections"
+    GENERAL = "general"
+
+
+_FINANCIAL_PROJECTION_HANDLERS = (
+    "('record_llm_usage', 'record_llm_request_snapshot', 'release_llm_budget_reservations')"
+)
+_OUTBOX_QUEUE_PREDICATES = {
+    OutboxQueue.ALL: "",
+    OutboxQueue.FINANCIAL_PROJECTIONS: f" AND handler IN {_FINANCIAL_PROJECTION_HANDLERS}",
+    OutboxQueue.GENERAL: f" AND handler NOT IN {_FINANCIAL_PROJECTION_HANDLERS}",
+}
+
+
+async def drain_outbox(limit: int = 50, *, queue: OutboxQueue = OutboxQueue.ALL) -> int:
     """Apply at most limit discovered rows, retaining each row's commit/parking boundary."""
+    if not isinstance(queue, OutboxQueue):
+        raise ValueError("Outbox queue must be an OutboxQueue")
+    predicate = _OUTBOX_QUEUE_PREDICATES[queue]
     db = await get_database()
     processed = 0
     discovered_ids: list[str] = []
@@ -611,7 +633,7 @@ async def drain_outbox(limit: int = 50) -> int:
             result = await session.execute(
                 sa.text(
                     "SELECT id, handler, payload, attempts FROM persistence_outbox "
-                    "WHERE next_retry_at <= NOW() AND id != ALL(CAST(:discovered_ids AS uuid[])) "
+                    f"WHERE next_retry_at <= NOW(){predicate} AND id != ALL(CAST(:discovered_ids AS uuid[])) "
                     "ORDER BY next_retry_at ASC LIMIT 1"
                 ),
                 {"discovered_ids": discovered_ids},

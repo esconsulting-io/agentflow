@@ -61,7 +61,6 @@ MAINTENANCE_RECONCILIATION_COMPLETION_LIMIT = 25
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
 DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "funder_reservation_recovery", "schedule": "* * * * *", "timezone": "UTC"},
-    {"job_type": "funder_settlement_delivery", "schedule": "* * * * *", "timezone": "UTC"},
     # Bounded oldest-first polling; each healthy funder is checked once/hour.
     # Checkpointed recovery resumes on the next minute, not the next hour.
     {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
