@@ -324,10 +324,10 @@ def _run(
 
 
 def download_release(version: str, destination: Path, *, repository: str, log: Path) -> None:
+    """Fetch all assets: RC manifests also bind the source archive and rehearsal evidence."""
     destination.mkdir(parents=True)
     _run(
-        ["gh", "release", "download", f"v{version}", "--repo", repository, "--dir", destination]
-        + ["--pattern", "*.whl", "--pattern", REQUIREMENTS, "--pattern", MANIFEST],
+        ["gh", "release", "download", f"v{version}", "--repo", repository, "--dir", destination],
         log=log,
         env=dict(os.environ),
         what=f"Downloading v{version}",

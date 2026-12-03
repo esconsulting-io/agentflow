@@ -2,14 +2,19 @@
 
 import json
 import unittest
+from unittest.mock import Mock, patch
 
 from scripts.release.populate import (
+    Api,
+    PopulateError,
+    Response,
     contains,
     contains_text,
     count_key,
     counts,
     find_id,
     multipart,
+    prepare_budget,
     summarize,
     turn_completed,
 )
@@ -37,6 +42,26 @@ MANIFEST = {
 
 
 class SeedingTest(unittest.TestCase):
+    def test_budget_enrollment_waits_for_startup_before_allowing_seeding(self):
+        api = Mock(spec=Api)
+        api.request.side_effect = [Response(503, None, "enrollment pending"), Response(200, {}, "{}")]
+        with patch("scripts.release.populate.time.sleep"):
+            prepare_budget(api)
+        self.assertEqual(api.request.call_count, 2)
+        api.request.assert_called_with("POST", "/admin/budget/prepare")
+
+    def test_budget_enrollment_failure_stops_seeding(self):
+        for status in (400, 403, 500, 503):
+            with self.subTest(status=status):
+                api = Mock(spec=Api)
+                api.request.return_value = Response(status, None, "not ready")
+                with (
+                    patch("scripts.release.populate.time.sleep", side_effect=AssertionError("Unexpected retry")),
+                    self.assertRaisesRegex(PopulateError, f"HTTP {status}"),
+                ):
+                    prepare_budget(api, timeout=0 if status == 503 else 60)
+                api.request.assert_called_once()
+
     def test_only_a_successful_root_end_completes_a_turn(self):
         self.assertTrue(turn_completed(stream({"type": "end", **ROOT, "content": {"success": True}})))
         for events in (

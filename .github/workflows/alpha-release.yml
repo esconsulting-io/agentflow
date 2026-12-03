@@ -55,10 +55,14 @@ jobs:
         run: python -m unittest discover -s tests/release -v
       - name: Build exact tagged commit (PRs build an unpublished sample)
         env:
-          ALPHA_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.3.0a1' }}
+          ALPHA_TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+            ALPHA_TAG="v${base}a1"
+          fi
           args=(--tag "$ALPHA_TAG" --commit "$GITHUB_SHA" --output dist/alpha)
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             args+=(--shared-release)

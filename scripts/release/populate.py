@@ -306,10 +306,22 @@ def seed_attachment(api: Api, conversation_id: str) -> str:
     return find_id(body, "file_id", "id")
 
 
+def prepare_budget(api: Api, *, timeout: float = 60.0) -> None:
+    """Wait for startup enrollment through the idempotent prepare route before seeding paid turns."""
+    deadline = time.monotonic() + timeout
+    while True:
+        response = api.request("POST", "/admin/budget/prepare")
+        if response.status == 200:
+            return
+        remaining = deadline - time.monotonic()
+        if response.status != 503 or remaining <= 0:
+            raise PopulateError(f"POST /admin/budget/prepare answered HTTP {response.status}: {response.text[:300]}")
+        time.sleep(min(1.0, remaining))
+
+
 def seed(api: Api, *, storage: bool, create_kb_row: Callable[[str], str] | None = None) -> dict[str, Any]:
     """Populate the tenant and return the manifest `verify` checks; raises on the first request that fails."""
-    # Without an enrolled funder the budget routes answer 503 and chat is refused.
-    api.call("POST", "/admin/budget/prepare")
+    prepare_budget(api)
     agents = seed_agents(api)
     manifest: dict[str, Any] = {
         "agents": agents,
