@@ -271,8 +271,8 @@ Runs alongside stage 1.
    Xplor ports and approval-timeline fixes). Review them once and forward-port anything that is a real fix rather than
    Xplor-only.
 3. **Branch cleanup.** Point CI triggers at `main` only; archive `integration/syncly-2026-11`, `alpha/0.3.0a120`,
-   `codex/release-*`, `release/a186-ci-base` as tags and delete the branches. Retire
-   `shared-alpha-reconciliation.yml` once every consumer is at or past the convergence point.
+   `codex/release-*`, `release/a186-ci-base` as tags and delete the branches. `shared-alpha-reconciliation.yml`
+   is retired; its baselines predated the convergence.
 
 **Qualified when:** the e2e suite is a required check on `main` and covers the Xplor flow list, and no PR merges
 into a base other than `main` (or a `release/X.Y` branch later) for a week.

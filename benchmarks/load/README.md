@@ -440,9 +440,9 @@ import it from the Datadog dashboard list (New Dashboard, Import dashboard JSON)
 
 ## CI
 
-`.github/workflows/load-profiles.yml` runs `LOAD_SELF_CHECK=1 run_local.sh --enforce-budget` on pull requests and
-on pushes to the default branch that touch application code, writes a digest to the job summary, and uploads the
-results, dataset manifest and logs as an artifact for every run, including pull requests. It needs no secrets.
+`.github/workflows/load-profiles.yml` runs `LOAD_SELF_CHECK=1 run_local.sh --enforce-budget` nightly and on
+pushes to the default branch that touch application code, writes a digest to the job summary, and uploads the
+results, dataset manifest and logs as an artifact for every run. Pull requests do not run it. It needs no secrets.
 The chat profile runs at 1 turn/s for 120 seconds there (`LOAD_CHAT_RATE`, `LOAD_CHAT_DURATION`): the default
 2-vCPU runner intermittently overloads at 2 turns/s, and the longer phase keeps the same 120 turns.
 Optional repository settings:

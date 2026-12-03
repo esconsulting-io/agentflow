@@ -27,17 +27,10 @@ on:
       - "benchmarks/load/**"
       - "uv.lock"
       - ".github/workflows/load-profiles.yml"
-  pull_request:
-    branches: [ main ]
-    paths:
-      - "app/**"
-      - "framework/**"
-      - "agents/**"
-      - "tools/**"
-      - "migrations/**"
-      - "benchmarks/load/**"
-      - "uv.lock"
-      - ".github/workflows/load-profiles.yml"
+  # Nightly, and on merges to main that touch the code under test. Not on pull requests: a budget on a
+  # 2-vCPU shared runner is a noisy PR signal.
+  schedule:
+    - cron: "41 4 * * *" # 04:41 UTC
 
 permissions:
   contents: read
