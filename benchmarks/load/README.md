@@ -270,8 +270,8 @@ Each run owns one tenant, `loadtest_<run id>`, and nothing else on the environme
 1. The tenant and run are recorded in `tests/results/load/tenants/<tenant>.json` before anything is created.
 2. The load operator needs the `agentflow:tenants:provision` and `agentflow:tenants:deprovision` machine scopes for the disposable tenant. It is provisioned with `POST /internal/tenants/{tenant}/provision` and seeded through the API:
    200 conversations (`--conversations`), one object for each cycle flagged `seed`, and an enrolled budget
-   authority. Conversations have no message history on a deployed run, because history is seeded through the
-   database layer; the manifest in each result says so.
+   authority. Conversations have no message history on a deployed run: history is seeded by running real chat
+   turns, which would call the environment's real model. The manifest in each result says so.
 3. `read_path`, `write_path` and `chat` run with `--latency-only`. Arguments after `--` go to every `run.py run`
    call.
 4. Load is stopped, outstanding turns are cancelled, and `--drain-seconds` pass for end-of-turn writes.
@@ -350,9 +350,11 @@ uv run python benchmarks/load/run.py run --profile chat --base-url http://127.0.
 ```
 
 `seed.py` provisions everything the profiles need, including the budget authority, so no profile depends on
-another having run first. If the stand-in is started with non-default timing, pass the same values to `run.py`
-(`--stub-tokens`, `--stub-first-token-ms`, `--stub-token-interval-ms`): the token count determines the reply the
-chat check expects.
+another having run first. Locally it gives each conversation its history by running real chat turns against the
+stand-in provider (`--turns`, default 3), four conversations at a time: only the turn that owns a conversation may
+write its answers, so history cannot be inserted directly. If the stand-in is started with non-default timing, pass
+the same values to `run.py` (`--stub-tokens`, `--stub-first-token-ms`, `--stub-token-interval-ms`): the token
+count determines the reply the chat check expects.
 
 Compare two results with:
 
@@ -402,9 +404,18 @@ The counts are exact for a given dataset, but some routes do more work once othe
 routes borrow more connections after chat turns have run. `run_local.sh` always starts from an empty database and
 runs the profiles in the same order, so generate and enforce the budgets through it.
 
-The chat budget is 50 checkouts per turn. Run-level tool attachment adds one bulk catalog read
-to the current 49-checkout baseline, independent of the number of candidate or selected tools.
-It reads active tool definitions without provisioning tools or persisting assignments.
+The chat budget is 73 checkouts per turn, measured on the stand-in provider. The earlier 56 was set by hand and
+never matched a run: the commit that set it already took 63. Each later change was bisected to the PR that made it:
+
+| PR | Change | Why |
+|----|--------|-----|
+| #2035 | +2 | Retained child continuation and active-root evidence |
+| #2052, #2291, #2562, #2661 | -1 each | Reads removed |
+| #2270 | +5 | Helper calls such as titles now succeed with one provider key, so each records its usage (outbox insert and apply, two funder event deliveries, finalization) |
+| #2317 | +2 | The budget warning preflight no longer fails, so the end-of-turn warning read now runs |
+| #2667 | +5 | Budget warning reads the same fence and user cap as admission, LLM parameter receipts, system prompt use records, the runtime resource catalog, brand overview and callback delivery; the old budget policy, spend, knowledge base and skill list reads went away |
+
+Run-level tool attachment is one bulk catalog read, independent of the number of candidate or selected tools.
 
 ## Adding coverage
 

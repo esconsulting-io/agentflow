@@ -91,7 +91,11 @@ docker exec "$PG_CONTAINER" psql -h 127.0.0.1 -U postgres -d "$TENANT_NAME" -q \
 # provisioning each prefer AURORA_* or POSTGRES_* over DATABASE_URL, so all three are pinned.
 export ENVIRONMENT=local
 export TENANT="$TENANT_NAME" TENANT_NAMES="$TENANT_NAME" TENANT_DATABASES="$TENANT_NAME" DEV_TENANT_NAME="$TENANT_NAME"
-export DEV_AUTH_BYPASS=true
+# The dev-auth bypass is a local-development feature; config/settings.py refuses it unless
+# LOCAL_DEVELOPMENT is also on.
+export LOCAL_DEVELOPMENT=true DEV_AUTH_BYPASS=true
+# Platform provider keys come from this environment (the stub), never AWS Secrets Manager.
+export PLATFORM_LLM_API_KEY_SOURCE=environment
 export WORKER_MODE=web
 export DATABASE_URL="postgresql://postgres:postgres@localhost:${PG_PORT}/${TENANT_NAME}"
 export AURORA_ENDPOINT=localhost AURORA_PORT="$PG_PORT" AURORA_USERNAME=postgres AURORA_PASSWORD=postgres
@@ -103,7 +107,9 @@ export DD_TRACE_ENABLED=true DD_AGENT_HOST=127.0.0.1 DD_DOGSTATSD_PORT="$STATSD_
 # The only reachable model is the stand-in, and no cloud credentials are available to the server.
 export ANTHROPIC_API_KEY=stub ANTHROPIC_API_BASE="http://127.0.0.1:${STUB_PORT}"
 export OPENAI_API_KEY= XAI_API_KEY= GEMINI_API_KEY= GOOGLE_API_KEY= OPENROUTER_API_KEY= COHERE_API_KEY=
-export AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= AWS_SESSION_TOKEN= AWS_PROFILE= AWS_EC2_METADATA_DISABLED=true
+export AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= AWS_SESSION_TOKEN= AWS_EC2_METADATA_DISABLED=true
+# An empty AWS_PROFILE names the profile "", which boto3 rejects (ProfileNotFound) during tenant bootstrap.
+unset AWS_PROFILE AWS_DEFAULT_PROFILE
 
 uv run python benchmarks/load/destination.py --tenant "$TENANT_NAME" --port "$PG_PORT" --marker "$RUN_ID"
 

@@ -36,7 +36,7 @@
     {"pattern": "", "param": "prompt_block_id", "fixture": "prompt_block_id"},
     {"pattern": "^/api/v1/skills/", "param": "skill_id", "fixture": "skill_id"},
     {"pattern": "^/api/v1/artifact-types/", "param": "artifact_type_id", "fixture": "artifact_type_id"},
-    {"pattern": "mention", "param": "id_or_key", "fixture": "mention_type_key"}
+    {"pattern": "mention", "param": "mention_type_id", "fixture": "mention_type_id"}
   ],
   "query": {
     "/api/v1/conversations/search": {"q": "Load test"},
@@ -44,7 +44,7 @@
     "/api/v1/conversation-topics/analytics": {"start": "{month_ago}", "end": "{today}"},
     "/api/v1/wiki/page": {"path": "load-test/{seed_unique}.md"},
     "/api/v1/wiki/search": {"query": "Load test"},
-    "/api/v1/agents/{id}/mentions/{id_or_key}/search": {"q": "a"},
-    "/api/v1/mention-types/{id_or_key}/search": {"q": "a"}
+    "/api/v1/agents/{agent_id}/mention-types/{mention_type_id}/search": {"q": "a"},
+    "/api/v1/mention-types/{mention_type_id}/search": {"q": "a"}
   }
 }

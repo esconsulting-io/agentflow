@@ -102,22 +102,22 @@
         "name": "create",
         "method": "POST",
         "path": "/api/v1/mention-types",
-        "body": {"key": "load_test_{unique}", "label": "Load test"},
-        "expect": {"key": "load_test_{unique}", "label": "Load test"},
-        "capture": {"id": "key"}
+        "body": {"name": "load_test_{unique}", "label": "Load test"},
+        "expect": {"name": "load_test_{unique}", "label": "Load test"},
+        "capture": {"id": "id"}
       },
       {
         "name": "read",
         "method": "GET",
         "path": "/api/v1/mention-types/{id}",
-        "expect": {"key": "{id}", "label": "Load test"}
+        "expect": {"id": "{id}", "label": "Load test"}
       },
       {
         "name": "update",
         "method": "PATCH",
         "path": "/api/v1/mention-types/{id}",
         "body": {"label": "Load test updated"},
-        "expect": {"key": "{id}", "label": "Load test updated"}
+        "expect": {"id": "{id}", "label": "Load test updated"}
       },
       {"name": "delete", "method": "DELETE", "path": "/api/v1/mention-types/{id}"}
     ]

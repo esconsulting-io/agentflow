@@ -43,7 +43,8 @@ jobs:
   load-profiles:
     name: load profiles / acceptance and checkout budget
     runs-on: ${{ vars.LOAD_PROFILES_RUNNER || 'ubicloud-standard-2' }}
-    timeout-minutes: 30
+    # Seeding runs 600 real chat turns against the stand-in provider before the profiles start.
+    timeout-minutes: 45
     env:
       AGENTFLOW_LOAD_OVERLAY: ${{ vars.LOAD_PROFILES_OVERLAY }}
       DD_API_KEY: ${{ secrets.LOAD_PROFILES_DD_API_KEY }}

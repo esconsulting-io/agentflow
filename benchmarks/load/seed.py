@@ -2,9 +2,10 @@
 """Seed the state the load profiles need, and write down what was seeded.
 
 - Conversations are created through the API so ownership and grants match what
-  a real caller produces. Their message parts are written through the database
-  layer, which a deployed environment does not expose: ``--api-only`` leaves
-  the conversations empty there.
+  a real caller produces. Their history comes from real chat turns through the
+  same API, so every message is written by the turn that owns it, as in
+  production. Locally that is the stand-in provider; ``--api-only`` leaves the
+  conversations empty so a deployed environment's real model is never called.
 - Cycles flagged ``seed`` in ``cycles.json`` get one persistent object each, so
   the read profile has an identifier for their routes.
 - The tenant's budget authority is enrolled, so the budget routes answer
@@ -16,7 +17,6 @@ dataset so each result can say what it was measured against.
 
 import argparse
 import asyncio
-from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -28,11 +28,13 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from benchmarks.load.chat_events import COMPLETED, parse_events, turn_outcome  # noqa: E402
 from benchmarks.load.cycles import SEED_UNIQUE, load_cycles, render  # noqa: E402
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 TITLE_PREFIX = "Load test conversation "
 PAGE_SIZE = 100
+SEED_CONCURRENCY = 4
 
 
 async def existing_titles(client: httpx.AsyncClient) -> set[str]:
@@ -52,38 +54,33 @@ async def existing_titles(client: httpx.AsyncClient) -> set[str]:
         params["cursor"] = cursor
 
 
-async def write_turns(conversation_id: str, *, turns: int, started_at: datetime) -> None:
-    # Imported here so --api-only needs no database configuration.
-    from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-    from framework.database.connection import get_database
+async def write_turns(client: httpx.AsyncClient, agent_id: str, conversation_id: str, *, turns: int) -> None:
+    """Give the conversation ``turns`` question/answer pairs by running real chat turns.
 
-    database = await get_database()
-    if database is None:
-        raise RuntimeError("DATABASE_URL and TENANT must point at the load-test tenant database, or pass --api-only")
+    The answers are generated output, which only the turn that owns the conversation may write
+    (``framework/services/response_write_fences.py``). Writing them any other way is refused.
+    """
     for turn in range(turns):
-        call_id = f"call_load_{uuid4().hex[:12]}"
-        await database.create_conversation_part(
-            ConversationPartData(
-                id=f"load_user_{uuid4().hex[:12]}",
-                conversation_id=conversation_id,
-                part_type="user",
-                seq=turn * 2,
-                content=f"Load test question {turn}",
-                started_at=started_at + timedelta(seconds=turn * 10),
+        # One retry: a transient failure (a database connection refused under load, say) should not void a
+        # 600-turn seed. A turn that fails twice is a real problem and stops the run.
+        for attempt in (1, 2):
+            response = await client.post(
+                f"/api/v1/agents/{agent_id}/chat",
+                json={
+                    "message": f"Load test question {turn}",
+                    "conversation_id": conversation_id,
+                    "message_id": f"load_{uuid4().hex}",
+                    "stream": True,
+                },
+                timeout=120,
             )
-        )
-        await database.create_conversation_part(
-            ConversationPartData(
-                id=f"load_agent_{uuid4().hex[:12]}",
-                conversation_id=conversation_id,
-                part_type=AGENT_TEXT_PART_TYPE,
-                seq=turn * 2 + 1,
-                call_id=call_id,
-                root_call_id=call_id,
-                content=f"Load test answer {turn}",
-                started_at=started_at + timedelta(seconds=turn * 10 + 2),
-            )
-        )
+            outcome = turn_outcome(parse_events(response.text), None) if response.is_success else "failed"
+            if outcome == COMPLETED:
+                break
+            problem = f"Seed turn {turn} in {conversation_id} ended as {outcome} (HTTP {response.status_code})"
+            if attempt == 2:
+                raise RuntimeError(problem)
+            print(f"warning: {problem}; retrying once", file=sys.stderr)
 
 
 async def seed_source_inventory() -> str:
@@ -217,7 +214,6 @@ async def seed(
             marker = await session.scalar(text("SELECT current_setting('agentflow_load.run', true)"))
         local_fixtures = marker is not None and marker != ""
     inventory_kb_id = None if api_only else await seed_source_inventory()
-    created = 0
     seeded_objects = []
     attachment_metadata_id = None
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=60) as client:
@@ -225,16 +221,21 @@ async def seed(
         agent_id = next(agent["id"] for agent in agents if agent["name"] == agent_name)
         evaluation_reads = await seed_evaluation_reads(agent_id) if local_fixtures else None
         present = await existing_titles(client)
-        for index in range(conversations):
-            title = f"{TITLE_PREFIX}{index:04d}"
-            if title in present:
-                continue
-            response = await client.post("/api/v1/conversations", json={"agent_id": agent_id, "title": title})
-            response.raise_for_status()
-            if not api_only:
-                started_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=conversations - index)
-                await write_turns(response.json()["conversation"]["id"], turns=turns, started_at=started_at)
-            created += 1
+        # Conversations run their turns side by side; a conversation's own turns run in order.
+        # Kept under the per-user stream cap (MAX_SSE_CONNECTIONS_PER_USER, default 10).
+        slots = asyncio.Semaphore(SEED_CONCURRENCY)
+
+        async def create(title: str) -> None:
+            async with slots:
+                response = await client.post("/api/v1/conversations", json={"agent_id": agent_id, "title": title})
+                response.raise_for_status()
+                if not api_only:
+                    await write_turns(client, agent_id, response.json()["conversation"]["id"], turns=turns)
+
+        missing = [f"{TITLE_PREFIX}{index:04d}" for index in range(conversations)]
+        missing = [title for title in missing if title not in present]
+        await asyncio.gather(*(create(title) for title in missing))
+        created = len(missing)
 
         for cycle in load_cycles():
             if not cycle.get("seed"):
