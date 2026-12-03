@@ -599,6 +599,8 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
         finally:
             monkeypatch.undo()
             default_content_roots.cache_clear()
+            # The narrowed syncs above hid every other first-party skill; later tests in this session need them.
+            await _upsert_resource_defaults(db)
             async with db.async_session_factory() as session:
                 await session.execute(sa.text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": agent_ids})
                 await session.commit()
@@ -650,3 +652,5 @@ async def test_independent_static_brand_survives_disabled_pack_and_template_refu
         content_paths._base_content_dirs.cache_clear()
         default_content_roots.cache_clear()
         clear_skill_defaults_cache()
+        # Restore the session's full catalog; the narrowed syncs above hid every other first-party skill.
+        await _upsert_resource_defaults(db)

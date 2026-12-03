@@ -94,22 +94,93 @@ jobs:
       - name: Check OAuth refresh ownership and replay expired-lease rotation
         run: OAUTH_REFRESH_TLC_JAR="$RUNNER_TEMP/tla2tools.jar" uv run pytest tests/integration/verify_oauth_refresh.py -q -s --no-cov
 
-  migration-base-freshness:
-    if: github.event_name == 'pull_request'
-    name: migrations / base branch freshness
+  security:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
-    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Secret scan
+        # Rules + allowlist live in .gitleaks.toml; mark a confirmed-fake fixture
+        # line with `pragma: allowlist secret`.
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 1
+
+      - name: Dependency vulnerability scan
+        run: |
+          uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
+          uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
+
+      - name: Static security scan
+        run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
+
+  lint:
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           fetch-depth: 0
-          # Only commit and tree objects are needed to compare lineages.
-          # --no-renames below keeps every diff blob-free so nothing is
-          # lazily fetched from the promisor remote.
-          filter: blob:none
 
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Verify uv.lock is up to date
+        run: uv lock --check
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Check first-party import layering
+        run: python scripts/check_import_layering.py
+      - name: Retain identified security tests
+        run: python scripts/check_protected_tests.py
+      - name: Keep bundled icons on the UI icon contract
+        run: uv run python scripts/check_icon_contract.py
+      - name: Keep runtime schema changes in migrations
+        run: python scripts/check_runtime_ddl.py
+      - name: Keep database test doubles in their consumers
+        run: python scripts/check_database_test_boundaries.py
+
+      - name: Lint and format all Python files
+        run: |
+          uv run ruff check --output-format=github .
+          uv run ruff format --check .
+
+      # Pull-request-only repository policy. These run even when an earlier lint step fails so
+      # each finding still shows; lint's full-history checkout covers both diffs.
       - name: Require the latest base migrations for migration changes
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -187,16 +258,8 @@ jobs:
           echo "::error::Migrations landed on ${BASE_REF} in a lineage this pull request changes. Update the branch and resolve any migration conflicts."
           exit 1
 
-  protected-deploy-files:
-    if: github.event_name == 'pull_request'
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
       - name: Report deployment file changes
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -232,111 +295,7 @@ jobs:
 
           echo "No protected deployment files changed."
 
-  lockfiles:
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: ".python-version"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Verify uv.lock is up to date
-        run: uv lock --check
-
-  security:
-    needs: lockfiles
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: ".python-version"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Sync project environment
-        run: uv sync --locked
-
-      - name: Secret scan
-        # Rules + allowlist live in .gitleaks.toml; mark a confirmed-fake fixture
-        # line with `pragma: allowlist secret`.
-        env:
-          GITLEAKS_VERSION: 8.30.1
-          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 1
-
-      - name: Dependency vulnerability scan
-        run: |
-          uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
-          uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
-
-      - name: Static security scan
-        run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
-
-  lint:
-    needs: lockfiles
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: ".python-version"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Sync project environment
-        run: uv sync --locked
-
-      - name: Check first-party import layering
-        run: python scripts/check_import_layering.py
-      - name: Retain identified security tests
-        run: python scripts/check_protected_tests.py
-      - name: Keep bundled icons on the UI icon contract
-        run: uv run python scripts/check_icon_contract.py
-      - name: Keep runtime schema changes in migrations
-        run: python scripts/check_runtime_ddl.py
-      - name: Keep database test doubles in their consumers
-        run: python scripts/check_database_test_boundaries.py
-
-      - name: Lint and format all Python files
-        run: |
-          uv run ruff check --output-format=github .
-          uv run ruff format --check .
-
   typecheck:
-    needs: lockfiles
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
@@ -398,7 +357,6 @@ jobs:
           docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
 
   test-unit:
-    needs: lockfiles
     name: test / unit shard ${{ matrix.shard_number }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
@@ -442,7 +400,6 @@ jobs:
           retention-days: 14
 
   test-serial:
-    needs: lockfiles
     name: test / database-security ${{ matrix.shard_number }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -451,7 +408,7 @@ jobs:
       matrix:
         # The serial shard count is the length of this list; the run step and
         # the report merge read it back through strategy.job-total.
-        shard_number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        shard_number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     permissions:
       contents: read
     env:
@@ -524,7 +481,6 @@ jobs:
           retention-days: 14
 
   mutation-gate:
-    needs: lockfiles
     name: test / mutation gate ${{ matrix.shard_number }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -590,6 +546,8 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
+      # Posts the merged report on same-repository pull requests (fork tokens stay read-only).
+      pull-requests: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -812,36 +770,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Enforce blocking shard results
-        if: always()
-        env:
-          UNIT_RESULT: ${{ needs.test-unit.result }}
-          SERIAL_RESULT: ${{ needs.test-serial.result }}
-          MUTATION_RESULT: ${{ needs.mutation-gate.result }}
-          MODEL_RESULT: ${{ needs.maintenance-model.result }}
-          MERGE_RESULT: ${{ steps.merge-reports.outcome }}
-        run: |
-          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MUTATION_RESULT" != "success" || "$MODEL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
-            echo "::error::CI tests, mutation gate, model, or reports failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, mutation=$MUTATION_RESULT, model=$MODEL_RESULT, reports=$MERGE_RESULT)."
-            exit 1
-          fi
-
-  comment-test-report:
-    needs: test
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Download test reports
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ci-test-reports
-          path: test-reports
-
       - name: Post test report comment on PR
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v9
         with:
           script: |
@@ -900,3 +830,17 @@ jobs:
               }
               throw error;
             }
+
+      - name: Enforce blocking shard results
+        if: always()
+        env:
+          UNIT_RESULT: ${{ needs.test-unit.result }}
+          SERIAL_RESULT: ${{ needs.test-serial.result }}
+          MUTATION_RESULT: ${{ needs.mutation-gate.result }}
+          MODEL_RESULT: ${{ needs.maintenance-model.result }}
+          MERGE_RESULT: ${{ steps.merge-reports.outcome }}
+        run: |
+          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MUTATION_RESULT" != "success" || "$MODEL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
+            echo "::error::CI tests, mutation gate, model, or reports failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, mutation=$MUTATION_RESULT, model=$MODEL_RESULT, reports=$MERGE_RESULT)."
+            exit 1
+          fi
