@@ -244,7 +244,7 @@ async def test_deprovision_force_parameterizes_connection_termination(monkeypatc
     assert "%s" in str(terminate_call[0])
     assert "'acme'" not in str(terminate_call[0])
     assert terminate_call[1:] == (("acme",),)
-    assert drop_call[0].as_string() == 'DROP DATABASE "acme"'
+    assert drop_call[0].as_string() == 'DROP DATABASE "acme" WITH (FORCE)'
     assert result.database_dropped is True
     assert result.s3_bucket == "contoso-dev-acme-pipeline"
     assert result.s3_bucket_deleted is True

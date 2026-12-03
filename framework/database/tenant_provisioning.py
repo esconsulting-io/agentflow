@@ -540,7 +540,10 @@ class TenantProvisioner:
                         (tenant,),
                     )
 
-                drop_database_sql = sql.SQL("DROP DATABASE {}").format(sql.Identifier(tenant))
+                # WITH (FORCE) also ends a backend that is still exiting after the terminate above, which would
+                # otherwise fail the drop with ObjectInUse (PostgreSQL 13+).
+                drop_statement = "DROP DATABASE {} WITH (FORCE)" if force else "DROP DATABASE {}"
+                drop_database_sql = sql.SQL(drop_statement).format(sql.Identifier(tenant))
                 await conn.execute(drop_database_sql)
                 logger.info(f"Dropped database for tenant '{tenant}'")
                 return TenantDeprovisionResult(
