@@ -25,17 +25,28 @@ You need Postgres with pgvector at `E2E_POSTGRES_URL` (a server URL, no database
 
 | Lane | When | Provider | Workflow |
 |------|------|----------|----------|
-| Per PR | Every same-repo PR to `main` (not required) | Scripted | `stack-e2e.yml`, which calls `stack-e2e-full.yml` |
+| Per PR (Bugspray) | Bugspray's `registered suites` check on every PR, for the suites it selects | Scripted | `stack-e2e.yml` (`workflow_dispatch`, job `stack-e2e`) |
 | Release gate | Release cut, before it tags; or by hand | Scripted | `stack-e2e-full.yml` (`workflow_call` / `workflow_dispatch`) |
-| Bugspray | Bugspray dispatch for a PR's registered suites | Scripted | `stack-e2e.yml` (`workflow_dispatch`, job `stack-e2e`) |
 | Real providers | Nightly at 03:17 UTC, on demand, and on PRs that change the lane | Real OpenAI | `stack-e2e-live.yml` |
 
-**Per PR.** A green run means the PR's source checkout boots end to end. Migrations apply to an empty database, the
+**Per PR (Bugspray).** Bugspray is the only per-PR end-to-end gate. Its `registered suites` check plans the suites a
+PR needs and dispatches `stack-e2e.yml` on `main` with the PR's candidate and the suite ids it selected. The dispatch
+uses the candidate's own runner, suite lists, tests and stack harness, so a PR's new or changed e2e tests run on that
+PR. One stack boots from the candidate, and every `stack-*` suite runs against it. The other registered suites run
+after that. The result artifact reports each requested suite. A suite passes only with more than 0 tests and 0
+skipped, and Bugspray passes the check only when every requested suite passed.
+
+A green `stack-*` suite means the PR's source checkout boots end to end. Migrations apply to an empty database, the
 catalog syncs, and the API and worker both come up and enroll the tenant. Every product flow in the suite also behaves
 exactly as asserted over HTTP: chat streaming and history, cancellation and approvals, sub-agents, background jobs,
 knowledge bases and files, tools, MCP with OAuth, agent config, settings and memory, tenancy and platform admin.
 Model output is scripted, so a failure is a Core regression, not model noise. It does **not** prove that a real model
 behaves well, or that the packaged wheel works.
+
+`registered suites collect` runs `scripts/run_registered_suite.sh --check` in every PR. It fails if a suite in
+`.bugspray/suites.json` has no file selection, if a file no longer collects, or if a module under `tests/e2e` or
+`tests/stack_e2e` belongs to no suite. The one module outside Bugspray is `test_live.py`: it needs the `dev` OpenAI
+key, and the Bugspray job runs candidate code, which must never see that key.
 
 **Release gate.** It is the same suite, but the stack runs the **built wheel**, installed outside the checkout in its
 own venv (`wheel_artifact`). That is how a deployment runs it, so a green run also proves the release artifact
@@ -56,12 +67,6 @@ e2e:
   secrets: inherit
 # outputs: passed ('true' only when every test passed in every pass), summary_url (run attempt with the job summary)
 ```
-
-**Bugspray.** Bugspray dispatches `stack-e2e.yml` on `main` with the PR's candidate and the suite ids it selected.
-One stack boots from the candidate, and every `stack-*` suite runs against it. The other registered suites run after
-that. The result artifact reports each requested suite. A suite passes only with more than 0 tests and 0 skipped.
-`scripts/run_registered_suite.sh --check` runs in every PR. It fails if a suite in `.bugspray/suites.json` has no
-file selection, if a file no longer collects, or if an e2e module belongs to no suite.
 
 **Real providers.** `test_live.py` runs against a stack whose API and worker call real OpenAI with the `dev`
 environment's key. It uses the cheap tier: `gpt-5.4-mini` plus `text-embedding-3-small`, a few cents a run. It proves

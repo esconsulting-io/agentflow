@@ -10,7 +10,6 @@ run-name: >-
 # a fake HTTPS internet. No secrets and no paid provider.
 #
 # Callers:
-# - stack-e2e.yml on every same-repo PR to main (source checkout).
 # - Release cut, before it tags an rc or stable (wheel_artifact set: the stack
 #   runs the built wheel installed outside the checkout, the way a deployment
 #   runs it, while the tests come from the same commit).

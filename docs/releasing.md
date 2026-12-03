@@ -263,8 +263,9 @@ Runs alongside stage 1.
    streaming, tools, KB/files, memory, approvals. Run it in CI on every PR to `main`, and on every release cut
    before the tag is created.
 
-   **Status:** the stack suite (`tests/stack_e2e/`) runs on every same-repo PR to `main` (`stack-e2e.yml`; not yet
-   required). It also backs Bugspray's registered suites, and a reusable full-suite workflow
+   **Status:** Bugspray is the per-PR e2e gate: its `registered suites` check selects and dispatches the registered
+   suites (`.bugspray/suites.json`, including the stack suite in `tests/stack_e2e/`) for every PR to `main`, and a
+   PR check fails if any e2e module belongs to no suite. A reusable full-suite workflow
    (`stack-e2e-full.yml`) lets the release cut run it against the built wheel. A nightly real-provider lane
    (`stack-e2e-live.yml`) covers what scripted models can't. `tests/stack_e2e/README.md` says what each lane proves.
 2. **Main-only commits.** Old `main` has 20 commits with no patch-equivalent on the new `main` (`git cherry`; mostly

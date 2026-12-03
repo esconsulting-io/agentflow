@@ -1,13 +1,15 @@
 name: Stack E2E
 run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' && format('Bugspray request {0}', fromJSON(inputs.request_json).requestId) || format('Stack E2E PR {0}', github.event.pull_request.number) }}
+  ${{ github.event_name == 'workflow_dispatch' && format('Bugspray request {0}', fromJSON(inputs.request_json).requestId) || format('Registered suites PR {0}', github.event.pull_request.number) }}
 
-# pull_request (same-repo PRs to main, not drafts; not a required check):
-#   - stack: the full stack E2E suite (stack-e2e-full.yml) against the PR head,
-#     on a disposable stack: API + worker processes from the PR's code, Postgres,
-#     Redis, LocalStack, the scripted provider and a fake HTTPS internet.
-#   - registered suites: every Bugspray registered suite (.bugspray/suites.json)
-#     still collects, and every end-to-end module belongs to one.
+# Bugspray is the per-PR end-to-end gate: its `registered suites` check picks
+# the suites a PR needs and dispatches this workflow for them. Nothing here runs
+# the suites on pull_request itself.
+#
+# pull_request (same-repo PRs to main, not drafts):
+#   - registered suites collect: every Bugspray registered suite
+#     (.bugspray/suites.json) still collects, and every end-to-end module
+#     belongs to one, so no e2e test can fall outside Bugspray.
 #
 # workflow_dispatch (profile=bugspray, from main only; the Bugspray broker
 # dispatches it as bugsprayio[bot]): runs every requested registered suite
@@ -16,6 +18,8 @@ run-name: >-
 # (Bugspray apps/shared/suite-ci.ts suiteCiResultSchema). One stack, booted from
 # the candidate, serves every stack-* suite; the other suites run like ci.yml's
 # test-serial job against a disposable tenant provisioned from the candidate.
+# Every suite runs the candidate's own tests (and, for stack-* suites, its
+# harness), so a PR's new or changed e2e tests run on that PR.
 
 on:
   pull_request:
@@ -48,18 +52,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  stack:
-    if: >-
-      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    uses: ./.github/workflows/stack-e2e-full.yml
-    with:
-      # The PR head, not the merge ref, so the stack serves the commit under review.
-      commit: ${{ github.event.pull_request.head.sha }}
-    permissions:
-      contents: read
-      actions: read
-
   registered-suites:
     if: >-
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
@@ -121,7 +113,6 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      STATE_DIR: tests/stack_e2e/.stack
       E2E_POSTGRES_URL: postgresql://agentflow:agentflow@127.0.0.1:5432
       # Database 2: the test-serial suites below use 0 and 1.
       E2E_REDIS_URL: redis://127.0.0.1:6379/2
@@ -188,13 +179,25 @@ jobs:
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
 
+      - name: Use the candidate's harness and suite lists
+        # The candidate's own runner, suite lists and stack harness, so a PR's new or changed e2e tests run on that
+        # PR. A candidate from before the harness existed falls back to main's. The result is written by main's
+        # scripts/stack_e2e_result.py either way.
+        run: |
+          harness="$GITHUB_WORKSPACE"
+          if [[ -x candidate/scripts/run_registered_suite.sh && -x candidate/scripts/stack_e2e.sh ]]; then
+            harness="$GITHUB_WORKSPACE/candidate"
+          fi
+          echo "Harness: $harness"
+          { echo "HARNESS=$harness"; echo "STATE_DIR=$harness/tests/stack_e2e/.stack"; } >>"$GITHUB_ENV"
+
       # ---------------------------------------------------------------- stack-* suites: one stack from the candidate
       - name: Boot the stack from the candidate
         if: steps.request.outputs.stack_suites != ''
         timeout-minutes: 5
         env:
           E2E_APP_DIR: ${{ github.workspace }}/candidate
-        run: scripts/stack_e2e.sh up
+        run: '"$HARNESS/scripts/stack_e2e.sh" up'
 
       - name: Run the stack suites
         if: steps.request.outputs.stack_suites != ''
@@ -206,7 +209,7 @@ jobs:
           status=0
           for suite in $SUITES; do
             echo "::group::$suite"
-            scripts/run_registered_suite.sh "$suite" || status=1
+            "$HARNESS/scripts/run_registered_suite.sh" "$suite" || status=1
             echo "::endgroup::"
           done
           exit "$status"
@@ -214,9 +217,9 @@ jobs:
       - name: Summarize and stop the stack
         if: always() && steps.request.outputs.stack_suites != ''
         run: |
-          python3 scripts/stack_e2e_summary.py "$STATE_DIR" >>"$GITHUB_STEP_SUMMARY" || true
+          python3 "$HARNESS/scripts/stack_e2e_summary.py" "$STATE_DIR" >>"$GITHUB_STEP_SUMMARY" || true
           grep '^E2E_APP_COMMIT=' "$STATE_DIR/env" >>"$GITHUB_ENV" || true
-          scripts/stack_e2e.sh down
+          "$HARNESS/scripts/stack_e2e.sh" down
 
       # ---------------------------------------------------------------- other suites: ci.yml test-serial tenant
       - name: Use the ci.yml test-serial environment
@@ -280,7 +283,7 @@ jobs:
           status=0
           for suite in $SUITES; do
             echo "::group::$suite"
-            scripts/run_registered_suite.sh "$suite" || status=1
+            "$HARNESS/scripts/run_registered_suite.sh" "$suite" || status=1
             echo "::endgroup::"
           done
           exit "$status"
@@ -301,6 +304,7 @@ jobs:
           name: stack-e2e-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             tests/stack_e2e/.stack
+            candidate/tests/stack_e2e/.stack
             candidate/test-reports
           include-hidden-files: true
           if-no-files-found: warn
