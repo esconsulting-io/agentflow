@@ -72,7 +72,7 @@ from framework.mcp.models import (
 from framework.mcp.oauth_flow import (
     revoke_oauth_credentials,
 )
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.service import McpService, McpServiceError, McpToolAlreadyImportedError
 from framework.mcp.token_refresh import (
     McpTokenRefreshError,
     oauth_refresh_lock_key,
@@ -650,7 +650,7 @@ async def import_mcp_tool(
             created_by_user_id=current_user.user_id,
             catalog_status="active",
         )
-    except IntegrityError as exc:
+    except (IntegrityError, McpToolAlreadyImportedError) as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "mcp_tool_already_imported",

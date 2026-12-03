@@ -29,7 +29,7 @@ from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscovery
 from framework.mcp.connection import McpSessionInfo
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.models import McpServerRecord, McpServerSummaryRecord
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.service import McpService, McpServiceError, McpToolAlreadyImportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -1117,6 +1117,25 @@ async def test_import_mcp_tool_unexpected_client_error_surfaces_as_server_error(
         )
 
     assert response.status_code == 500
+
+
+async def test_import_mcp_tool_already_imported_maps_to_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _import_tool(**_kwargs: Any) -> None:
+        raise McpToolAlreadyImportedError("MCP tool 'return_policy' is already imported")
+
+    monkeypatch.setattr(McpService, "import_tool", _import_tool)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            f"/api/v1/mcp-servers/{_serve_one(monkeypatch)}/import-tools",
+            json={"remote_tool_name": "return_policy"},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "mcp_tool_already_imported"
+    assert response.json()["message"] == "MCP tool 'return_policy' is already imported."
 
 
 async def test_import_mcp_tool_service_error_maps_to_unprocessable(

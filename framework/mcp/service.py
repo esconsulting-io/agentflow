@@ -75,6 +75,10 @@ class McpServiceError(RuntimeError):
     """Raised for MCP management contract violations."""
 
 
+class McpToolAlreadyImportedError(McpServiceError):
+    """Raised when the requested remote tool is already imported for the server."""
+
+
 logger = get_logger()
 
 _UNSET = object()
@@ -2440,7 +2444,7 @@ class McpService:
                 await cls.list_imported_tools(current.id, include_deleted=True, session=write_session)
             )
             if remote_tool_name in existing:
-                raise McpServiceError(f"MCP tool '{remote_tool_name}' is already imported")
+                raise McpToolAlreadyImportedError(f"MCP tool '{remote_tool_name}' is already imported")
             tools = [
                 ToolService.build_mcp_tool(
                     user_id=created_by_user_id,

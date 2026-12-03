@@ -413,11 +413,6 @@ def test_mcp_server_tools_and_resources_are_used_by_an_agent(api: httpx.Client, 
         assert deleted.status_code == 204, deleted.text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Core bug: re-importing an imported MCP tool is 422 mcp_tool_import_invalid, not the route's 409 "
-    "mcp_tool_already_imported (McpService.import_tool pre-check, framework/mcp/service.py:2443, since #2696)",
-)
 def test_mcp_reimport_is_a_conflict(api: httpx.Client) -> None:
     """Fails if importing an already imported MCP tool isn't refused as a 409 conflict."""
     created = api.post(
