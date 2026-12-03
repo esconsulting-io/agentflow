@@ -16,9 +16,10 @@ name: Release cut
 # The weekly rc runs only while the repository variable WEEKLY_RC_ENABLED is `true`; set it to anything else to pause.
 #
 # Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for the
-# agentflow-release GitHub App, and for rc and stable SYNCLY_PIN_READ_TOKEN (contents: read on
-# SynclyUS/agentflow-extensions) so the rehearsal can upgrade from Syncly's pin. Without them the cut fails before
-# anything is created.
+# agentflow-release GitHub App. Without them the cut fails before anything is created. Optional:
+# SYNCLY_PIN_READ_TOKEN (contents: read on SynclyUS/agentflow-extensions) adds Syncly's pin to the rehearsal
+# baselines; without it the rehearsal still covers the last stable, the previous rc and the latest five published
+# alphas/dev builds, which include any pin Syncly's auto-pin bot keeps near the head.
 
 on:
   workflow_dispatch:
@@ -43,14 +44,6 @@ on:
   schedule:
     # Weekly release candidate, Monday 13:00 UTC (section 4). Paused unless WEEKLY_RC_ENABLED is true.
     - cron: '0 13 * * 1'
-  # Register the dispatcher with Actions without requiring a default-branch copy.
-  # Registration runs cannot publish: every job is dispatch- or schedule-only.
-  push:
-    branches: [main]
-    paths: ['.github/workflows/release-cut.yml']
-  pull_request:
-    branches: [main]
-    paths: ['.github/workflows/release-cut.yml']
 
 permissions:
   contents: read
@@ -124,10 +117,15 @@ jobs:
           CHANNEL: ${{ steps.inputs.outputs.channel }}
           EVENT: ${{ github.event_name }}
           RC_TAG: ${{ inputs.rc_tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$PAUSED" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          args=(--channel "$CHANNEL" --commit "$GITHUB_SHA" --ref "$GITHUB_REF" --github-output "$GITHUB_OUTPUT")
+          # Rehearsal baselines are published releases only: a tag whose publication failed has no wheel.
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false) | .tag_name' \
+            > "$RUNNER_TEMP/published-tags.txt"
+          args=(--channel "$CHANNEL" --commit "$GITHUB_SHA" --ref "$GITHUB_REF" --github-output "$GITHUB_OUTPUT"
+            --published-tags "$RUNNER_TEMP/published-tags.txt")
           if [ "$CHANNEL" = stable ]; then args+=(--rc-tag "$RC_TAG"); fi
           # The weekly rc does nothing when main has not changed since the last rc.
           if [ "$EVENT" = schedule ]; then args+=(--skip-unchanged); fi
@@ -166,7 +164,7 @@ jobs:
             echo "## Plan: $TAG ($CHANNEL)$([ "$DRY_RUN" = true ] && echo ' — dry run, nothing will be created')"
             echo
             echo "- Commit: \`$SHA\` on \`$GITHUB_REF\`"
-            if [ "$CHANNEL" != alpha ]; then echo "- Rehearsal baselines from tags: ${BASELINES:-none} (plus Syncly's pin)"; fi
+            if [ "$CHANNEL" != alpha ]; then echo "- Rehearsal baselines: ${BASELINES:-none} (plus Syncly's pin when readable)"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   candidate:
@@ -212,19 +210,10 @@ jobs:
         env:
           CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
           PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          PIN_TOKEN: ${{ secrets.SYNCLY_PIN_READ_TOKEN }}
         run: |
           if [ -z "$CLIENT_ID" ] || [ -z "$PRIVATE_KEY" ]; then
             echo "::error::The release environment needs RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY. Nothing was created."
             exit 1
-          fi
-          if [ "$CHANNEL" != alpha ] && [ -z "$PIN_TOKEN" ]; then
-            if [ "$DRY_RUN" = true ]; then
-              echo "::warning::No SYNCLY_PIN_READ_TOKEN: this dry run rehearses without Syncly's pin. A real $CHANNEL cut fails here."
-            else
-              echo "::error::An $CHANNEL cut rehearses an upgrade from Syncly's pin; the release environment needs SYNCLY_PIN_READ_TOKEN. Nothing was created."
-              exit 1
-            fi
           fi
 
       - uses: actions/checkout@v6
@@ -270,7 +259,7 @@ jobs:
           GH_TOKEN: ${{ secrets.SYNCLY_PIN_READ_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then echo "- Syncly's pin: **not read** (dry run without token)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [ -z "$GH_TOKEN" ]; then echo "- Syncly's pin: not read (no SYNCLY_PIN_READ_TOKEN; optional)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           pin="$(gh api repos/SynclyUS/agentflow-extensions/contents/agentflow-package.lock --jq .content | base64 -d | tr -d '[:space:]')"
           echo "syncly=$pin" >> "$GITHUB_OUTPUT"
           echo "- Syncly pins \`$pin\`" >> "$GITHUB_STEP_SUMMARY"
@@ -286,11 +275,22 @@ jobs:
           args=()
           for version in $BASELINES $SYNCLY_PIN; do
             # A pin can equal the candidate (a promotion after the rc soaked on dev-next): nothing to upgrade from.
+            # rehearse.py drops duplicates (the pin is usually one of the recent alphas).
             if [ "$version" != "${TAG#v}" ]; then args+=(--baseline "$version"); fi
           done
           python scripts/release/rehearse.py --candidate-dir dist/release "${args[@]}" \
             --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \
             --redis-url redis://localhost:6379/0 --log-dir dist/rehearsal-logs --output dist/rehearsal.json
+
+      - uses: actions/upload-artifact@v7
+        # The full e2e suite installs exactly these two files from this run.
+        if: needs.plan.outputs.channel != 'alpha'
+        with:
+          name: release-wheel
+          path: |
+            dist/release/*.whl
+            dist/release/core-requirements.txt
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:
@@ -301,13 +301,26 @@ jobs:
             dist/rehearsal-logs/
           if-no-files-found: error
 
-  # Full stack e2e suite (stage 2) runs here for rc and stable, before the tag, once its reusable workflow exists.
-  # Until then the evidence records e2e as "not-wired", and a stable promotion refuses such an rc.
+  e2e:
+    name: Full stack e2e on the installed candidate
+    needs: [plan, candidate]
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.channel != 'alpha'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/stack-e2e-full.yml
+    with:
+      commit: ${{ needs.plan.outputs.commit }}
+      wheel_artifact: release-wheel
+    secrets: inherit
 
   tag:
     name: Record evidence and create the tag
-    needs: [plan, candidate]
-    if: needs.plan.outputs.skip != 'true'
+    needs: [plan, candidate, e2e]
+    # rc and stable are tagged only after the full e2e suite passed on the exact wheel; alphas skip it.
+    if: >-
+      always() && needs.plan.outputs.skip != 'true' && needs.candidate.result == 'success' &&
+      (needs.e2e.result == 'success' || (needs.e2e.result == 'skipped' && needs.plan.outputs.channel == 'alpha'))
     runs-on: ubicloud-standard-2
     environment: release
     timeout-minutes: 10
@@ -340,9 +353,18 @@ jobs:
           path: evidence
 
       - name: Assemble the release evidence
+        env:
+          E2E_PASSED: ${{ needs.e2e.outputs.passed }}
+          E2E_RUN: ${{ needs.e2e.outputs.summary_url }}
         run: |
           set -euo pipefail
-          args=(--tag "$TAG" --commit "$SHA" --channel "$CHANNEL" --source-ref "$SOURCE_REF" --e2e not-wired)
+          e2e=not-run
+          if [ "$CHANNEL" != alpha ]; then
+            # The tag job runs only when the e2e job succeeded; its output must agree.
+            test "$E2E_PASSED" = true
+            e2e=passed
+          fi
+          args=(--tag "$TAG" --commit "$SHA" --channel "$CHANNEL" --source-ref "$SOURCE_REF" --e2e "$e2e" --e2e-run "$E2E_RUN")
           if [ -f dist/rehearsal.json ]; then args+=(--rehearsal dist/rehearsal.json); fi
           if [ -f evidence/promotion.json ]; then args+=(--promotion evidence/promotion.json); fi
           python scripts/release/evidence.py assemble "${args[@]}" --output dist/release-evidence.json \
@@ -388,7 +410,7 @@ jobs:
   release-pr:
     name: Open the Release PR
     needs: [plan, tag]
-    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.dry_run != 'true' && needs.plan.outputs.channel != 'alpha'
+    if: always() && needs.tag.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.dry_run != 'true' && needs.plan.outputs.channel != 'alpha'
     runs-on: ubicloud-standard-2
     environment: release
     timeout-minutes: 10
@@ -441,11 +463,9 @@ jobs:
           request=(-f tag_name="$TAG")
           if [ -n "$previous" ]; then request+=(-f previous_tag_name="$previous"); fi
           gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${request[@]}" --jq .body > "$RUNNER_TEMP/notes.md"
-          risky=()
           python scripts/release/evidence.py from-tag --tag "$TAG" --output "$RUNNER_TEMP/evidence.json"
-          if [ "$(jq -r .migration_risky "$RUNNER_TEMP/evidence.json")" = true ]; then risky=(--migration-risky); fi
-          python scripts/release/changelog.py --tag "$TAG" --notes "$RUNNER_TEMP/notes.md" \
-            --date "$(date -u +%F)" --source-ref "$SOURCE_REF" "${risky[@]}" | tee "$RUNNER_TEMP/changes.txt"
+          python scripts/release/changelog.py --tag "$TAG" --notes "$RUNNER_TEMP/notes.md" --evidence "$RUNNER_TEMP/evidence.json" \
+            --date "$(date -u +%F)" --source-ref "$SOURCE_REF" | tee "$RUNNER_TEMP/changes.txt"
           branch="changelog/$TAG"
           git config user.name 'agentflow-release[bot]'
           git config user.email 'agentflow-release[bot]@users.noreply.github.com'

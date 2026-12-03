@@ -161,20 +161,28 @@ def previous_release(tag: str, merged: list[str]) -> str | None:
     return same[-1].tag if same else None
 
 
-def rehearsal_baselines(candidate: str, known: list[Release]) -> list[str]:
-    """Versions a candidate must upgrade from (2.2): the last stable and the previous rc, both older than it.
+REHEARSED_ALPHAS = 5
 
-    The consumer pins are added by the workflow, which can read the consumer repositories.
+
+def rehearsal_baselines(
+    candidate: str, known: list[Release], *, published: set[str] | None = None, alphas: int = REHEARSED_ALPHAS
+) -> list[str]:
+    """Versions a candidate must upgrade from (2.2), all derived from Core's own releases, all older than it.
+
+    The last stable, the previous rc, and the latest `alphas` on-demand builds (alpha or dev), which cover any version
+    a consumer keeps pinned near the head (Syncly's auto-pin bot does). Only published releases count: a tag whose
+    publication failed has no wheel to install. A consumer pin is added by the workflow when it can read it.
     """
     current = parse_release(candidate)
     if current is None:
         raise ReleaseRefused(f"{candidate!r} is not a release tag")
-    older = [r for r in known if r < current]
+    older = [r for r in known if r < current and (published is None or r.tag in published)]
     picks = [
         next((r for r in reversed(older) if r.channel == "stable"), None),
         next((r for r in reversed(older) if r.channel == "rc"), None),
+        *([r for r in older if r.channel == "alpha"][-alphas:] if alphas else []),
     ]
-    return sorted({r.version for r in picks if r is not None})
+    return [r.version for r in sorted({r for r in picks if r is not None})]
 
 
 def _git(repository: Path, *args: str) -> str:
@@ -193,6 +201,7 @@ def plan(
     ref: str = "refs/heads/main",
     rc_tag: str | None = None,
     skip_unchanged: bool = False,
+    published: set[str] | None = None,
 ) -> dict[str, str]:
     if channel not in CHANNELS:
         raise ReleaseRefused(f"channel must be one of {', '.join(CHANNELS)}, not {channel!r}")
@@ -241,7 +250,7 @@ def plan(
         "source_ref": ref,
         "prerelease": "false" if channel == "stable" else "true",
         "promoted_from": rc_tag or "",
-        "baselines": " ".join(rehearsal_baselines(tag, known)),
+        "baselines": " ".join(rehearsal_baselines(tag, known, published=published)),
     }
 
 
@@ -252,6 +261,9 @@ def main() -> None:
     parser.add_argument("--ref", default="refs/heads/main", help="the branch the cut runs on")
     parser.add_argument("--rc-tag", help="stable only: the release candidate to promote")
     parser.add_argument("--skip-unchanged", action="store_true", help="rc only: succeed quietly if already cut")
+    parser.add_argument(
+        "--published-tags", type=Path, help="file listing published release tags; only these are rehearsal baselines"
+    )
     parser.add_argument("--previous-of", metavar="TAG", help="print the notes start tag for TAG and exit")
     parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--github-output", type=Path, help="append key=value lines for GitHub Actions")
@@ -268,6 +280,7 @@ def main() -> None:
             ref=args.ref,
             rc_tag=args.rc_tag,
             skip_unchanged=args.skip_unchanged,
+            published=set(args.published_tags.read_text().split()) if args.published_tags else None,
         )
     except ReleaseRefused as refusal:
         raise SystemExit(f"Release refused: {refusal}") from None

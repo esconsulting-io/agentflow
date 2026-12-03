@@ -151,12 +151,19 @@ jobs:
           if [ -n "$previous" ]; then notes_range=(--notes-start-tag "$previous"); fi
           kind=(--prerelease --latest=false)
           if [ "$channel" = stable ]; then kind=(--latest); fi
-          notes="Core package from \`$GITHUB_SHA\`. Consumer deployment is separate."
+          notes=""
+          if [ "$schema" = 2 ] && [ "$(jq -r .evidence.migration_risky "$manifest")" = true ]; then
+            # First thing in the notes: what makes rollback unsafe, and from which versions (rehearsal evidence).
+            notes+="## ⚠️ Migration-risky"$'\n\n'
+            notes+="Rolling back to an older release after upgrading to this one may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database."$'\n\n'
+            notes+="$(jq -r '.evidence.rehearsal.baselines[]
+              | select(.upgrade == "passed" and ((.previous_starts_on_new_schema != true) or ((.backward_incompatible_revisions // []) | length > 0)))
+              | "- From `\(.version)`: " + (if .previous_starts_on_new_schema != true then "the previous server does not start on the upgraded schema. " else "" end)
+                + (if ((.backward_incompatible_revisions // []) | length > 0) then "Applies migrations declared not backward compatible: " + ((.backward_incompatible_revisions | map("`" + . + "`")) | join(", ")) + "." else "" end)' "$manifest")"$'\n\n'
+          fi
+          notes+="Core package from \`$GITHUB_SHA\`. Consumer deployment is separate."
           if [ "$schema" = 2 ]; then
-            notes+=$'\n\n'"Rehearsal: $(jq -r .evidence.rehearsal.result "$manifest"). Full e2e: $(jq -r .evidence.e2e.result "$manifest"). Evidence: \`release-evidence.json\`."
-            if [ "$(jq -r .evidence.migration_risky "$manifest")" = true ]; then
-              notes+=$'\n\n'"**Migration-risky:** the previous release does not start on this release's schema. Roll back by redeploying a version that supports it, not by downgrading the database."
-            fi
+            notes+=$'\n\n'"Rehearsal: $(jq -r .evidence.rehearsal.result "$manifest") (upgrades from $(jq -r '[.evidence.rehearsal.baselines[].version] | join(", ")' "$manifest")). Full e2e: $(jq -r .evidence.e2e.result "$manifest"). Evidence: \`release-evidence.json\`."
             promoted="$(jq -r '.evidence.promotion.rc_tag // empty' "$manifest")"
             if [ -n "$promoted" ]; then notes+=$'\n\n'"Promoted from $promoted ($(jq -r .evidence.promotion.soak_evidence "$manifest"))."; fi
           fi

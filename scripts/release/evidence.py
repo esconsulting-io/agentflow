@@ -30,7 +30,7 @@ from typing import Any
 REPOSITORY = "esconsulting-io/agentflow"
 EVIDENCE = "release-evidence.json"
 SOAK_WORKING_DAYS = 3.0
-E2E_RESULTS = ("passed", "failed", "not-wired")
+E2E_RESULTS = ("passed", "failed", "not-run", "not-wired")
 SOAK_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\S+")
 RC_TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)rc[1-9][0-9]*")
 TAG_MESSAGE_SUBJECT = "Core release evidence"

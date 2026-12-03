@@ -43,8 +43,10 @@ for stable, the promotion record.
 
 - **Supported upgrade paths** to a release are from: the last stable release, the previous release candidate, every
   version a known consumer pins (today Syncly's `agentflow-package.lock`), and the previous two minors once they exist.
-  Release cut proves this for every rc and stable before the tag exists: it installs each of those versions' published
-  wheels in a clean environment, migrates a disposable Postgres to their head, then upgrades it with the candidate.
+  Release cut proves this for every rc and stable before the tag exists, from the last stable, the previous rc and the
+  latest five published alphas/dev builds (consumers stay within those; Syncly's actual pin is added when Release cut
+  can read it). It installs each version's published wheel in a clean environment, migrates a disposable Postgres to
+  its head, then upgrades it with the candidate.
   The result is in the release's `release-evidence.json`.
 - **Downgrades are refused**: migrations only go forward. A rollback is a redeploy of a previous version on the
   current schema. The runtime's readiness check (`/ready`, `check_migrations_current`) deliberately accepts a schema

@@ -173,7 +173,7 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
 ### 2.5 Release identity and protections
 
 - A dedicated GitHub App, `agentflow-release` in `esconsulting-io` (Syncly's App belongs to another org), installed
-  on this repo with `contents: write`. Its key lives in a `release` environment restricted to `main`.
+  on this repo with `contents: write`. Its key lives in a `release` environment restricted to `main` and `release/*`.
 - Tag ruleset on `v*`: creation only by the App; update and deletion by nobody.
 - Branch ruleset on the release branch: PR required, required checks (lint, typecheck, unit, db shards, package
   runtime), no force-push, no deletion.
@@ -297,14 +297,15 @@ promoted from a qualified rc. (Honeycomb is not a priority; Syncly dev-next alon
 | Weekly rc, Monday 13:00 UTC, skipped when `main` has not changed since the last rc | Merged, **paused**: runs only while `WEEKLY_RC_ENABLED=true` |
 | Stable promotion: refuses an rc without passed rehearsal and full e2e, or with less than three working days since it was published; records the Syncly dev-next link and who promoted | Merged (`scripts/release/evidence.py promote`) |
 | Release PRs into `CHANGELOG.md` (and the next-minor bump) | Merged (`scripts/release/changelog.py`). Opened with the release App token if the App has Pull requests: write, else with the workflow token (close and reopen to start CI) |
-| Rehearsal (clean install; upgrades from last stable, previous rc and Syncly's pin; previous version starts on the new schema, else migration-risky) | Merged (`scripts/release/rehearse.py`): each baseline's published wheel migrates a fresh tenant database with `agentflow-migrate-tenants`, the candidate upgrades it, then the baseline's `agentflow-serve` must reach `/ready`. Migration-risky also when an applied migration declares `backward_compatible = False`. rc and stable cuts need `SYNCLY_PIN_READ_TOKEN` in the `release` environment and fail closed without it (dry runs warn and skip Syncly's pin) |
-| Full e2e suite before tagging | Not wired yet: waits for the stage 2 reusable workflow. Evidence records `not-wired`, so no rc can be promoted to stable until it is |
+| Rehearsal (clean install; upgrades from last stable, previous rc and Syncly's pin; previous version starts on the new schema, else migration-risky) | Merged (`scripts/release/rehearse.py`): each baseline's published wheel migrates a fresh tenant database with `agentflow-migrate-tenants`, the candidate upgrades it, then the baseline's `agentflow-serve` must reach `/ready`. Migration-risky also when an applied migration declares `backward_compatible = False`. Baselines are derived by Core itself: the last stable, the previous rc and the latest five published alphas/dev builds (which cover any pin Syncly's auto-pin bot keeps near the head); Syncly's actual pin is added when the optional `SYNCLY_PIN_READ_TOKEN` exists (decided by Tobi 2026-12-03) |
+| Full e2e suite before tagging | Wired: Release cut calls `stack-e2e-full.yml` on the installed candidate wheel for rc and stable, and tags only if it passed (evidence `e2e: passed` with its summary link) |
 | Manifest v2 (sdist, channel, source branch, evidence) | Merged for rc, stable and dev builds; alphas stay v1 for consumers. Syncly's `fetch-core-release.py` must accept v2 and the new version forms before it can pin them |
 | GHCR multi-arch image | Not started; proposed as a follow-up (stage 4 needs it) |
 | Compatibility policy | Published: [`docs/compatibility.md`](compatibility.md) |
 
-Admin steps still open: add `release/*` to the `release` environment's deployment branches (patch cuts), give the
-App Pull requests: write (Release PRs that start CI), create `SYNCLY_PIN_READ_TOKEN`.
+Admin steps: the `release` environment allows `main` and `release/*` (done 2026-12-03). Still open: an org owner
+accepts the App's new Pull requests: write permission on the esconsulting-io installation; until then Release PRs
+are opened with the workflow token (close and reopen one to start CI). `SYNCLY_PIN_READ_TOKEN` is optional.
 
 ### Stage 4: consumers on versions
 

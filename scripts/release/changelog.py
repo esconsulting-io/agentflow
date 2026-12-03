@@ -9,11 +9,12 @@ minor, because the rc's commit is the candidate and `main` continues as the next
 `X.Y+1.0.devN` and next week's rc is `X.Y+1.0rc1`. A stable release does the same if that has not happened yet.
 Minor or major jumps beyond that stay a human PR to `pyproject.toml` (docs/releasing.md, 2.1).
 
-    python scripts/release/changelog.py --tag v0.3.0rc1 --notes notes.md --date 2026-12-07 [--migration-risky] \
+    python scripts/release/changelog.py --tag v0.3.0rc1 --notes notes.md --date 2026-12-07 [--evidence evidence.json] \
         [--source-ref refs/heads/main] [--root .]
 """
 
 import argparse
+import json
 from pathlib import Path
 import re
 import tomllib
@@ -23,16 +24,37 @@ UNRELEASED = re.compile(r"^## \[?Unreleased\]?\s*$", re.MULTILINE)
 SECTION = re.compile(r"^## ", re.MULTILINE)
 
 
-def changelog_section(version: str, date: str, notes: str, *, migration_risky: bool) -> str:
+def risk_details(evidence: dict) -> list[str]:
+    """One line per rehearsed baseline that makes rollback unsafe, from the release evidence."""
+    lines = []
+    for baseline in evidence.get("rehearsal", {}).get("baselines", []):
+        if baseline.get("upgrade") != "passed":
+            continue
+        reasons = []
+        if baseline.get("previous_starts_on_new_schema") is not True:
+            reasons.append("the previous server does not start on the upgraded schema")
+        incompatible = baseline.get("backward_incompatible_revisions") or []
+        if incompatible:
+            names = ", ".join(f"`{name}`" for name in incompatible)
+            reasons.append(f"applies migrations declared not backward compatible: {names}")
+        if reasons:
+            lines.append(f"From `{baseline['version']}`: {'; '.join(reasons)}.")
+    return lines
+
+
+def changelog_section(
+    version: str, date: str, notes: str, *, migration_risky: bool, risks: list[str] | None = None
+) -> str:
     body = notes.strip() or "No user-visible changes."
     # Generated notes use "## What's Changed"; demote their headings below the release heading.
     body = re.sub(r"^(#{2,5}) ", lambda match: "#" + match[1] + " ", body, flags=re.MULTILINE)
-    warning = (
-        "> **Migration-risky:** the previous release does not start on this release's schema. Roll back by "
-        "redeploying a version that supports it, not by downgrading the database.\n\n"
-        if migration_risky
-        else ""
-    )
+    warning = ""
+    if migration_risky:
+        warning = (
+            "> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by "
+            "redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; "
+            "never downgrade the database.\n" + "".join(f">\n> - {line}\n" for line in risks or []) + "\n"
+        )
     return f"## [{version}] - {date}\n\n{warning}{body}\n\n"
 
 
@@ -65,7 +87,16 @@ def bump_project_version(pyproject: str, lock: str, old: str, new: str) -> tuple
     return pyproject, lock
 
 
-def apply(root: Path, *, tag: str, notes: str, date: str, migration_risky: bool, source_ref: str) -> list[str]:
+def apply(
+    root: Path,
+    *,
+    tag: str,
+    notes: str,
+    date: str,
+    migration_risky: bool,
+    source_ref: str,
+    risks: list[str] | None = None,
+) -> list[str]:
     """Edit the checkout of `main` at `root`; return a one-line description of each change."""
     match = RELEASE_TAG.fullmatch(tag)
     if match is None:
@@ -73,7 +104,7 @@ def apply(root: Path, *, tag: str, notes: str, date: str, migration_risky: bool,
     version, base = tag[1:], match["base"]
     changes = []
     changelog_path = root / "CHANGELOG.md"
-    section = changelog_section(version, date, notes, migration_risky=migration_risky)
+    section = changelog_section(version, date, notes, migration_risky=migration_risky, risks=risks)
     changelog_path.write_text(insert_section(changelog_path.read_text(), version, section))
     changes.append(f"CHANGELOG.md: add {version}")
     pyproject_path, lock_path = root / "pyproject.toml", root / "uv.lock"
@@ -93,17 +124,19 @@ def main() -> None:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--notes", type=Path, required=True)
     parser.add_argument("--date", required=True)
-    parser.add_argument("--migration-risky", action="store_true")
+    parser.add_argument("--evidence", type=Path, help="release-evidence.json: flags and explains migration risk")
     parser.add_argument("--source-ref", default="refs/heads/main")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args()
+    evidence = json.loads(args.evidence.read_text()) if args.evidence else {}
     for change in apply(
         args.root,
         tag=args.tag,
         notes=args.notes.read_text(),
         date=args.date,
-        migration_risky=args.migration_risky,
+        migration_risky=bool(evidence.get("migration_risky")),
         source_ref=args.source_ref,
+        risks=risk_details(evidence),
     ):
         print(change)
 

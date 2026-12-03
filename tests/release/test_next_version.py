@@ -90,10 +90,17 @@ class NextVersionTest(unittest.TestCase):
         # The first rc has no earlier rc or stable: its notes start at the latest alpha.
         self.assertEqual(previous_release("v0.3.0rc1", ["v0.3.0a215", "v0.3.0a216", "v0.3.0rc1"]), "v0.3.0a216")
 
-    def test_rehearsal_upgrades_from_the_last_stable_and_the_previous_rc(self):
-        known = releases(["v0.3.0a216", "v0.3.0rc1", "v0.3.0", "v0.4.0rc1", "v0.4.0rc2"])
-        self.assertEqual(rehearsal_baselines("v0.4.0rc3", known), ["0.3.0", "0.4.0rc2"])
-        self.assertEqual(rehearsal_baselines("v0.3.0rc1", releases(["v0.3.0a216"])), [])
+    def test_rehearsal_upgrades_from_the_last_stable_the_previous_rc_and_recent_published_builds(self):
+        known = releases(["v0.3.0a216", "v0.3.0rc1", "v0.3.0", "v0.4.0.dev1", "v0.4.0rc1", "v0.4.0rc2"])
+        self.assertEqual(rehearsal_baselines("v0.4.0rc3", known), ["0.3.0a216", "0.3.0", "0.4.0.dev1", "0.4.0rc2"])
+        self.assertEqual(rehearsal_baselines("v0.4.0rc3", known, alphas=0), ["0.3.0", "0.4.0rc2"])
+        # The first rc: the latest five *published* alphas (a213 is a tag whose publication failed).
+        alphas = releases([f"v0.3.0a{n}" for n in range(205, 217)])
+        published = {f"v0.3.0a{n}" for n in range(205, 217)} - {"v0.3.0a213"}
+        self.assertEqual(
+            rehearsal_baselines("v0.3.0rc1", alphas, published=published),
+            ["0.3.0a211", "0.3.0a212", "0.3.0a214", "0.3.0a215", "0.3.0a216"],
+        )
 
     def test_build_compares_the_tag_base_with_pyproject(self):
         self.assertEqual(alpha_base("v0.3.0a12"), "0.3.0")
@@ -131,7 +138,7 @@ class PlanTest(unittest.TestCase):
         first = self.commit("0.3.0")
         self.git("tag", "v0.3.0a216", first)
         rc = plan(self.repo, first, channel="rc")
-        self.assertEqual((rc["tag"], rc["prerelease"], rc["baselines"]), ("v0.3.0rc1", "true", ""))
+        self.assertEqual((rc["tag"], rc["prerelease"], rc["baselines"]), ("v0.3.0rc1", "true", "0.3.0a216"))
         self.git("tag", "v0.3.0rc1", first)
         self.assertEqual(plan(self.repo, first, channel="rc", skip_unchanged=True)["skip"], "true")
         with self.assertRaisesRegex(ReleaseRefused, "already released"):
@@ -147,7 +154,7 @@ class PlanTest(unittest.TestCase):
         self.git("tag", "v0.3.0", first)
         with self.assertRaisesRegex(ReleaseRefused, "already released"):
             plan(self.repo, head, channel="stable", rc_tag="v0.3.0rc1")
-        self.assertEqual(plan(self.repo, head, channel="rc")["baselines"], "0.3.0 0.3.0rc1")
+        self.assertEqual(plan(self.repo, head, channel="rc")["baselines"], "0.3.0a216 0.3.0rc1 0.3.0")
 
     def test_stable_needs_an_existing_rc_on_the_branch(self):
         first = self.commit("0.3.0")
@@ -168,6 +175,6 @@ class PlanTest(unittest.TestCase):
         self.git("checkout", "-q", "-b", "release/0.3")
         fix = self.commit("0.3.1")
         rc = plan(self.repo, fix, channel="rc", ref="refs/heads/release/0.3")
-        self.assertEqual((rc["tag"], rc["baselines"]), ("v0.3.1rc1", "0.3.0 0.3.0rc1"))
+        self.assertEqual((rc["tag"], rc["baselines"]), ("v0.3.1rc1", "0.3.0rc1 0.3.0"))
         with self.assertRaisesRegex(ReleaseRefused, "patch branch"):
             plan(self.repo, fix, channel="alpha", ref="refs/heads/release/0.3")
