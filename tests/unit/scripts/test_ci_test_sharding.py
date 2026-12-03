@@ -14,6 +14,7 @@ from scripts.ci_test_sharding import (
     RecordedDurations,
     balanced_shard_assignments,
     fail_selected_skip,
+    plan_serial_modules,
     unit_module_assignments,
 )
 from scripts.merge_ci_junit import merge_junit_reports
@@ -106,7 +107,9 @@ def test_serial_shard_count_and_index_come_from_the_environment() -> None:
     assert config.partition_name == "serial-16-of-16"
 
 
-def _collect_with_plugin(tmp_path: Path, files: dict[str, str], *, mode: str) -> subprocess.CompletedProcess[str]:
+def _collect_with_plugin(
+    tmp_path: Path, files: dict[str, str], *, mode: str, extra_environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     for relative_path, source in files.items():
         module = tmp_path / relative_path
@@ -123,6 +126,7 @@ def _collect_with_plugin(tmp_path: Path, files: dict[str, str], *, mode: str) ->
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
             "CI_TEST_SHARD": mode,
             "CI_UNIT_SHARD_TOTAL": "1",
+            **(extra_environment or {}),
         },
     )
 
@@ -256,12 +260,96 @@ def test_serial_shard_assignment_is_identical_in_separate_processes() -> None:
     assert json.loads(runs[0]) == balanced_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
 
 
+def test_serial_plan_keeps_modules_whole_and_splits_only_modules_heavier_than_half_a_share() -> None:
+    module_seconds = {f"tests/integration/test_module_{index}.py": float(index % 7 + 1) for index in range(40)}
+    module_seconds["tests/integration/test_heavy.py"] = 200.0
+
+    plan = plan_serial_modules(module_seconds=module_seconds, shard_total=6)
+
+    assert plan.split_modules == {"tests/integration/test_heavy.py"}
+    assert plan.shard_for_module("tests/integration/test_heavy.py") is None
+    assert set(plan.module_shards) == set(module_seconds) - plan.split_modules
+    whole = sum(seconds for module, seconds in module_seconds.items() if module not in plan.split_modules)
+    assert sum(plan.loads) == whole
+    assert max(plan.loads) - min(plan.loads) <= max(
+        seconds for module, seconds in module_seconds.items() if module not in plan.split_modules
+    )
+
+
+def test_serial_plan_places_an_unplanned_module_on_exactly_one_stable_shard() -> None:
+    plan = plan_serial_modules(module_seconds={"tests/integration/test_known.py": 1.0}, shard_total=5)
+
+    shard = plan.shard_for_module("tests/integration/test_added_later.py")
+
+    assert shard is not None and 0 <= shard < 5
+    assert plan.shard_for_module("tests/integration/test_added_later.py") == shard
+
+
+def test_serial_shards_import_only_their_own_modules_and_together_collect_every_test(tmp_path: Path) -> None:
+    files = {
+        f"tests/integration/test_module_{index}.py": (
+            f"import os\nopen(os.path.join(os.path.dirname(__file__), 'imported_{index}'), 'w').close()\n\n"
+            + "".join(f"def test_case_{case}():\n    pass\n\n" for case in range(3))
+        )
+        for index in range(24)
+    }
+    # Heavier than half a shard's share: every shard collects it and takes some of its tests.
+    files["tests/integration/test_heavy.py"] = "".join(f"def test_heavy_{case}():\n    pass\n\n" for case in range(40))
+    collected: list[str] = []
+    for shard_index in range(4):
+        result = _collect_with_plugin(
+            tmp_path,
+            files,
+            mode="serial",
+            extra_environment={"CI_SERIAL_SHARD_INDEX": str(shard_index), "CI_SERIAL_SHARD_TOTAL": "4"},
+        )
+        assert result.returncode == pytest.ExitCode.OK, result.stdout + result.stderr
+        shard_nodeids = [line for line in result.stdout.splitlines() if "::" in line]
+        imported = sorted(path.name for path in (tmp_path / "tests" / "integration").glob("imported_*"))
+        for marker in (tmp_path / "tests" / "integration").glob("imported_*"):
+            marker.unlink()
+        assert imported == sorted(
+            {
+                f"imported_{nodeid.split('_module_')[1].split('.py')[0]}"
+                for nodeid in shard_nodeids
+                if "_module_" in nodeid
+            }
+        )
+        assert any(nodeid.startswith("tests/integration/test_heavy.py::") for nodeid in shard_nodeids)
+        collected.extend(shard_nodeids)
+
+    expected = sorted(
+        [f"tests/integration/test_module_{index}.py::test_case_{case}" for index in range(24) for case in range(3)]
+        + [f"tests/integration/test_heavy.py::test_heavy_{case}" for case in range(40)]
+    )
+    assert sorted(collected) == expected
+
+
 @pytest.mark.parametrize("path", [SERIAL_DURATIONS_PATH, UNIT_DURATIONS_PATH], ids=["serial", "unit"])
 def test_checked_in_durations_load(path: Path) -> None:
     durations = RecordedDurations.load(path)
 
     assert durations.default_seconds > 0
     assert all(nodeid.startswith("tests/") and "::" in nodeid for nodeid in durations.seconds)
+    assert all(module.startswith("tests/") and module.endswith(".py") for module in durations.modules)
+
+
+def test_serial_durations_record_every_module_total(tmp_path: Path) -> None:
+    module = tmp_path / "tests" / "integration" / "test_slow.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    root = ET.Element("testsuites")
+    suite = ET.SubElement(root, "testsuite", name="pytest")
+    for name, seconds in [("test_slow", "2.0"), ("test_fast", "0.25"), ("test_faster", "0.25")]:
+        ET.SubElement(suite, "testcase", classname="tests.integration.test_slow", name=name, time=seconds)
+    junit_path = tmp_path / "pytest-junit.xml"
+    ET.ElementTree(root).write(junit_path, encoding="utf-8", xml_declaration=True)
+
+    payload = recorded_durations(
+        junit_paths=[junit_path], root_dir=tmp_path, threshold_seconds=1.0, record_modules=True
+    )
+
+    assert payload["modules"] == {"tests/integration/test_slow.py": 2.5}
 
 
 def test_serial_durations_record_slow_tests_by_node_id(tmp_path: Path) -> None:

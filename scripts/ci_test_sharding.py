@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from fnmatch import fnmatch
 import json
 import os
 from pathlib import Path, PurePath
+import re
+import zlib
 
 import pytest
 
@@ -86,27 +89,41 @@ def is_parallel_test_path(test_path: PurePath) -> bool:
 
 @dataclass(frozen=True)
 class RecordedDurations:
-    """Recorded test durations; tests absent from ``seconds`` cost ``default_seconds``."""
+    """Recorded test durations; tests absent from ``seconds`` cost ``default_seconds``.
+
+    ``modules`` holds each recorded module's summed test time (every test, not
+    only those above the recording threshold), so serial shards can be planned
+    before anything is collected.
+    """
 
     default_seconds: float
     seconds: Mapping[str, float]
+    modules: Mapping[str, float] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> RecordedDurations:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        return cls(default_seconds=float(payload["default_seconds"]), seconds=payload["seconds"])
+        return cls(
+            default_seconds=float(payload["default_seconds"]),
+            seconds=payload["seconds"],
+            modules=payload.get("modules", {}),
+        )
 
 
 def balanced_shard_assignments(
-    *, nodeids: Iterable[str], durations: RecordedDurations, shard_total: int
+    *,
+    nodeids: Iterable[str],
+    durations: RecordedDurations,
+    shard_total: int,
+    initial_loads: Iterable[float] | None = None,
 ) -> dict[str, int]:
     """Place each node on the least-loaded shard, longest recorded duration first.
 
-    The order depends only on (duration, node id), so every shard process
-    computes the same assignment from the same collected tests.
+    The order depends only on (duration, node id) and ``initial_loads``, so
+    every shard process computes the same assignment from the same collected tests.
     """
 
-    loads = [0.0] * shard_total
+    loads = [0.0] * shard_total if initial_loads is None else list(initial_loads)
     assignments: dict[str, int] = {}
     weighted = sorted(
         ((durations.seconds.get(nodeid, durations.default_seconds), nodeid) for nodeid in set(nodeids)),
@@ -141,6 +158,119 @@ def unit_module_assignments(
     )
 
 
+_TEST_FUNCTION = re.compile(r"^\s*(?:async\s+)?def\s+test", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class SerialPlan:
+    """Which serial shard collects each test module.
+
+    Whole modules go to one shard, so a shard imports only its own modules and
+    collection stays proportional to the shard. A module heavier than half a
+    shard's share is ``split``: every shard collects it, and its tests are
+    balanced individually on top of the whole-module loads.
+    """
+
+    shard_total: int
+    module_shards: Mapping[str, int]
+    split_modules: frozenset[str]
+    loads: tuple[float, ...]
+
+    def shard_for_module(self, module: str) -> int | None:
+        """The shard that collects ``module``; ``None`` when it is split across every shard.
+
+        A module missing from the plan (created after planning) still lands on
+        exactly one shard, chosen by a stable hash of its path.
+        """
+
+        if module in self.split_modules:
+            return None
+        shard = self.module_shards.get(module)
+        return zlib.crc32(module.encode()) % self.shard_total if shard is None else shard
+
+
+def estimated_module_seconds(*, module: str, root_path: Path, durations: RecordedDurations) -> float:
+    """A module's recorded total, or ``default_seconds`` per test function for a module recorded after no run."""
+
+    recorded = durations.modules.get(module)
+    if recorded is not None:
+        return recorded
+    try:
+        source = (root_path / module).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return durations.default_seconds
+    return durations.default_seconds * max(1, len(_TEST_FUNCTION.findall(source)))
+
+
+def plan_serial_modules(*, module_seconds: Mapping[str, float], shard_total: int) -> SerialPlan:
+    """Balance whole modules across shards, longest first, and split those heavier than half a share."""
+
+    split_threshold = sum(module_seconds.values()) / shard_total / 2 if shard_total > 1 else float("inf")
+    split_modules = frozenset(module for module, seconds in module_seconds.items() if seconds > split_threshold)
+    loads = [0.0] * shard_total
+    module_shards: dict[str, int] = {}
+    for module, seconds in sorted(
+        ((module, seconds) for module, seconds in module_seconds.items() if module not in split_modules),
+        key=lambda entry: (-entry[1], entry[0]),
+    ):
+        shard = min(range(shard_total), key=lambda index: (loads[index], index))
+        module_shards[module] = shard
+        loads[shard] += seconds
+    return SerialPlan(
+        shard_total=shard_total, module_shards=module_shards, split_modules=split_modules, loads=tuple(loads)
+    )
+
+
+def _is_test_module(path: PurePath, python_files: Iterable[str]) -> bool:
+    return path.suffix == ".py" and any(fnmatch(path.name, pattern) for pattern in python_files)
+
+
+def serial_test_modules(*, root_path: Path, python_files: Iterable[str], norecursedirs: Iterable[str]) -> list[str]:
+    """Every serial test module under ``tests/`` that collection can reach, as root-relative POSIX paths."""
+
+    patterns = tuple(python_files)
+    skipped_directories = tuple(norecursedirs)
+    modules: list[str] = []
+    tests_root = root_path / "tests"
+    for directory, subdirectories, files in os.walk(tests_root):
+        relative_directory = PurePath(Path(directory).relative_to(root_path))
+        subdirectories[:] = sorted(
+            name
+            for name in subdirectories
+            if name != "__pycache__"
+            and not any(fnmatch(name, pattern) for pattern in skipped_directories)
+            and not is_parallel_test_path(relative_directory / name)
+        )
+        modules.extend(
+            (relative_directory / name).as_posix() for name in files if _is_test_module(PurePath(name), patterns)
+        )
+    return sorted(modules)
+
+
+_SERIAL_PLAN_KEY = pytest.StashKey[SerialPlan]()
+
+
+def _serial_plan(config: pytest.Config, shard_config: CIShardConfig) -> SerialPlan:
+    plan = config.stash.get(_SERIAL_PLAN_KEY, None)
+    if plan is None:
+        durations = RecordedDurations.load(SERIAL_DURATIONS_PATH)
+        root_path = Path(config.rootpath)
+        modules = serial_test_modules(
+            root_path=root_path,
+            python_files=config.getini("python_files"),
+            norecursedirs=config.getini("norecursedirs"),
+        )
+        plan = plan_serial_modules(
+            module_seconds={
+                module: estimated_module_seconds(module=module, root_path=root_path, durations=durations)
+                for module in modules
+            },
+            shard_total=shard_config.serial_shard_total,
+        )
+        config.stash[_SERIAL_PLAN_KEY] = plan
+    return plan
+
+
 def _item_path(item: pytest.Item, root_path: PurePath) -> PurePath:
     try:
         return PurePath(item.path.relative_to(root_path))
@@ -169,7 +299,9 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     except ValueError:
         return None
     if mode == "serial":
-        return True if is_parallel_test_path(test_path) else None
+        if is_parallel_test_path(test_path):
+            return True
+        return True if _belongs_to_another_serial_shard(test_path, config) else None
     is_serial_directory = (
         len(test_path.parts) == 2
         and test_path.parts[0] == "tests"
@@ -177,6 +309,16 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
         and not is_parallel_test_path(test_path)
     )
     return True if is_serial_directory else None
+
+
+def _belongs_to_another_serial_shard(test_path: PurePath, config: pytest.Config) -> bool:
+    """Skip importing a serial test module that the shard plan gives to another shard."""
+
+    shard_config = CIShardConfig.from_environment()
+    if shard_config.serial_shard_total == 1 or not _is_test_module(test_path, config.getini("python_files")):
+        return False
+    shard = _serial_plan(config, shard_config).shard_for_module(test_path.as_posix())
+    return shard is not None and shard != shard_config.serial_shard_index
 
 
 @pytest.hookimpl(trylast=True)
@@ -206,12 +348,21 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     # a database. The default still runs the entire serial suite.
     if shard_config.mode == "serial":
         candidates = [item for item in items if not is_parallel_test_path(item_paths[item])]
-        shards = balanced_shard_assignments(
-            nodeids=(item.nodeid for item in candidates),
+        plan = _serial_plan(config, shard_config)
+        module_shards = {item: plan.shard_for_module(item.nodeid.split("::", 1)[0]) for item in candidates}
+        # Every shard collects the split modules, so each computes the same per-test placement.
+        split_shards = balanced_shard_assignments(
+            nodeids=(item.nodeid for item in candidates if module_shards[item] is None),
             durations=RecordedDurations.load(SERIAL_DURATIONS_PATH),
             shard_total=shard_config.serial_shard_total,
+            initial_loads=plan.loads,
         )
-        selected = [item for item in candidates if shards[item.nodeid] == shard_config.serial_shard_index]
+        selected = [
+            item
+            for item in candidates
+            if (split_shards[item.nodeid] if module_shards[item] is None else module_shards[item])
+            == shard_config.serial_shard_index
+        ]
     else:
         candidates = [item for item in items if is_parallel_test_path(item_paths[item])]
         module_shards = unit_module_assignments(
@@ -231,7 +382,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if terminal_reporter is not None:
         total_tests = len(selected) + len(deselected)
         terminal_reporter.write_line(
-            f"CI partition {shard_config.partition_name}: selected {len(selected)} of {total_tests} tests"
+            f"CI partition {shard_config.partition_name}: selected {len(selected)} of {total_tests} collected tests"
         )
 
 
