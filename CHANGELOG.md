@@ -16,6 +16,36 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.4.0rc1] - 2026-12-03
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.3.0a211`: applies migrations declared not backward compatible: `0439_remove_mcp_credential_scope_policy`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.4.0rc1 -->
+
+### What's Changed
+#### Other changes
+* fix(load): stop reusing the seed coroutine's name for a cycle step by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2742
+* Release 0.3.0rc1 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/2747
+* fix(mcp): refuse re-importing an imported MCP tool as 409 mcp_tool_already_imported by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2745
+* ci(load): fit the CI chat load to the runner and hold chat turns to the CI count by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2741
+* ci(stack-e2e): report failing tests and the job link in the Bugspray result by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2746
+* e2e: declare changePaths for each Bugspray registered suite by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2748
+* ci(registered-suites): make the Bugspray dispatch's non-stack suites run like ci.yml by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2743
+* ci: record serial durations as the mean of module-sharded runs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2744
+* [ES-998] Stop budget recovery from filling Redis with obsolete receipts by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2706
+* perf(chat): restore bounded history and prompt-memory reads by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2719
+* perf(billing): restore atomic provider admission preparation by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2722
+* [ES-1000] Render agent citations as readable links in Slack by @zero-stroke in https://github.com/esconsulting-io/agentflow/pull/2752
+* perf: remove redundant SQL checkouts from chat turns by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2750
+* fix(release): qualify complete baseline assets after startup enrollment by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2754
+
+### New Contributors
+* @github-actions[bot] made their first contribution in https://github.com/esconsulting-io/agentflow/pull/2747
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.3.0rc1...v0.4.0rc1
+
 ## [0.3.0rc1] - 2026-12-03
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
