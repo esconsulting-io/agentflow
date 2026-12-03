@@ -152,7 +152,7 @@ requires reviewing its registry entry too. This marker owns that gate and is not
 | `maintenance-model.yml` | Maintenance, OAuth and artifact-publication models; nightly, and when their code changes |
 | `docker-sandbox-smoke.yml` | Production and sandbox images; nightly, and when image inputs change |
 | `api-contract-impact.yml` | Public v1 schema compatibility and compilation of SDK and SPA consumer contracts |
-| `eval-regression.yml` | Held-out replay results against the base evaluator and suite |
+| `eval-regression.yml` | Held-out replay results against the base evaluator and suite; on pushes to main, nightly against the latest release, and on pull requests that change the replayed eval code |
 
 ### Ways A Passing Test Covers Nothing
 

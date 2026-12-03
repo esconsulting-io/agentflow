@@ -1,7 +1,22 @@
 name: Evaluation safety regression
 
+# The replay calls only framework/evals/datasets.py and framework/evals/judge_input.py (the judge framing and
+# tool-requirement checks); tests/unit/scripts/test_eval_replay_scope.py fails if it starts calling code outside
+# the pull_request paths below. Every push to main and a nightly run (against the latest release) cover the rest.
 on:
   pull_request:
+    paths:
+      - "framework/evals/**"
+      - "scripts/eval/ci_gate.py"
+      - "tests/fixtures/evals/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
+      - ".github/workflows/eval-regression.yml"
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: "53 4 * * *" # 04:53 UTC
   workflow_call:
     inputs:
       baseline_revision:
@@ -81,7 +96,7 @@ jobs:
           if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
               if os.environ['SELECTED_BASELINE'] and os.environ['SELECTED_CONSUMER']:
                   raise SystemExit('Choose one Core revision or committed consumer pin baseline')
-              if os.environ['GITHUB_EVENT_NAME'] != 'push' and not (
+              if os.environ['GITHUB_EVENT_NAME'] not in {'push', 'schedule'} and not (
                   os.environ['SELECTED_BASELINE'] or os.environ['SELECTED_CONSUMER']
               ):
                   raise SystemExit('Choose a Core revision or committed consumer pin baseline')
@@ -116,6 +131,15 @@ jobs:
       - name: Resolve the tagged commit’s first parent
         if: github.event_name == 'push' && inputs.consumer_repository == ''
         run: echo "BASELINE_REVISION=$(git -C candidate rev-parse HEAD^1)" >> "$GITHUB_ENV"
+      - name: Resolve the latest release as the nightly baseline
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The newest published release, prerelease or not.
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          echo "BASELINE_REVISION=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
           path: baseline
