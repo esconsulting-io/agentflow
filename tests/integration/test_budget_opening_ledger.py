@@ -121,7 +121,7 @@ async def test_retained_hold_blocks_cutover_until_real_receipt_then_enters_openi
             async with database.begin() as conn:
                 await conn.run_sync(upgrade_opening_ledger)
         await record(attempt, context=context)
-        assert await outbox_service.drain_outbox(limit=1) == 1
+        assert await outbox_service.drain_outbox(limit=1) == 0
         async with database.begin() as conn:
             await conn.run_sync(upgrade_opening_ledger)
             assert await conn.scalar(

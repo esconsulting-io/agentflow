@@ -29,7 +29,7 @@ from framework.budget.funder_delivery import (
     require_tenant,
     verify_funder_enrollment_in_session,
 )
-from framework.budget.funder_runtime import load_runtime_fence
+from framework.budget.funder_runtime import load_runtime_fence_in_session
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.member_first_use import open_unused_run_projection, open_unused_user_projection
 from framework.budget.principals import has_individual_budget
@@ -78,8 +78,8 @@ async def read_admission_headroom(
     """
     if funding.context is None:
         raise AuthorityUnavailable("Budget headroom requires a trusted funding context")
-    fence = await load_runtime_fence(sessions, context=funding.context, instant=funding.captured_at)
     async with bounded_session(sessions) as session:
+        fence = await load_runtime_fence_in_session(session, context=funding.context, instant=funding.captured_at)
         user_cap = await user_cap_in_session(session, funding=funding)
     funder = await authority.read(fence)
     user = None

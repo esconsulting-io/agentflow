@@ -614,10 +614,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         "M57-background-title-funding-context",
         "framework/services/conversation_title_generation.py",
         "with budget_context_scope(budget_context):\n"
-        "                await title_service.generate_title(\n"
+        "                title = await title_service.generate_title(\n"
         "                    seed_message,",
         "with budget_context_scope(None):\n"
-        "                await title_service.generate_title(\n"
+        "                title = await title_service.generate_title(\n"
         "                    seed_message,",
         "Background conversation titles fall back to the authentication funder after the chat task handoff.",
         ("tests/unit/endpoints/test_title_budget_context.py",),

@@ -14,6 +14,7 @@ from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_i
 from framework.billing.errors import LLMUsageAccountingError
 from framework.billing.execution_charges import ExecutionCharge, canonical_decimal, require_exact_string
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload, _non_negative_cost
+from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.pricing import get_pricing_version
 from framework.billing.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
@@ -336,9 +337,22 @@ async def _enqueue_llm_usage_event_payload(
                     )
                     if not changed:
                         return True
-                    outbox_id = await enqueue_outbox_in_session(session, HANDLER_RECORD_LLM_USAGE, payload)
+                    outbox_id = None
+                    try:
+                        # This projection is SQL-only. Reuse the outcome transaction
+                        # rather than opening three more transactions to replay it.
+                        async with session.begin_nested():
+                            await insert_llm_usage_event_in_session(session, LlmUsageOutboxPayload.decode(payload))
+                    except Exception as exc:  # noqa: BLE001 - exact outcome and retry intent must still commit.
+                        outbox_id = await enqueue_outbox_in_session(session, HANDLER_RECORD_LLM_USAGE, payload)
+                        logger.warning(
+                            "Usage projection deferred to durable outbox",
+                            event="llm_usage.projection_deferred",
+                            data={"tenant": tenant_id, "error_type": type(exc).__name__},
+                        )
                     await session.commit()
-                schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)
+                if outbox_id is not None:
+                    schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)
                 # Swap the hold for the settled charge (or release it) now,
                 # not on the next minute-long delivery poll.
                 await deliver_committed_outcome(

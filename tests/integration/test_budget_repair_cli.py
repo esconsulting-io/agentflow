@@ -451,7 +451,7 @@ async def test_checkpoint_resume_preserves_ownership_generation_and_charge(monke
         assert await record(attempt)
         async with sessions() as session:
             payload = await session.scalar(
-                sa.text("SELECT payload FROM persistence_outbox WHERE handler='record_llm_usage'")
+                sa.text("SELECT payload FROM provider_attempt_transitions WHERE phase='settled'")
             )
             await insert_llm_usage_event_in_session(session, LlmUsageOutboxPayload.decode(payload))
             # Dispose only this already-applied fixture receipt; the repair
@@ -558,6 +558,9 @@ async def test_existing_rebuild_rechecks_owner_under_lock_before_claiming_lease(
 
 
 async def test_pending_accounting_is_not_drained_or_bypassed(monkeypatch):
+    from tests.integration.test_durable_attempt_evidence import defer_usage_projection
+
+    defer_usage_projection(monkeypatch)
     from framework.budget.funder_admission import admit_prepared_attempt
     from tests.integration.test_durable_attempt_evidence import record
 

@@ -325,13 +325,12 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        usage_intents = await session.scalar(
+        usage_receipts = await session.scalar(
             sa.text(
                 """
                 SELECT COUNT(*)
-                FROM persistence_outbox
-                WHERE handler = 'record_llm_usage'
-                  AND usage_event_key = :usage_event_key
+                FROM llm_usage_events
+                WHERE usage_event_key = :usage_event_key
                 """
             ),
             {"usage_event_key": provider_metadata["submission"]["agentflow_dispatch_attempt"]["usage_event_key"]},
@@ -352,7 +351,7 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
             .mappings()
             .one()
         )
-    assert usage_intents == 1
+    assert usage_receipts == 1
     assert item["status"] == "completed"
     assert item["result"] == {"sentiment": "positive"}
     assert item["processed_at"] is not None

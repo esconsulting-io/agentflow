@@ -235,6 +235,9 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
         if legacy_phase == "unknown":
             await record_provider_dispatch_unknown(historical_attempt, reason="historical timeout")
         elif legacy_phase == "settled":
+            from tests.integration.test_durable_attempt_evidence import defer_usage_projection
+
+            defer_usage_projection(monkeypatch)
             await record(historical_attempt)
             # Reproduce terminal evidence whose usage receipt never persisted.
             async with sessions() as session:

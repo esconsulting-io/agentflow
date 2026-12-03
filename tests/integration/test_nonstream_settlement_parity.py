@@ -116,6 +116,7 @@ async def test_paid_postprocessing_failure_keeps_its_original_error_and_charge(
             raise ConnectionError("Receipt outbox is unavailable")
 
         monkeypatch.setattr(usage_recording, "enqueue_outbox_in_session", refuse_receipt)
+        monkeypatch.setattr(usage_recording, "insert_llm_usage_event_in_session", refuse_receipt)
     context = SimpleNamespace(conversation_id=conversation_id, call_id=key, agent_name="MainAgent")
     token = current_auth_principal.set(principal)
     try:

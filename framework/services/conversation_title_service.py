@@ -37,6 +37,7 @@ class _InflightGeneration:
     task: asyncio.Task[str | None]
     force: bool
     message: str
+    claim_token: str | None
 
 
 class ConversationTitleService:
@@ -71,7 +72,7 @@ class ConversationTitleService:
         # call that would regenerate from the same seed the in-flight forced run uses.
         # Any other forced refresh waits for that generation and then replaces its title.
         while (existing := self._inflight.get(inflight_key)) is not None:
-            if not force or (existing.force and existing.message == message):
+            if existing.claim_token == claim_token and (not force or (existing.force and existing.message == message)):
                 return await asyncio.shield(existing.task)
             await asyncio.shield(existing.task)
             if self._inflight.get(inflight_key) is existing:
@@ -95,6 +96,7 @@ class ConversationTitleService:
             task=asyncio.create_task(generate_in_tenant()),
             force=force,
             message=message,
+            claim_token=claim_token,
         )
         self._inflight[inflight_key] = generation
         try:
@@ -114,9 +116,12 @@ class ConversationTitleService:
         user_seq: int | None = None,
         claim_token: str | None = None,
     ) -> str | None:
-        existing_title = await self.get_title(conversation_id)
-        if not force and existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
-            return existing_title
+        # Initial jobs claimed a placeholder atomically. Refresh jobs replace an
+        # existing automatic title. Both publish through the durable token CAS.
+        if not force and claim_token is None:
+            existing_title = await self.get_title(conversation_id)
+            if existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
+                return existing_title
 
         truncated_message = message[:6000] + "...(truncated)" if len(message) > 6000 else message
         from framework.services.tenant_llm_service import get_tenant_llm_service

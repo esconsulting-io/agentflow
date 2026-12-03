@@ -44,6 +44,9 @@ async def upgrade(database):
 
 
 async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monkeypatch):
+    from tests.integration.test_durable_attempt_evidence import defer_usage_projection
+
+    defer_usage_projection(monkeypatch)
     from redis.exceptions import ConnectionError
 
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload

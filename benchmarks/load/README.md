@@ -405,9 +405,10 @@ The counts are exact for a given dataset, but some routes do more work once othe
 routes borrow more connections after chat turns have run. `run_local.sh` always starts from an empty database and
 runs the profiles in the same order, so generate and enforce the budgets through it.
 
-The chat budget is 74 checkouts per turn: 73 measured locally on the stand-in provider, 74 on the CI runner, where
-a little more end-of-turn work lands inside the settle window. The earlier 56 was set by hand and never matched a
-run: the commit that set it already took 63. Each later change was bisected to the PR that made it:
+The chat budget is 56 checkouts per turn, after bounded preparation reads, atomic admission and reuse of the
+receipt transaction. The combined changes passed repeated five-turn local profiles at that limit; hosted load
+qualification must also pass before merging the final budget change. Before these optimizations, the measured
+baseline was 73 locally and 74 on CI. Earlier regressions were bisected to the following PRs:
 
 | PR | Change | Why |
 |----|--------|-----|

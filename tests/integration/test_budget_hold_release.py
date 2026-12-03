@@ -391,6 +391,9 @@ async def test_unknown_charge_is_estimated_once_then_corrected_by_the_late_recei
 async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(monkeypatch, provider_total):
     """Defect: an OpenRouter call that lost its cost receipt stayed unknown although
     OpenRouter records the exact cost of every generation, even after its hold expired."""
+    from tests.integration.test_durable_attempt_evidence import defer_usage_projection
+
+    defer_usage_projection(monkeypatch)
     generation_id = GENERATION["data"]["id"]
     requests = []
 

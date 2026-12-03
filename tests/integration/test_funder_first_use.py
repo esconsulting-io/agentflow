@@ -420,7 +420,11 @@ async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(
             for attempt in attempts:
                 await record(attempt)
             async with sessions() as session:
-                payloads = (await session.scalars(sa.text("SELECT payload FROM persistence_outbox"))).all()
+                payloads = (
+                    await session.scalars(
+                        sa.text("SELECT payload FROM provider_attempt_transitions WHERE phase='settled'")
+                    )
+                ).all()
                 assert len(payloads) == 4
                 for payload in payloads:
                     await insert_llm_usage_event_in_session(session, LlmUsageOutboxPayload.decode(payload))

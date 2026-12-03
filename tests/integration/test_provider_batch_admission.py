@@ -162,10 +162,10 @@ async def test_provider_batch_holds_the_sum_of_its_items_and_settles_against_the
                 (
                     await session.execute(
                         sa.text(
-                            "SELECT payload FROM persistence_outbox WHERE handler = 'record_llm_usage' "
-                            "AND usage_event_key = :key"
+                            "SELECT payload FROM provider_attempt_transitions "
+                            "WHERE phase='settled' AND attempt_id=CAST(:attempt AS uuid)"
                         ),
-                        {"key": attempt.usage_event_key},
+                        {"attempt": attempt.attempt_id},
                     )
                 )
                 .scalars()

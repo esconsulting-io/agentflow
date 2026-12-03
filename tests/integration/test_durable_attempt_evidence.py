@@ -35,6 +35,22 @@ from framework.services.outbox_service import enqueue_outbox_in_session
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
+@pytest.fixture
+def deferred_projection(monkeypatch):
+    defer_usage_projection(monkeypatch)
+
+
+def defer_usage_projection(monkeypatch):
+    """Exercise durable retry after a real SQL projection transaction fails."""
+    project = usage_recording.insert_llm_usage_event_in_session
+
+    async def fail_projection(session, event):
+        await project(session, event)
+        await session.execute(sa.text("SELECT 1/0"))
+
+    monkeypatch.setattr(usage_recording, "insert_llm_usage_event_in_session", fail_projection)
+
+
 def upgrade_opening_ledger(sync):
     with Operations.context(MigrationContext.configure(sync)):
         importlib.import_module("migrations.versions.0388_budget_opening_ledger").upgrade()
@@ -324,7 +340,7 @@ async def test_paid_outcome_keeps_call_time_scope_after_context_changes_and_outb
             )
 
 
-async def test_database_rejects_forged_attempt_links_and_unsettled_deliveries(monkeypatch):
+async def test_database_rejects_forged_attempt_links_and_unsettled_deliveries(monkeypatch, deferred_projection):
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
         attempt = await arm(scope("a"))
         unresolved = await arm(scope("b"))
@@ -368,7 +384,7 @@ async def test_database_rejects_forged_attempt_links_and_unsettled_deliveries(mo
             )
 
 
-async def test_attempt_link_upgrade_preserves_history_and_legacy_delivery(monkeypatch):
+async def test_attempt_link_upgrade_preserves_history_and_legacy_delivery(monkeypatch, deferred_projection):
     async with isolated_attempts(monkeypatch, link=False) as (sessions, engine):
         attempt = await arm(scope("a"))
         assert await record(attempt)
@@ -404,7 +420,7 @@ async def test_attempt_link_upgrade_preserves_history_and_legacy_delivery(monkey
 
 
 @pytest.mark.parametrize("independent", [True, False])
-async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, independent):
+async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, independent, deferred_projection):
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "bedrock/us.anthropic.claude-sonnet-4-6"
@@ -554,7 +570,7 @@ async def test_unknown_exposure_is_retained_without_a_measured_usage_charge(monk
         assert await record(attempt)
 
 
-async def test_concurrent_terminal_replay_queues_one_effect_and_rejects_divergence(monkeypatch):
+async def test_concurrent_terminal_replay_queues_one_effect_and_rejects_divergence(monkeypatch, deferred_projection):
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
         attempt = await arm(scope("a"))
         assert all(await asyncio.gather(*(record(attempt) for _ in range(12))))
@@ -571,7 +587,7 @@ async def test_concurrent_terminal_replay_queues_one_effect_and_rejects_divergen
                 )
 
 
-async def test_outcome_and_delivery_intent_roll_back_together(monkeypatch):
+async def test_outcome_and_delivery_intent_roll_back_together(monkeypatch, deferred_projection):
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
         attempt = await arm(scope("a"))
         assert await record(attempt)
@@ -597,7 +613,7 @@ async def test_outcome_and_delivery_intent_roll_back_together(monkeypatch):
             assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 1
 
 
-async def test_usage_delivery_recovers_after_commit_before_acknowledgement(monkeypatch):
+async def test_usage_delivery_recovers_after_commit_before_acknowledgement(monkeypatch, deferred_projection):
     from framework.services import outbox_service
 
     async with isolated_attempts(monkeypatch) as (sessions, engine):
@@ -687,7 +703,7 @@ async def test_estimated_spend_remains_unknown_without_a_usage_row(monkeypatch):
             assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
 
 
-async def test_period_capture_and_stored_funding_cannot_be_replaced_at_settlement(monkeypatch):
+async def test_period_capture_and_stored_funding_cannot_be_replaced_at_settlement(monkeypatch, deferred_projection):
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
         real_datetime = datetime
 

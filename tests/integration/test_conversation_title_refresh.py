@@ -289,8 +289,33 @@ async def test_legacy_and_manually_renamed_titles_are_preserved(chat, saved_titl
         assert response.status_code == 200
     await user_message(identity, 10)
     await jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None)
+    await jobs.generate_title_background(identity, "Another topic", user_seq=10, budget_context=None)
     assert (await store.read_state(identity))[0] == ("Quarterly sales review" if saved_title is None else saved_title)
     assert llm.create_chat_completion.await_count == 1
+
+
+async def test_initial_title_uses_two_checkouts_and_releases_sql_before_provider(chat):
+    identity, _, llm, _ = chat
+    db = await get_database()
+    assert db.engine is not None
+    engine = db.engine.sync_engine
+    checkouts = []
+
+    def checkout(*_args):
+        checkouts.append(1)
+
+    async def complete(**_kwargs):
+        assert engine.pool.checkedout() == 0
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Quarterly sales review"))])
+
+    llm.create_chat_completion.side_effect = complete
+    event.listen(engine, "checkout", checkout)
+    try:
+        await jobs.generate_title_background(identity, "Review quarterly sales", user_seq=0, budget_context=None)
+    finally:
+        event.remove(engine, "checkout", checkout)
+    assert len(checkouts) == 2
+    assert await store.read_state(identity) == ("Quarterly sales review", store.TitleState(last_user_seq=0))
 
 
 async def test_manual_rename_wins_over_inflight_refresh(chat):
@@ -398,6 +423,50 @@ async def test_refresh_claim_is_exclusive_and_expired_worker_cannot_publish(chat
     assert not await store.write_generated_title(identity, "Expired worker", user_seq=10, claim_token=tokens[0])
     assert await store.write_generated_title(identity, "Current worker", user_seq=10, claim_token=replacement)
     assert (await store.read_state(identity))[0] == "Current worker"
+
+
+async def test_replacement_refresh_does_not_join_an_expired_owners_generation(chat, monkeypatch):
+    identity, _, llm, _ = await initialized(chat)
+    await user_message(identity, 10)
+    started, replacement_claimed, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def complete(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            title = "Expired worker title"
+        else:
+            title = "Current worker title"
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=title))])
+
+    llm.create_chat_completion.side_effect = complete
+    first = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await sql(
+        "UPDATE conversations SET extra_metadata=jsonb_set(extra_metadata,"
+        "'{title_generation,pending_until}','0') WHERE id=:id",
+        id=identity,
+    )
+    claim = store.claim_refresh
+
+    async def claim_replacement(*args, **kwargs):
+        token = await claim(*args, **kwargs)
+        assert token is not None
+        replacement_claimed.set()
+        return token
+
+    monkeypatch.setattr(store, "claim_refresh", claim_replacement)
+    second = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None))
+    try:
+        await asyncio.wait_for(replacement_claimed.wait(), timeout=5)
+    finally:
+        release.set()
+    await asyncio.gather(first, second)
+    assert calls == 2
+    assert await store.read_state(identity) == ("Current worker title", store.TitleState(last_user_seq=10))
 
 
 async def test_automatic_custom_placeholder_can_generate_its_first_title(chat):

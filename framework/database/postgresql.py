@@ -2246,10 +2246,11 @@ class PostgreSQLDatabase(
                 conversation_id=str(row.conversation_id),
                 seqs=consume_receipt_seqs if status == "completed" else frozenset(),
             )
+            db_run = await session.get(ConversationRun, run_id, populate_existing=True)
+            finalized = self._conversation_run_to_data(db_run) if db_run else None
             await session.commit()
-            db_run = await session.get(ConversationRun, run_id)
         await notify_conversation_stream_changed(str(row.conversation_id))
-        return self._conversation_run_to_data(db_run) if db_run else None
+        return finalized
 
     async def fail_orphaned_conversation_run(
         self,

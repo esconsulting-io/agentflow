@@ -606,6 +606,9 @@ async def test_lost_reply_and_competing_delivery_workers_preserve_one_charge(mon
 
 
 async def test_signed_corrections_remain_ordered_absolute_and_survive_rebuild(monkeypatch):
+    from tests.integration.test_durable_attempt_evidence import defer_usage_projection
+
+    defer_usage_projection(monkeypatch)
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
     from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
     from framework.budget.funder_rebuild import RebuildPending

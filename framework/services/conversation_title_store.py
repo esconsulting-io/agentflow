@@ -116,6 +116,15 @@ async def write_generated_title(
 
 
 async def claim_refresh(conversation_id: str, *, after_seq: int) -> str | None:
+    return await _claim_refresh(conversation_id, after_seq=after_seq)
+
+
+async def claim_initial_title(conversation_id: str) -> str | None:
+    """Claim an automatic placeholder without a separate state read."""
+    return await _claim_refresh(conversation_id, after_seq=None)
+
+
+async def _claim_refresh(conversation_id: str, *, after_seq: int | None) -> str | None:
     token = uuid4().hex
     async with get_async_session() as session:
         result = await session.execute(
@@ -125,12 +134,16 @@ async def claim_refresh(conversation_id: str, *, after_seq: int) -> str | None:
                     'pending_token', CAST(:token AS text), 'pending_until', extract(epoch from now())+180)),
                 updated_at=now() AT TIME ZONE 'UTC'
             WHERE id=:id AND extra_metadata->'title_generation'->>'mode'='auto'
-                AND (extra_metadata->'title_generation'->>'last_user_seq')::bigint=:after
+                AND (
+                    (CAST(:after AS bigint) IS NOT NULL
+                        AND (extra_metadata->'title_generation'->>'last_user_seq')::bigint=:after)
+                    OR (CAST(:after AS bigint) IS NULL AND (title IS NULL OR title IN ('', :placeholder)))
+                )
                 AND COALESCE((extra_metadata->'title_generation'->>'pending_until')::double precision,0)
                     <extract(epoch from now())
             RETURNING id
         """),
-            {"id": conversation_id, "after": after_seq, "token": token},
+            {"id": conversation_id, "after": after_seq, "token": token, "placeholder": DEFAULT_TITLE},
         )
         claimed = result.scalar_one_or_none() is not None
         await session.commit()

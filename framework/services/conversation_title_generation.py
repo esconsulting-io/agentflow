@@ -23,20 +23,19 @@ async def generate_title_background(
     budget_context: BudgetContext | None,
 ) -> None:
     """Generate and persist a conversation title from a seed message."""
-    current = await conversation_title_store.read_state(conversation_id)
-    if current is None or current[1].mode == "manual":
-        return
-    token = await conversation_title_store.claim_refresh(conversation_id, after_seq=current[1].last_user_seq)
+    token = await conversation_title_store.claim_initial_title(conversation_id)
     if token is None:
         return
+    title = None
     try:
         async with asyncio.timeout(120):
             with budget_context_scope(budget_context):
-                await title_service.generate_title(
+                title = await title_service.generate_title(
                     seed_message, conversation_id, max_length=60, user_seq=user_seq, claim_token=token
                 )
     finally:
-        await conversation_title_store.release_refresh(conversation_id, token)
+        if title is None:
+            await conversation_title_store.release_refresh(conversation_id, token)
 
 
 def log_title_generation_error(
@@ -76,6 +75,7 @@ async def refresh_title_background(
     token = await conversation_title_store.claim_refresh(conversation_id, after_seq=current[1].last_user_seq)
     if token is None:
         return
+    title = None
     try:
         # Timeout is shorter than the durable claim; expired workers cannot publish over a new owner.
         async with asyncio.timeout(120):
@@ -101,4 +101,5 @@ async def refresh_title_background(
                     data={"conversation_id": conversation_id, "user_seq": user_seq},
                 )
     finally:
-        await conversation_title_store.release_refresh(conversation_id, token)
+        if title is None:
+            await conversation_title_store.release_refresh(conversation_id, token)

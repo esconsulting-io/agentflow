@@ -41,6 +41,7 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     monkeypatch.setattr(conversation_title_store, "read_state", _read_state)
     monkeypatch.setattr(conversation_title_store, "write_generated_title", _write_generated_title)
     monkeypatch.setattr(conversation_title_store, "claim_refresh", AsyncMock(return_value="claim-token"))
+    monkeypatch.setattr(conversation_title_store, "claim_initial_title", AsyncMock(return_value="claim-token"))
     monkeypatch.setattr(conversation_title_store, "release_refresh", AsyncMock())
     monkeypatch.setattr(
         "framework.services.tenant_llm_service.get_tenant_llm_service",

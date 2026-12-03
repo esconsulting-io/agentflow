@@ -78,8 +78,21 @@ async def test_heartbeat_before_stale_cas_preserves_live_run(run_row) -> None:
 @pytest.mark.asyncio
 async def test_first_terminal_outcome_is_immutable(run_row) -> None:
     run_id, _ = run_row
-    cancelled = await ConversationService.finalize_run(run_id, status="cancelled")
+    db = await get_database()
+    checkouts = []
+
+    def checkout(*_args):
+        checkouts.append(1)
+
+    assert db.engine is not None
+    sa.event.listen(db.engine.sync_engine, "checkout", checkout)
+    try:
+        cancelled = await db.finalize_conversation_run_if_open(run_id, status="cancelled", error_info=None)
+    finally:
+        sa.event.remove(db.engine.sync_engine, "checkout", checkout)
+    assert len(checkouts) == 1
     assert cancelled is not None
+    assert cancelled.status == "cancelled"
     completed_at = cancelled.completed_at
     updated_at = cancelled.updated_at
 

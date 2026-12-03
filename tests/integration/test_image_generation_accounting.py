@@ -97,8 +97,9 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
             usage = (
                 await session.execute(
                     sa.text(
-                        "SELECT payload FROM persistence_outbox WHERE handler='record_llm_usage' "
-                        "AND usage_event_key=:key"
+                        "SELECT t.payload FROM provider_attempt_transitions t "
+                        "JOIN provider_attempt_evidence a USING(attempt_id) "
+                        "WHERE t.phase='settled' AND a.usage_event_key=:key"
                     ),
                     {"key": key},
                 )

@@ -150,56 +150,6 @@ async def _create_conversation(*, conversation_id: str, owner_user_id: str, titl
         await session.commit()
 
 
-async def _install_usage_outbox_delete_audit() -> None:
-    """Capture the real durable outbox row before the inline worker deletes it."""
-    database = await get_database()
-    async with database.async_session_factory() as session:
-        await session.execute(
-            sa.text(
-                """
-                CREATE TABLE IF NOT EXISTS test_llm_usage_outbox_delete_audit (
-                    id uuid PRIMARY KEY,
-                    payload jsonb NOT NULL,
-                    usage_total_cost_usd numeric,
-                    deleted_at timestamptz NOT NULL DEFAULT now()
-                )
-                """
-            )
-        )
-        await session.execute(
-            sa.text(
-                """
-                CREATE OR REPLACE FUNCTION test_capture_llm_usage_outbox_delete()
-                RETURNS trigger AS $$
-                BEGIN
-                    IF OLD.handler = 'record_llm_usage' THEN
-                        INSERT INTO test_llm_usage_outbox_delete_audit (
-                            id, payload, usage_total_cost_usd
-                        ) VALUES (
-                            OLD.id, OLD.payload, OLD.usage_total_cost_usd
-                        ) ON CONFLICT (id) DO NOTHING;
-                    END IF;
-                    RETURN OLD;
-                END;
-                $$ LANGUAGE plpgsql
-                """
-            )
-        )
-        await session.execute(
-            sa.text("DROP TRIGGER IF EXISTS test_capture_llm_usage_outbox_delete ON persistence_outbox")
-        )
-        await session.execute(
-            sa.text(
-                """
-                CREATE TRIGGER test_capture_llm_usage_outbox_delete
-                AFTER DELETE ON persistence_outbox
-                FOR EACH ROW EXECUTE FUNCTION test_capture_llm_usage_outbox_delete()
-                """
-            )
-        )
-        await session.commit()
-
-
 async def _prepare_real_runtime_governance(
     *,
     tenant_id: str,
@@ -239,13 +189,13 @@ async def _assert_runtime_cost_persisted(
     await drain_background_tasks(timeout=5.0)
     database = await get_database()
     async with database.async_session_factory() as session:
-        outbox_row = (
+        outcome_row = (
             (
                 await session.execute(
                     sa.text(
-                        "SELECT payload, usage_total_cost_usd "
-                        "FROM test_llm_usage_outbox_delete_audit "
-                        "WHERE payload ->> 'usage_event_key' = :usage_event_key"
+                        "SELECT t.payload, (t.payload->>'total_cost_usd')::numeric AS total_cost_usd "
+                        "FROM provider_attempt_transitions t JOIN provider_attempt_evidence a USING(attempt_id) "
+                        "WHERE a.usage_event_key=:usage_event_key AND t.phase='settled'"
                     ),
                     {"usage_event_key": usage_event_key},
                 )
@@ -277,18 +227,18 @@ async def _assert_runtime_cost_persisted(
             {"usage_event_key": usage_event_key},
         )
 
-    outbox_payload = outbox_row["payload"]
-    assert outbox_row["usage_total_cost_usd"] == expected_cost
-    assert Decimal(outbox_payload["total_cost_usd"]) == expected_cost
-    assert outbox_payload["pricing_basis"]["cost_source"] == "provider_reported_total"
-    assert outbox_payload["pricing_basis"]["provider_reported_cost_source"] == expected_receipt_source
-    assert outbox_payload["charge_source"] == "provider_receipt"
-    assert outbox_payload["charge_source_reference"] == expected_source_reference
-    assert outbox_payload.get("installation_id") is None
-    assert outbox_payload["billing_scope_id"]
-    assert outbox_payload["credential_version_id"]
-    assert "rate_card_id" not in outbox_payload
-    assert outbox_payload["billable_line_items"] == [
+    outcome_payload = outcome_row["payload"]
+    assert outcome_row["total_cost_usd"] == expected_cost
+    assert Decimal(outcome_payload["total_cost_usd"]) == expected_cost
+    assert outcome_payload["pricing_basis"]["cost_source"] == "provider_reported_total"
+    assert outcome_payload["pricing_basis"]["provider_reported_cost_source"] == expected_receipt_source
+    assert outcome_payload["charge_source"] == "provider_receipt"
+    assert outcome_payload["charge_source_reference"] == expected_source_reference
+    assert outcome_payload.get("installation_id") is None
+    assert outcome_payload["billing_scope_id"]
+    assert outcome_payload["credential_version_id"]
+    assert "rate_card_id" not in outcome_payload
+    assert outcome_payload["billable_line_items"] == [
         {
             "amount": str(expected_cost),
             "dimensions": {
@@ -312,7 +262,7 @@ async def _assert_runtime_cost_persisted(
     assert usage_row["reasoning_tokens"] == expected_reasoning_tokens
     assert usage_row["total_cost_usd"] == expected_cost
     assert usage_row["success"] is True
-    assert usage_row["pricing_basis"] == outbox_payload["pricing_basis"]
+    assert usage_row["pricing_basis"] == outcome_payload["pricing_basis"]
     assert usage_row["metadata"]["stream"] is expected_stream
     assert usage_row["metadata"]["reasoning_effort"] is None
     assert usage_row["input_cost_usd"] == 0
@@ -692,10 +642,20 @@ async def _record_funded_response(tenant, funding, context, user_id, model, resp
         ("xai/grok-4", {"cost_in_usd_ticks": 123_456_789}, Decimal("0.0123456789"), "usage.cost_in_usd_ticks"),
     ],
 )
+@pytest.mark.parametrize("projection_fails", [False, True])
 async def test_recovered_provider_receipt_settles_exactly(
-    processing_tenant, funded_processing_tenant, monkeypatch, model, receipt, expected, source
+    processing_tenant, funded_processing_tenant, monkeypatch, model, receipt, expected, source, projection_fails
 ):
     monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
+    project = usage_recording.insert_llm_usage_event_in_session
+
+    if projection_fails:
+
+        async def fail_after_projection(session, event):
+            await project(session, event)
+            raise RuntimeError("Injected projection failure after SQL insert")
+
+        monkeypatch.setattr(usage_recording, "insert_llm_usage_event_in_session", fail_after_projection)
     suffix = uuid4().hex
     conversation_id = f"conv_recovered_{suffix}"
     user_id = canonical_test_user_id("auth0|provider-runtime-test")
@@ -718,8 +678,13 @@ async def test_recovered_provider_receipt_settles_exactly(
         _receipt_charge_plan(model),
         f"usage_{suffix}",
     )
-    assert await drain_outbox(limit=1) == 1
     database = await get_database()
+    async with database.async_session_factory() as session:
+        assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == int(not projection_fails)
+        assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == int(projection_fails)
+        phase = await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence"))
+        assert phase == "settled"
+    assert await drain_outbox(limit=1) == int(projection_fails)
     async with database.async_session_factory() as session:
         row = (
             (
@@ -789,7 +754,7 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
         usage_event_key,
     )
 
-    assert await drain_outbox(limit=1) == 1
+    assert await drain_outbox(limit=1) == 0
     database = await get_database()
     async with database.async_session_factory() as session:
         persisted = (
@@ -889,7 +854,6 @@ async def _run_recorded_openrouter_turn(
         owner_user_id=canonical_test_user_id(user_id),
         title="OpenRouter recorded-response accounting integration test",
     )
-    await _install_usage_outbox_delete_audit()
     await _prepare_real_runtime_governance(tenant_id=processing_tenant, updated_by=user_id, monkeypatch=monkeypatch)
     sent = await _replay_provider_http(monkeypatch, body, stream=stream)
     context = SimpleNamespace(
@@ -1151,7 +1115,6 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
         owner_user_id=canonical_test_user_id(user_id),
         title="Interrupted direct-provider accounting",
     )
-    await _install_usage_outbox_delete_audit()
     await _prepare_real_runtime_governance(
         tenant_id=processing_tenant,
         updated_by=user_id,
@@ -1250,8 +1213,6 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
             sa.text(
                 "SELECT (SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :key)"
                 " + (SELECT count(*) FROM llm_usage_events WHERE usage_event_key = :key)"
-                " + (SELECT count(*) FROM test_llm_usage_outbox_delete_audit "
-                "WHERE payload ->> 'usage_event_key' = :key)"
             ),
             {"key": usage_event_key},
         )
@@ -1461,7 +1422,7 @@ class _StubTTSClient:
 
 async def _drain_and_read_tts_charge(conversation_id: str) -> sa.RowMapping:
     database = await get_database()
-    assert await drain_outbox(limit=1) == 1
+    assert await drain_outbox(limit=1) == 0
     async with database.async_session_factory() as session:
         return (
             (

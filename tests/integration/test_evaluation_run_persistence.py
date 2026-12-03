@@ -966,6 +966,9 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
     Every attempt passes real funder admission, and its conversation link is the one
     production dispatch evidence records.
     """
+    from tests.integration.test_durable_attempt_evidence import defer_usage_projection
+
+    defer_usage_projection(monkeypatch)
     budget_context, _fence, _authority = funded_processing_tenant
     monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
     monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
