@@ -225,6 +225,8 @@ jobs:
       - name: Use the ci.yml test-serial environment
         # After the stack is down, so none of this reaches the stack's processes. These steps run even when a
         # stack suite failed, so each suite in the result reports its own outcome rather than a missing report.
+        # LOCAL_DEVELOPMENT is what tests/conftest.py sets for pytest; the provisioning scripts run outside pytest
+        # and need it for DEV_AUTH_BYPASS.
         if: ${{ !cancelled() && steps.request.outputs.other_suites != '' }}
         run: |
           cat >>"$GITHUB_ENV" <<'EOF'
@@ -240,6 +242,7 @@ jobs:
           ALLOW_USAGE_METRICS_TESTS_ON_SYNCLY=1
           ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY=1
           DEV_AUTH_BYPASS=true
+          LOCAL_DEVELOPMENT=true
           EOF
 
       - name: Provision the disposable CI tenant

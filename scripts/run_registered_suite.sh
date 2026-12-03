@@ -311,6 +311,12 @@ if [[ "$suite" == live-e2e ]]; then
   exec uv run --no-sync python -m pytest "${files[@]}" -o "addopts=--strict-markers" -m live \
     --junitxml="$report_dir/pytest-junit.xml" -v --tb=short --timeout=900 "$@"
 fi
+# tests/security/conftest.py forces NullPool on every engine for the rest of the pytest session once a
+# security module runs, so security modules go last: tests that inspect the default pool run before it.
+ordered=()
+for file in "${files[@]}"; do [[ "$file" == tests/security/* ]] || ordered+=("$file"); done
+for file in "${files[@]}"; do [[ "$file" == tests/security/* ]] && ordered+=("$file"); done
+files=("${ordered[@]}")
 CI_TEST_SHARD=all CI_FAIL_ON_SKIP=1 uv run --no-sync python -m pytest "${files[@]}" \
   -o "addopts=--strict-markers" \
   -m "not real_api and not flaky and not slow and not very_slow and not live and not performance" \
