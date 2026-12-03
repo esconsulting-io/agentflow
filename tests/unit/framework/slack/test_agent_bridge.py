@@ -525,23 +525,7 @@ async def test_bridge_keeps_mixed_json_block_kit_examples_as_streamed_text() -> 
         async def stream_turn(self, request):  # noqa: ANN001
             yield {"type": EventType.DELTA.value, "content": answer}
 
-    class StreamingSlackClient:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, dict]] = []
-
-        async def chat_startStream(self, **kwargs):  # noqa: ANN003
-            self.calls.append(("chat.startStream", kwargs))
-            return {"ok": True, "ts": "1737679000.000001"}
-
-        async def chat_appendStream(self, **kwargs):  # noqa: ANN003
-            self.calls.append(("chat.appendStream", kwargs))
-            return {"ok": True}
-
-        async def chat_stopStream(self, **kwargs):  # noqa: ANN003
-            self.calls.append(("chat.stopStream", kwargs))
-            return {"ok": True}
-
-    client = StreamingSlackClient()
+    client = _StreamingSlackClient()
 
     assistant_text = await SlackAgentBridge(
         runtime_service=StreamingRuntime(),
@@ -550,18 +534,19 @@ async def test_bridge_keeps_mixed_json_block_kit_examples_as_streamed_text() -> 
     ).handle_turn(_im_turn())
 
     assert assistant_text == answer
-    assert client.calls[1] == (
-        "chat.appendStream",
-        {"channel": "D123", "ts": "1737679000.000001", "markdown_text": answer},
+    assert (
+        "".join(kwargs["markdown_text"] for method, kwargs in client.calls if method == "chat.appendStream") == answer
     )
     assert client.calls[-1] == ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"})
 
 
 @pytest.mark.asyncio
 async def test_bridge_returns_terminal_text_when_no_deltas_stream() -> None:
+    answer = 'Terminal <cite url="https://example.com/source" title="Source"/>'
+
     class TerminalRuntime:
         async def stream_turn(self, request):  # noqa: ANN001
-            yield {"type": EventType.END.value, "content": {"result": "Terminal answer"}}
+            yield {"type": EventType.END.value, "content": {"result": answer}}
 
     class PostingSlackClient:
         def __init__(self) -> None:
@@ -578,12 +563,12 @@ async def test_bridge_returns_terminal_text_when_no_deltas_stream() -> None:
         slack_client=client,
     ).handle_turn(_im_turn())
 
-    assert assistant_text == "Terminal answer"
+    assert assistant_text == answer
     assert client.messages == [
         {
             "channel": "D123",
             "thread_ts": "1737678000.123456",
-            "markdown_text": "Terminal answer",
+            "markdown_text": "Terminal [Source](https://example.com/source)",
         }
     ]
 

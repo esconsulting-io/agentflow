@@ -39,7 +39,9 @@ async def test_image_delivery_replaces_same_placeholder_after_lost_update_ack(mo
         message_ts="2.0",
         progress_ts="2.0",
         parts=[
-            file_delivery.SlackOutputPart(kind="text", value="Here it is:"),
+            file_delivery.SlackOutputPart(
+                kind="text", value='Here it is: <cite url="https://example.com/source" title="Source"/>'
+            ),
             file_delivery.SlackOutputPart(kind="file", value="image"),
         ],
         file_ids=["image"],
@@ -54,9 +56,9 @@ async def test_image_delivery_replaces_same_placeholder_after_lost_update_ack(mo
     expected = {
         "channel": "C1",
         "ts": "2.0",
-        "text": "Here it is:\nimage.png",
+        "text": "Here it is: Source\nimage.png",
         "blocks": [
-            {"type": "markdown", "text": "Here it is:"},
+            {"type": "markdown", "text": "Here it is: [Source](https://example.com/source)"},
             {"type": "image", "slack_file": {"id": "F1"}, "alt_text": "image.png"},
         ],
     }

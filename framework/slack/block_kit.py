@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from config.settings import settings
+from framework.slack.citations import render_slack_citations
 from framework.slack.mrkdwn import apply_slack_broad_mention_policy
 
 MAX_SLACK_BLOCKS = 50
@@ -99,7 +100,7 @@ class SlackRenderedResponse:
 
 
 def markdown_text_block(text: str) -> dict[str, str]:
-    """Render agent Markdown with Slack's native formatter and mention policy."""
+    """Wrap already-rendered Markdown in a Slack block and apply mention policy."""
     return {
         "type": "markdown",
         "text": apply_slack_broad_mention_policy(text, policy=settings.SLACK_BROAD_MENTION_POLICY),
@@ -130,7 +131,7 @@ def render_slack_response(text: str) -> SlackRenderedResponse:
         before, payload_source, after = payload_match
         payload = parse_slack_block_kit_payload(payload_source)
         if payload is not None:
-            markdown_text = _join_markdown_parts(before, after)
+            markdown_text = render_slack_citations(_join_markdown_parts(before, after))
             return SlackRenderedResponse(
                 markdown_text=markdown_text,
                 fallback_text=payload.fallback_text,
@@ -148,7 +149,11 @@ def render_slack_response(text: str) -> SlackRenderedResponse:
             )
 
     stripped = text.strip()
-    return SlackRenderedResponse(markdown_text=text, fallback_text=stripped or "AgentFlow response", blocks=None)
+    return SlackRenderedResponse(
+        markdown_text=render_slack_citations(text),
+        fallback_text=render_slack_citations(stripped, text_format="plain_text") or "AgentFlow response",
+        blocks=None,
+    )
 
 
 def _matches_any_prefix(text: str, prefixes: Sequence[str]) -> bool:
@@ -177,10 +182,10 @@ def parse_slack_block_kit_payload(source: str) -> SlackBlockKitPayload | None:
     blocks = _normalize_blocks(raw_blocks)
     if blocks is None:
         return None
-    if not fallback_text:
-        fallback_text = _fallback_text_from_blocks(blocks)
-    if not fallback_text:
-        fallback_text = "AgentFlow response"
+    if fallback_text:
+        fallback_text = render_slack_citations(fallback_text, text_format="plain_text")
+    else:
+        fallback_text = _fallback_text_from_blocks(raw_blocks) or "AgentFlow response"
     return SlackBlockKitPayload(
         fallback_text=apply_slack_broad_mention_policy(fallback_text, policy=settings.SLACK_BROAD_MENTION_POLICY),
         blocks=blocks,
@@ -255,7 +260,14 @@ def _normalize_json_value(value: Any, *, key: str | None = None) -> Any:
         return [_normalize_json_value(item) for item in value]
     if isinstance(value, Mapping):
         return {
-            str(child_key): _normalize_json_value(child_value, key=str(child_key))
+            str(child_key): _normalize_json_value(
+                render_slack_citations(child_value, text_format=value["type"])
+                if child_key == "text"
+                and isinstance(child_value, str)
+                and value.get("type") in {"mrkdwn", "plain_text", "markdown"}
+                else child_value,
+                key=str(child_key),
+            )
             for child_key, child_value in value.items()
         }
     return value
@@ -274,7 +286,7 @@ def _collect_text_values(value: Any, parts: list[str]) -> None:
     if isinstance(value, Mapping):
         text = value.get("text")
         if isinstance(text, str):
-            parts.append(text)
+            parts.append(render_slack_citations(text, text_format="plain_text"))
         for child_value in value.values():
             _collect_text_values(child_value, parts)
     elif isinstance(value, list):

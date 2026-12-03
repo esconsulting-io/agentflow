@@ -9,6 +9,7 @@ from slack_sdk.errors import SlackApiError
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.slack.block_kit import SlackRenderedResponse, markdown_text_block
+from framework.slack.citations import create_slack_citation_renderer, render_slack_citations
 from framework.slack.mrkdwn import apply_slack_broad_mention_policy
 
 logger = get_logger()
@@ -71,6 +72,7 @@ class SlackStreamSink:
         self._started = False
         self._closed = False
         self._fallback_to_post_message = not streaming_enabled
+        self._citations = create_slack_citation_renderer()
 
     @property
     def started(self) -> bool:
@@ -152,6 +154,9 @@ class SlackStreamSink:
         """Buffer text and flush it to Slack when the coalescing threshold is reached."""
         if self._closed:
             raise SlackStreamError("Cannot append to a closed Slack stream sink")
+        await self._append_rendered(self._citations.feed(text))
+
+    async def _append_rendered(self, text: str) -> None:
         if not text:
             return
 
@@ -258,6 +263,7 @@ class SlackStreamSink:
         """Flush and close the stream, or post a single fallback message."""
         if self._closed:
             return
+        await self._append_rendered(self._citations.feed("", final=True))
         self._closed = True
 
         if not self._started:
@@ -322,7 +328,7 @@ class SlackStreamSink:
         """Close the stream with a Slack-rendered response."""
         if not rendered.blocks:
             if rendered.markdown_text:
-                await self.append(rendered.markdown_text)
+                await self._append_rendered(rendered.markdown_text)
             await self.finish()
             return
         if self._closed:
@@ -448,12 +454,14 @@ class SlackStreamSink:
 
     async def _post_message_fallback(self) -> None:
         full_text = "".join(self._full_text)
-        text = full_text[self._streamed_chars :].strip()
-        if not text and self._streamed_chars:
+        text = full_text[self._streamed_chars :]
+        if not self._streamed_chars:
+            text = text.strip()
+        if not text.strip() and self._streamed_chars:
             return
-        if not text:
+        if not text.strip():
             text = self._empty_fallback_text
-        await post_slack_message(
+        await _post_rendered_slack_message(
             self._slack_client,
             channel_id=self._channel_id,
             thread_ts=self._thread_ts,
@@ -463,6 +471,12 @@ class SlackStreamSink:
 
 async def post_slack_message(slack_client: Any, *, channel_id: str, thread_ts: str | None, text: str) -> None:
     """Post agent Markdown using the same native renderer as Slack streams."""
+    await _post_rendered_slack_message(
+        slack_client, channel_id=channel_id, thread_ts=thread_ts, text=render_slack_citations(text)
+    )
+
+
+async def _post_rendered_slack_message(slack_client: Any, *, channel_id: str, thread_ts: str | None, text: str) -> None:
     response = await _call_slack_api(
         slack_client,
         "chat.postMessage",

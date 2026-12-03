@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
+from config.settings import settings
 from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
 from framework.database.connection import get_async_session, tenant_context
 from framework.services.outbox_service import (
@@ -17,7 +18,9 @@ from framework.services.outbox_service import (
 )
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.slack.block_kit import markdown_text_block
+from framework.slack.citations import render_slack_citations
 from framework.slack.identity import slack_member_identity
+from framework.slack.mrkdwn import apply_slack_broad_mention_policy
 from framework.slack.stream_sink import delete_slack_message
 from framework.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
 
@@ -164,7 +167,7 @@ async def share_file(payload: dict[str, Any]) -> None:
         for part in delivery.parts:
             if part.kind == "text":
                 if part.value.strip():
-                    blocks.append(markdown_text_block(part.value.strip()))
+                    blocks.append(markdown_text_block(render_slack_citations(part.value.strip())))
                 continue
             upload = delivery.uploads[part.value]
             if upload.content_type in {"image/png", "image/jpeg", "image/gif"}:
@@ -184,7 +187,9 @@ async def share_file(payload: dict[str, Any]) -> None:
         )
         payload = {
             "channel": delivery.channel_id,
-            "text": markdown_text_block(fallback)["text"],
+            "text": apply_slack_broad_mention_policy(
+                render_slack_citations(fallback, text_format="plain_text"), policy=settings.SLACK_BROAD_MENTION_POLICY
+            ),
             "blocks": blocks,
         }
         if delivery.message_ts is not None:

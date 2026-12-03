@@ -82,6 +82,63 @@ class Mutation:
 
 
 MUTATIONS: tuple[Mutation, ...] = (
+    Mutation(
+        "M158-citation-body-releases-unfinished-answer",
+        "framework/citations/rendering.py",
+        "body_end > remaining",
+        "False",
+        "An unclosed citation holds the remainder of a live answer until generation completes.",
+        (
+            "tests/unit/framework/citations/test_rendering.py::test_unfinished_citation_releases_following_answer_before_completion",
+        ),
+        function="CitationTextRenderer.feed",
+    ),
+    Mutation(
+        "M159-slack-plain-text-does-not-preserve-markdown-code",
+        "framework/slack/citations.py",
+        'text_format != "plain_text"',
+        "True",
+        "Slack plain-text fields expose raw citations because backticks are incorrectly treated as code.",
+        (
+            "tests/unit/framework/slack/test_stream_sink.py::test_plain_text_citations_ignore_markdown_delimiters_and_derived_fallback_is_plain",
+        ),
+        function="create_slack_citation_renderer",
+    ),
+    Mutation(
+        "M160-slack-fallback-uses-source-text-before-formatting",
+        "framework/slack/block_kit.py",
+        "_fallback_text_from_blocks(raw_blocks)",
+        "_fallback_text_from_blocks(blocks)",
+        "Slack notification fallback exposes formatted link syntax instead of readable plain-text source labels.",
+        (
+            "tests/unit/framework/slack/test_stream_sink.py::test_plain_text_citations_ignore_markdown_delimiters_and_derived_fallback_is_plain",
+        ),
+        function="parse_slack_block_kit_payload",
+    ),
+    Mutation(
+        "M85-slack-rejected-citation-locator-stays-inactive",
+        "framework/citations/rendering.py",
+        '(url if is_web_url else "")',
+        "url",
+        "A rejected credential-bearing citation URL is exposed as a label that Slack can auto-link.",
+        (
+            "tests/unit/framework/slack/test_stream_sink.py::test_completed_slack_reply_keeps_unsafe_citation_locators_inactive",
+        ),
+        function="_citation_display",
+    ),
+    Mutation(
+        "M84-slack-citations-render-at-delivery",
+        "framework/citations/rendering.py",
+        "self._format_citation(_citation_display(opener, body))",
+        "opener + body",
+        "Slack replies expose raw citation markup instead of readable source links.",
+        (
+            "tests/unit/framework/slack/test_stream_sink.py::test_slack_delivery_renders_citations_across_every_stream_boundary",
+            "tests/unit/framework/slack/test_stream_sink.py::test_completed_slack_reply_keeps_unsafe_citation_locators_inactive",
+            "tests/unit/framework/slack/test_stream_sink.py::test_slack_blocks_and_saved_file_prose_render_citations_for_the_destination",
+        ),
+        function="CitationTextRenderer._render_citation",
+    ),
     *(
         Mutation(
             f"M{number}-{provider}-uses-owned-transport",
