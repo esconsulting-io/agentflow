@@ -431,6 +431,29 @@ async def list_core_memories(
     return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core", partition=partition)
 
 
+async def list_prompt_core_memories(
+    user_id: str,
+    *,
+    agent_id: str | None,
+    include_user_core: bool,
+    include_agent_core: bool,
+    partition: MemoryScopePartition | None = None,
+) -> list[MemoryData]:
+    """Load enabled prompt memory scopes together; never retain mutable facts."""
+    if not include_user_core and not (include_agent_core and agent_id):
+        return []
+    partition_kwargs = _resolved_partition_kwargs(partition)
+    db = await get_database()
+    async with prompt_database_read(db):
+        return await db.list_prompt_core_memories(
+            user_id,
+            agent_id=agent_id,
+            include_user_core=include_user_core,
+            include_agent_core=include_agent_core,
+            **partition_kwargs,
+        )
+
+
 async def select_archival_candidates(
     user_id: str,
     query_embedding: list[float],

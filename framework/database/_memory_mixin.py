@@ -17,7 +17,7 @@ import json
 from typing import Any, Literal, cast as typing_cast
 import uuid
 
-from sqlalchemy import and_, desc, func, literal_column, or_, select, text, tuple_
+from sqlalchemy import and_, case, desc, func, literal_column, or_, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +50,7 @@ from framework.memory.recall import (
 )
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
@@ -820,6 +821,41 @@ class _MemoryMixin:
         if kind is not None:
             conditions.append(Memory.kind == kind)
         return conditions
+
+    async def list_prompt_core_memories(
+        self,
+        owner_user_id: str,
+        *,
+        agent_id: str | None,
+        include_user_core: bool,
+        include_agent_core: bool,
+        scope_partition_key: str | None = None,
+    ) -> list[MemoryData]:
+        """Read the exact two prompt scopes with one fresh query and checkout."""
+        scopes = []
+        if include_user_core:
+            scopes.append(Memory.scope == "user")
+        if include_agent_core and agent_id:
+            scopes.append(and_(Memory.scope == "agent", Memory.agent_id == agent_id))
+        if not scopes:
+            return []
+        async with session_scope(self, None) as session:
+            result = await session.execute(
+                select(Memory)
+                .where(
+                    Memory.owner_user_id == owner_user_id,
+                    Memory.kind == "core",
+                    or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
+                    Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+                    or_(*scopes),
+                )
+                .order_by(
+                    case((Memory.scope == "user", 0), else_=1),
+                    desc(Memory.updated_at),
+                    desc(Memory.id),
+                )
+            )
+            return [_memory_to_data(row) for row in result.scalars().all()]
 
     async def list_memories(
         self,

@@ -38,6 +38,7 @@ from framework.database.base import (
     ConversationContextRefData,
     ConversationData,
     ConversationGrantData,
+    ConversationHistoryCursor,
     ConversationInboxCountsData,
     ConversationMarkerData,
     ConversationPartData,
@@ -450,6 +451,14 @@ class ConversationService:
             if existing is None:
                 raise
             return existing, False
+
+    @staticmethod
+    async def get_history_cursor(conversation_id: str) -> ConversationHistoryCursor | None:
+        """Internal history freshness read; never a grant or content lookup."""
+        db = await get_database()
+        return await db.get_conversation_history_cursor(
+            conversation_id, scope_partition_key=current_runtime_scope_partition()
+        )
 
     @staticmethod
     async def get_conversation(

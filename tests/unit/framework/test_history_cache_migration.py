@@ -55,9 +55,9 @@ def _isolate_history_cache(monkeypatch):
     # is actually consulted. A None structural_version (the production DB-error /
     # missing-row case) forces the full active-rows re-query and skips caching
     # entirely — tests that need that path or a changing version patch
-    # ``ConversationService.get_conversation`` themselves, overriding this.
+    # ``ConversationService.get_history_cursor`` themselves, overriding this.
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.get_conversation",
+        "framework.services.conversation_service.ConversationService.get_history_cursor",
         AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2)),
     )
     # One stable finished invocation, so scoped reads reach the history query
@@ -361,7 +361,7 @@ async def test_rebuild_invalidates_same_seq_cache_when_structural_version_change
     )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.rebuild("conv-1")
         second = await history_rebuilder.rebuild("conv-1")
@@ -407,7 +407,7 @@ async def test_none_structural_version_forces_full_requery_and_skips_stale_snaps
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=_get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.rebuild("conv-1")
         second = await history_rebuilder.rebuild("conv-1")
@@ -435,7 +435,7 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.get_sub_agent_scoped_history_cached(
             "conv-1",
@@ -509,7 +509,7 @@ async def test_a_stale_schema_sub_agent_snapshot_is_discarded_not_served(
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         result = await history_rebuilder.get_sub_agent_scoped_history_cached(
             "conv-1",
@@ -543,7 +543,7 @@ async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(m
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.get_sub_agent_scoped_history_cached(
             "conv-1",
@@ -606,7 +606,7 @@ async def test_sub_agent_cache_rebuilds_when_tool_response_arrives_after_request
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=_get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.get_sub_agent_scoped_history_cached("conv-1", "RecordsAgent", before_seq=42)
         second = await history_rebuilder.get_sub_agent_scoped_history_cached("conv-1", "RecordsAgent", before_seq=42)
@@ -632,7 +632,7 @@ async def test_sub_agent_scoped_history_filters_cached_future_boundary(monkeypat
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         later = await history_rebuilder.get_sub_agent_scoped_history_cached(
             "conv-1",
@@ -670,7 +670,7 @@ async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch)
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
         patch("framework.agents.history_rebuilder.asyncio.to_thread", _recording_to_thread),
     ):
         result = await history_rebuilder.get_sub_agent_scoped_history_cached(
@@ -710,7 +710,7 @@ async def test_sub_agent_scoped_history_invalidates_on_structural_version_change
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.get_sub_agent_scoped_history_cached(
             "conv-1",
@@ -750,7 +750,7 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
     )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.rebuild("conv-1")
         assert len(first) == 2
@@ -820,7 +820,7 @@ async def test_rebuild_full_replays_late_tool_response_instead_of_cached_placeho
     )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=_get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.rebuild("conv-tool")
         second = await history_rebuilder.rebuild("conv-tool")
@@ -867,7 +867,7 @@ async def test_rebuild_full_replays_out_of_order_append_below_cached_max_seq(mon
     )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=_get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         await history_rebuilder.rebuild("conv-out-of-order")
         second = await history_rebuilder.rebuild("conv-out-of-order")
@@ -967,7 +967,7 @@ async def test_delta_window_of_later_compare_variants_keeps_one_answer(monkeypat
     )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.rebuild("conv-compare")
         second = await history_rebuilder.rebuild("conv-compare")
@@ -998,7 +998,7 @@ async def test_delta_window_holding_a_whole_compare_group_stays_on_the_delta_pat
     )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         await history_rebuilder.rebuild("conv-compare")
         history = await history_rebuilder.rebuild("conv-compare")
@@ -1414,7 +1414,7 @@ async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
     )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=_get_parts),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         first = await history_rebuilder.rebuild("conv-1")
         assert first == []
@@ -1685,7 +1685,7 @@ async def test_pre_stamp_sub_agent_snapshot_is_invalidated(monkeypatch):
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
-        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.services.conversation_service.ConversationService.get_history_cursor", new=get_conversation),
     ):
         result = await history_rebuilder.get_sub_agent_scoped_history_cached(
             "conv-1",

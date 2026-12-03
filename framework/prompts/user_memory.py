@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 import uuid
 
@@ -50,7 +49,7 @@ def _eval_environment_core_memories(eval_environment: str, user_id: str) -> list
 
 
 async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryData]]:
-    from framework.memory.memory_service import list_core_memories
+    from framework.memory.memory_service import list_prompt_core_memories
 
     user_id = get_user_id()
     if not user_id:
@@ -71,15 +70,15 @@ async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryDat
     if policy is None:
         raise RuntimeError("user_memory requires the run's resolved memory policy")
 
-    tasks = []
-    if policy.include_user_core:
-        tasks.append(("user", list_core_memories(user_id)))
-    if policy.include_agent_core and agent_id:
-        tasks.append(("agent", list_core_memories(user_id, scope="agent", agent_id=agent_id)))
-
-    results = await asyncio.gather(*(task for _, task in tasks))
-    memories_by_scope = dict(zip((scope for scope, _ in tasks), results, strict=True))
-    return memories_by_scope.get("user", []), memories_by_scope.get("agent", [])
+    memories = await list_prompt_core_memories(
+        user_id,
+        agent_id=agent_id,
+        include_user_core=policy.include_user_core,
+        include_agent_core=policy.include_agent_core,
+    )
+    return [memory for memory in memories if memory.scope == "user"], [
+        memory for memory in memories if memory.scope == "agent"
+    ]
 
 
 def _render_memory_sections(

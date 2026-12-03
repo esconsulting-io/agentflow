@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import Request
 from fastapi.params import Param
 import pytest
-from sqlalchemy import delete, event, text
+from sqlalchemy import delete, event, text, update
 
 from app.endpoints import conversations
 from framework.agents.agent_factory import AgentFactory
@@ -21,6 +21,7 @@ from framework.database.migration_models import (
     ConversationPart,
     ConversationRun,
 )
+from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -272,3 +273,56 @@ async def test_agent_filter_reports_an_unreadable_agent_row_as_registry_unavaila
             await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.commit()
     assert db.engine.sync_engine.pool.checkedout() == 0
+
+
+async def test_history_cursor_is_fresh_scoped_and_skips_ui_summaries(processing_tenant, monkeypatch):
+    db = await get_database()
+    conversation_id = str(uuid4())
+    partition = "scope:v1:sha256:" + "a" * 64
+    async with db.async_session_factory() as session:
+        session.add(
+            Conversation(
+                id=conversation_id,
+                scope_partition_key=partition,
+                structural_version=0,
+                append_seq=0,
+                origin_type="user_chat",
+            )
+        )
+        await session.commit()
+    statements: list[str] = []
+
+    def query(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("History cursor fetched UI summaries or a full conversation")
+
+    monkeypatch.setattr(db, "get_conversation", forbidden)
+    monkeypatch.setattr(db, "_conversation_page_summaries", forbidden)
+    monkeypatch.setattr("framework.services.conversation_service.current_runtime_scope_partition", lambda: partition)
+    event.listen(db.engine.sync_engine, "before_cursor_execute", query)
+    try:
+        cursor = await ConversationService.get_history_cursor(conversation_id)
+        assert cursor is not None and (cursor.structural_version, cursor.append_seq) == (0, 0)
+        assert len(statements) == 1
+        assert "conversations.structural_version, conversations.append_seq" in statements[0]
+        assert "scope_partition_key" in statements[0]
+        assert "JOIN" not in statements[0] and "COUNT" not in statements[0]
+        assert db.engine.pool.checkedout() == 0
+        async with db.async_session_factory() as session:
+            await session.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation_id)
+                .values(structural_version=1, append_seq=2)
+            )
+            await session.commit()
+        cursor = await ConversationService.get_history_cursor(conversation_id)
+        assert cursor is not None and (cursor.structural_version, cursor.append_seq) == (1, 2)
+        assert await db.get_conversation_history_cursor(conversation_id, scope_partition_key="other") is None
+        assert await db.get_conversation_history_cursor(str(uuid4())) is None
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", query)
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            await session.commit()

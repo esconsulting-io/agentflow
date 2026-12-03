@@ -233,8 +233,8 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
             result = await registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True)
         # Each catalog composes skill, artifact, and tool roots in one session.
         # Bulk statements and checkouts stay flat from one to fifty resources.
-        assert cold.checkouts == 9
-        assert cold.statements <= 19
+        assert cold.checkouts == 8
+        assert cold.statements <= 18
         assert cold.ownership_queries == 4
         # SQLAlchemy's statement counter misses driver metadata round trips.
         # These cold builders must use already-known scalar codecs.
@@ -248,7 +248,7 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
         assert all(str(ident) in result["available_knowledge_bases"] for ident in ids)
         async with counted_pool(db) as warm:
             assert await registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True) == result
-        assert warm.checkouts == warm.statements == 2  # Only live core memories bypass the prompt cache.
+        assert warm.checkouts == warm.statements == 1  # Only live core memories bypass the prompt cache.
         assert warm.ownership_queries == 0
         # Stale cache refreshes use the same database budget as foreground
         # live-memory reads from overlapping chats.
@@ -260,8 +260,8 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
             results = await asyncio.gather(*(registry.build_blocks("MainAgent", names=NAMES) for _ in range(3)))
             await asyncio.gather(*list(registry._refresh_tasks.values()))
         assert results == [result] * 3
-        assert stale.checkouts == 13
-        assert stale.statements <= 23
+        assert stale.checkouts == 10
+        assert stale.statements <= 20
         assert stale.ownership_queries == 4
         assert stale.peak <= 4
         # Changing a signed/request allowlist must not reuse the broader cached catalog.
@@ -277,7 +277,7 @@ async def test_overlapping_uncached_chats_share_four_checkouts(monkeypatch):
                 *(registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True) for _ in range(3))
             )
         assert results[0] == results[1] == results[2]
-        assert counts.checkouts == 27
+        assert counts.checkouts == 24
         assert counts.peak <= 4
 
 

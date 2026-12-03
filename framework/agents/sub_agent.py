@@ -385,7 +385,7 @@ class SubAgent(Agent):
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
         """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
-        return _input_schema_openai(type(self), self.name)
+        return copy.deepcopy(_catalog_input_schema_openai(type(self)))
 
     def parameters_schema_without(self, argument_names: frozenset[str]) -> dict[str, Any]:
         """The parameter schema with ``argument_names`` (the workspace's locked arguments) left out."""

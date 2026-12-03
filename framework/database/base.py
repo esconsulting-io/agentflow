@@ -352,6 +352,14 @@ class DatabaseConfig(BaseModel):
     pgbouncer_mode: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ConversationHistoryCursor:
+    """Fresh replay versions, without sidebar/run/access projections."""
+
+    structural_version: int
+    append_seq: int
+
+
 class ConversationData(BaseModel):
     """Data structure for conversation records."""
 

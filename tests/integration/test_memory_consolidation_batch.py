@@ -1523,3 +1523,88 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
         async with original_factory() as session:
             await session.execute(text("DELETE FROM memories WHERE owner_user_id = :owner"), {"owner": foreign_owner})
             await session.commit()
+
+
+@pytest.mark.parametrize("size", [1, 20])
+async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
+    memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    """One live read preserves owner/partition/agent ceilings and policy toggles."""
+    from framework.database.migration_models import Memory
+    from framework.memory.memory_service import MemoryScopePartition
+
+    database, user_id = memory_case.database, memory_case.user_id
+    foreign_user = user_id + "-foreign"
+    partition = MemoryScopePartition("prompt-partition")
+    now = utc_now_naive()
+    rows = []
+
+    def row(content, **overrides):
+        values = {
+            "owner_user_id": user_id,
+            "scope": "user",
+            "kind": "core",
+            "content": content,
+            "scope_partition_key": partition.scope_partition_key,
+            "created_at": now,
+            "updated_at": now,
+        }
+        values.update(overrides)
+        item = Memory(**values)
+        rows.append(item)
+        return item
+
+    for i in range(size):
+        row(f"user-{i}")
+        row(f"agent-{i}", scope="agent", agent_id="agent-a")
+    row("other-agent", scope="agent", agent_id="agent-b")
+    row("other-partition", scope_partition_key="sibling-partition")
+    row("other-user", owner_user_id=foreign_user)
+    row("archival", kind="archival")
+    row("expired", valid_until=now - timedelta(minutes=1))
+    try:
+        async with database.async_session_factory() as session:
+            session.add_all(rows)
+            await session.commit()
+        monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+        expected_user = await database.list_memories(
+            user_id, scope="user", kind="core", scope_partition_key=partition.scope_partition_key
+        )
+        expected_agent = await database.list_memories(
+            user_id, scope="agent", agent_id="agent-a", kind="core", scope_partition_key=partition.scope_partition_key
+        )
+        expected_user = [memory for memory in expected_user if memory.valid_until is None]
+        assert len(expected_user) == len(expected_agent) == size
+        for include_user, include_agent, agent_id in [
+            (True, True, "agent-a"),
+            (True, False, "agent-a"),
+            (False, True, "agent-a"),
+            (False, False, "agent-a"),
+            (True, True, None),
+            (False, True, None),
+        ]:
+            with _capture_statements(database) as statements:
+                actual = await memory_service.list_prompt_core_memories(
+                    user_id,
+                    agent_id=agent_id,
+                    include_user_core=include_user,
+                    include_agent_core=include_agent,
+                    partition=partition,
+                )
+            assert actual == (expected_user if include_user else []) + (
+                expected_agent if include_agent and agent_id else []
+            )
+            assert len(statements) == int(include_user or (include_agent and agent_id is not None))
+            assert database.engine.pool.checkedout() == 0
+        # A different transaction commits a forget; no cache invalidation is
+        # needed before the next dispatch observes it.
+        forgotten = expected_user[0]
+        assert await database.delete_memory(user_id, forgotten.id, scope_partition_key=partition.scope_partition_key)
+        after = await memory_service.list_prompt_core_memories(
+            user_id, agent_id="agent-a", include_user_core=True, include_agent_core=True, partition=partition
+        )
+        assert after == expected_user[1:] + expected_agent
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM memories WHERE owner_user_id=:owner"), {"owner": foreign_user})
+            await session.commit()

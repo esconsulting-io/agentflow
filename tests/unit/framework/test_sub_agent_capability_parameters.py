@@ -5,6 +5,8 @@ Validates that sub-agents accept capability parameters without executing
 actual LLM calls.
 """
 
+from unittest.mock import Mock
+
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field
 import pytest
@@ -417,3 +419,34 @@ class TestSubAgentCapabilityParameters:
         assert captured_run_kwargs["guardrail_execution_plan"] is guardrail_execution_plan
         assert captured_run_kwargs["prompt_background_job_scheduled"] is True
         assert captured_run_kwargs["guardrail_run_id"] == "run_1"
+
+
+def test_fresh_sub_agent_instances_reuse_schema_compilation_with_independent_definitions(monkeypatch):
+    from framework.agents.sub_agent import _catalog_input_schema_openai, _input_schema_openai
+
+    _catalog_input_schema_openai.cache_clear()
+    compile_schema = Mock(wraps=_input_schema_openai)
+    monkeypatch.setattr("framework.agents.sub_agent._input_schema_openai", compile_schema)
+    first = TypedHandoffSubAgentForTest().get_tool_definition()
+    second = TypedHandoffSubAgentForTest().get_tool_definition()
+    assert first == second
+    assert compile_schema.call_count == 1
+    first["function"]["parameters"]["properties"]["account_id"]["description"] = "changed by consumer"
+    third = TypedHandoffSubAgentForTest().get_tool_definition()
+    assert third == second
+    assert third["function"]["parameters"]["properties"]["account_id"]["description"] == "Account identifier"
+    Draft202012Validator(third["function"]["parameters"]).validate({"account_id": "account", "action": "read"})
+
+
+def test_schema_reuse_does_not_cache_editable_agent_metadata():
+    before = TypedHandoffSubAgentForTest(name="ScopedHandoff", description="Original configuration")
+    original = before.get_tool_definition()
+    after = TypedHandoffSubAgentForTest(name="ScopedHandoff", description="Updated configuration")
+    updated = after.get_tool_definition()
+    assert updated["function"]["parameters"] == original["function"]["parameters"]
+    assert updated["function"]["description"] == "Updated configuration"
+    renamed = TypedHandoffSubAgentForTest(
+        name="RenamedHandoff", description="Latest configuration"
+    ).get_tool_definition()
+    assert renamed["function"]["name"] == "RenamedHandoff"
+    assert renamed["function"]["description"] == "Latest configuration"

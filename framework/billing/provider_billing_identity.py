@@ -12,12 +12,23 @@ version without exposing those values.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import json
+import secrets
+from threading import Lock
 
 from framework.security.fingerprints import credential_fingerprint
+
+# These are immutable derivation results, never authorization decisions or
+# credentials. Key the bounded cache with a process-private digest so neither
+# credential material nor its unsalted digest remains in cache keys.
+_CREDENTIAL_VERSION_CACHE_SIZE = 256
+_credential_version_cache: OrderedDict[bytes, str] = OrderedDict()
+_credential_version_cache_key = secrets.token_bytes(32)
+_credential_version_cache_lock = Lock()
 
 
 @dataclass(frozen=True)
@@ -42,7 +53,21 @@ def _credential_version_id(*, billing_scope_id: str, components: Mapping[str, st
         separators=(",", ":"),
         ensure_ascii=True,
     )
-    return f"pcv_{credential_fingerprint(payload)}"
+    cache_key = hashlib.blake2b(payload.encode("utf-8"), key=_credential_version_cache_key).digest()
+    with _credential_version_cache_lock:
+        cached = _credential_version_cache.get(cache_key)
+        if cached is not None:
+            _credential_version_cache.move_to_end(cache_key)
+            return cached
+    # Preserve the persisted version algorithm. Rotation, tenant, provider,
+    # account, role and session changes all produce a different canonical input.
+    version = f"pcv_{credential_fingerprint(payload)}"
+    with _credential_version_cache_lock:
+        _credential_version_cache[cache_key] = version
+        _credential_version_cache.move_to_end(cache_key)
+        while len(_credential_version_cache) > _CREDENTIAL_VERSION_CACHE_SIZE:
+            _credential_version_cache.popitem(last=False)
+    return version
 
 
 def platform_billing_identity(

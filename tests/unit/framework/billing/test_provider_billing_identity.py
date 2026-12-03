@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+import json
+from unittest.mock import Mock
+import uuid
+
 import pytest
 
+from framework.billing import provider_billing_identity as identities
 from framework.billing.provider_billing_identity import (
     byo_billing_identity,
     platform_billing_identity,
 )
+from framework.security.fingerprints import credential_fingerprint
 
 
 def test_platform_scope_survives_rotation_while_credential_version_changes() -> None:
@@ -103,3 +110,49 @@ def test_platform_identity_requires_a_tenant_id() -> None:
             provider="openai",
             credential_components={"api_key": "sk-key"},
         )
+
+
+def test_repeated_resolution_reuses_derivation_without_changing_billing_identity(monkeypatch):
+    tenant = str(uuid.uuid4())
+    components = {"aws_access_key_id": str(uuid.uuid4()), "aws_session_token": str(uuid.uuid4())}
+    derive = Mock(wraps=credential_fingerprint)
+    monkeypatch.setattr(identities, "credential_fingerprint", derive)
+    first = platform_billing_identity(tenant_id=tenant, provider="bedrock", credential_components=components)
+    same = platform_billing_identity(tenant_id=tenant, provider="bedrock", credential_components=dict(components))
+    assert first == same
+    assert derive.call_count == 1
+    # Existing persisted version IDs must survive the optimization unchanged.
+    payload = json.dumps(
+        {"billing_scope_id": first.billing_scope_id, "components": components},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    assert first.credential_version_id == "pcv_" + credential_fingerprint(payload)
+    components["aws_session_token"] = str(uuid.uuid4())
+    rotated = platform_billing_identity(tenant_id=tenant, provider="bedrock", credential_components=components)
+    assert rotated.billing_scope_id == first.billing_scope_id
+    assert rotated.credential_version_id != first.credential_version_id
+    assert derive.call_count == 2
+
+
+def test_version_derivation_cache_is_bounded_and_retains_no_credential_material(monkeypatch):
+    cache = OrderedDict()
+    monkeypatch.setattr(identities, "_credential_version_cache", cache, raising=False)
+    monkeypatch.setattr(identities, "_CREDENTIAL_VERSION_CACHE_SIZE", 2, raising=False)
+    derive = Mock(wraps=credential_fingerprint)
+    monkeypatch.setattr(identities, "credential_fingerprint", derive)
+    tenant = str(uuid.uuid4())
+    secrets = [str(uuid.uuid4()) for _ in range(3)]
+    results = [
+        platform_billing_identity(tenant_id=tenant, provider="openai", credential_components={"api_key": secret})
+        for secret in secrets
+    ]
+    assert len(cache) == 2
+    assert all(isinstance(key, bytes) for key in cache)
+    assert all(secret not in repr(cache) for secret in secrets)
+    repeated = platform_billing_identity(
+        tenant_id=tenant, provider="openai", credential_components={"api_key": secrets[0]}
+    )
+    assert repeated == results[0]
+    assert derive.call_count == 4

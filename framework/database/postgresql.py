@@ -86,6 +86,7 @@ from framework.database.base import (
     ConversationContextRefData,
     ConversationData,
     ConversationGrantData,
+    ConversationHistoryCursor,
     ConversationInboxCountsData,
     ConversationMarkerData,
     ConversationRunData,
@@ -723,6 +724,22 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation {conversation.id}: {e}")
             raise
+
+    async def get_conversation_history_cursor(
+        self,
+        conversation_id: str,
+        *,
+        scope_partition_key: str | None = None,
+    ) -> ConversationHistoryCursor | None:
+        """Read replay freshness with one scoped point query and no UI summaries."""
+        statement = select(Conversation.structural_version, Conversation.append_seq).where(
+            Conversation.id == conversation_id
+        )
+        if scope_partition_key is not None:
+            statement = statement.where(Conversation.scope_partition_key == scope_partition_key)
+        async with self.async_session_factory() as session:
+            row = (await session.execute(statement)).one_or_none()
+            return ConversationHistoryCursor(row.structural_version, row.append_seq) if row is not None else None
 
     async def get_conversation(
         self,

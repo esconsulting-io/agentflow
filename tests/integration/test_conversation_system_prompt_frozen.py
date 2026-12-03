@@ -234,7 +234,7 @@ class _Conversation:
             self.failed_reads += 1
             raise ConnectionError("memory store unavailable")
 
-        self.monkeypatch.setattr(memory_service, "list_core_memories", unavailable)
+        self.monkeypatch.setattr(memory_service, "list_prompt_core_memories", unavailable)
 
     async def send(
         self,
