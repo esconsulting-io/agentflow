@@ -5,9 +5,7 @@ import sys
 
 import pytest
 
-pytestmark = [pytest.mark.integration]
-
-_ROOT = Path(__file__).parents[2]
+_ROOT = Path(__file__).parents[3]
 _TRUSTED_AUDIENCES = '{"https://issuer.example.com/": ["agentflow-api"]}'
 
 

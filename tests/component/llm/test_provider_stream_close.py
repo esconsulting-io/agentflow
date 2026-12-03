@@ -10,7 +10,7 @@ import pytest
 
 from framework.llm.litellm_service import _LLMSlotStream
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 _CHUNK = (
     b"data: "

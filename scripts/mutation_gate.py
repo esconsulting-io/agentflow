@@ -89,7 +89,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             'frozenset({"anthropic", "gemini", "vertex_ai", "xai", OPENROUTER_PROVIDER_ID})',
             replacement,
             f"{provider} bypasses the shared HTTP pool, losing timing, connection limits and shutdown ownership.",
-            ("tests/integration/test_provider_transport_ownership.py",),
+            ("tests/component/llm/test_provider_transport_ownership.py",),
         )
         for number, provider, replacement in (
             (100, "openrouter", 'frozenset({"anthropic", "gemini", "vertex_ai", "xai"})'),
@@ -203,7 +203,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "Production boots with local-development features: the public runtime-session signing key and internal "
         "error details.",
         (
-            "tests/integration/test_production_local_development_boot.py::"
+            "tests/unit/config/test_production_local_development_boot.py::"
             "test_production_like_boot_rejects_the_local_development_flag[production]",
         ),
     ),
@@ -611,7 +611,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "await await_cancellation_safe(finish_close())",
         "await finish_close()",
         "Cancellation releases the LLM slot while the provider connection is still open.",
-        ("tests/integration/test_provider_stream_close.py",),
+        ("tests/component/llm/test_provider_stream_close.py",),
         function="_close_async_resource",
     ),
     Mutation(
@@ -621,7 +621,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "    with contextlib.suppress(asyncio.CancelledError):\n"
         "        await await_cancellation_safe(finish_close())\n",
         "Provider cleanup finishes but the caller's cancellation is lost, so a cancelled turn keeps running.",
-        ("tests/integration/test_provider_stream_close.py",),
+        ("tests/component/llm/test_provider_stream_close.py",),
     ),
     Mutation(
         "M80-closed-provider-client",
@@ -630,7 +630,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "_shared_client is not None",
         "After the OpenAI SDK closes the shared pool, every later provider request fails on the dead client.",
         (
-            "tests/integration/test_http_transport.py::test_pool_closed_by_the_openai_sdk_is_replaced_before_the_next_request",
+            "tests/component/llm/test_http_transport.py::test_pool_closed_by_the_openai_sdk_is_replaced_before_the_next_request",
         ),
     ),
     Mutation(
@@ -639,7 +639,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,",
         "keepalive_expiry=0.0,",
         "Connection reuse disabled: every LLM call pays a fresh TCP+TLS handshake.",
-        ("tests/integration/test_http_transport.py::test_chat_and_responses_paths_share_one_negotiated_connection",),
+        ("tests/component/llm/test_http_transport.py::test_chat_and_responses_paths_share_one_negotiated_connection",),
     ),
     Mutation(
         "M2-reasoning-effort",
@@ -698,7 +698,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "def _http2_available() -> bool:",
         "def _http2_available() -> bool:\n    return False",
         "HTTP/2 multiplexing silently off for every provider call.",
-        ("tests/integration/test_http_transport.py::test_chat_and_responses_paths_share_one_negotiated_connection",),
+        ("tests/component/llm/test_http_transport.py::test_chat_and_responses_paths_share_one_negotiated_connection",),
     ),
     Mutation(
         "M9-stale-summary-hides-uncovered-history",

@@ -21,7 +21,7 @@ import pytest
 
 from framework.llm import http_client
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 def _write_certificate(tmp_path):

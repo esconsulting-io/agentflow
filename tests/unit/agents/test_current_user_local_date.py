@@ -10,11 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-import pytest
-
 from framework.execution.request_preparation import render_local_date_context
-
-pytestmark = pytest.mark.integration
 
 
 def test_local_date_follows_the_users_timezone_on_both_sides_of_utc() -> None:

@@ -7,7 +7,7 @@ import pytest
 from framework.llm.http_client import capture_request_timing, close_shared_http_client
 from framework.llm.providers.litellm_transport import shared_request_client
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize(

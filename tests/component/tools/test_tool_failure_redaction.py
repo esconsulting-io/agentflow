@@ -16,7 +16,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio]
 
 
 class TenantBucketMissing(RuntimeError):

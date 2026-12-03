@@ -13,10 +13,6 @@ import subprocess
 import sys
 import textwrap
 
-import pytest
-
-pytestmark = [pytest.mark.integration]
-
 _DATABASE_ENV = (
     "DATABASE_URL",
     "AURORA_ENDPOINT",

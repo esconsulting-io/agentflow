@@ -19,8 +19,6 @@ from framework.extensions.loader import ExtensionLoadError, load_configured_exte
 from framework.extensions.registry import ExtensionRegistry, extension_registry
 from framework.plugins.registry import plugin_registry
 
-pytestmark = [pytest.mark.integration]
-
 
 @pytest.fixture
 def extension_module() -> Iterator[ModuleType]:
