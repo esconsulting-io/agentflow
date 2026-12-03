@@ -240,10 +240,12 @@ async def seed(
         for cycle in load_cycles():
             if not cycle.get("seed"):
                 continue
-            create = cycle["steps"][0]
+            create_step = cycle["steps"][0]
             variables = {"agent_id": agent_id, "unique": SEED_UNIQUE}
             response = await client.request(
-                create["method"], render(create["path"], variables), json=render(create["body"], variables)
+                create_step["method"],
+                render(create_step["path"], variables),
+                json=render(create_step["body"], variables),
             )
             # A conflict means an earlier run already created it.
             if response.status_code != httpx.codes.CONFLICT:
