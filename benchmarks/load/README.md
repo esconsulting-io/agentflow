@@ -378,9 +378,10 @@ the checkout the runner is started from, so start it from the checkout whose ser
 - `chat_cancelled_rate`, `chat_wrong_answer_rate`: turns that ended for those reasons.
 
 The load phase defaults to 2 turns/s for 60 seconds. `run_local.sh` takes `LOAD_CHAT_RATE` and
-`LOAD_CHAT_DURATION` to size it to the host: one server process next to PostgreSQL, Redis, the stand-in and k6
-needs the cores for it, and once turns arrive faster than they finish, in-flight turns pile up, preparation and
-first-token times climb from tens of milliseconds to seconds, and some turns end with a database capacity error.
+`LOAD_CHAT_DURATION`, or `LOAD_CHAT_STAGES`, to size it to the host: one server process next to PostgreSQL, Redis,
+the stand-in and k6 needs the cores for it, and once turns arrive faster than they finish, in-flight turns pile up,
+preparation and first-token times climb from tens of milliseconds to seconds, and some turns end with a database
+capacity error.
 That is a result about the host, not the commit. The per-turn counts come from the serial phase and are the same
 at any rate.
 
@@ -404,8 +405,9 @@ The counts are exact for a given dataset, but some routes do more work once othe
 routes borrow more connections after chat turns have run. `run_local.sh` always starts from an empty database and
 runs the profiles in the same order, so generate and enforce the budgets through it.
 
-The chat budget is 73 checkouts per turn, measured on the stand-in provider. The earlier 56 was set by hand and
-never matched a run: the commit that set it already took 63. Each later change was bisected to the PR that made it:
+The chat budget is 74 checkouts per turn: 73 measured locally on the stand-in provider, 74 on the CI runner, where
+a little more end-of-turn work lands inside the settle window. The earlier 56 was set by hand and never matched a
+run: the commit that set it already took 63. Each later change was bisected to the PR that made it:
 
 | PR | Change | Why |
 |----|--------|-----|
@@ -454,14 +456,14 @@ import it from the Datadog dashboard list (New Dashboard, Import dashboard JSON)
 `.github/workflows/load-profiles.yml` runs `LOAD_SELF_CHECK=1 run_local.sh --enforce-budget` nightly and on
 pushes to the default branch that touch application code, writes a digest to the job summary, and uploads the
 results, dataset manifest and logs as an artifact for every run. Pull requests do not run it. It needs no secrets.
-The chat profile runs at 1 turn/s for 120 seconds there (`LOAD_CHAT_RATE`, `LOAD_CHAT_DURATION`): the default
-2-vCPU runner intermittently overloads at 2 turns/s, and the longer phase keeps the same 120 turns.
+The chat profile ramps between 0 and 1 turn/s for 240 seconds there (`LOAD_CHAT_STAGES`), half a turn per second on
+average: a steady 1 turn/s outruns the single server process on runner cores. The longer phase keeps 120 turns.
 Optional repository settings:
 
 | Setting | Purpose |
 | --- | --- |
 | `vars.LOAD_PROFILES_RUNNER` | Runner label, when the default is not available |
-| `vars.LOAD_PROFILES_CHAT_RATE` | Chat turns per second (default `1`); raise it with a larger runner |
+| `vars.LOAD_PROFILES_CHAT_STAGES` | Chat arrival-rate stages (default: 0 to 1 turn/s and back, six times over 240 s) |
 | `vars.LOAD_PROFILES_OVERLAY` | Repo-relative overlay directory, as above |
 | `vars.LOAD_PROFILES_ENVIRONMENT` | `env` tag on Datadog metrics (default `ci`) |
 | `vars.DD_SITE` | Datadog site (default `datadoghq.com`) |

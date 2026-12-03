@@ -21,6 +21,7 @@
 #   LOAD_TENANT          tenant and database name (default: loadtest)
 #   LOAD_CHAT_RATE       chat turns per second under load (default: run.py's, 2)
 #   LOAD_CHAT_DURATION   length of the chat load phase (default: run.py's, 60s)
+#   LOAD_CHAT_STAGES     chat arrival-rate stages instead of a fixed rate, as run.py --stages takes them
 #   LOAD_SELF_CHECK      set to 1 to also run benchmarks/load/self_check.py against the running stack
 #   AGENTFLOW_LOAD_OVERLAY   directory with a fork's own routes, cycles, limits and budgets
 set -euo pipefail
@@ -152,6 +153,7 @@ for profile in $PROFILES; do
   if [[ "$profile" == chat ]]; then
     [[ -z "${LOAD_CHAT_RATE:-}" ]] || sizing+=(--rate "$LOAD_CHAT_RATE")
     [[ -z "${LOAD_CHAT_DURATION:-}" ]] || sizing+=(--duration "$LOAD_CHAT_DURATION")
+    [[ -z "${LOAD_CHAT_STAGES:-}" ]] || sizing+=(--stages "$LOAD_CHAT_STAGES")
   fi
   uv run python benchmarks/load/run.py run --profile "$profile" --base-url "$BASE_URL" \
     --statsd-port "$STATSD_PORT" --run-id "$RUN_ID" --dataset "$DATASET" ${sizing[@]+"${sizing[@]}"} "$@" || status=$?
