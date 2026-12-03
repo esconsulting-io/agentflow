@@ -344,7 +344,7 @@ def _patched_service_dependencies(handler, *, model: str):
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -420,7 +420,7 @@ async def test_create_response_forwards_openai_prompt_cache_key(monkeypatch, mod
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model)),
+                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
             ),
             _patched_response_call(captured_params),
         ):
@@ -455,7 +455,9 @@ async def test_create_response_uses_contextvar_conversation_for_xai_cache_key():
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             _patched_response_call(captured_params),
         ):
@@ -714,7 +716,7 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key(monkeypat
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model)),
+                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
             ),
             _patched_chat_completion(captured_kwargs),
         ):
@@ -752,7 +754,7 @@ async def test_openai_cache_affinity_reaches_expected_wire_contract():
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model)),
+                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
             ),
             _patched_chat_completion(captured_kwargs),
         ):
@@ -887,7 +889,7 @@ async def test_xai_chat_omits_cache_header_without_complete_scope(tenant_id, con
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))),
         ),
         _patched_chat_completion(
             captured_kwargs,
@@ -915,7 +917,9 @@ async def test_xai_chat_uses_contextvar_conversation_for_cache_header():
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             _patched_chat_completion(captured_kwargs),
         ):

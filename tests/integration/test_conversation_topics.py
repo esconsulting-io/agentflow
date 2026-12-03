@@ -390,7 +390,7 @@ async def test_haiku_preflight_preserves_unpaid_conversation(conversation, monke
     assert model is not None
     monkeypatch.setattr(llm, "require_provider_execution_accounting", lambda **_: None)
     admission = AsyncMock(side_effect=runner.BudgetLimitReached())
-    monkeypatch.setattr(llm, "_resolve_cached_litellm_credentials", admission)
+    monkeypatch.setattr(llm, "_resolve_dispatch_credentials", admission)
     provider = AsyncMock()
     monkeypatch.setattr(litellm_transport.litellm, "acompletion", provider)
     service = llm.LiteLLMService.__new__(llm.LiteLLMService)

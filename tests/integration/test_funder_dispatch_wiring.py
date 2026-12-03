@@ -76,10 +76,14 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
-        monkeypatch.setattr(llm, "resolve_tenant_model", AsyncMock(return_value=SimpleNamespace(model=model)))
         monkeypatch.setattr(
             llm,
-            "_resolve_cached_litellm_credentials",
+            "resolve_tenant_model",
+            AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
+        )
+        monkeypatch.setattr(
+            llm,
+            "_resolve_dispatch_credentials",
             AsyncMock(
                 return_value=_resolved_credentials(
                     {"aws_region_name": "us-east-1", "api_key": "qa-local-fixture"}
@@ -231,10 +235,14 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
-        monkeypatch.setattr(llm, "resolve_tenant_model", AsyncMock(return_value=SimpleNamespace(model=model)))
         monkeypatch.setattr(
             llm,
-            "_resolve_cached_litellm_credentials",
+            "resolve_tenant_model",
+            AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
+        )
+        monkeypatch.setattr(
+            llm,
+            "_resolve_dispatch_credentials",
             AsyncMock(return_value=_resolved_credentials({"api_key": "qa-local-fixture"})),
         )
 

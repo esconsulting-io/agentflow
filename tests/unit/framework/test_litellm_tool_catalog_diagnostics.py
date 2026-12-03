@@ -55,13 +55,13 @@ async def test_tool_schema_validation_precedes_capacity_reservation(method_name:
 
     async def _identity_model(_tenant_id: str, model: str, **_kwargs: object) -> SimpleNamespace:
         require_tools_values.append(_kwargs["require_tools"])
-        return SimpleNamespace(model=model)
+        return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
 
     credentials = AsyncMock(side_effect=AssertionError("credentials must not be resolved"))
     capacity = AsyncMock(side_effect=AssertionError("capacity must not be reserved"))
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", side_effect=_identity_model),
-        patch("framework.llm.litellm_service._resolve_cached_litellm_credentials", credentials),
+        patch("framework.llm.litellm_service._resolve_dispatch_credentials", credentials),
         patch("framework.llm.litellm_service.admit_llm_request", capacity),
         pytest.raises(TypeError, match="not JSON serializable"),
     ):

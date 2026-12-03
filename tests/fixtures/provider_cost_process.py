@@ -108,7 +108,11 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                 patch.object(
                     litellm_service,
                     "resolve_tenant_model",
-                    new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+                    new=AsyncMock(
+                        return_value=SimpleNamespace(
+                            model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform")
+                        )
+                    ),
                 ),
                 patch.object(
                     litellm_service,

@@ -740,7 +740,7 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
     )
     monkeypatch.setattr(
         "app.endpoints.agent_lab.resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
     update_conversation = AsyncMock()
     monkeypatch.setattr(
@@ -805,7 +805,9 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
-    resolve_model = AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6"))
+    resolve_model = AsyncMock(
+        return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6", policy=SimpleNamespace(mode="platform"))
+    )
     monkeypatch.setattr("app.endpoints.agent_lab.resolve_tenant_model", resolve_model)
     update_conversation = AsyncMock(return_value=conversation)
     monkeypatch.setattr(
@@ -1956,7 +1958,7 @@ def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
-    resolve_model = AsyncMock(return_value=SimpleNamespace(model=model))
+    resolve_model = AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform")))
     monkeypatch.setattr(
         "app.endpoints.agent_lab.resolve_tenant_model",
         resolve_model,

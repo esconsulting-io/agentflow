@@ -623,7 +623,11 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     monkeypatch.setattr(
         improvements.lab,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model=snapshot.runtime_overrides["model"])),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                model=snapshot.runtime_overrides["model"], policy=SimpleNamespace(mode="platform")
+            )
+        ),
     )
     monkeypatch.setattr(improvements, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(improvements.evals, "require_tenant_evaluation_run", AsyncMock(return_value=original))

@@ -1222,7 +1222,7 @@ class _BudgetSentinel(RuntimeError):
 
 
 async def _pass_through_resolved_model(_tenant_id, model, **_kwargs):
-    return SimpleNamespace(model=model)
+    return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
 
 
 class TestAutoResolveTenantId:
@@ -1253,7 +1253,7 @@ class TestAutoResolveTenantId:
                 side_effect=_pass_through_resolved_model,
             ),
             patch(
-                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                "framework.llm.litellm_service._resolve_dispatch_credentials",
                 new_callable=AsyncMock,
                 return_value=_TEST_CREDENTIALS,
             ),
@@ -1625,7 +1625,7 @@ class TestBudgetGating:
         consumer site so individual tests don't have to."""
 
         async def _identity(_tenant_id, model, **_kwargs):
-            return SimpleNamespace(model=model)
+            return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
 
         with (
             patch(

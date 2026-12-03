@@ -180,7 +180,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
         assert model == "openai/gpt-5.4"
         assert kwargs["allow_fallback"] is True
         assert kwargs["principal"] is not None
-        return SimpleNamespace(model="openai/gpt-5.4-mini")
+        return SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
 
     release_summary = asyncio.Event()
     captured_kwargs: dict = {}
@@ -477,7 +477,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
         assert model == "openai/gpt-5.4"
         assert kwargs["allow_fallback"] is True
         assert kwargs["principal"] is not None
-        return SimpleNamespace(model=model)
+        return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
 
     async def _get_checkpoint(_conversation_id: str):
         return None

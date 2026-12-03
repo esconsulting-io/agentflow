@@ -733,7 +733,9 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "auto_recall_conversations", recall_conversations_mock)
 
     async def resolved_preview_model(_tenant_id, model, **_kwargs):
-        return SimpleNamespace(model=model if model is not None else "openai/gpt-5.4")
+        return SimpleNamespace(
+            model=model if model is not None else "openai/gpt-5.4", policy=SimpleNamespace(mode="platform")
+        )
 
     monkeypatch.setattr(Agent, "bind_runtime_artifact_types", FakeAgent.bind_runtime_artifact_types)
     monkeypatch.setattr(prompts_endpoints, "resolve_tenant_model", resolved_preview_model)

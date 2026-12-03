@@ -7,6 +7,13 @@ from framework.exceptions import ToolError
 _TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
 
 
+@pytest.mark.parametrize("key", ["ſecret", "authorızatıon", "authorİzatİon", "appıd", "Key", "cooKie"])
+def test_redact_text_preserves_case_insensitive_unicode_secret_matching(key):
+    from framework.security.redaction import redact_text
+
+    assert redact_text(f"{key}:sensitive-value") == f"{key}:[REDACTED]"
+
+
 @pytest.mark.protected_behavior("security-0501")
 def test_tool_error_info_redacts_message_and_context_secrets():
     secret = "sk-" + "testsecretvalue123456789"

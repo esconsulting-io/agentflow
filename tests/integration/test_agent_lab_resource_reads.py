@@ -222,7 +222,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
 
 
 async def _resolve_model(*args, **kwargs):
-    return SimpleNamespace(model="openai/gpt-5.4")
+    return SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
 
 
 @pytest.mark.parametrize("evaluated", [False, True])

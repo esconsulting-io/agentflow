@@ -48,7 +48,7 @@ async def comparison_world(processing_tenant, monkeypatch):
 
 
 async def _resolved_model(*_args, **_kwargs):
-    return SimpleNamespace(model="openai/gpt-5.4")
+    return SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
 
 
 class FakeJudge:

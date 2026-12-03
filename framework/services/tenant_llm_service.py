@@ -199,12 +199,10 @@ __all__ = [
     "TenantModelPolicyError",
     "get_available_guardrail_model_ids",
     "bedrock_litellm_params",
-    "cached_tenant_litellm_credentials",
     "get_supported_byo_model_ids",
     "get_supported_embedding_model_ids",
     "get_supported_provider_ids",
     "get_tenant_llm_service",
-    "invalidate_tenant_litellm_credentials",
     "is_supported_provider_id",
     "openrouter_litellm_params",
     "provider_entitlement_reason",
@@ -215,7 +213,6 @@ __all__ = [
     "resolve_tenant_litellm_credentials",
     "resolve_task_model",
     "resolve_tenant_model",
-    "store_tenant_litellm_credentials",
 ]
 
 
@@ -604,99 +601,6 @@ def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
 
     outcome = "hit" if hit else "miss"
     safe_increment("tenant_llm.cache", tags=[f"cache:{cache_name}", f"outcome:{outcome}"])
-
-
-# Process-wide cache of resolved LiteLLM credentials for the LLM hot path.
-# Credential resolution runs on the critical path before every model call and
-# costs up to two tenant-DB round trips. Those round trips queue on
-# the tenant connection pool alongside the concurrent budget read, which is
-# where the observed hundreds of milliseconds per agent turn come from — the
-# SQL itself is single-digit milliseconds and the platform key already sits in
-# the ``SecretsManagerService`` cache. Caching per process instead of per
-# execution keeps that cost off every turn after the first.
-#
-# Keyed by ``(tenant_id, model)`` — exactly the arguments that determine the
-# resolution. Tenant is part of the key, so a tenant can never be served another
-# tenant's credentials, and the model string is strictly narrower than the
-# provider it maps to.
-#
-# TTL is ``_KEY_CACHE_TTL`` rather than a longer window because a resolved
-# credential embeds the same decrypted API key that ``_key_cache`` deliberately
-# holds for only 30 seconds; it must not outlive the key it was built from.
-# Every write that can change a resolved credential busts the tenant's entries
-# through ``TenantLLMService._invalidate_tenant_caches``, so the TTL is a
-# backstop for out-of-band rotation (a platform key rotated directly in AWS
-# Secrets Manager), not the primary invalidation mechanism.
-_credential_cache: OrderedDict[tuple[str, str], tuple[ResolvedLiteLLMCredentials, float]] = OrderedDict()
-
-
-def cached_tenant_litellm_credentials(tenant_id: str | None, model: str) -> ResolvedLiteLLMCredentials | None:
-    """Return cached credentials for ``(tenant_id, model)``, or ``None`` on miss/expiry."""
-    if not tenant_id:
-        return None
-    require_matching_tenant_identity(tenant_id)
-    cache_key = (tenant_id, model)
-    entry = _credential_cache.get(cache_key)
-    if entry is None:
-        _emit_cache_metric("litellm_credentials", hit=False)
-        return None
-    credentials, expires_at = entry
-    if time.monotonic() >= expires_at:
-        del _credential_cache[cache_key]
-        _emit_cache_metric("litellm_credentials", hit=False)
-        return None
-    _credential_cache.move_to_end(cache_key)
-    _emit_cache_metric("litellm_credentials", hit=True)
-    # Copy on the way out: consumers own the params mapping they receive, and a
-    # mutation of a shared entry would put one tenant's key on another's request.
-    return ResolvedLiteLLMCredentials(
-        params=dict(credentials.params),
-        billing_scope_id=credentials.billing_scope_id,
-        credential_version_id=credentials.credential_version_id,
-        billing_scope_kind=credentials.billing_scope_kind,
-        pricing_authorization=credentials.pricing_authorization,
-    )
-
-
-def store_tenant_litellm_credentials(
-    tenant_id: str | None,
-    model: str,
-    credentials: ResolvedLiteLLMCredentials,
-) -> None:
-    """Cache a successfully resolved credential set for ``(tenant_id, model)``.
-
-    Only successful resolutions are stored. A failed resolution is either a
-    durable misconfiguration — which raises again on the next call at the cost
-    of one DB read, so caching it buys nothing — or a transient database or
-    secrets-manager failure, and caching that would turn a blip into a
-    TTL-long outage for the tenant.
-    """
-    if not tenant_id:
-        return
-    require_matching_tenant_identity(tenant_id)
-    if len(_credential_cache) >= _KEY_CACHE_MAX:
-        _credential_cache.popitem(last=False)
-    _credential_cache[(tenant_id, model)] = (
-        ResolvedLiteLLMCredentials(
-            params=dict(credentials.params),
-            billing_scope_id=credentials.billing_scope_id,
-            credential_version_id=credentials.credential_version_id,
-            billing_scope_kind=credentials.billing_scope_kind,
-            pricing_authorization=credentials.pricing_authorization,
-        ),
-        time.monotonic() + _KEY_CACHE_TTL,
-    )
-
-
-def invalidate_tenant_litellm_credentials(tenant_id: str) -> None:
-    """Drop every cached credential for ``tenant_id`` across all models.
-
-    Called after any write that can change what the tenant resolves to, so a
-    rotated key or a flipped key mode takes effect on the next call instead of
-    lingering for the TTL.
-    """
-    for cache_key in [cache_key for cache_key in _credential_cache if cache_key[0] == tenant_id]:
-        del _credential_cache[cache_key]
 
 
 class TenantLLMService:
@@ -1106,7 +1010,6 @@ class TenantLLMService:
         for cache_key in stale_keys:
             del self._key_cache[cache_key]
         self._bedrock_discovery.invalidate_tenant(tenant_id)
-        invalidate_tenant_litellm_credentials(tenant_id)
 
     async def platform_credentialed_providers(self) -> frozenset[str]:
         """Providers platform mode can dispatch to: a platform key resolves, or for Bedrock the AWS chain does."""

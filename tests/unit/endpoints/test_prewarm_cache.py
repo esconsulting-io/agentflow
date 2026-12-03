@@ -181,7 +181,7 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
 
     async def _resolve(tenant_id, model, *, task, principal=None, allow_fallback=True, require_vision=False):
         resolved_principals.append(principal)
-        return SimpleNamespace(model=model or "openai/gpt-5.4")
+        return SimpleNamespace(model=model or "openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
 
     monkeypatch.setattr(execution, "_load_authenticated_agent", _init)
     monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)

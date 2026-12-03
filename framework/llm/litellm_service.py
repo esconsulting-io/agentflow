@@ -140,6 +140,7 @@ from framework.context.tool_context import (
     get_auth_principal,
     get_tenant_id,
 )
+from framework.database.connection import require_matching_tenant_identity
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
@@ -259,10 +260,8 @@ from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
-    cached_tenant_litellm_credentials,
     resolve_tenant_litellm_credentials,
     resolve_tenant_model,
-    store_tenant_litellm_credentials,
 )
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.rate_limit import increment_window_counter
@@ -2090,12 +2089,15 @@ async def admit_llm_request(
             rate_limit_span["result"] = dict(rate_limit_result)
 
 
-async def _resolve_cached_litellm_credentials(
+async def _resolve_dispatch_credentials(
     tenant_id: str | None,
     *,
     target_model: str,
+    credential_mode: Literal["active", "platform", "byo"],
     response_metadata: dict[str, Any] | None = None,
 ) -> ResolvedLiteLLMCredentials:
+    if tenant_id:
+        require_matching_tenant_identity(tenant_id)
     with _diagnostic_span(
         response_metadata,
         _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -2103,21 +2105,9 @@ async def _resolve_cached_litellm_credentials(
         "Credential lookup",
         input_data={"tenant_scoped": bool(tenant_id), "model": target_model},
     ) as credential_span:
-        cached = cached_tenant_litellm_credentials(tenant_id, target_model)
-        if cached is not None:
-            if credential_span is not None:
-                credential_span["result"] = {
-                    "credential_param_count": len(cached.params),
-                    "cache_hit": True,
-                }
-            return cached
-        credentials = await resolve_tenant_litellm_credentials(tenant_id, target_model)
-        store_tenant_litellm_credentials(tenant_id, target_model, credentials)
+        credentials = await resolve_tenant_litellm_credentials(tenant_id, target_model, credential_mode=credential_mode)
         if credential_span is not None:
-            credential_span["result"] = {
-                "credential_param_count": len(getattr(credentials, "params", {}) or {}),
-                "cache_hit": False,
-            }
+            credential_span["result"] = {"credential_param_count": len(credentials.params)}
         return credentials
 
 
@@ -2264,8 +2254,8 @@ async def reasoning_replay_scope(
     model: str, *, tools: list[dict[str, Any]] | None, tenant_id: str | None = None
 ) -> ReasoningReplayScope:
     """The scope a request to ``model`` with ``tools`` dispatches under: the account its credentials bill."""
-    credentials = await _resolve_cached_litellm_credentials(
-        tenant_id if tenant_id is not None else get_tenant_id(), target_model=model
+    credentials = await _resolve_dispatch_credentials(
+        tenant_id if tenant_id is not None else get_tenant_id(), target_model=model, credential_mode="active"
     )
     return ReasoningReplayScope(
         model=model,
@@ -2362,6 +2352,7 @@ async def _prepare_dispatch_messages(
     tools: list[dict[str, Any]] | None,
     response_metadata: dict[str, Any],
     responses: bool,
+    credential_mode: Literal["active", "platform", "byo"],
 ) -> tuple[list[dict[str, Any]], ResolvedLiteLLMCredentials]:
     """Validate once, then fence all replay state to the credentials selected for this dispatch."""
     allowed_roles = (
@@ -2395,8 +2386,8 @@ async def _prepare_dispatch_messages(
         "credential_capacity_reservation",
         "Credential/capacity reservation",
     ) as span:
-        credentials = await _resolve_cached_litellm_credentials(
-            tenant_id, target_model=model, response_metadata=response_metadata
+        credentials = await _resolve_dispatch_credentials(
+            tenant_id, target_model=model, credential_mode=credential_mode, response_metadata=response_metadata
         )
         if span is not None:
             span["result"] = {"credential_param_count": len(credentials.params)}
@@ -2509,7 +2500,13 @@ class LiteLLMService:
         if not isinstance(adapter, InputTokenCounter):
             raise ValueError("The selected model does not support provider token counting")
         prepared, credentials = await _prepare_dispatch_messages(
-            messages, model=model, tenant_id=tenant_id, tools=tools, response_metadata={}, responses=False
+            messages,
+            model=model,
+            tenant_id=tenant_id,
+            tools=tools,
+            response_metadata={},
+            responses=False,
+            credential_mode="active",
         )
         await admit_llm_request(tenant_id)
         async with self._llm_stream_slot(tenant_id), asyncio.timeout(30):
@@ -3892,6 +3889,7 @@ class LiteLLMService:
             tools=tools,
             response_metadata=response_metadata,
             responses=False,
+            credential_mode=resolved_model.policy.mode if tenant_id else "active",
         )
 
         # Anthropic prompt caching: split the system message at the agent-static
@@ -5404,6 +5402,7 @@ class LiteLLMService:
             tools=tools,
             response_metadata=response_metadata,
             responses=True,
+            credential_mode=resolved_model.policy.mode if tenant_id else "active",
         )
 
         with _diagnostic_span(

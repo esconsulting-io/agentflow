@@ -44,6 +44,9 @@ _SENSITIVE_KEY_SUFFIXES = (
     "token",
 )
 
+_SENSITIVE_KEY_NORMALIZED_SUFFIXES = tuple(f"_{suffix}" for suffix in _SENSITIVE_KEY_SUFFIXES)
+_KEY_NORMALIZER_RE = re.compile(r"[^a-z0-9]+")
+
 SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bsk-[A-Za-z0-9][A-Za-z0-9_-]{12,}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
@@ -91,13 +94,49 @@ _INLINE_SECRET_PAIR_RE = re.compile(
 )
 
 
+# Necessary substrings only: false positives still pass through every original
+# matcher. Never retain input text in a cache. C-level substring scans avoid
+# running all secret matchers over every plain prompt/schema string.
+_PATTERN_PREFIXES = (
+    ("sk-",),
+    ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    ("AKIA",),
+    ("AIza",),
+    ("xox",),
+    ("xai-",),
+    ("eyJ",),
+    ("sk_live_", "sk_test_"),
+    ("ya29.",),
+    ("-----BEGIN ",),
+)
+_TOKEN_PREFIXES = tuple(prefix for prefixes in _PATTERN_PREFIXES for prefix in prefixes)
+_INLINE_KEY_MARKERS = ("authorization", "key", "appid", "token", "secret", "password", "passwd")
+_IGNORECASE_FOLD = str.maketrans({"ı": "i", "ſ": "s", "\u0307": None})
+
+
+def _may_contain_secret(value: str) -> bool:
+    if any(prefix in value for prefix in _TOKEN_PREFIXES):
+        return True
+    lowered = value.lower()
+    if not lowered.isascii():
+        # Python's IGNORECASE also matches dotted/dotless I, long S and Kelvin
+        # K against ASCII letters. lower() handles K; preserve the other cases
+        # in this necessary-substring guard too. Extra matches remain harmless.
+        lowered = lowered.translate(_IGNORECASE_FOLD)
+    if ("://" in value and "@" in value) or (":" in value and "cookie" in lowered):
+        return True
+    if "bearer" in lowered:
+        return True
+    return (":" in value or "=" in value) and any(marker in lowered for marker in _INLINE_KEY_MARKERS)
+
+
 def is_sensitive_key(key: Any) -> bool:
     """Return whether a structured field name conventionally carries a secret."""
-    normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+    normalized = _KEY_NORMALIZER_RE.sub("_", str(key).lower()).strip("_")
     compact = normalized.replace("_", "")
     if normalized in _SENSITIVE_KEY_NAMES or compact in _SENSITIVE_KEY_NAMES:
         return True
-    return any(normalized.endswith(f"_{suffix}") or compact.endswith(suffix) for suffix in _SENSITIVE_KEY_SUFFIXES)
+    return normalized.endswith(_SENSITIVE_KEY_NORMALIZED_SUFFIXES) or compact.endswith(_SENSITIVE_KEY_SUFFIXES)
 
 
 def redact_known_secrets(value: Any, secrets: Collection[str]) -> Any:
@@ -157,13 +196,30 @@ def truncate_text(text: str, *, max_chars: int) -> tuple[str, int]:
 
 def redact_text(value: str, *, max_chars: int = 4096) -> str:
     """Redact obvious secret values and bound string size."""
-    text = _COOKIE_HEADER_RE.sub(r"\1\2[REDACTED]", value)
-    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
-    text = _INLINE_AUTHORIZATION_RE.sub(r"\1\2[REDACTED]", text)
-    text = _INLINE_BEARER_TOKEN_RE.sub("Bearer [REDACTED]", text)
-    text = _INLINE_SECRET_PAIR_RE.sub(r"\1\2[REDACTED]", text)
-    for pattern in SENSITIVE_VALUE_PATTERNS:
-        text = pattern.sub("[REDACTED]", text)
+    if not _may_contain_secret(value):
+        bounded, _omitted = truncate_text(value, max_chars=max_chars)
+        return bounded
+    text = value
+    lowered = value.lower()
+    if not lowered.isascii():
+        lowered = lowered.translate(_IGNORECASE_FOLD)
+    # Each guard is necessary for that matcher, not for the whole redactor.
+    # A prompt mentioning "key" must not trigger unrelated token scans.
+    # Substitutions only introduce [REDACTED] (and the already-present Bearer
+    # label), so they cannot introduce a previously absent secret prefix.
+    if "cookie" in lowered and ":" in value:
+        text = _COOKIE_HEADER_RE.sub(r"\1\2[REDACTED]", text)
+    if "://" in value and "@" in value:
+        text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    if "authorization" in lowered:
+        text = _INLINE_AUTHORIZATION_RE.sub(r"\1\2[REDACTED]", text)
+    if "bearer" in lowered:
+        text = _INLINE_BEARER_TOKEN_RE.sub("Bearer [REDACTED]", text)
+    if (":" in value or "=" in value) and any(marker in lowered for marker in _INLINE_KEY_MARKERS):
+        text = _INLINE_SECRET_PAIR_RE.sub(r"\1\2[REDACTED]", text)
+    for pattern, prefixes in zip(SENSITIVE_VALUE_PATTERNS, _PATTERN_PREFIXES, strict=True):
+        if any(prefix in value for prefix in prefixes):
+            text = pattern.sub("[REDACTED]", text)
     bounded, _omitted = truncate_text(text, max_chars=max_chars)
     return bounded
 

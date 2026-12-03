@@ -137,7 +137,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
     monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(
         "framework.services.tenant_llm_service.resolve_task_model",
-        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
@@ -174,7 +174,7 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
 
     database, user_id = memory_case.database, memory_case.user_id
     titan = "bedrock/amazon.titan-embed-text-v2:0"
-    model_policy = AsyncMock(return_value=SimpleNamespace(model=titan))
+    model_policy = AsyncMock(return_value=SimpleNamespace(model=titan, policy=SimpleNamespace(mode="platform")))
     monkeypatch.setattr(embedding, "resolve_tenant_model", model_policy)
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
 

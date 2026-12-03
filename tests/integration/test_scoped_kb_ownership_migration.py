@@ -118,7 +118,11 @@ async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypa
         monkeypatch.setattr(
             system_kbs_module,
             "resolve_tenant_model",
-            AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    model="openai/text-embedding-3-small", policy=SimpleNamespace(mode="platform")
+                )
+            ),
         )
         contender: asyncio.Task[dict[str, int]] | None = None
         try:

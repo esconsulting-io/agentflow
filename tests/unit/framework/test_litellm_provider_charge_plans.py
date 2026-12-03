@@ -359,7 +359,7 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()),

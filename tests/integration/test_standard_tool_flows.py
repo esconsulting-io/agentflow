@@ -865,7 +865,7 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
     assert [skill.name for skill in resources.skills] == ["planning"]
 
     async def resolve_model(*_args, **_kwargs):
-        return SimpleNamespace(model="openai/gpt-5.4-mini")
+        return SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
 
     monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
     config = AgentLabEffectiveConfig(
@@ -931,7 +931,7 @@ async def test_independent_resources_reject_tool_scopes_missing_prerequisites(cu
             )
 
     async def resolve_model(*_args, **_kwargs):
-        return SimpleNamespace(model="openai/gpt-5.4-mini")
+        return SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
 
     monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
     with pytest.raises(HTTPException) as error:

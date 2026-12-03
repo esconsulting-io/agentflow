@@ -453,7 +453,7 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
     )
     monkeypatch.setattr(
         "framework.services.agent_lab_recommendations.resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model=model)),
+        AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
     )
     if invalid in {"corrected_temperature", "inherited_temperature"}:
         repaired = json.loads(json.dumps(proposal))
@@ -533,7 +533,7 @@ async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch
     async def resolve_model(_tenant_id, model, **kwargs):
         assert model == analyst_model_id
         assert kwargs == {"task": "Agent Lab recommendations", "require_json_schema": True}
-        return SimpleNamespace(model=model or "anthropic/tenant-house-model")
+        return SimpleNamespace(model=model or "anthropic/tenant-house-model", policy=SimpleNamespace(mode="platform"))
 
     class FakeLlm:
         async def create_chat_completion(self, **kwargs):

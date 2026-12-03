@@ -92,7 +92,7 @@ def mocked_non_stream_responses(
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -1578,7 +1578,7 @@ class TestCreateResponse:
         correctly, so non-``previous_response_id`` providers dispatch there.
         """
         service = LiteLLMService()
-        resolved_model = SimpleNamespace(model="anthropic/claude-sonnet-4-6")
+        resolved_model = SimpleNamespace(model="anthropic/claude-sonnet-4-6", policy=SimpleNamespace(mode="platform"))
         resolve_tenant_model = AsyncMock(return_value=resolved_model)
 
         async def fake_stream():
@@ -1651,7 +1651,7 @@ class TestCreateResponse:
     async def test_openrouter_routes_to_chat_completions_and_never_aresponses(self, model):
         """OpenRouter is chat-only: create_response falls back to acompletion()."""
         service = LiteLLMService()
-        resolved_model = SimpleNamespace(model=model)
+        resolved_model = SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
         resolve_tenant_model = AsyncMock(return_value=resolved_model)
 
         async def fake_stream():
@@ -2138,7 +2138,7 @@ class TestCreateResponse:
         with (
             mocked_non_stream_responses(fake_result) as mock_litellm,
             patch(
-                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                "framework.llm.litellm_service._resolve_dispatch_credentials",
                 new=AsyncMock(side_effect=resolve_credentials),
             ) as credential_lookup,
             patch(
@@ -2470,7 +2470,9 @@ class TestCreateResponse:
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -2598,7 +2600,9 @@ class TestCreateResponse:
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -2756,7 +2760,9 @@ class TestCreateResponse:
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             patch(
                 "framework.llm.litellm_service.admit_llm_request",
@@ -3142,7 +3148,7 @@ class TestCreateResponse:
                 top_p=0.8,
                 stream=True,
                 max_tokens=2048,
-                _resolved_model=SimpleNamespace(model=model),
+                _resolved_model=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform")),
             )
             async for _ in stream:
                 pass
@@ -3620,7 +3626,9 @@ class TestCreateResponseLLMObs:
             patch("framework.observability.metrics.MetricsClient.get"),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -3904,7 +3912,9 @@ class TestCreateResponseLLMObs:
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model=resolved_model, policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
             patch(
@@ -3980,7 +3990,9 @@ class TestCreateResponseLLMObs:
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
             patch(
@@ -4276,7 +4288,7 @@ class TestEncryptedReasoningReplay:
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                "framework.llm.litellm_service._resolve_dispatch_credentials",
                 new=AsyncMock(
                     return_value=SimpleNamespace(
                         params={}, billing_scope_id="scope-1", credential_version_id="reasoning-fixture"
@@ -4385,7 +4397,7 @@ class TestEncryptedReasoningReplay:
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                "framework.llm.litellm_service._resolve_dispatch_credentials",
                 new=AsyncMock(
                     return_value=SimpleNamespace(
                         params={}, billing_scope_id="scope-1", credential_version_id="reasoning-fixture"

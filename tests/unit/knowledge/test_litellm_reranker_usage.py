@@ -87,7 +87,7 @@ async def test_native_cohere_receipt_prices_actual_search_units_and_returns_prov
         OperationPrice("rerank", "search_queries", "query", Decimal("1000"), Decimal("2.00"), "test-fixture"),
     )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
-    resolve = AsyncMock(return_value=SimpleNamespace(model=model))
+    resolve = AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform")))
     monkeypatch.setattr(reranker_module, "resolve_tenant_model", resolve)
     provider = AsyncMock(
         return_value=RerankResponse(
@@ -343,7 +343,7 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
     monkeypatch.setattr(
         reranker_module,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
+        AsyncMock(return_value=SimpleNamespace(model=resolved_model, policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
         reranker_module,
@@ -387,7 +387,7 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
     monkeypatch.setattr(
         reranker_module,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced")),
+        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
         reranker_module,
@@ -437,7 +437,7 @@ async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_b
     monkeypatch.setattr(
         reranker_module,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced")),
+        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
         reranker_module,
@@ -460,7 +460,7 @@ async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no
     monkeypatch.setattr(
         reranker_module,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced")),
+        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced", policy=SimpleNamespace(mode="platform"))),
     )
     attempt = SimpleNamespace()
     arm_dispatch = AsyncMock(return_value=attempt)
@@ -501,7 +501,7 @@ async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accountin
     monkeypatch.setattr(
         reranker_module,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
+        AsyncMock(return_value=SimpleNamespace(model=resolved_model, policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
         litellm,
@@ -562,7 +562,7 @@ async def test_rerank_rejects_invalid_results_without_mutating_candidates(monkey
     monkeypatch.setattr(
         reranker_module,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced")),
+        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", AsyncMock(return_value=True))
     monkeypatch.setattr(

@@ -7,6 +7,7 @@ import pytest
 from config.settings import settings
 from framework.context import tool_context
 from framework.database import connection
+from framework.llm import litellm_service as dispatch_llm
 from framework.registry import GlobalToolRegistry
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -119,52 +120,46 @@ async def test_warm_provider_credentials_require_matching_bound_identity(monkeyp
         key = await workspace_keys.resolve_tenant_workspace_api_key(tenant, provider_id="perplexity")
         return key.value("api_key")
 
-    previous = llm._credential_cache.copy()
-    try:
-        # An explicit unbound standalone caller remains supported despite configured fallback.
-        assert await llm_service._get_tenant_key("tenant_a", "openai") == "synthetic-llm-key"
-        assert await external_key("tenant_a") == "synthetic-external-key"
-        credentials = llm.ResolvedLiteLLMCredentials({"api_key": "synthetic-llm-key"})
-        llm.store_tenant_litellm_credentials("tenant_a", "openai/gpt-5.4", credentials)
+    # An explicit unbound standalone caller remains supported despite configured fallback.
+    assert await llm_service._get_tenant_key("tenant_a", "openai") == "synthetic-llm-key"
+    assert await external_key("tenant_a") == "synthetic-external-key"
 
-        if identity_source == "execution":
-            tool_context.set_tenant_context("tenant_b")
-        elif identity_source == "principal":
-            tool_context.set_auth_principal(
-                authenticated_principal_fixture(user_id="signed-caller", tenant_name="tenant_b")
-            )
-        else:
-            connection.set_current_tenant("tenant_b")
-        with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
+    if identity_source == "execution":
+        tool_context.set_tenant_context("tenant_b")
+    elif identity_source == "principal":
+        tool_context.set_auth_principal(
+            authenticated_principal_fixture(user_id="signed-caller", tenant_name="tenant_b")
+        )
+    else:
+        connection.set_current_tenant("tenant_b")
+    with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
+        await external_key("tenant_a")
+    with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
+        await llm_service._get_tenant_key("tenant_a", "openai")
+    with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
+        await dispatch_llm._resolve_dispatch_credentials(
+            "tenant_a", target_model="openai/gpt-5.4", credential_mode="byo"
+        )
+
+    tool_context.current_tenant_id.set(None)
+    tool_context.current_auth_principal.set(None)
+    connection.set_current_tenant(None)
+    with monkeypatch.context() as context_mode:
+        context_mode.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
+        with pytest.raises(RuntimeError, match="Tenant is required"):
             await external_key("tenant_a")
-        with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
-            await llm_service._get_tenant_key("tenant_a", "openai")
-        with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
-            llm.cached_tenant_litellm_credentials("tenant_a", "openai/gpt-5.4")
-        with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
-            llm.store_tenant_litellm_credentials("tenant_a", "openai/gpt-5.4", credentials)
-
-        tool_context.current_tenant_id.set(None)
-        tool_context.current_auth_principal.set(None)
-        connection.set_current_tenant(None)
-        with monkeypatch.context() as context_mode:
-            context_mode.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
-            with pytest.raises(RuntimeError, match="Tenant is required"):
-                await external_key("tenant_a")
-            with pytest.raises(RuntimeError, match="Tenant is required"):
-                llm.cached_tenant_litellm_credentials("tenant_a", "openai/gpt-5.4")
-        async with connection.tenant_context("tenant_a"):
-            with tool_context.service_principal_context("tenant_a"):
-                assert await external_key("tenant_a") == "synthetic-external-key"
-                assert await llm_service._get_tenant_key("tenant_a", "openai") == "synthetic-llm-key"
-                assert llm.cached_tenant_litellm_credentials("tenant_a", "openai/gpt-5.4") == credentials
-        assert connection.get_current_tenant() is None
-        assert llm_service._fetch_and_decrypt_tenant_key.await_count == 1
-        # Workspace keys are read per call; a mismatched identity never reaches the read.
-        assert workspace_keys.resolve_workspace_api_key.await_count == 2
-    finally:
-        llm._credential_cache.clear()
-        llm._credential_cache.update(previous)
+        with pytest.raises(RuntimeError, match="Tenant is required"):
+            await dispatch_llm._resolve_dispatch_credentials(
+                "tenant_a", target_model="openai/gpt-5.4", credential_mode="byo"
+            )
+    async with connection.tenant_context("tenant_a"):
+        with tool_context.service_principal_context("tenant_a"):
+            assert await external_key("tenant_a") == "synthetic-external-key"
+            assert await llm_service._get_tenant_key("tenant_a", "openai") == "synthetic-llm-key"
+    assert connection.get_current_tenant() is None
+    assert llm_service._fetch_and_decrypt_tenant_key.await_count == 1
+    # Workspace keys are read per call; a mismatched identity never reaches the read.
+    assert workspace_keys.resolve_workspace_api_key.await_count == 2
 
 
 @pytest.mark.parametrize("identity_source", ["execution", "principal"])

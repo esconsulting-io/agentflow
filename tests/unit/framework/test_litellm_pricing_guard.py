@@ -276,7 +276,7 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
     svc.request_timeout = 60
 
     async def _identity(_tenant_id, model, **_kwargs):
-        return SimpleNamespace(model=model)
+        return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
 
     dispatches = []
     with (
@@ -312,7 +312,7 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
     svc.request_timeout = 60
 
     async def _identity(_tenant_id, model, **_kwargs):
-        return SimpleNamespace(model=model)
+        return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
 
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock, side_effect=_identity),
@@ -346,7 +346,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
     svc._provider_capacity = ProviderCapacity(1)
 
     async def _identity(_tenant_id, model, **_kwargs):
-        return SimpleNamespace(model=model)
+        return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
 
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock, side_effect=_identity),
@@ -397,7 +397,9 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -462,9 +464,11 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
-        patch("framework.llm.litellm_service._resolve_cached_litellm_credentials", new=credential_result),
+        patch("framework.llm.litellm_service._resolve_dispatch_credentials", new=credential_result),
         patch("framework.llm.litellm_service.admit_llm_request", new=capacity_result),
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
         patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
@@ -531,7 +535,9 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -615,7 +621,9 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -697,7 +705,9 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -796,7 +806,7 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
 
     async def _byo_remap(_tenant_id, _model, **_kwargs):
         # Tenant policy rewrites a priced request to an unpriced BYO target.
-        return SimpleNamespace(model="custom/byo-unpriced")
+        return SimpleNamespace(model="custom/byo-unpriced", policy=SimpleNamespace(mode="platform"))
 
     with (
         patch("framework.llm.litellm_service.admit_llm_request", new_callable=AsyncMock),

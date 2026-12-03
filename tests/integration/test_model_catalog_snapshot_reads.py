@@ -8,6 +8,7 @@ from sqlalchemy import event, text
 
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import LLMConfigurationModel
+from framework.llm import litellm_service
 from framework.services.tenant_llm_service import TenantLLMService, TenantProviderConfigurationSnapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -58,10 +59,17 @@ async def test_provider_snapshots_reuse_one_read_and_refresh_rotation(processing
         assert first.credential_version_id == second.credential_version_id and missing == frozenset()
         assert first.params == {"api_key": "owned-key-one"}
         assert len(statements) == 1 and len(checkouts) == 1 and engine.pool.checkedout() == 0
+        with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
+            await litellm_service._resolve_dispatch_credentials(
+                "different-tenant", target_model="openai/gpt-5.4-mini", credential_mode="byo"
+            )
+        foreign_snapshot = TenantProviderConfigurationSnapshot("different-tenant", snapshot.configurations)
         with pytest.raises(ValueError, match="another tenant"):
             await service.resolve_litellm_credentials(
-                "different-tenant", "openai/gpt-5.4-mini", credential_mode="byo", provider_snapshot=snapshot
+                tenant, "openai/gpt-5.4-mini", credential_mode="byo", provider_snapshot=foreign_snapshot
             )
+        assert len(statements) == len(checkouts) == 1
+        assert engine.pool.checkedout() == 0
         async with db.async_session_factory() as writer:
             await writer.execute(
                 text("UPDATE llm_configurations SET encrypted_api_key='owned-key-two' WHERE uuid=:id"),

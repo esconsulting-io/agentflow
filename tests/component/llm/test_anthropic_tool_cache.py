@@ -458,7 +458,8 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch):
     model = "anthropic/claude-sonnet-4-5-20250929"
     monkeypatch.setattr("framework.llm.litellm_service.record_llm_request_snapshot", AsyncMock())
     monkeypatch.setattr(
-        "framework.llm.litellm_service.resolve_tenant_model", AsyncMock(return_value=SimpleNamespace(model=model))
+        "framework.llm.litellm_service.resolve_tenant_model",
+        AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
         "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -530,7 +531,9 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",

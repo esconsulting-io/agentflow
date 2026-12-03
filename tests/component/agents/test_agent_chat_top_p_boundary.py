@@ -73,7 +73,7 @@ async def test_agent_chat_omits_top_p_when_unavailable_choice_falls_back_to_unsu
             patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=client),
             patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
             patch(
-                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                "framework.llm.litellm_service._resolve_dispatch_credentials",
                 new=AsyncMock(
                     return_value=ResolvedLiteLLMCredentials(
                         params={"api_key": "native-test-key"},

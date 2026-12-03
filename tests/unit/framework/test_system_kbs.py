@@ -70,7 +70,9 @@ def _tenant_default_embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         system_kbs_module,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
+        AsyncMock(
+            return_value=SimpleNamespace(model="openai/text-embedding-3-small", policy=SimpleNamespace(mode="platform"))
+        ),
     )
 
 

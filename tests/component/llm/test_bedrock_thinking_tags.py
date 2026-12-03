@@ -105,7 +105,7 @@ async def _run_non_stream_completion_message(message: SimpleNamespace):
             patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=None),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model)),
+                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",

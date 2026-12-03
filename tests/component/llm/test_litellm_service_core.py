@@ -324,7 +324,9 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -368,9 +370,7 @@ async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(model, s
         )
     user = {"role": "user", "content": "Continue"}
     metadata = {}
-    with patch(
-        "framework.llm.litellm_service._resolve_cached_litellm_credentials", return_value=_resolved_credentials({})
-    ):
+    with patch("framework.llm.litellm_service._resolve_dispatch_credentials", return_value=_resolved_credentials({})):
         messages, _ = await _prepare_dispatch_messages(
             [user, assistant],
             model=model,
@@ -378,6 +378,7 @@ async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(model, s
             tools=None,
             response_metadata=metadata,
             responses=False,
+            credential_mode="active",
         )
 
     expected = [user]
@@ -483,10 +484,14 @@ async def test_responses_only_model_is_rejected_before_budget_or_provider_dispat
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4.20-multi-agent-0309")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    model="xai/grok-4.20-multi-agent-0309", policy=SimpleNamespace(mode="platform")
+                )
+            ),
         ),
         patch(
-            "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+            "framework.llm.litellm_service._resolve_dispatch_credentials",
             new=AsyncMock(return_value=_resolved_credentials({})),
         ),
         patch(
@@ -577,7 +582,9 @@ async def test_unusable_completed_chat_records_receipt_before_protocol_error(ser
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -1131,7 +1138,7 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
             model=model,
             temperature=0.7,
             stream=False,
-            _resolved_model=SimpleNamespace(model=model),
+            _resolved_model=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform")),
         )
 
     dispatched_messages = mock_litellm.acompletion.call_args.kwargs["messages"]
@@ -1270,7 +1277,9 @@ async def test_invalid_chat_message_does_not_reserve_budget(service, messages, e
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -1302,7 +1311,9 @@ async def test_invalid_responses_message_does_not_reserve_budget(service, messag
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -1328,7 +1339,9 @@ async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(ser
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -1407,7 +1420,9 @@ async def test_json_schema_response_format_rejects_unsupported_model(service):
         pytest.raises(ValueError, match="does not support strict JSON Schema responses"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="deepseek/deepseek-chat")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="deepseek/deepseek-chat", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
     ):
         await service.create_chat_completion(
@@ -1452,7 +1467,7 @@ async def _chat_completion_request(
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=resolved_model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -1704,7 +1719,11 @@ async def test_anthropic_reasoning_control_sets_reasoning_and_drops_temperature(
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-5-20250929")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    model="anthropic/claude-sonnet-4-5-20250929", policy=SimpleNamespace(mode="platform")
+                )
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -1749,7 +1768,7 @@ def _anthropic_dispatch(model="anthropic/claude-sonnet-4-5-20250929"):
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -1889,7 +1908,11 @@ async def test_sub_agent_no_reasoning_effort_does_not_default_to_low(service):
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-5-20250929")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    model="anthropic/claude-sonnet-4-5-20250929", policy=SimpleNamespace(mode="platform")
+                )
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -1919,7 +1942,11 @@ async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-future-4-9")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    model="anthropic/claude-future-4-9", policy=SimpleNamespace(mode="platform")
+                )
+            ),
         ),
         patch("framework.llm.litellm_service.admit_llm_request", new=mock_reserve),
         pytest.raises(ValueError, match="known effective model capability"),
@@ -1976,7 +2003,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service, mode
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -2104,7 +2131,9 @@ async def test_non_stream_completion_submits_priced_usage_payload(accounted_serv
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+                new=AsyncMock(
+                    return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+                ),
             ),
             patch(
                 "framework.llm.litellm_service.admit_llm_request",
@@ -2207,7 +2236,7 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(accou
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -2293,7 +2322,9 @@ async def test_non_stream_paid_call_without_an_exact_price_retains_unknown_dispa
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -2364,7 +2395,9 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=dispatched_model)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model=dispatched_model, policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -2442,7 +2475,11 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    model="anthropic/claude-sonnet-4-6", policy=SimpleNamespace(mode="platform")
+                )
+            ),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -2578,7 +2615,7 @@ async def test_non_stream_exact_receipt_provider_without_receipt_raises_and_reco
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -2615,7 +2652,9 @@ async def test_create_chat_completion_propagates_credential_resolution_failure(s
         _authenticated_user("auth0|alice", "tenant-123"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -3033,7 +3072,7 @@ async def test_streaming_slot_released_when_open_cancelled(service):
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=resolved_model, policy=SimpleNamespace(mode="platform"))),
         ),
         patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
@@ -3102,7 +3141,9 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
         patch("framework.llm.litellm_service.record_provider_attempt_failure", new=failed_attempt),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            new=AsyncMock(
+                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
+            ),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",

@@ -746,7 +746,7 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         assert kwargs["allow_fallback"] is False
         assert kwargs["require_json_object"] is (format_type == "json_object")
         assert kwargs["require_json_schema"] is (format_type == "json_schema")
-        return SimpleNamespace(model=target_model)
+        return SimpleNamespace(model=target_model, policy=SimpleNamespace(mode="platform"))
 
     monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
@@ -802,7 +802,7 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
             return []
 
     async def resolve_model(*_args, **_kwargs):
-        return SimpleNamespace(model="openai/gpt-5.4")
+        return SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
 
     monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
     monkeypatch.setattr(
@@ -853,7 +853,7 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
     monkeypatch.setattr(
         agent_lab,
         "resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(agent_lab, "build_llm_config", lambda config, **_kwargs: config)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))

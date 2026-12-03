@@ -24,9 +24,6 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.services import ServiceRegistry
                 from framework.context import tool_context
                 from framework.database import connection
-                from framework.services.tenant_llm_service import (
-                    store_tenant_litellm_credentials, ResolvedLiteLLMCredentials,
-                )
                 from framework.skills.defaults import load_skill_defaults
                 from framework.artifacts.defaults import _DEFAULTS
                 from framework.streaming import artifact_parsers
@@ -38,9 +35,6 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 ServiceRegistry._services['fixture-probe'] = object()
                 connection.set_current_tenant('fixture_tenant')
                 tool_context.set_tenant_context('fixture_tenant')
-                store_tenant_litellm_credentials(
-                    'fixture_tenant', 'openai/gpt-5.4', ResolvedLiteLLMCredentials({'api_key': 'synthetic-key'})
-                )
                 load_skill_defaults()
                 next(iter(_DEFAULTS.values())).default_agents.append('fixture-transient')
                 artifact_parsers._default_artifact_types_cache = {'fixture-transient': True}
@@ -53,7 +47,6 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.services import ServiceRegistry
                 from framework.context import tool_context
                 from framework.database import connection
-                from framework.services.tenant_llm_service import _credential_cache
                 from framework.skills.defaults import _discover_skill_layers
                 from framework.artifacts.defaults import _DEFAULTS
                 from framework.streaming import artifact_parsers
@@ -64,7 +57,6 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 assert ServiceRegistry._services == {}
                 assert connection.get_current_tenant() is None
                 assert tool_context.get_tenant_id() is None
-                assert _credential_cache == {}
                 assert _discover_skill_layers.cache_info().currsize == 0
                 assert all('fixture-transient' not in item.default_agents for item in _DEFAULTS.values())
                 assert artifact_parsers._default_artifact_types_cache is None
