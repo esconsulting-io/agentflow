@@ -1,11 +1,12 @@
 """Tests connect only to PostgreSQL databases that this pytest process created.
 
 ``DATABASE_URL`` locates the PostgreSQL server; the database it names is never
-opened. When it is set, ``provision_session_database`` creates a
-``test-session-*`` database as a copy of the process's migrated template,
-applies the system catalog sync to it, and points ``DATABASE_URL``, ``TENANT``
-and the budget and runtime-session test URLs at it before any test module is
-imported. It is dropped at unconfigure.
+opened. When it is set, ``provision_session_database`` points ``DATABASE_URL``,
+``TENANT`` and the budget and runtime-session test URLs at a ``test-session-*``
+database before any test module is imported, and starts a child process that
+creates it as a copy of the process's migrated template and applies the system
+catalog sync. The child runs while pytest collects; ``await_session_database``
+joins it before the first test. It is dropped at unconfigure.
 
 The migrated template is a ``tenant-template-*`` database that runs the
 deployment migration plan once per pytest process. ``clone_migrated_tenant``
@@ -27,12 +28,14 @@ before a socket is opened.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import functools
 import os
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any
+import tempfile
+from typing import IO, Any
 import uuid
 
 import asyncpg
@@ -172,43 +175,132 @@ def _is_xdist_controller(config: pytest.Config) -> bool:
     return not hasattr(config, "workerinput") and bool(getattr(config.option, "numprocesses", None))
 
 
+def _session_environment(server_url: str, session: str) -> dict[str, str]:
+    """The variables that aim the test environment at the ``session`` database on ``server_url``'s server."""
+    session_url = make_url(server_url).set(database=session)
+    plain_session_url = session_url.set(drivername="postgresql").render_as_string(hide_password=False)
+    return {
+        "DATABASE_URL": session_url.render_as_string(hide_password=False),
+        "TENANT": session,
+        "BUDGET_TEST_DATABASE_URL": plain_session_url,
+        "RUNTIME_SESSION_TEST_DATABASE_URL": plain_session_url,
+    }
+
+
+@dataclass
+class _PendingProvision:
+    process: subprocess.Popen[bytes]
+    template: str
+    log: IO[bytes]
+
+
+_pending_provision: _PendingProvision | None = None
+
+
 def provision_session_database(config: pytest.Config) -> None:
-    """Create the session database from the migrated template, then aim the test environment at it."""
+    """Start building the session database, then aim the test environment at it.
+
+    Migrating the template and syncing the system catalog take tens of seconds,
+    almost all of it in subprocesses, and collection does not need the
+    database. A child process (``_provision_main``) does that work while this
+    process collects; ``await_session_database`` joins it before the first test.
+    """
+    global _pending_provision
     server_url = os.environ.get("DATABASE_URL")
     if not server_url or _is_xdist_controller(config):
         return
 
-    session_url = make_url(server_url).set(database=SESSION_TENANT)
-    plain_session_url = session_url.set(drivername="postgresql").render_as_string(hide_password=False)
     # Collection must expose the same fixture URLs and parametrization as an
     # executing worker. No test will run, so there is no database to create.
+    provision_environment = dict(os.environ)
+    os.environ.update(_session_environment(server_url, SESSION_TENANT))
+    if config.option.collectonly:
+        return
+    template = f"tenant-template-{uuid.uuid4().hex[:12]}"
+    log = tempfile.TemporaryFile()  # noqa: SIM115 - closed by await_session_database
+    process = subprocess.Popen(
+        [sys.executable, "-m", "tests.fixtures.session_database", template, SESSION_TENANT],
+        cwd=_REPO_ROOT,
+        env=provision_environment,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+    _pending_provision = _PendingProvision(process=process, template=template, log=log)
+
+
+def await_session_database() -> None:
+    """Wait for the child that builds the session database and admit its databases to the guard."""
+    global _migrated_template, _pending_provision
+    pending = _pending_provision
+    if pending is None:
+        return
+    _pending_provision = None
+    with pending.log:
+        returncode = pending.process.wait()
+        if returncode != 0:
+            pending.log.seek(0)
+            output = pending.log.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Building the test session database failed (exit {returncode}):\n{output}")
+    _migrated_template = pending.template
+    _provisioned_databases.update((pending.template, SESSION_TENANT))
+
+
+async def _provision(template: str, session: str) -> None:
+    """Create and migrate ``template``, then create ``session`` as a copy of it; drop both on failure."""
+    global _migrated_template
+    provisioner = TenantProvisioner()
+    if not await provisioner.create_database(template):
+        raise RuntimeError(f"Tenant template database already exists: {template}")
+    _provisioned_databases.add(template)
     try:
-        if not config.option.collectonly:
-            asyncio.run(clone_migrated_tenant(SESSION_TENANT))
-        os.environ["DATABASE_URL"] = session_url.render_as_string(hide_password=False)
-        os.environ["TENANT"] = SESSION_TENANT
-        os.environ["BUDGET_TEST_DATABASE_URL"] = plain_session_url
-        os.environ["RUNTIME_SESSION_TEST_DATABASE_URL"] = plain_session_url
-        if config.option.collectonly:
-            return
+        await provisioner.run_migrations(template)
+        _migrated_template = template
+        await clone_migrated_tenant(session)
+    except BaseException:
+        await _drop_provisioned(template, session)
+        raise
+
+
+async def _drop_provisioned(*databases: str) -> None:
+    for database in databases:
+        if database in _provisioned_databases:
+            await _drop_database(database)
+
+
+def _provision_main(template: str, session: str) -> None:
+    """Build the session database in a child process: run by ``provision_session_database``."""
+    server_url = os.environ["DATABASE_URL"]
+    asyncio.run(_provision(template, session))
+    try:
         subprocess.run(
             [sys.executable, "scripts/sync_system_catalog.py"],
             cwd=_REPO_ROOT,
             env={
                 **os.environ,
+                **_session_environment(server_url, session),
                 "PLATFORM_LLM_API_KEY_SOURCE": "environment",
                 "OPENAI_API_KEY": "dummy-openai-key-for-testing",
             },
             check=True,
         )
     except BaseException:
-        # pytest does not unconfigure after a failed configure.
-        drop_session_database()
+        asyncio.run(_drop_provisioned(session, template))
         raise
 
 
 def drop_session_database() -> None:
     """Drop the session database and the migrated template, whichever this process created."""
+    if _pending_provision is not None:
+        # Collection failed before the first test; the child still owns the databases until it exits.
+        try:
+            await_session_database()
+        except RuntimeError:
+            return
     for database in (SESSION_TENANT, _migrated_template):
         if database in _provisioned_databases:
             asyncio.run(_drop_database(database))
+
+
+if __name__ == "__main__":
+    _provision_main(*sys.argv[1:])

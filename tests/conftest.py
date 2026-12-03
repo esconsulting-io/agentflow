@@ -383,7 +383,8 @@ def pytest_configure(config):
 
     from tests.fixtures.session_database import install_connection_guard, provision_session_database
 
-    # Before collection: test modules read DATABASE_URL/TENANT at import time.
+    # Before collection: test modules read DATABASE_URL/TENANT at import time. The
+    # database itself is built during collection and joined in pytest_collection_finish.
     install_connection_guard()
     provision_session_database(config)
 
@@ -543,7 +544,12 @@ def pytest_collection_finish(session):  # noqa: ARG001
     asyncio timeouts (e.g. Redis' 2s connect timeout) in otherwise healthy tests.
     Collecting once and freezing the survivors keeps later full collections
     proportional to what tests allocate.
+
+    The session database is built while collection runs; join it here, before the first test.
     """
+    from tests.fixtures.session_database import await_session_database
+
+    await_session_database()
     gc.collect()
     gc.freeze()
 
