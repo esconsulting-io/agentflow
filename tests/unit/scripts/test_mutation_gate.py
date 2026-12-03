@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 from subprocess import CompletedProcess
 
 import pytest
@@ -112,3 +113,13 @@ def test_capacity_mutation_selects_its_qualified_method_and_rejects_ambiguity():
     assert mutation_gate.mutated_source(mutation, source) == source.replace(expression, b"True")
     assert mutation_gate.mutated_source(mutation, source + b"        return " + expression + b"\n") is None
     assert mutation_gate.mutated_source(mutation, source.replace(b"class _LocalPool:", b"class RenamedPool:")) is None
+
+
+def test_guarded_paths_cover_every_mutation_and_exist():
+    # CI skips the gate on pull requests whose diff touches none of these files.
+    paths = mutation_gate.guarded_paths()
+    assert "scripts/mutation_gate.py" in paths
+    for mutation in mutation_gate.MUTATIONS:
+        assert mutation.path in paths
+        assert {test.split("::", 1)[0] for test in mutation.tests} <= set(paths)
+    assert [path for path in paths if not Path(path).exists()] == []

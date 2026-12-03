@@ -1,0 +1,120 @@
+name: Mutation gate
+
+# Each curated mutant (scripts/mutation_gate.py) must be killed by its named tests. Runs nightly on the default
+# branch, and on a pull request only when the diff touches a guarded file: a mutated source, a killing test or
+# the gate itself (`scripts/mutation_gate.py --guarded-paths`). A shared fixture change that weakens a test is
+# caught by the nightly run.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "11 4 * * *" # 04:11 UTC
+  pull_request:
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "docs/**"
+      - ".cursor/**"
+
+permissions:
+  contents: read
+
+env:
+  PLATFORM_LLM_API_KEY_SOURCE: environment
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: test / mutation gate scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The catalog is standard-library Python, so no environment is needed to read it.
+          touched="$(comm -12 <(python3 scripts/mutation_gate.py --guarded-paths | sort) \
+            <(git diff --name-only "$BASE_SHA" HEAD | sort))"
+          if [[ -n "$touched" ]]; then
+            printf 'Guarded files changed:\n%s\n' "$touched"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No guarded file changed; the nightly run covers this pull request."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  mutation-gate:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    name: test / mutation gate ${{ matrix.shard_number }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The mutation shard count is the length of this list; the run step
+        # reads it back through strategy.job-total.
+        shard_number: [1, 2, 3, 4, 5, 6]
+    permissions:
+      contents: read
+    env:
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+      PYTHONPATH: ${{ github.workspace }}
+    # Database mutations run against the same disposable server the
+    # database-security shards use; each suite run creates, migrates and drops
+    # its own database (tests/fixtures/session_database.py).
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/test-environment
+        with:
+          semantic-model: 'false'
+          restartable-redis: 'true'
+
+      - name: Run mutation gate
+        env:
+          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379/0
+          BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
+          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
+          DEV_AUTH_BYPASS: "true"
+        run: uv run python scripts/mutation_gate.py --require-database --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
+

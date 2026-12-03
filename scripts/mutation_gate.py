@@ -1595,10 +1595,24 @@ def _shard(value: str) -> tuple[int, int]:
     return int(match.group(1)), int(match.group(2))
 
 
+def guarded_paths() -> list[str]:
+    paths = {"scripts/mutation_gate.py"}
+    for mutation in MUTATIONS:
+        paths.add(mutation.path)
+        paths.update(test.split("::", 1)[0] for test in mutation.tests)
+    return sorted(paths)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--id", nargs="+", help="Only run these mutation ids")
     parser.add_argument("--list", action="store_true", help="Print the catalog and exit")
+    parser.add_argument(
+        "--guarded-paths",
+        action="store_true",
+        help="Print every file whose change can alter a mutation's outcome (mutated sources, killing tests, "
+        "this script) and exit; CI runs the gate on a pull request only when the diff touches one",
+    )
     parser.add_argument(
         "--shard",
         type=_shard,
@@ -1611,6 +1625,9 @@ def main() -> None:
         help="Exit with an error when DATABASE_URL is unset instead of skipping database mutations",
     )
     args = parser.parse_args()
+    if args.guarded_paths:
+        print("\n".join(guarded_paths()))
+        return
 
     requested = set(args.id or ())
     if unknown := requested - {mutation.id for mutation in MUTATIONS}:

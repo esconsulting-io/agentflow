@@ -26,74 +26,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  maintenance-model:
-    name: maintenance / model and historical counterexamples
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
-      REDIS_URL: redis://localhost:6379/1
-      OPENAI_API_KEY: dummy-openai-key-for-testing
-      AWS_EC2_METADATA_DISABLED: "true"
-      CI_FAIL_ON_SKIP: "1"
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: ".python-version"
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - run: uv sync --locked
-      - name: Fetch pinned TLC
-        run: curl --fail --location --retry 3 "$(jq -r .url verification/tlc.json)" --output "$RUNNER_TEMP/tla2tools.jar"
-      - name: Check production policy and reproduce past bugs
-        run: uv run python scripts/verify_maintenance_model.py --jar "$RUNNER_TEMP/tla2tools.jar" --check-replays
-      - name: Verify private artifact publication against real chat and PostgreSQL
-        env:
-          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
-          REDIS_URL: redis://localhost:6379/0
-          BUDGET_TEST_REDIS_URL: redis://localhost:6379/0
-          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
-          OPENAI_API_KEY: dummy-openai-key-for-testing
-          AWS_EC2_METADATA_DISABLED: 'true'
-          CI_FAIL_ON_SKIP: '1'
-          ARTIFACT_PUBLICATION_TLC_JAR: ${{ runner.temp }}/tla2tools.jar
-        run: uv run pytest tests/integration/verify_artifact_publication.py -q -s
-
-      - name: Check OAuth refresh ownership and replay expired-lease rotation
-        run: OAUTH_REFRESH_TLC_JAR="$RUNNER_TEMP/tla2tools.jar" uv run pytest tests/integration/verify_oauth_refresh.py -q -s --no-cov
-
   security:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
@@ -327,35 +259,6 @@ jobs:
       - name: Check extension, transport, streaming and tool type contracts
         run: uv run pyright --project pyright-contracts.json
 
-  docker-sandbox-smoke:
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build production sandbox-builder stage
-        run: docker build --pull --no-cache --target sandbox-builder --tag agentflow-sandbox-builder:ci .
-
-      - name: Verify bundled sandbox runner artifacts
-        run: |
-          set -euo pipefail
-          docker run --rm --entrypoint "" agentflow-sandbox-builder:ci test -s /build/main.bundle.js
-          docker run --rm --entrypoint "" agentflow-sandbox-builder:ci test -x /build/agentflow-sandbox-smoke
-
-      - name: Build production image
-        run: docker build --pull --no-cache --target production --tag agentflow-production:ci .
-
-      - name: Verify production image includes sandbox runtime
-        run: |
-          set -euo pipefail
-          docker run --rm agentflow-production:ci test -s /opt/agentflow/runner/main.bundle.js
-          docker run --rm agentflow-production:ci test -x /opt/agentflow/bin/deno
-          docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
-
   test-unit:
     name: test / unit shard ${{ matrix.shard_number }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
@@ -480,67 +383,8 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
-  mutation-gate:
-    name: test / mutation gate ${{ matrix.shard_number }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # The mutation shard count is the length of this list; the run step
-        # reads it back through strategy.job-total.
-        shard_number: [1, 2, 3, 4, 5, 6]
-    permissions:
-      contents: read
-    env:
-      OPENAI_API_KEY: dummy-openai-key-for-testing
-      PYTHONPATH: ${{ github.workspace }}
-    # Database mutations run against the same disposable server the
-    # database-security shards use; each suite run creates, migrates and drops
-    # its own database (tests/fixtures/session_database.py).
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: agentflow
-          POSTGRES_PASSWORD: agentflow
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/test-environment
-        with:
-          semantic-model: 'false'
-          restartable-redis: 'true'
-
-      - name: Run mutation gate
-        env:
-          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
-          REDIS_URL: redis://localhost:6379/0
-          BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
-          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
-          DEV_AUTH_BYPASS: "true"
-        run: uv run python scripts/mutation_gate.py --require-database --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
-
   test:
-    needs: [test-unit, test-serial, mutation-gate, maintenance-model]
+    needs: [test-unit, test-serial]
     if: always()
     name: test
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
@@ -836,11 +680,9 @@ jobs:
         env:
           UNIT_RESULT: ${{ needs.test-unit.result }}
           SERIAL_RESULT: ${{ needs.test-serial.result }}
-          MUTATION_RESULT: ${{ needs.mutation-gate.result }}
-          MODEL_RESULT: ${{ needs.maintenance-model.result }}
           MERGE_RESULT: ${{ steps.merge-reports.outcome }}
         run: |
-          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MUTATION_RESULT" != "success" || "$MODEL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
-            echo "::error::CI tests, mutation gate, model, or reports failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, mutation=$MUTATION_RESULT, model=$MODEL_RESULT, reports=$MERGE_RESULT)."
+          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
+            echo "::error::CI tests or reports failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, reports=$MERGE_RESULT)."
             exit 1
           fi

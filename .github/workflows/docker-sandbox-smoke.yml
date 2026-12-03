@@ -1,0 +1,61 @@
+name: Docker sandbox smoke
+
+# Builds the sandbox-builder and production images and checks the bundled runner, Deno and Pyodide. Runs when
+# the image inputs change, and nightly to catch base-image and upstream drift.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "29 4 * * *" # 04:29 UTC
+  push:
+    branches: [ main ]
+    paths: &paths
+      - "Dockerfile"
+      - ".dockerignore"
+      - "docker/**"
+      - "sandbox/**"
+      - "scripts/fetch_pyodide_assets.py"
+      - "framework/tools/sandbox/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
+      - ".github/workflows/docker-sandbox-smoke.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-sandbox-smoke:
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build production sandbox-builder stage
+        run: docker build --pull --no-cache --target sandbox-builder --tag agentflow-sandbox-builder:ci .
+
+      - name: Verify bundled sandbox runner artifacts
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint "" agentflow-sandbox-builder:ci test -s /build/main.bundle.js
+          docker run --rm --entrypoint "" agentflow-sandbox-builder:ci test -x /build/agentflow-sandbox-smoke
+
+      - name: Build production image
+        run: docker build --pull --no-cache --target production --tag agentflow-production:ci .
+
+      - name: Verify production image includes sandbox runtime
+        run: |
+          set -euo pipefail
+          docker run --rm agentflow-production:ci test -s /opt/agentflow/runner/main.bundle.js
+          docker run --rm agentflow-production:ci test -x /opt/agentflow/bin/deno
+          docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
+

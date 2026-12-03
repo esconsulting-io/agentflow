@@ -1,0 +1,107 @@
+name: Maintenance model
+
+# The TLA+ maintenance, artifact-publication and OAuth-refresh models, their historical counterexamples, and
+# the real-PostgreSQL checks that tie them to the code. Runs when that code changes, and nightly to catch
+# drift from changes elsewhere in the chat pipeline.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * *" # 04:23 UTC
+  push:
+    branches: [ main ]
+    paths: &paths
+      - "verification/**"
+      - "scripts/verify_maintenance_model.py"
+      - "tests/integration/verify_artifact_publication.py"
+      - "tests/integration/verify_oauth_refresh.py"
+      - "tests/integration/test_agent_guardrail_turns.py"
+      - "tests/fixtures/oauth_refresh_ownership.py"
+      - "framework/memory/**"
+      - "framework/services/artifact_service.py"
+      - "framework/artifacts/**"
+      - "framework/mcp/token_refresh.py"
+      - "migrations/**"
+      - "uv.lock"
+      - ".github/workflows/maintenance-model.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+env:
+  PLATFORM_LLM_API_KEY_SOURCE: environment
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  maintenance-model:
+    name: maintenance / model and historical counterexamples
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+      REDIS_URL: redis://localhost:6379/1
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+      AWS_EC2_METADATA_DISABLED: "true"
+      CI_FAIL_ON_SKIP: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --locked
+      - name: Fetch pinned TLC
+        run: curl --fail --location --retry 3 "$(jq -r .url verification/tlc.json)" --output "$RUNNER_TEMP/tla2tools.jar"
+      - name: Check production policy and reproduce past bugs
+        run: uv run python scripts/verify_maintenance_model.py --jar "$RUNNER_TEMP/tla2tools.jar" --check-replays
+      - name: Verify private artifact publication against real chat and PostgreSQL
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379/0
+          BUDGET_TEST_REDIS_URL: redis://localhost:6379/0
+          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
+          OPENAI_API_KEY: dummy-openai-key-for-testing
+          AWS_EC2_METADATA_DISABLED: 'true'
+          CI_FAIL_ON_SKIP: '1'
+          ARTIFACT_PUBLICATION_TLC_JAR: ${{ runner.temp }}/tla2tools.jar
+        run: uv run pytest tests/integration/verify_artifact_publication.py -q -s
+
+      - name: Check OAuth refresh ownership and replay expired-lease rotation
+        run: OAUTH_REFRESH_TLC_JAR="$RUNNER_TEMP/tla2tools.jar" uv run pytest tests/integration/verify_oauth_refresh.py -q -s --no-cov
+

@@ -147,7 +147,10 @@ requires reviewing its registry entry too. This marker owns that gate and is not
 
 | Workflow | Evidence it checks |
 | --- | --- |
-| `ci.yml` | Lockfiles, lint, type checks, protected tests, disposable database and unit shards, mutation sensitivity, sandbox smoke, and maintenance, OAuth and artifact-publication models |
+| `ci.yml` | Lockfiles, lint, type checks, protected tests, disposable database and unit shards |
+| `mutation-gate.yml` | Mutation sensitivity; nightly, and on pull requests that touch a guarded file |
+| `maintenance-model.yml` | Maintenance, OAuth and artifact-publication models; nightly, and when their code changes |
+| `docker-sandbox-smoke.yml` | Production and sandbox images; nightly, and when image inputs change |
 | `api-contract-impact.yml` | Public v1 schema compatibility and compilation of SDK and SPA consumer contracts |
 | `eval-regression.yml` | Held-out replay results against the base evaluator and suite |
 
