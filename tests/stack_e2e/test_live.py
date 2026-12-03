@@ -42,8 +42,16 @@ def _turn(
     return conversation_id, events, result
 
 
-def _starts(events: list[dict], name: str) -> list[dict]:
-    return [event for event in events if event["type"] == "start" and event.get("call_name") == name]
+def _starts(api: httpx.Client, conversation_id: str, name: str) -> list[dict]:
+    """The persisted timeline's start events for ``name``; streamed SSE events carry no ``call_name``."""
+    timeline = api.get(f"/conversations/{conversation_id}/timeline")
+    assert timeline.status_code == 200, timeline.text
+    return [
+        event
+        for row in timeline.json()["messages"]
+        for event in row.get("unifiedEvents", [])
+        if event.get("type") == "start" and event.get("call_name") == name
+    ]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -92,7 +100,7 @@ def test_live_tool_call_result_reaches_the_answer(api: httpx.Client, conversatio
             tools=["calculator"],
         )
         conversations.append(conversation_id)
-    assert _starts(events, "calculator"), [event["type"] for event in events]
+        assert _starts(api, conversation_id, "calculator"), [event["type"] for event in events]
     assert "44211321" in _digits(result), result
 
 
@@ -114,11 +122,11 @@ def test_live_main_agent_delegates_to_a_subagent_that_uses_its_tool(
             tools=[name],
         )
         conversations.append(conversation_id)
-    [delegation, *_] = _starts(events, name)
-    nested_calculator = [
-        event for event in _starts(events, "calculator") if event.get("parent_call_id") == delegation["call_id"]
-    ]
-    assert nested_calculator, "the sub-agent's calculator call isn't nested under its delegation"
+        delegation = {event["call_id"] for event in _starts(api, conversation_id, name)}
+        calculator = _starts(api, conversation_id, "calculator")
+    assert delegation, f"MainAgent never delegated to {name}"
+    nested_calculator = [event for event in calculator if event.get("parent_call_id") in delegation]
+    assert nested_calculator, ("calculator call not nested under the delegation", delegation, calculator)
     assert "21199" in _digits(result), result
 
 
@@ -137,9 +145,11 @@ def test_live_kb_retrieval_with_real_embeddings_grounds_the_answer(api: httpx.Cl
             api,
             "Using the knowledge base, at what time does the Quorvane ferry leave? Reply with the time only.",
             knowledge_bases=[kb_id],
+            # A run's knowledge bases require their tools; an empty selection would exclude them.
+            tools=["retrieval", "read_kb_document"],
         )
         conversations.append(conversation_id)
-        assert _starts(events, "retrieval"), [event.get("call_name") for event in events if event["type"] == "start"]
+        assert _starts(api, conversation_id, "retrieval"), [event["type"] for event in events]
         assert "0742" in _digits(result) or "742" in _digits(result), result
     finally:
         api.delete(f"/agents/{MAIN_AGENT_ID}/knowledge-bases/{kb_id}")

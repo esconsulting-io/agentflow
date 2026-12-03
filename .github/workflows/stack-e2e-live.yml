@@ -1,8 +1,8 @@
 name: Stack E2E (real providers)
 run-name: Stack E2E real providers ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
 
-# Nightly and on demand, never per PR: the same disposable stack as the per-PR
-# suite (scripts/stack_e2e.sh), but the API and worker call real OpenAI models
+# Nightly and on demand, never per PR: the same disposable stack as the
+# Bugspray stack-* suites (scripts/stack_e2e.sh), but the API and worker call real OpenAI models
 # (E2E_LIVE_OPENAI_API_KEY) instead of the scripted provider. It runs the
 # focused real-provider journeys in tests/stack_e2e/test_live.py (marker
 # real_api): a streamed chat, a tool call, a sub-agent delegation and knowledge
