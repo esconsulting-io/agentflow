@@ -44,6 +44,7 @@ def _isolate():
 @pytest.fixture(autouse=True)
 def _provider_billing_identity():
     credentials = ResolvedLiteLLMCredentials(
+        params={"api_key": "fixture-openai-key"},
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",
         billing_scope_kind="platform",

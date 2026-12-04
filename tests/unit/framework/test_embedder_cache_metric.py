@@ -23,7 +23,9 @@ def resolved_credential_identity(monkeypatch):
         f"{target}.resolve_tenant_litellm_credentials",
         AsyncMock(
             return_value=ResolvedLiteLLMCredentials(
-                billing_scope_id="fixture-scope", credential_version_id="fixture-key-version"
+                params={"api_key": "fixture-openai-key"},
+                billing_scope_id="fixture-scope",
+                credential_version_id="fixture-key-version",
             )
         ),
     )

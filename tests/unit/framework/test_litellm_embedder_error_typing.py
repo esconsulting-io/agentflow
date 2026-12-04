@@ -41,7 +41,7 @@ def _patch_provider_dispatch_attempt():
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
+            new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "fixture-openai-key"})),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.capture_provider_charge_plan",
