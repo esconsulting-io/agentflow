@@ -66,6 +66,7 @@ from framework.execution.scoped_runtime import (
     merge_runtime_effective_model_policy,
     runtime_resource_decisions,
 )
+from framework.icons.contracts import IconSelection
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import (
     build_llm_config,
@@ -248,7 +249,7 @@ class AgentCreateRequest(_AgentSettings):
     llm_config: dict[str, Any] | None = None
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE
-    icon: str = "group"
+    icon: IconSelection = "group"
     icon_type: str | None = Field(default=None, description="Accepted and ignored; it has no effect.")
     icon_color: str | None = None
     animation_type: str | None = None
@@ -372,7 +373,7 @@ class AgentUpdateRequest(_AgentSettings):
     llm_config: dict[str, Any] | SkipJsonSchema[None] = None
     memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
     retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
-    icon: str | SkipJsonSchema[None] = None
+    icon: IconSelection | SkipJsonSchema[None] = None
     icon_type: str | SkipJsonSchema[None] = Field(default=None, description="Accepted and ignored; it has no effect.")
     icon_color: str | SkipJsonSchema[None] = None
     animation_type: str | SkipJsonSchema[None] = None

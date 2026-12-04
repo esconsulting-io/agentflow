@@ -1,8 +1,10 @@
 """Exact prompt-chip contracts shared by agent settings and chat surfaces."""
 
-from typing import Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from framework.icons.contracts import ICON_ASSET_ID_PATTERN
 
 PROMPT_CHIP_MAX_ITEMS = 8
 PROMPT_CHIP_LABEL_MAX_LENGTH = 120
@@ -11,6 +13,13 @@ PROMPT_CHIP_TARGET_AGENT_NAME_MAX_LENGTH = 255
 
 PromptChipSource = Literal["default", "agent_override"]
 PromptChipIcon = Literal[
+    "crew-lead",
+    "crew-think",
+    "crew-know",
+    "crew-act",
+    "crew-protect",
+    "crew-measure",
+    "crew-under-the-hood",
     "label",
     "label-3",
     "flag",
@@ -40,7 +49,10 @@ class PromptChip(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    icon: PromptChipIcon
+    icon: Annotated[
+        str,
+        StringConstraints(pattern=f"^({'|'.join(get_args(PromptChipIcon))}|{ICON_ASSET_ID_PATTERN})$", strict=True),
+    ]
     label: str = Field(strict=True, min_length=1, max_length=PROMPT_CHIP_LABEL_MAX_LENGTH)
     prompt: str = Field(strict=True, min_length=1, max_length=PROMPT_CHIP_PROMPT_MAX_LENGTH)
     target_agent_name: str | None = Field(

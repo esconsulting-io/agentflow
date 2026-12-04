@@ -49,6 +49,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.icons.contracts import IconSelection
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import assigned_mention_type_keys, selection_with
 from framework.mentions.catalog import (
@@ -166,7 +167,7 @@ class MentionTypeCreateRequest(BaseModel):
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=1024)
     trigger: MentionTrigger = DEFAULT_MENTION_TRIGGER
-    icon: str = Field(default="keyword-tag", max_length=100)
+    icon: IconSelection = Field(default="keyword-tag", max_length=100)
     icon_color: str = Field(default="gray", max_length=64)
     provider_key: str = Field(default="static", min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
     source_config: dict[str, Any] = Field(default_factory=dict)
@@ -202,7 +203,7 @@ class MentionTypeUpdateRequest(BaseModel):
     label: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=1024)
     trigger: MentionTrigger | None = None
-    icon: str | None = Field(default=None, max_length=100)
+    icon: IconSelection | None = Field(default=None, max_length=100)
     icon_color: str | None = Field(default=None, max_length=64)
     provider_key: str | None = Field(default=None, min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
     source_config: dict[str, Any] | None = None

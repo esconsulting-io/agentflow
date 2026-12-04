@@ -10,6 +10,13 @@ contract change that every client must render.
 UI_ICON_KEYS = frozenset(
     {
         "agentic-playbook",
+        "crew-lead",
+        "crew-think",
+        "crew-know",
+        "crew-act",
+        "crew-protect",
+        "crew-measure",
+        "crew-under-the-hood",
         "artificial-intelligence",
         "article",
         "aws_s3",

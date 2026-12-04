@@ -1,8 +1,17 @@
-"""Icon keys accepted for knowledge bases: a subset of ``framework.ui_icon_contract.UI_ICON_KEYS``."""
+"""Knowledge-base selections: a supported built-in key or tenant asset UUID."""
+
+from framework.icons.contracts import is_icon_asset_id
 
 KB_UI_ICON_KEYS = frozenset(
     {
         "agentic-playbook",
+        "crew-lead",
+        "crew-think",
+        "crew-know",
+        "crew-act",
+        "crew-protect",
+        "crew-measure",
+        "crew-under-the-hood",
         "article",
         "aws_s3",
         "beaker",
@@ -90,9 +99,9 @@ KB_UI_ICON_KEYS = frozenset(
 
 
 def validate_kb_icon(value: str | None) -> str | None:
-    """Validate an exact, non-legacy UI icon key without normalizing it."""
+    """Validate a supported built-in key or tenant asset UUID without changing it."""
     if value is None:
         return None
-    if not isinstance(value, str) or value not in KB_UI_ICON_KEYS:
-        raise ValueError(f"icon must be an exact supported UI icon key; got {value!r}")
+    if not isinstance(value, str) or (value not in KB_UI_ICON_KEYS and not is_icon_asset_id(value)):
+        raise ValueError(f"icon must be an exact supported UI icon key or tenant asset UUID; got {value!r}")
     return value

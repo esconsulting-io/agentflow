@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from framework.artifacts.state_models import ArtifactStreamStatus
+from framework.icons.contracts import IconSelection
 from framework.security.redaction import redact_text
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
 from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
@@ -27,6 +28,7 @@ class ToolDraftContent(BaseModel):
     args_schema: dict[str, Any]
     tags: list[str] = Field(default_factory=list)
     group: str | None = Field(default=None, max_length=128)
+    icon: IconSelection | None = Field(default=None, min_length=1, max_length=100)
     approval_required: StrictBool = True
     sandbox_mode: Literal["deno"] = "deno"
     export_name: str = Field(min_length=1, max_length=128, pattern=r"^[a-z][a-z0-9_]*$")

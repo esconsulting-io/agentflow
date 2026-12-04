@@ -9,6 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 
@@ -24,6 +25,7 @@ from app.domain_errors import domain_http_exception
 from app.endpoints.approval import router as approval_router
 from app.endpoints.artifact_views import router as artifact_views_router
 from app.endpoints.artifacts import router as artifacts_router
+from app.endpoints.icons import router as icons_router
 from app.endpoints.knowledge_bases import router as knowledge_bases_router
 from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER
@@ -122,6 +124,7 @@ from framework.budget.errors import (
     RunBudgetReached,
     UserBudgetLimitReached,
 )
+from framework.database._sqlstate import constraint_name
 from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
 from framework.domain_errors import DomainOperationError
 from framework.execution.request_lock import (
@@ -797,6 +800,15 @@ async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredEr
     )
 
 
+@app.exception_handler(IntegrityError)
+async def icon_reference_error_handler(request: Request, exc: IntegrityError):
+    if constraint_name(exc) == "fk_icon_asset_reference":
+        return await api_error_handler(
+            request, ApiError(422, "icon_unavailable", "Choose an icon from this tenant's library.")
+        )
+    return await global_exception_handler(request, exc)
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
@@ -811,6 +823,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 # Customer-facing routers mount under /api/v1. Internal routers keep fixed
 # paths for M2M callers; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
+    icons_router,
     admin_router,
     admin_scopes_router,
     scopes_runtime_router,

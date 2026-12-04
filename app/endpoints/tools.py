@@ -60,6 +60,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, s
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
+from framework.icons.contracts import IconSelection
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.integrations.availability import (
     ToolIntegrationAvailabilitySnapshot,
@@ -330,7 +331,7 @@ class ToolDocument(_ToolDefinitionValidators):
     parameters: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
     group: str | None = Field(default=None, max_length=128)
-    icon: str | None = Field(default=None, max_length=128)
+    icon: IconSelection | None = Field(default=None, max_length=128)
     icon_color: str | None = Field(default=None, max_length=64)
     icon_variant: str | None = Field(default=None, max_length=64)
     animation_type: str | None = Field(default=None, max_length=64)
@@ -411,7 +412,7 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
     parameters: dict[str, Any] | None = None
     tags: list[str] | None = None
     group: str | None = Field(default=None, max_length=128)
-    icon: str | None = Field(default=None, max_length=128)
+    icon: IconSelection | None = Field(default=None, max_length=128)
     icon_type: str | None = Field(default=None, max_length=64, description=_IGNORED_ICON_TYPE_DESCRIPTION)
     icon_color: str | None = Field(default=None, max_length=64)
     icon_variant: str | None = Field(default=None, max_length=64)

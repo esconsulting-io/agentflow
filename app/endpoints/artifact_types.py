@@ -77,6 +77,7 @@ from framework.execution.runtime_partition import (
     selected_scope_partition,
 )
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
+from framework.icons.contracts import IconSelection
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
@@ -146,7 +147,7 @@ class ArtifactTypeDocument(BaseModel):
     # The tag contract load_artifact_spec serves whole; required unless an MDX definition generates it.
     body: str | None = Field(default=None, min_length=1, max_length=MAX_ARTIFACT_SPEC_BODY_CHARS, pattern=r"\S")
     label: str = Field(min_length=1, max_length=255, pattern=r"\S")
-    icon: str = Field(default="sparkles", min_length=1, max_length=100)
+    icon: IconSelection = Field(default="sparkles", min_length=1, max_length=100)
     default_status: str = Field(default="Draft", min_length=1, max_length=64)
     in_progress_status: str = Field(default="", max_length=64)
     actions: dict[str, str | None] = Field(default_factory=dict)
@@ -203,7 +204,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
     description: str | None = Field(default=None, min_length=1, max_length=1024, pattern=r"\S")
     body: str | None = Field(default=None, min_length=1, max_length=MAX_ARTIFACT_SPEC_BODY_CHARS, pattern=r"\S")
     label: str | None = Field(default=None, min_length=1, max_length=255, pattern=r"\S")
-    icon: str | None = Field(default=None, min_length=1, max_length=100)
+    icon: IconSelection | None = Field(default=None, min_length=1, max_length=100)
     default_status: str | None = Field(default=None, min_length=1, max_length=64)
     in_progress_status: str | None = Field(default=None, max_length=64)
     actions: dict[str, str | None] | None = None

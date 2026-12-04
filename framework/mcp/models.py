@@ -19,7 +19,9 @@ from jsonschema.validators import validator_for
 from mcp.shared.auth_utils import resource_url_from_server_url
 from referencing import Registry
 
+from framework.icons.contracts import is_icon_asset_id
 from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
+from framework.ui_icon_contract import UI_ICON_KEYS
 
 MCP_TOOL_TYPE = "mcp"
 MCP_CONFIG_KEY = "mcp"
@@ -125,6 +127,8 @@ def validate_mcp_icon(value: Any, *, field_name: str = "icon") -> str | None:
         if parsed.fragment:
             raise ValueError(f"{field_name} URL must not include a fragment")
         _reject_sensitive_query_params(parsed.query, field_name=f"{field_name} URL")
+        return value
+    if value in UI_ICON_KEYS or is_icon_asset_id(value):
         return value
     if len(value) > 16:
         raise ValueError(f"{field_name} inline icon must be 16 characters or fewer")

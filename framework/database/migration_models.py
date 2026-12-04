@@ -6257,6 +6257,30 @@ class ConversationWakeBudget(Base):
     )
 
 
+class IconAsset(Base):
+    """Small processed PNGs kept with their tenant's transactional configuration."""
+
+    __tablename__ = "icon_assets"
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    name = Column(String(100), nullable=False)
+    png = Column(sa.LargeBinary(), nullable=False)
+    __table_args__ = (CheckConstraint("octet_length(png) BETWEEN 1 AND 262144", name="icon_asset_png_size"),)
+
+
+class IconAssetReference(Base):
+    """Database-maintained references, including icons nested in prompt-chip settings."""
+
+    __tablename__ = "icon_asset_references"
+    resource_type = Column(String(32), primary_key=True)
+    resource_id = Column(Text, primary_key=True)
+    asset_id = Column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("icon_assets.id", name="fk_icon_asset_reference", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    __table_args__ = (Index("ix_icon_asset_references_asset", "asset_id"),)
+
+
 class CoreMemoryWithdrawal(Base):
     """Scoped withdrawal counters; immutable frozen prompt history remains retained."""
 
