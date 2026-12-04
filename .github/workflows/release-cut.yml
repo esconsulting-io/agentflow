@@ -3,9 +3,9 @@ name: Release cut
 # The only way to cut a Core release (docs/releasing.md). Nobody picks a number or pushes a tag.
 #
 #   alpha  (default) on-demand build from main: 0.3.0aN until 0.3.0rc1, then X.Y.Z.devN.
-#   rc     release candidate from main (weekly, Monday) or from a release/X.Y patch branch: X.Y.ZrcN.
+#   rc     release candidate from main (daily, Monday to Friday) or from a release/X.Y patch branch: X.Y.ZrcN.
 #   stable promotion of an existing rc's exact commit (input rc_tag), after it passed rehearsal and the full e2e
-#          suite and ran three working days on Syncly dev-next (input soak_evidence links where it ran).
+#          suite and ran one working day on Syncly dev-next (input soak_evidence links where it ran).
 #
 # plan picks the version and refuses what the policy forbids; candidate builds and smoke-tests that exact commit and,
 # for rc and stable, rehearses migration upgrades of a tenant populated through each supported prior version's own API
@@ -14,7 +14,7 @@ name: Release cut
 # release. For rc and stable, release-pr opens "Release X.Y.Z", which writes CHANGELOG.md and moves main on.
 # dry_run runs plan, candidate and rehearsal and creates nothing.
 #
-# The weekly rc runs only while the repository variable WEEKLY_RC_ENABLED is `true`; set it to anything else to pause.
+# The daily rc runs only while the repository variable DAILY_RC_ENABLED is `true`; set it to anything else to pause.
 #
 # Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for the
 # agentflow-release GitHub App. Without them the cut fails before anything is created. Optional:
@@ -43,8 +43,8 @@ on:
         type: boolean
         default: false
   schedule:
-    # Weekly release candidate, Monday 13:00 UTC (section 4). Paused unless WEEKLY_RC_ENABLED is true.
-    - cron: '0 13 * * 1'
+    # Daily release candidate, Monday to Friday 13:00 UTC (section 4). Paused unless DAILY_RC_ENABLED is true.
+    - cron: '0 13 * * 1-5'
 
 permissions:
   contents: read
@@ -77,7 +77,7 @@ jobs:
         id: inputs
         env:
           EVENT: ${{ github.event_name }}
-          WEEKLY: ${{ vars.WEEKLY_RC_ENABLED }}
+          DAILY: ${{ vars.DAILY_RC_ENABLED }}
           CHANNEL: ${{ inputs.channel }}
           DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
@@ -85,9 +85,9 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" = schedule ]; then
             channel=rc dry_run=false
-            if [ "$WEEKLY" != true ]; then
+            if [ "$DAILY" != true ]; then
               echo "paused=true" >> "$GITHUB_OUTPUT"
-              echo "Weekly rc is paused (WEEKLY_RC_ENABLED is not true). Nothing was cut." >> "$GITHUB_STEP_SUMMARY"
+              echo "Daily rc is paused (DAILY_RC_ENABLED is not true). Nothing was cut." >> "$GITHUB_STEP_SUMMARY"
             fi
           else
             channel="${CHANNEL:-alpha}" dry_run="${DRY_RUN:-false}"
@@ -128,7 +128,7 @@ jobs:
           args=(--channel "$CHANNEL" --commit "$GITHUB_SHA" --ref "$GITHUB_REF" --github-output "$GITHUB_OUTPUT"
             --published-tags "$RUNNER_TEMP/published-tags.txt")
           if [ "$CHANNEL" = stable ]; then args+=(--rc-tag "$RC_TAG"); fi
-          # The weekly rc does nothing when main has not changed since the last rc.
+          # The daily rc does nothing when main has not changed since the last rc.
           if [ "$EVENT" = schedule ]; then args+=(--skip-unchanged); fi
           python scripts/release/next_version.py "${args[@]}"
 

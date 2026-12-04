@@ -5,7 +5,7 @@ create (tag ruleset). The publisher copies it into the release (manifest v2, `ev
 bound to its exact bytes (docs/releasing.md, 2.4).
 
 A stable release is a promotion of an rc (2.1, section 4). `promote` refuses unless the rc's own published evidence
-says rehearsal and the full e2e suite passed, and the rc has had three working days since publication, with a link to
+says rehearsal and the full e2e suite passed, and the rc has had one working day since publication, with a link to
 where it ran (Syncly dev-next). The promotion record goes into the stable's evidence.
 
     python scripts/release/evidence.py assemble --tag v0.3.0rc1 --commit <sha> --channel rc \
@@ -29,7 +29,7 @@ from typing import Any
 
 REPOSITORY = "esconsulting-io/agentflow"
 EVIDENCE = "release-evidence.json"
-SOAK_WORKING_DAYS = 3.0
+SOAK_WORKING_DAYS = 1.0
 E2E_RESULTS = ("passed", "failed", "not-run", "not-wired")
 SOAK_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\S+")
 RC_TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)rc[1-9][0-9]*")

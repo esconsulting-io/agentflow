@@ -6,7 +6,7 @@ next release (for example 0.3.0); the cut adds the channel suffix:
 - `alpha` (on demand, from `main`): `0.3.0aN` while the base already has an `aN` stream (only 0.3.0 does), otherwise
   `X.Y.Z.devN`. Refused once the base has a release candidate: the rc's Release PR moves `main` to the next minor, and
   on-demand builds continue there as `.devN`.
-- `rc` (weekly, from `main` or a `release/X.Y` branch): `X.Y.ZrcN`.
+- `rc` (daily, from `main` or a `release/X.Y` branch): `X.Y.ZrcN`.
 - `stable`: promotion of an existing rc. The commit is the rc tag's commit and the version is the plain base, so the
   stable version always equals `pyproject.toml` at the released commit.
 

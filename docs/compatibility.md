@@ -13,8 +13,8 @@ never breaks anything and adds no migration that a previous patch of the same mi
 |---|---|---|---|
 | `X.Y.ZaN` | `0.3.0a216` | On-demand build from `main` before `0.3.0rc1` (the legacy alpha stream) | Only with your own qualification, as today |
 | `X.Y.Z.devN` | `0.4.0.dev3` | On-demand build from `main` after the previous minor's first rc | No |
-| `X.Y.ZrcN` | `0.3.0rc1` | Weekly release candidate: rehearsed and e2e-tested before tagging | In dev / staging, to qualify it |
-| `X.Y.Z` | `0.3.0` | Stable: an rc promoted after three working days on Syncly dev-next | Yes |
+| `X.Y.ZrcN` | `0.3.0rc1` | Daily release candidate: rehearsed and e2e-tested before tagging | In dev / staging, to qualify it |
+| `X.Y.Z` | `0.3.0` | Stable: an rc promoted after one working day on Syncly dev-next | Yes |
 | `X.Y.Z.devN+g<sha>` | `0.4.0.dev17+gabc123` | Preview of a branch, never a release | Never (and never against a shared database if it carries off-`main` migrations) |
 
 Pin an exact version. Every release is an immutable GitHub Release whose `core-release.json` lists the sha256 of each

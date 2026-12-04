@@ -32,7 +32,7 @@ def _evidence(rehearsal: str = "passed", e2e: str = "passed") -> bytes:
     return json.dumps(record).encode()
 
 
-def _check(evidence: bytes, *, now: str = "2026-12-10T13:00:00Z", **overrides) -> dict:
+def _check(evidence: bytes, *, now: str = "2026-12-08T13:00:00Z", **overrides) -> dict:
     release = {"tag_name": "v0.3.0rc1", "draft": False, "immutable": True, "published_at": MONDAY}
     manifest = {
         "schema_version": 2,
@@ -59,7 +59,7 @@ class EvidenceTest(unittest.TestCase):
         record = _check(_evidence())
         self.assertEqual(record["rc_commit"], RC_COMMIT)
         self.assertEqual((record["rc_rehearsal"], record["rc_e2e"]), ("passed", "passed"))
-        self.assertEqual(record["working_days_since_rc"], 3.0)
+        self.assertEqual(record["working_days_since_rc"], 1.0)
         self.assertEqual(record["approved_by"], "Ghvstcode")
 
     def test_an_rc_without_passed_rehearsal_and_e2e_never_promotes(self):
@@ -71,10 +71,11 @@ class EvidenceTest(unittest.TestCase):
             with self.subTest(e2e=e2e, rehearsal=rehearsal), self.assertRaisesRegex(PromotionRefused, reason):
                 _check(_evidence(rehearsal, e2e))
 
-    def test_three_working_days_on_dev_next(self):
-        with self.assertRaisesRegex(PromotionRefused, "2.0 working days"):
-            _check(_evidence(), now="2026-12-09T13:00:00Z")
+    def test_one_working_day_on_dev_next(self):
+        with self.assertRaisesRegex(PromotionRefused, "0.5 working days"):
+            _check(_evidence(), now="2026-12-08T01:00:00Z")
         friday = datetime(2026, 12, 11, 13, tzinfo=UTC)
+        self.assertEqual(working_days(friday, datetime(2026, 12, 14, 13, tzinfo=UTC)), 1.0)
         self.assertEqual(working_days(friday, datetime(2026, 12, 16, 13, tzinfo=UTC)), 3.0)
         self.assertEqual(working_days(datetime(2026, 12, 12, tzinfo=UTC), datetime(2026, 12, 14, tzinfo=UTC)), 0.0)
         with self.assertRaisesRegex(PromotionRefused, "soak evidence"):

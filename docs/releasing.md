@@ -116,7 +116,7 @@ public registry, and Syncly's AWS and environment specifics.
   |---|---|---|---|
   | alpha (until 0.3.0) | `0.3.0aN` | Syncly / Honeycomb fast iteration, as today | workflow, on demand |
   | dev (after 0.3.0) | `0.4.0.devN` | Same, private channel only | workflow, on demand |
-  | release candidate | `0.3.0rcN` | Consumers' dev environments, then public | workflow, weekly |
+  | release candidate | `0.3.0rcN` | Consumers' dev environments, then public | workflow, daily (Mon–Fri) |
   | stable | `0.3.0`, patches `0.3.1` | Production and public users | promotion of a qualified rc |
 
   The `aN` stream continues only until `0.3.0rc1`. Switching straight to `.devN` now would sort *below* `0.3.0a196`
@@ -295,8 +295,8 @@ promoted from a qualified rc. (Honeycomb is not a priority; Syncly dev-next alon
 | Piece | State |
 |---|---|
 | Channels: `alpha` (`aN`, then `.devN`), `rc`, `stable` by promotion; `release/X.Y` refs accepted | Merged (`scripts/release/next_version.py`, `release-cut.yml`) |
-| Weekly rc, Monday 13:00 UTC, skipped when `main` has not changed since the last rc | Merged, **paused**: runs only while `WEEKLY_RC_ENABLED=true` |
-| Stable promotion: refuses an rc without passed rehearsal and full e2e, or with less than three working days since it was published; records the Syncly dev-next link and who promoted | Merged (`scripts/release/evidence.py promote`) |
+| Daily rc, Monday to Friday 13:00 UTC, skipped when `main` has not changed since the last rc (weekly until 2026-12-04) | Merged; runs while `DAILY_RC_ENABLED=true` |
+| Stable promotion: refuses an rc without passed rehearsal and full e2e, or with less than one working day since it was published; records the Syncly dev-next link and who promoted | Merged (`scripts/release/evidence.py promote`) |
 | Release PRs into `CHANGELOG.md` (and the next-minor bump) | Merged (`scripts/release/changelog.py`). Opened with the release App token if the App has Pull requests: write, else with the workflow token (close and reopen to start CI) |
 | Rehearsal (clean install; upgrades from last stable, previous rc and Syncly's pin; previous version starts on the new schema, else migration-risky) | Merged (`scripts/release/rehearse.py`): each baseline's published wheel migrates a fresh tenant database with `agentflow-migrate-tenants`; the baseline's own `agentflow-serve` then populates it through its API (`scripts/release/populate.py`: three users, custom agents, conversations with real chat turns answered by the scripted provider, memories, MCP servers, a skill, wiki pages, settings, an evaluation question set, budget and usage rows, and a file-backed knowledge base ingested by its own job plus an attachment on LocalStack S3); the candidate upgrades that populated database, every table's row count is compared, the candidate's server must read every seeded object back (else the rehearsal fails), then the baseline's `agentflow-serve` must reach `/ready`. The seeded counts are in the evidence and the release notes. Migration-risky also when an applied migration declares `backward_compatible = False`, or a table has fewer rows after the upgrade. Baselines are derived by Core itself: the last stable, the previous rc and the latest five published alphas/dev builds (which cover any pin Syncly's auto-pin bot keeps near the head); Syncly's actual pin is added when the optional `SYNCLY_PIN_READ_TOKEN` exists (decided by Tobi 2026-12-03) |
 | Full e2e suite before tagging | Wired: Release cut calls `stack-e2e-full.yml` on the installed candidate wheel for rc and stable, and tags only if it passed (evidence `e2e: passed` with its summary link) |
@@ -369,9 +369,10 @@ merges it, which deploys Syncly dev-next.
 ## 4. Cadence and ownership (default)
 
 - **Alpha / dev builds:** on demand through the cut workflow, as often as consumers need (today about 6 a day).
-- **Release candidate:** weekly, Monday, from `main` head.
-- **Stable:** an rc becomes stable after it has run for three working days on Syncly dev-next and Honeycomb dev with
-  no release-blocking issue. Expect one minor every one to two weeks while `0.x`.
+- **Release candidate:** daily, Monday to Friday at 13:00 UTC, from `main` head (decided 2026-12-04: ship every day).
+- **Stable:** an rc becomes stable after it has run for one working day on Syncly dev-next with no release-blocking
+  issue, so each weekday's rc can be promoted the next weekday. Each rc's Release PR moves `main` to the next minor,
+  so expect about one minor per working day while `0.x`.
 - **Patches:** as needed, main-first.
 - **Support window:** the latest minor gets patches; the previous minor gets security fixes for 30 days.
 - **Release owner:** approves stable promotion, owns failed cuts and decides on rc blockers. Proposed: Ghvstcode
@@ -386,11 +387,11 @@ promotion before doing it.
 | I want to | Dispatch Release cut on | Inputs |
 |---|---|---|
 | An on-demand build for a consumer | `main` | `channel: alpha` → `0.3.0aN` until `0.3.0rc1`, then `X.Y.Z.devN` |
-| A release candidate now (the weekly one runs by itself while `WEEKLY_RC_ENABLED=true`) | `main` | `channel: rc` |
+| A release candidate now (the daily one runs by itself while `DAILY_RC_ENABLED=true`) | `main` | `channel: rc` |
 | Promote an rc to stable (release owner) | `main` (or the rc's `release/X.Y`) | `channel: stable`, `rc_tag: v0.3.0rc1`, `soak_evidence:` link to the Syncly dev-next rollout that ran it |
 | A patch | `release/X.Y` | `channel: rc`, then promote it as above |
 
-Pause or resume the weekly rc with the repository variable `WEEKLY_RC_ENABLED` (`true` runs it; anything else pauses).
+Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED` (`true` runs it; anything else pauses).
 
 **Patch releases.** After `X.Y.0` ships and a fix is needed before the next minor:
 

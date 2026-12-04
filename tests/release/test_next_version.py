@@ -52,7 +52,7 @@ class NextVersionTest(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseRefused, "already released as v0.3.0a197"):
             refuse_released_commit("abc", ["v0.3.0a197", "archive/main-2026-11"])
         refuse_released_commit("abc", ["archive/main-2026-11", "preview-x"])
-        # The weekly rc may land on a commit an alpha already shipped; a stable promotes its rc's commit.
+        # The daily rc may land on a commit an alpha already shipped; a stable promotes its rc's commit.
         refuse_released_commit("abc", ["v0.3.0a197"], "rc")
         refuse_released_commit("abc", ["v0.3.0rc1"], "stable")
         with self.assertRaises(ReleaseRefused):
