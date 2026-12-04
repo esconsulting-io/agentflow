@@ -2441,6 +2441,108 @@ async def get_usage_metrics_comparison(
     return UsageMetricsComparisonResponse(range=range_, since=since, comparison=comparison)
 
 
+class SkillUsageRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    skill_name: str | None
+    file_path: str | None
+    calls: int
+    successful_reads: int
+    failed_calls: int
+    listings: int
+    searches: int
+    other_calls: int
+
+
+class SkillUsageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    range: RangeLiteral
+    since: str
+    rows: list[SkillUsageRow]
+    has_more: bool
+
+
+@router.get("/metrics/skills", response_model=SkillUsageResponse)
+@_bounded_usage_metric_read
+async def get_skill_usage(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(resolve_scoped_budget_principal)],
+    range_: Annotated[RangeLiteral, Query(alias="range")] = "7d",
+    skill_name: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+) -> SkillUsageResponse:
+    """Bundle calls, or read-only file activity for one exact requested skill name.
+
+    Names come from recorded requests, including unsuccessful guesses, rather
+    than the current catalog. Removed skills remain visible in historical usage.
+    """
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
+    tenant = current_user.tenant_name
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
+    entitlement = await _reporting_entitlement(current_user, context)
+    since = _resolve_since(range_, datetime.now(timezone.utc))
+    # Missing action is the tool's read default. An explicitly invalid action
+    # stays unclassified, never a successful read. Listings/searches target
+    # bundles or directories, so they do not become file-load rows.
+    action = "CASE WHEN req.input_data ? 'action' THEN req.input_data->>'action' ELSE 'read' END"
+    file_column = "COALESCE(req.input_data->>'file_path', 'SKILL.md')" if skill_name is not None else "NULL::text"
+    skill_filter = (
+        f"AND req.input_data->>'skill_name' = :skill_name AND ({action}) = 'read'" if skill_name is not None else ""
+    )
+    sql = sa.text(f"""
+        WITH skill_calls AS (
+            SELECT req.input_data->>'skill_name' AS skill_name,
+                   {file_column} AS file_path,
+                   {action} AS action,
+                   req.status,
+                   {_successful_execution_flag_expr(request_alias="req", response_alias="resp")} AS is_successful
+            FROM conversation_parts req
+            LEFT JOIN conversation_parts resp
+              ON resp.id = req.id || '{EXECUTION_RESPONSE_PART_ID_SUFFIX}'
+             AND resp.conversation_id = req.conversation_id
+            WHERE req.part_type = 'tool_request'
+              AND req.tool_name = 'load_skill'
+              AND req.started_at >= :history_since
+              {skill_filter}
+        ), counts AS (
+            SELECT skill_name, file_path, COUNT(*) AS calls,
+                   COUNT(*) FILTER (WHERE is_successful = 1 AND action = 'read') AS successful_reads,
+                   COUNT(*) FILTER (WHERE status = 'failed') AS failed_calls,
+                   COUNT(*) FILTER (WHERE is_successful = 1 AND action = 'list') AS listings,
+                   COUNT(*) FILTER (WHERE is_successful = 1 AND action = 'search') AS searches
+            FROM skill_calls
+            GROUP BY skill_name, file_path
+        )
+        SELECT *, calls - successful_reads - failed_calls - listings - searches AS other_calls
+        FROM counts
+        ORDER BY calls DESC, skill_name ASC NULLS LAST, file_path ASC NULLS LAST
+        LIMIT :limit OFFSET :offset
+    """)
+    params: dict[str, object] = {
+        "tenant": tenant,
+        "history_since": _history_since(since),
+        "skill_name": skill_name,
+        "limit": limit + 1,
+        "offset": offset,
+    }
+    db = await get_database()
+    try:
+        results = await _execute_usage_metric_query_batch(
+            db, scope_usage_metrics_queries([("skill_usage", sql, params, "all")], entitlement, context)
+        )
+    except RuntimeError as exc:
+        logger.error("Failed to load skill usage", event="skill_usage_query_failed")
+        raise HTTPException(status_code=500, detail="Failed to load skill usage") from exc
+    rows = results["skill_usage"]
+    return SkillUsageResponse(
+        range=range_,
+        since=since.isoformat().replace("+00:00", "Z"),
+        rows=[SkillUsageRow(**row) for row in rows[:limit]],
+        has_more=len(rows) > limit,
+    )
+
+
 @router.get("/metrics", response_model=UsageMetricsResponse)
 @_bounded_usage_metric_read
 async def get_usage_metrics(

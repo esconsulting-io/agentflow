@@ -529,9 +529,10 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_rejects_incomplete_selection_instead_of_returning_tenant_totals(authed_client):
+@pytest.mark.parametrize("path", ["/metrics", "/metrics/skills"])
+async def test_usage_metrics_rejects_incomplete_selection_instead_of_returning_tenant_totals(authed_client, path):
     async with authed_client as client:
-        response = await client.get("/api/v1/admin/usage/metrics", headers={"x-agentflow-scope-type": "hq"})
+        response = await client.get(f"/api/v1/admin/usage{path}", headers={"x-agentflow-scope-type": "hq"})
     assert response.status_code == 403
     assert response.json()["code"] == "permission_denied"
     assert response.json()["detail"] == "Budget scope headers must identify one complete selected scope."
@@ -550,6 +551,8 @@ async def test_usage_metrics_rejects_non_admin_users(non_admin_client):
             },
         )
         assert comparison.status_code == 403, comparison.text
+        skills = await client.get("/api/v1/admin/usage/metrics/skills")
+        assert skills.status_code == 403, skills.text
 
 
 @pytest.mark.asyncio
@@ -1763,3 +1766,219 @@ async def test_usage_metrics_entity_history_respects_ranking_utc_days_and_query_
     ]
     volume = "requests" if part_type is None else "calls"
     assert [row[volume] for row in rows] == [2, *[1] * (min(entity_count, 10) - 1)]
+
+
+@pytest.mark.asyncio
+async def test_skill_usage_separates_operations_files_outcomes_and_paginates(authed_client):
+    """A load attempt must not become a read when it failed, was denied, or only searched/listed."""
+    from framework.database.migration_models import ConversationPart
+    from framework.services.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
+
+    now = datetime.now(timezone.utc)
+    conversation = f"skill-usage-{uuid.uuid4().hex}"
+    agent = "usage_metrics_agent_skill"
+    await _insert_agent(agent_id=agent, agent_name="Skill usage")
+    await _insert_conversation(
+        conversation_id=conversation, user_id=canonical_test_user_id("skill-admin"), agent_id=agent, created_at=now
+    )
+    parts = []
+    cases = [
+        ({"skill_name": "brand"}, "completed", None),
+        ({"skill_name": "brand", "file_path": "references/voice.md"}, "completed", None),
+        ({"skill_name": "brand", "file_path": "references/voice.md"}, "failed", None),
+        ({"skill_name": "brand", "action": "list", "file_path": "references"}, "completed", None),
+        ({"skill_name": "brand", "action": "search", "query": "voice"}, "completed", None),
+        ({"skill_name": "brand", "action": "search", "query": "voice"}, "failed", None),
+        ({"skill_name": "brand"}, "cancelled", None),
+        ({"skill_name": "brand"}, "running", None),
+        ({"skill_name": "brand"}, "completed", {"executed": False}),
+        ({"skill_name": "removed-skill"}, "completed", None),
+        ({}, "failed", None),
+    ]
+    for index, (inputs, status, output) in enumerate(cases):
+        part_id = f"skill-request-{uuid.uuid4().hex}"
+        parts.append(
+            ConversationPart(
+                id=part_id,
+                conversation_id=conversation,
+                seq=index * 2,
+                part_type="tool_request",
+                tool_name="load_skill",
+                input_data=inputs,
+                status=status,
+                started_at=_naive_utc(now),
+            )
+        )
+        if output is not None:
+            parts.append(
+                ConversationPart(
+                    id=part_id + EXECUTION_RESPONSE_PART_ID_SUFFIX,
+                    conversation_id=conversation,
+                    seq=index * 2 + 1,
+                    part_type="tool_response",
+                    tool_name="load_skill",
+                    output_data=output,
+                    status="completed",
+                    started_at=_naive_utc(now),
+                )
+            )
+    parts.extend(
+        [
+            ConversationPart(
+                id=uuid.uuid4().hex,
+                conversation_id=conversation,
+                seq=100,
+                part_type="tool_request",
+                tool_name="load_skill",
+                input_data={"skill_name": "old"},
+                status="completed",
+                started_at=_naive_utc(now - timedelta(days=40)),
+            ),
+            ConversationPart(
+                id=uuid.uuid4().hex,
+                conversation_id=conversation,
+                seq=101,
+                part_type="tool_request",
+                tool_name="different_tool",
+                input_data={"skill_name": "other"},
+                status="completed",
+                started_at=_naive_utc(now),
+            ),
+        ]
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        session.add_all(parts)
+        await session.commit()
+    # The count stays one SQL round trip for both one bundle and all file rows.
+    from sqlalchemy import event
+
+    statements = []
+
+    def record_statement(_conn, _cursor, statement, _params, _context, _many):
+        if "WITH skill_calls AS" in statement:
+            statements.append(statement)
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", record_statement)
+    try:
+        async with authed_client as client:
+            response = await client.get("/api/v1/admin/usage/metrics/skills", params={"range": "30d", "limit": 1})
+            assert response.status_code == 200, response.text
+            assert response.json()["has_more"] is True
+            assert response.json()["rows"] == [
+                {
+                    "skill_name": "brand",
+                    "file_path": None,
+                    "calls": 9,
+                    "successful_reads": 2,
+                    "failed_calls": 2,
+                    "listings": 1,
+                    "searches": 1,
+                    "other_calls": 3,
+                }
+            ]
+            files = await client.get(
+                "/api/v1/admin/usage/metrics/skills", params={"range": "30d", "skill_name": "brand"}
+            )
+            assert files.status_code == 200, files.text
+            assert files.json()["rows"] == [
+                {
+                    "skill_name": "brand",
+                    "file_path": "SKILL.md",
+                    "calls": 4,
+                    "successful_reads": 1,
+                    "failed_calls": 0,
+                    "listings": 0,
+                    "searches": 0,
+                    "other_calls": 3,
+                },
+                {
+                    "skill_name": "brand",
+                    "file_path": "references/voice.md",
+                    "calls": 2,
+                    "successful_reads": 1,
+                    "failed_calls": 1,
+                    "listings": 0,
+                    "searches": 0,
+                    "other_calls": 0,
+                },
+            ]
+            rest = await client.get("/api/v1/admin/usage/metrics/skills", params={"range": "30d", "offset": 1})
+            assert [(row["skill_name"], row["failed_calls"]) for row in rest.json()["rows"]] == [
+                ("removed-skill", 0),
+                (None, 1),
+            ]
+            assert rest.json()["has_more"] is False
+            empty = await client.get(
+                "/api/v1/admin/usage/metrics/skills", params={"range": "30d", "skill_name": "missing"}
+            )
+            assert empty.json()["rows"] == []
+            assert empty.json()["has_more"] is False
+        assert len(statements) == 4
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", record_statement)
+
+
+@pytest.mark.asyncio
+async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_requests(authed_client, monkeypatch):
+    from framework.database.migration_models import ConversationPart
+
+    now = datetime.now(timezone.utc)
+    agent = "usage_metrics_agent_skill_scope"
+    await _insert_agent(agent_id=agent, agent_name="Scoped skills")
+    subject = BudgetSubject(provider="fabrikam", subjectType="account", subjectId="selected")
+    context = BudgetContext(provider="fabrikam", funderSubject=subject, attributionSubject=subject)
+    selected_partition = canonical_scope_partition(
+        TENANT, [{"provider": "fabrikam", "scopeType": "account", "scopeId": "selected"}]
+    )
+    other_partition = canonical_scope_partition(
+        TENANT, [{"provider": "fabrikam", "scopeType": "account", "scopeId": "other"}]
+    )
+    entitlement = BudgetReportingEntitlement.for_attribution_subjects(
+        (subject,),
+        conversation_scope_partition_keys=(selected_partition,),
+    )
+
+    async def selected_entitlement(*_args):
+        return entitlement
+
+    monkeypatch.setattr(usage_endpoints, "_reporting_entitlement", selected_entitlement)
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        usage_endpoints.resolve_scoped_budget_principal,
+        lambda: authenticated_principal_fixture(
+            user_id=canonical_test_user_id("dev|local-dev-user"),
+            tenant_name=TENANT,
+        ).model_copy(update={"runtime_budget_context": context}),
+    )
+    db = await get_database()
+    for partition in (selected_partition, other_partition):
+        conversation = f"skill-scope-{uuid.uuid4().hex}"
+        await _insert_conversation(
+            conversation_id=conversation,
+            user_id=canonical_test_user_id("skill-admin"),
+            agent_id=agent,
+            created_at=now,
+            partition=partition,
+        )
+        async with db.async_session_factory() as session:
+            session.add(
+                ConversationPart(
+                    id=uuid.uuid4().hex,
+                    conversation_id=conversation,
+                    seq=1,
+                    part_type="tool_request",
+                    tool_name="load_skill",
+                    input_data={"skill_name": "brand"},
+                    status="completed",
+                    started_at=_naive_utc(now),
+                )
+            )
+            await session.commit()
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/metrics/skills")
+        assert response.status_code == 200, response.text
+        assert response.json()["rows"][0]["successful_reads"] == 1
+        for params in ({"range": "bad"}, {"limit": 101}, {"offset": -1}, {"skill_name": ""}):
+            invalid = await client.get("/api/v1/admin/usage/metrics/skills", params=params)
+            assert invalid.status_code == 422, invalid.text
