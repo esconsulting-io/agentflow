@@ -8,7 +8,7 @@ interface. Set ``blocking=False`` at the call site to run in the background
 
 Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 - ``role = ExecutionType.SUB_AGENT`` (dispatch discriminator)
-- tool-call ``args_schema`` (handoff payload plus model/reasoning-effort/blocking/response-shaping controls)
+- tool-call ``args_schema`` (handoff payload plus blocking/response-shaping controls)
 - ``execute_as_tool()`` adapter that unpacks those fields and calls ``run()``
 - ``parent_agent_id`` for multi-agent attribution
 """
@@ -22,7 +22,7 @@ from datetime import datetime
 from enum import Enum
 from functools import cached_property, lru_cache
 import json
-from typing import Annotated, Any, ClassVar, TypeAlias, cast
+from typing import Annotated, Any, ClassVar, cast
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, create_model, model_validator
@@ -33,7 +33,7 @@ from framework.artifacts.defaults import ProgressPhrase
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue, normalize_supported_model_id
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -56,13 +56,10 @@ logger = get_logger()
 
 # Controls only calling code sets, as ``execute_as_tool`` keyword arguments. They are not tool-call arguments:
 # the tool schema does not declare them and refuses a call or an approval edit that supplies one. ``reasoning`` is
-# the structured intent the framework derives from the ``reasoning_effort`` argument.
-_CALLER_ONLY_CONTROL_FIELD_NAMES = frozenset({"temperature", "reasoning", "include_reasoning"})
-# The tool-call arguments a workspace admin may fix on a sub-agent.
-SUB_AGENT_LOCKABLE_ARGUMENT_NAMES = frozenset({"model", "reasoning_effort"})
-
-
-_OptionalModelArgument: TypeAlias = JsonSchemaModelArgument | None
+# a structured intent accepted by deliberate internal callers such as Model Council.
+_CALLER_ONLY_CONTROL_FIELD_NAMES = frozenset(
+    {"model", "reasoning_effort", "temperature", "reasoning", "include_reasoning"}
+)
 
 
 def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:
@@ -77,28 +74,6 @@ _VERBOSITY_OPTION_TYPE = _string_option_enum("SubAgentVerbosityOption", VERBOSIT
 def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
     """The controls a sub-agent tool call accepts as arguments."""
     return {
-        "model": (
-            _OptionalModelArgument,
-            Field(
-                default=None,
-                description=(
-                    "Chat model id to run this sub-agent on. Omit it to use the sub-agent's default model; set it "
-                    "only when the task clearly calls for a different model. Call list_models to see the models "
-                    "you can choose."
-                ),
-            ),
-        ),
-        "reasoning_effort": (
-            ReasoningEffortValue | None,
-            Field(
-                default=None,
-                description=(
-                    "Reasoning effort for this run; 'none' turns reasoning off. Omit it to use the sub-agent's "
-                    "default; set it only when the task clearly calls for deeper or lighter reasoning. list_models "
-                    "shows the efforts each model supports."
-                ),
-            ),
-        ),
         "voice": (
             _VOICE_OPTION_TYPE | None,
             Field(

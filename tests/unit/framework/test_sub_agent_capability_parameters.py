@@ -138,14 +138,12 @@ class TestSubAgentCapabilityParameters:
         assert matching_tools[0].approval_config.enabled is True
         assert matching_tools[0].approval_config.timeout_seconds == 120
 
-    def test_sub_agent_default_schema_offers_model_and_effort_but_no_caller_only_control(self):
+    def test_sub_agent_default_schema_keeps_model_and_reasoning_agent_owned(self):
         sub = CapabilitySubAgentForTest()
 
-        for caller_only in ("temperature", "reasoning", "include_reasoning"):
+        for caller_only in ("model", "reasoning_effort", "temperature", "reasoning", "include_reasoning"):
             assert caller_only not in sub.args_schema.model_fields
             assert caller_only not in sub.input_schema_openai["properties"]
-        assert "list_models" in sub.input_schema_openai["properties"]["model"]["description"]
-        assert "list_models" in sub.input_schema_openai["properties"]["reasoning_effort"]["description"]
         assert Draft202012Validator(sub.input_schema_openai["properties"]["voice"]).is_valid(None)
         assert sub.input_schema_openai["properties"]["voice"]["anyOf"][0]["enum"] == [
             "default",
@@ -243,8 +241,6 @@ class TestSubAgentCapabilityParameters:
         assert set(schema["properties"]) == {
             "account_id",
             "action",
-            "model",
-            "reasoning_effort",
             "voice",
             "style",
             "verbosity",

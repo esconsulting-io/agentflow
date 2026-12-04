@@ -576,7 +576,8 @@ class TestInitialSeqPropagation:
         assert payload["frequency_penalty"] == 0.1
         assert payload["presence_penalty"] == -0.4
         # The call names no effort and the parent's reasoning is never inherited.
-        assert payload["reasoning"] is None
+        assert "reasoning" not in payload
+        assert "model" not in payload
         assert "reasoning_effort" not in payload
         assert payload["persist_trace_phases"] is True
         assert payload["voice"] == "friendly"
@@ -948,7 +949,6 @@ class TestInitialSeqPropagation:
             ),
         ):
             await process_sub_agent_job(
-                locked_arguments={},
                 job_id="job_seq_forwarding",
                 sub_agent=sub,
                 raw_args='{"message":"hello","blocking":false}',
@@ -965,13 +965,11 @@ class TestInitialSeqPropagation:
                 top_p=0.9,
                 frequency_penalty=0.2,
                 presence_penalty=-0.2,
-                reasoning={"mode": "effort", "effort": "low"},
                 show_reasoning=False,
                 voice="professional",
                 style="step-by-step",
                 verbosity="high",
                 persist_trace_phases=True,
-                requested_arguments=None,
             )
 
         assert SeqCapturingBatchSub.captured_initial_seq == 777
@@ -980,7 +978,7 @@ class TestInitialSeqPropagation:
         assert SeqCapturingBatchSub.captured_kwargs.get("top_p") == 0.9
         assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty") == 0.2
         assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty") == -0.2
-        assert SeqCapturingBatchSub.captured_kwargs.get("reasoning") == ReasoningConfig(mode="effort", effort="low")
+        assert SeqCapturingBatchSub.captured_kwargs.get("reasoning") is None
         assert "reasoning_effort" not in SeqCapturingBatchSub.captured_kwargs
         assert SeqCapturingBatchSub.captured_kwargs.get("show_reasoning") is False
         assert SeqCapturingBatchSub.captured_kwargs.get("verbosity") == "high"

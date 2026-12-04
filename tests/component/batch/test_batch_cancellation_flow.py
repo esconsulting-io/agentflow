@@ -232,7 +232,6 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()) as complete_part,
     ):
         await process_sub_agent_job(
-            locked_arguments={},
             job_id="sub_agent_job_skip",
             sub_agent=sub_agent,
             raw_args="{}",
@@ -245,7 +244,6 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
             scoped_history=[],
             depth=1,
             request_context=None,
-            requested_arguments=None,
         )
 
     assert sub_agent.called is False
@@ -255,7 +253,7 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
     complete_part.assert_not_awaited()
 
 
-async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invalid():
+async def test_process_sub_agent_job_cleans_up_registration_when_trace_flag_is_invalid():
     sub_agent = _NeverRunTool()
     cancellation_token = asyncio.Event()
 
@@ -264,11 +262,11 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
             "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        pytest.raises(ValueError, match="Unsupported background sub-agent model override"),
+        pytest.raises(ValueError, match="persist_trace_phases must be a boolean"),
     ):
         await process_sub_agent_job(
-            locked_arguments={},
             job_id="sub_agent_job_invalid_model",
+            persist_trace_phases="invalid",  # type: ignore[arg-type]
             sub_agent=sub_agent,
             raw_args="{}",
             tool_call_id="sub_call_invalid_model",
@@ -279,9 +277,7 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
             root_call_id="root_1",
             scoped_history=[],
             depth=1,
-            model="not-a-supported-model",
             request_context=None,
-            requested_arguments=None,
         )
 
     register_mock.assert_awaited_once_with("sub_agent_job_invalid_model", require_distributed=True)
@@ -431,7 +427,6 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
         patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_sub_agent_job(
-            locked_arguments={},
             job_id="sub_agent_job_cancelled",
             sub_agent=sub_agent,
             raw_args="{}",
@@ -444,7 +439,6 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
             scoped_history=[],
             depth=1,
             request_context=None,
-            requested_arguments=None,
         )
 
     register_mock.assert_awaited_once_with("sub_agent_job_cancelled", require_distributed=True)

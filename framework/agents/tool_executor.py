@@ -23,11 +23,6 @@ from framework.agents.history_rebuilder import (
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
 from framework.agents.message_seq import SEQ_KEY, message_seq
-from framework.agents.sub_agent_model_choice import (
-    SubAgentRunChoice,
-    resolve_sub_agent_run_choice,
-    with_recorded_request,
-)
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
@@ -130,7 +125,7 @@ from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
-from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments, shown_locked_arguments
+from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
@@ -870,7 +865,6 @@ async def _consume_runner_events(
     emit_synthetic_progress: bool,
     event_timeout: float | None,
     persist_foreground_interaction: Callable[[Event, ExecutionContext], None],
-    sub_agent_run_choice: SubAgentRunChoice | None,
     tool_request_seq: int | None = None,
     runner_start_phase: TracePhase | None = None,
 ) -> _RunnerConsumptionResult:
@@ -975,10 +969,6 @@ async def _consume_runner_events(
                 event_with_seq = dataclasses.replace(event, seq=context.next_seq())
             if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
                 tool_result_artifact_ids(event_with_seq.content.get("result"))
-            if sub_agent_run_choice is not None:
-                event_with_seq = with_recorded_request(
-                    event_with_seq, call_id=tool_call_id, recorded=sub_agent_run_choice.recorded_metadata()
-                )
 
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
             if event_with_seq.starts_user_interaction_wait:
@@ -2395,7 +2385,6 @@ class ToolExecutor:
                     "request_context": batch.request_context.to_payload()
                     if batch.request_context is not None
                     else None,
-                    "model": batch.params.model,
                     "temperature": batch.params.temperature,
                     "max_tokens": batch.params.max_tokens,
                     "top_p": batch.params.top_p,
@@ -2836,7 +2825,6 @@ class ToolExecutor:
         tool_call_id: str,
         raw_args: str,
         tool_args: dict[str, Any],
-        locked_arguments: dict[str, Any],
         sub_agent_control_field_names: frozenset[str],
         start_part_coro: Any | None,
         execution_part_started: bool,
@@ -2845,11 +2833,9 @@ class ToolExecutor:
         Callable[[], Any],
         dict[str, Any],
         asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None,
-        SubAgentRunChoice,
     ]:
         """Resolve a sub-agent dispatch: in-process runner factory, background
-        job ``extra_config`` payload, the deferred setup task, and the model and
-        reasoning effort the run was asked to use.
+        job ``extra_config`` payload and the deferred setup task.
 
         Pulled out of ``_run_single_tool`` so that method has one runner-factory
         assignment site (no ``make_runner`` redeclaration) and a flatter body.
@@ -2860,8 +2846,6 @@ class ToolExecutor:
                 f"Sub-agent depth limit ({SUB_AGENT_MAX_DEPTH}) exceeded — "
                 f"possible recursive delegation cycle involving '{tool_name}'"
             )
-        # Refuse an unusable model or effort before any sub-agent scope row is written.
-        run_choice = await resolve_sub_agent_run_choice(sub_agent, tool_args, locked_arguments, tool_name=tool_name)
         # Write the delegated query as a user part inside the sub-agent scope.
         delegated_query = sub_agent._extract_message_from_tool_input(raw_args)
         # Prior sub-agent memory comes only from finished invocations, so a
@@ -2923,8 +2907,7 @@ class ToolExecutor:
             delegated_query_started_at=delegated_query_started_at,
         )
 
-        # The child runs on the model and reasoning effort the call asked for, else
-        # its own configuration; the parent run's model and reasoning never reach it.
+        # Delegation uses the child's own model and reasoning configuration.
         # The parent run's explicit sampling overrides remain available to it.
         tool_overrides = resolve_sub_agent_tool_overrides(tool_args, sub_agent_control_field_names)
         # Narrow inherited tools, preserving the worker's separately authorized background capabilities.
@@ -2944,11 +2927,6 @@ class ToolExecutor:
         sa_style_override = tool_overrides.style
         sa_verbosity_override = tool_overrides.verbosity
 
-        logger.debug(
-            f"Sub-agent '{tool_name}' resolved: model={run_choice.model}, "
-            f"reasoning={run_choice.reasoning} (call_id={tool_call_id})"
-        )
-
         blocking_dispatch_kwargs = {
             "message": raw_args,
             "call_id": tool_call_id,
@@ -2961,8 +2939,8 @@ class ToolExecutor:
             "conversation_history": scoped_history,
             "initial_seq": child_initial_seq,
             "seq_block_end": child_seq_block_end,
-            "model": run_choice.model,
-            "reasoning": run_choice.reasoning,
+            "model": None,
+            "reasoning": None,
             "temperature": batch.params.temperature,
             "max_tokens": batch.params.max_tokens,
             "top_p": batch.params.top_p,
@@ -2999,10 +2977,6 @@ class ToolExecutor:
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "seq_block_end": child_seq_block_end,
-            "model": run_choice.model,
-            "reasoning": run_choice.reasoning.model_dump(mode="json") if run_choice.reasoning is not None else None,
-            # What the call asked for, recorded beside what the background run reports it ran on.
-            "requested_arguments": dict(run_choice.requested),
             "temperature": batch.params.temperature,
             "max_tokens": batch.params.max_tokens,
             "top_p": batch.params.top_p,
@@ -3025,15 +2999,12 @@ class ToolExecutor:
         def make_runner() -> Any:
             return sub_agent.execute_as_tool(**blocking_dispatch_kwargs)
 
-        return make_runner, dispatch_extra_config, sub_agent_setup_task, run_choice
+        return make_runner, dispatch_extra_config, sub_agent_setup_task
 
     async def _filled_arguments(self, prepared: _PreparedToolCall, tool_args: dict[str, Any]) -> dict[str, Any]:
-        """The values the framework fills into a call: a plain tool's locks and resolved defaults, or the values a
-        workspace fixed on a sub-agent (an unset sub-agent argument keeps the sub-agent's own configuration)."""
-        if prepared.tool_obj is None:
+        """A plain tool's locks and resolved defaults; delegated agents have no framework-filled arguments."""
+        if prepared.tool_obj is None or prepared.is_sub_agent:
             return {}
-        if prepared.is_sub_agent:
-            return shown_locked_arguments(prepared.locked_arguments)
         return await framework_filled_arguments(prepared.tool_obj, tool_args, prepared.locked_arguments)
 
     async def _build_tool_runner(
@@ -3191,7 +3162,6 @@ class ToolExecutor:
         result_cache_duration_ms: int | None = None
         execution_started_at: datetime | None = None
         emit_synthetic_terminal_progress = False
-        sub_agent_run_choice: SubAgentRunChoice | None = None
 
         async def _emit_terminal_error_once(event: Event) -> None:
             # A single call_id must yield at most one terminal ERROR. Both the
@@ -3451,8 +3421,6 @@ class ToolExecutor:
                                 cached_meta["models_used"] = runner_consumption_result.models_used
                                 if runner_consumption_result.reasoning_effort is not None:
                                     cached_meta["primary_reasoning_effort"] = runner_consumption_result.reasoning_effort
-                            if sub_agent_run_choice is not None:
-                                cached_meta.update(sub_agent_run_choice.recorded_metadata())
                             if cached_summary is not None:
                                 cached_meta[CACHED_TOOL_RESULT_KEY] = cached_summary
                             # Outbox the write so it survives a process kill between
@@ -3805,7 +3773,6 @@ class ToolExecutor:
                             make_runner,
                             dispatch_extra_config,
                             sub_agent_setup_task,
-                            sub_agent_run_choice,
                         ) = await self._build_sub_agent_runner(
                             batch,
                             sub_agent=tool_obj,
@@ -3813,7 +3780,6 @@ class ToolExecutor:
                             tool_call_id=tool_call_id,
                             raw_args=raw_args,
                             tool_args=tool_args,
-                            locked_arguments=locked_arguments,
                             sub_agent_control_field_names=sub_agent_control_field_names,
                             start_part_coro=_start_part_coro,
                             execution_part_started=execution_part_started,
@@ -3900,7 +3866,6 @@ class ToolExecutor:
                     "event_timeout": _event_timeout,
                     "persist_foreground_interaction": self._persist_foreground_interaction,
                     "tool_request_seq": tool_request_seq,
-                    "sub_agent_run_choice": sub_agent_run_choice,
                 }
                 if is_sub_agent and batch.trace_parent_call_id is not None:
                     runner_start_phase = TracePhase.start(

@@ -100,7 +100,6 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
     resolved_agent_llm_config,
 )
-from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
 from framework.tools.assignment import ToolAssignmentOverrides
 
 router = APIRouter(tags=["agents"])
@@ -191,12 +190,6 @@ class AgentDetail(AgentSummary):
     style: ResponseStyle
     verbosity: ResponseVerbosity
     require_approval: bool = Field(description="Whether a parent's delegation to this agent requires approval.")
-    locked_arguments: dict[str, Any] = Field(
-        description=(
-            "The delegation arguments (model, reasoning_effort) a workspace admin fixed on this sub-agent: hidden "
-            "from delegating agents and filled with these values. Empty for a reader who is not a tenant admin."
-        )
-    )
     animation_type: str | None
 
 
@@ -271,7 +264,6 @@ class AgentCreateRequest(_AgentSettings):
         description="Recent user messages retained verbatim at compaction; 0 retains none.",
     )
     additional_context: dict[str, Any] | None = None
-    locked_arguments: dict[str, Any] = Field(default_factory=dict)
     sub_agent_ids: list[str] = Field(default_factory=list)
     tool_assignment_overrides: dict[str, ToolAssignmentOverrides] = Field(default_factory=dict)
     voice: ResponseVoice = "default"
@@ -388,13 +380,6 @@ class AgentUpdateRequest(_AgentSettings):
     additional_context: dict[str, Any] | SkipJsonSchema[None] = None
     max_turns: int | SkipJsonSchema[None] = None
     require_approval: StrictBool | SkipJsonSchema[None] = None
-    locked_arguments: dict[str, Any] | SkipJsonSchema[None] = Field(
-        default=None,
-        description=(
-            "The whole map of delegation arguments to fix on this sub-agent ({} fixes none). Only model and "
-            "reasoning_effort can be fixed, a fixed model must be enabled in the workspace."
-        ),
-    )
     voice: ResponseVoice | SkipJsonSchema[None] = None
     style: ResponseStyle | SkipJsonSchema[None] = None
     verbosity: ResponseVerbosity | SkipJsonSchema[None] = None
@@ -612,7 +597,6 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
         style=config.style,
         verbosity=config.verbosity,
         require_approval=_requires_delegation_approval(config),
-        locked_arguments=(config.metadata or {}).get(LOCKED_ARGUMENTS_KEY, {}) if is_admin else {},
         animation_type=(config.metadata or {}).get("animation_type"),
     )
 
@@ -752,7 +736,6 @@ async def _create_agent(
             max_turns=request.max_turns,
             keep_messages=request.keep_messages,
             additional_context=request.additional_context,
-            locked_arguments=request.locked_arguments,
             sub_agent_ids=request.sub_agent_ids,
             tool_assignment_overrides=request.tool_assignment_overrides,
             expected_tool_ids=expected_tool_ids,

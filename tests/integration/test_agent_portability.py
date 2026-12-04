@@ -39,7 +39,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
-async def portable_api(processing_tenant):
+async def portable_api(processing_tenant, monkeypatch):
+    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     from app.asgi import reasoning_not_supported_handler
     from framework.llm.reasoning import ReasoningNotSupportedError
 
@@ -162,7 +165,6 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         max_turns=0,
         keep_messages=9,
         additional_context={"instructions": ["Keep the context intact"]},
-        locked_arguments={"reasoning_effort": "low"},
         animation_type="pulse",
         require_approval=True,
         prompt_chips=[
@@ -177,7 +179,7 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
             tools[0]: {"require_approval": True, "approval_timeout": 60, "execution_timeout": 29}
         },
     )
-    assert source["locked_arguments"] == {"reasoning_effort": "low"}
+    assert "locked_arguments" not in source
     assert source["animation_type"] == "pulse"
     assert source["keep_messages"] == 9
     snapshot = await capture_configuration(source["id"], owner.user_id)
@@ -229,7 +231,7 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
     imported_id = response.json()["id"]
     detail = await client.get(f"/api/v1/agents/{imported_id}")
     assert detail.status_code == 200, detail.text
-    assert detail.json()["locked_arguments"] == {"reasoning_effort": "low"}
+    assert "locked_arguments" not in detail.json()
     assert detail.json()["animation_type"] == "pulse"
     assert detail.json()["keep_messages"] == 9
     readback = await client.get(f"/api/v1/agents/{imported_id}/export")

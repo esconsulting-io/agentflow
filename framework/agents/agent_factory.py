@@ -14,7 +14,6 @@ from sqlalchemy import text
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.agents.sub_agent_model_choice import configured_sub_agent_locked_arguments
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.approval_models import ApprovalConfig
@@ -530,17 +529,7 @@ class AgentFactory:
                 if not parent_agent.tool_manager.has_tool_id(child_id):
                     if not isinstance(sub_agent, SubAgent):
                         raise TypeError(f"Agent '{sub_agent.name}' is not a sub-agent")
-                    try:
-                        locked_arguments = configured_sub_agent_locked_arguments(sub_agent)
-                    except ValueError as e:
-                        # Invalid stored locks fail closed for this sub-agent only, as an invalid tool policy does.
-                        logger.error(
-                            f"Disabled sub-agent '{sub_agent.name}' for agent {parent_id} because its fixed "
-                            f"arguments are invalid: {e}"
-                        )
-                        continue
                     parent_agent.register_sub_agent(sub_agent)
-                    parent_agent.tool_manager.set_locked_arguments(sub_agent.name, locked_arguments)
                 parent_agent._sub_agents_cache[child_id] = sub_agent
                 logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{parent_agent.name}'")
 

@@ -168,3 +168,8 @@ agent is not chatted with, run, delegated to, or assignable as a sub-agent; Main
 | `pyproject.toml` | Ruff + pytest configuration |
 | `.pre-commit-config.yaml` | Pre-commit hooks (ruff, bandit, detect-private-key) |
 | `docker-compose.yml` | Services: API, Redis, PostgreSQL, Nginx, DataDog |
+
+Delegated agents use their own saved model and reasoning configuration through the same tenant model resolution as
+direct runs. Delegation tool arguments and approval edits cannot select a model or reasoning effort. Agent settings
+have one model/reasoning pair; there is no separate delegation lock. Deliberate internal execution, such as Model
+Council member calls, can still supply an explicit model through the Python execution API.

@@ -642,7 +642,6 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
         try:
             sub_agent = FakeSubAgent()
             runner = processor._approved_sub_agent_runner(
-                locked_arguments={},
                 sub_agent=sub_agent,
                 approval_config=ApprovalConfig(timeout_seconds=30),
                 tool_args={"message": "go"},
@@ -720,7 +719,6 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
     monkeypatch.setattr(processor, "_execute_background_job", _execute_background_job)
 
     await processor.process_sub_agent_job(
-        locked_arguments={},
         job_id="job-bg",
         sub_agent=sub_agent,
         raw_args='{"message":"go","blocking":false,"temperature":0.2,"voice":"friendly"}',
@@ -734,7 +732,6 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
         depth=1,
         temperature=0.9,
         voice="candid",
-        requested_arguments=None,
     )
 
     # ``temperature`` is no longer a tool-call argument: a job stored with one runs with its saved temperature.

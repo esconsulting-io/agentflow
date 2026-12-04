@@ -192,7 +192,7 @@ async def list_agent_catalog(
                            (SELECT COALESCE(json_object_agg(key, value), '{}'::json)
                             FROM json_each(a.extra_metadata)
                             WHERE key IN ('label', 'icon_color', 'require_approval')
-                               OR (a.id = :detail_agent_id AND key IN ('animation_type', 'locked_arguments')))
+                               OR (a.id = :detail_agent_id AND key = 'animation_type'))
                            ELSE a.extra_metadata END AS metadata,
                        COALESCE(t.tool_rows, '[]'::jsonb) AS tool_rows,
                        COALESCE(k.kb_count, 0) AS kb_count,

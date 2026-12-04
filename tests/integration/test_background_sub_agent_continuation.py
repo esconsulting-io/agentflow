@@ -187,7 +187,6 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
                 # The approval card reaches the chat owner; this harness has no live client or delegated principal.
                 monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
                 async for event in _approved_sub_agent_runner(
-                    locked_arguments={},
                     sub_agent=child,
                     approval_config=ApprovalConfig(timeout_seconds=30),
                     tool_args=_stored_sub_agent_arguments(child, tool_name="Counter", raw_args=config["raw_args"]),
@@ -416,7 +415,6 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
             assert accepted["task_id"] == job_id
             resumed = (await get_status(successor_id))["metadata"]["config"]
             async for event in _approved_sub_agent_runner(
-                locked_arguments={},
                 sub_agent=child,
                 approval_config=ApprovalConfig(timeout_seconds=30),
                 tool_args=_stored_sub_agent_arguments(child, tool_name="Counter", raw_args=resumed["raw_args"]),
@@ -432,16 +430,16 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
                 continuation_message=resumed["continuation_message"],
             ):
                 if event.type == EventType.APPROVAL_REQUIRED:
-                    # ``model`` is a delegation argument; stored ``reasoning`` and ``completion_mode`` are left out.
-                    assert set(event.content["arguments"]) == {"message", "blocking", "model"}
+                    # Retired model/reasoning controls stay out of approval and execution.
+                    assert set(event.content["arguments"]) == {"message", "blocking"}
                     await get_approval_manager().respond_to_approval(
                         event.content["id"], ApprovalStatus.APPROVED, user_id
                     )
 
         (run,) = child.runs
-        assert (run["input"], run["model"], run["reasoning"]) == ("Finish round 6", "openai/gpt-5.4-mini", None)
+        assert (run["input"], run["model"], run["reasoning"]) == ("Finish round 6", None, None)
         persisted = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
-        assert persisted.input_data == {"message": "Count to six", "blocking": False, "model": "openai/gpt-5.4-mini"}
+        assert persisted.input_data == {"message": "Count to six", "blocking": False}
     finally:
         await _delete_owned_job_after_drain(successor_id)
         await _delete_owned_job_after_drain(job_id)
@@ -536,7 +534,6 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
         assert json.loads(resumed["raw_args"]) == stored_arguments
         await process_sub_agent_job(
             successor_id,
-            locked_arguments={},
             sub_agent=child,
             raw_args=resumed["raw_args"],
             continuation_message=resumed["continuation_message"],
@@ -550,7 +547,6 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
             selected_tools=resumed["selected_tools"],
             depth=resumed["depth"],
             initial_seq=resumed.get("initial_seq"),
-            requested_arguments=None,
         )
 
         (run,) = child.runs

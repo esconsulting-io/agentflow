@@ -75,44 +75,11 @@ from framework.services.prompt_config_service import (
     invalidate_prompt_block_caches,
     require_prompt_cache_tenant_name,
 )
-from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
-
-
-async def _validated_sub_agent_locks(agent: AgentConfig, locked_arguments: object, *, session: AsyncSession) -> dict:
-    """The arguments a workspace fixes on sub-agent ``agent``, as its tool-call arguments validate them.
-
-    Raises:
-        ValueError: ``agent`` is not a sub-agent, an argument is not one a workspace may fix on it, a value does not
-            validate, or a fixed model is not enabled in the workspace.
-    """
-    from framework.agents.sub_agent import SUB_AGENT_LOCKABLE_ARGUMENT_NAMES, SubAgent, SubAgentArguments
-    from framework.agents.sub_agent_model_choice import sub_agent_locked_arguments
-    from framework.database.connection import get_current_tenant
-    from framework.tools.argument_locks import require_enabled_model_locks
-
-    implementation: type = SubAgent
-    if agent.is_system_agent:
-        AgentFactory.ensure_implementations_registered()
-        implementation = AgentFactory.list_implementations()[agent.name]
-    if not issubclass(implementation, SubAgent):
-        raise AgentConfigurationConflict(
-            f"Agent '{agent.name}' is not a sub-agent; only a sub-agent's arguments can be fixed"
-        )
-    owner = SubAgentArguments(implementation, agent.name)
-    fixed = sub_agent_locked_arguments(
-        owner, locked_arguments, lockable=SUB_AGENT_LOCKABLE_ARGUMENT_NAMES & owner.control_field_names
-    )
-    if fixed:
-        tenant_id = get_current_tenant()
-        if tenant_id is None:
-            raise LookupError("Saving a sub-agent's fixed arguments requires a tenant context")
-        await require_enabled_model_locks(owner, fixed, tenant_id=tenant_id, session=session)
-    return fixed
 
 
 class InvalidPromptCompositionError(ValueError):
@@ -555,7 +522,6 @@ class AgentConfigurationService:
         max_turns: int | None = None,
         keep_messages: int = DEFAULT_KEEP_MESSAGES,
         additional_context: dict[str, Any] | None = None,
-        locked_arguments: dict[str, Any] | None = None,
         sub_agent_ids: list[str] | None = None,
         tool_assignment_overrides: dict[str, ToolAssignmentOverrides] | None = None,
         expected_tool_ids: list[str] | None = None,
@@ -739,14 +705,6 @@ class AgentConfigurationService:
                 await require_agent_catalog_read_access(
                     session, audit_principal, skill_ids=validated_skill_ids, artifact_type_ids=validated_artifact_ids
                 )
-            if locked_arguments is not None:
-                try:
-                    metadata[LOCKED_ARGUMENTS_KEY] = await _validated_sub_agent_locks(
-                        agent_config, locked_arguments, session=session
-                    )
-                except ValueError as exc:
-                    raise AgentConfigurationConflict(str(exc)) from exc
-                agent_config.metadata = metadata
             if source_agent is not None:
                 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
 
@@ -991,10 +949,6 @@ class AgentConfigurationService:
             agent = locked
             if expected_revision is not None and agent.revision != expected_revision:
                 raise AgentDefinitionRevisionConflict(agent.revision)
-            if LOCKED_ARGUMENTS_KEY in metadata:
-                metadata[LOCKED_ARGUMENTS_KEY] = await _validated_sub_agent_locks(
-                    agent, metadata[LOCKED_ARGUMENTS_KEY], session=session
-                )
             if updates or metadata:
                 updated = await db.update_agent_configuration_in_session(
                     session,

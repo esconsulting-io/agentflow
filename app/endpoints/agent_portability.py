@@ -287,7 +287,6 @@ async def export_agent(
             "require_approval": metadata.get("require_approval", False),
             "available": cast(bool, row.available),
             "keep_messages": cast(int, row.keep_messages),
-            "locked_arguments": metadata.get("locked_arguments", {}),
             "tool_assignment_overrides": {
                 key: {k: v for k, v in config.items() if k in ASSIGNMENT_OVERRIDE_KEYS}
                 for key, config in configs.items()

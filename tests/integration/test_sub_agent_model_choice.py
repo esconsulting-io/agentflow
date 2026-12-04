@@ -1,4 +1,4 @@
-"""A delegation chooses its sub-agent's model and reasoning effort, within what the workspace lets it run.
+"""Delegated agents use their own model and reasoning configuration.
 
 Chat turns run through the real chat endpoint implementation, tool executor, sub-agent dispatch, tenant model policy
 and PostgreSQL with only the LLM scripted. Approval edits and background dispatch run through the real tool executor
@@ -24,7 +24,6 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
-from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import rebuild
 from framework.agents.sub_agent import SubAgent
@@ -39,13 +38,7 @@ from framework.exceptions import ToolExecutionError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import RuntimeContext
 from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
-from framework.llm.model_registry import (
-    REASONING_EFFORT_ORDER,
-    get_model_catalog_ids,
-    get_model_spec,
-    supports_json_schema_response_format,
-)
-from framework.llm.reasoning import ReasoningConfig, accepted_reasoning_efforts
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry, executable_approval
@@ -54,9 +47,7 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.services.timeline_service import TimelineBuilder
 from framework.tools.argument_locks import (
-    FILLED_ARGUMENTS_KEY,
     ModelArgumentUnavailableError,
     chat_model_choices,
     resolve_chat_model_argument,
@@ -66,10 +57,17 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.mock_services import MockLLMService
 from tools.internal.list_models import list_models
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.fixture(autouse=True)
+def platform_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+
 
 _QUESTION = "Which of my accounts renew in the next 60 days?"
 _CHILD_QUERY = "Find the accounts whose renewal date falls in the next 60 days."
@@ -143,6 +141,7 @@ async def _chat(
     llm: _DelegatingLLM,
     *,
     composer_model: str | None = None,
+    composer_reasoning: ReasoningConfig | None = None,
     model_policy_overlay: dict[str, Any] | None = None,
     live_events: list[dict[str, Any]] | None = None,
 ) -> str:
@@ -164,6 +163,7 @@ async def _chat(
             stream=streamed,
             verbose=streamed,
             model=composer_model,
+            reasoning=composer_reasoning,
         ),
         id=agent.id,
         current_user=principal,
@@ -190,141 +190,79 @@ async def _ordinary_child_model(monkeypatch: pytest.MonkeyPatch) -> str:
     return child_model
 
 
-async def test_a_delegation_runs_the_sub_agent_on_the_model_and_effort_it_names(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
+async def test_delegation_uses_child_configuration_despite_parent_model_and_retired_locks(
+    requires_database: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a delegation's ``model`` or ``reasoning_effort`` does not reach the child's LLM request, when the
-    sub-agent call's END event, live or reloaded, stops reporting what was asked for beside its result, or
-    when those requested values leak into the tool result the delegating agent reads."""
-    effort = next(e for e in accepted_reasoning_efforts(get_model_spec(_CHOSEN_MODEL)) if e != "none")
-
-    llm = _DelegatingLLM([{"model": _CHOSEN_MODEL, "reasoning_effort": effort}])
-    live: list[dict[str, Any]] = []
-    conversation_id = await _chat(monkeypatch, llm, composer_model=_PARENT_RUN_MODEL, live_events=live)
-
-    assert llm.models["child"] == [_CHOSEN_MODEL]
-    assert llm.child_reasoning == [ReasoningConfig(mode="effort", effort=effort)]
-    (call_id,) = llm.delegation_ids
-    requested = {"requested_model": _CHOSEN_MODEL, "requested_reasoning_effort": effort}
-    db = await get_database()
-    # Read as the tenant-scope timeline does, without the chatting user's grant.
-    loaded = await db.get_conversation_timeline_data(
-        conversation_id, user_id=canonical_test_user_id("timeline-reader"), run_limit=None, require_user_grant=False
-    )
-    assert loaded is not None
-    reloaded = [
-        event
-        for message in TimelineBuilder(loaded.parts, metrics=[]).build()
-        for event in message.get("unifiedEvents", [])
-    ]
-    for events in (live, reloaded):
-        (end,) = [event for event in events if event["type"] == "end" and event["call_id"] == call_id]
-        assert {key: end["content"][key] for key in requested} == requested
-        assert end["content"]["result"] == "child done"
-    assert json.loads(_tool_result(llm.root_requests[1], call_id)) == "child done"
-
-
-def _unrunnable_model(runnable: tuple[str, ...]) -> str:
-    return next(
-        model
-        for model in get_model_catalog_ids(agent_invocable=True)
-        if supports_json_schema_response_format(model) and model not in runnable
-    )
-
-
-def _unaccepted_effort(model: str) -> str:
-    accepted = accepted_reasoning_efforts(get_model_spec(model))
-    return next(effort for effort in REASONING_EFFORT_ORDER if effort not in accepted)
-
-
-@pytest.mark.parametrize("case", ["principal_disabled_model", "unaccepted_effort", "temperature", "include_reasoning"])
-async def test_a_delegation_the_run_cannot_honour_is_refused_and_the_corrected_call_runs_unchanged(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-    case: str,
-) -> None:
-    """Fails when a delegation naming a model the principal cannot run, an effort the model does not accept, or a
-    caller-only control (``temperature``, ``include_reasoning``) runs the child (on a substitute or with the argument
-    dropped) instead of returning a refusal that names the values it can use."""
-    ordinary_child_model = await _ordinary_child_model(monkeypatch)
-    assert ordinary_child_model != _CHOSEN_MODEL
-    overlay = None
-    if case == "principal_disabled_model":
-        overlay = _overlay(disabled_models={_CHOSEN_MODEL})
-        supplied: dict[str, Any] = {"model": _CHOSEN_MODEL}
-        expected = [f"model '{_CHOSEN_MODEL}' cannot run this sub-agent", "Omit model to use the sub-agent's default"]
-    elif case == "unaccepted_effort":
-        effort = _unaccepted_effort(_CHOSEN_MODEL)
-        supplied = {"model": _CHOSEN_MODEL, "reasoning_effort": effort}
-        accepted = ", ".join(accepted_reasoning_efforts(get_model_spec(_CHOSEN_MODEL)))
-        expected = [
-            f"reasoning_effort '{effort}' cannot run this sub-agent on model '{_CHOSEN_MODEL}'",
-            f"choose one of: {accepted}.",
-        ]
-    elif case == "temperature":
-        supplied = {"temperature": 0.3}
-        expected = ["does not accept 'temperature'", "Call it again without"]
-    else:
-        supplied = {"include_reasoning": False}
-        expected = ["does not accept 'include_reasoning'", "Call it again without"]
-
-    llm = _DelegatingLLM([supplied, {}])
-    conversation_id = await _chat(monkeypatch, llm, model_policy_overlay=overlay)
-
-    refused_id, accepted_id = llm.delegation_ids
-    refusal = json.loads(_tool_result(llm.root_requests[1], refused_id))["error_message"]
-    for fragment in expected:
-        assert fragment in refusal
-    if case == "principal_disabled_model":
-        alternatives = refusal.split("choose one of: ", 1)[1].removesuffix(".").split(", ")
-        assert _CHOSEN_MODEL not in alternatives
-        assert ordinary_child_model in alternatives
-    assert json.loads(_tool_result(llm.root_requests[2], accepted_id)) == "child done"
-    # The refused call never reached the child: its only turn is the corrected call's.
-    assert llm.models["child"] == [ordinary_child_model]
-    requests = await _parts_by_call(conversation_id, "sub_agent_request")
-    assert requests[accepted_id].input_data == {"message": _CHILD_QUERY, "blocking": True}
-
-
-async def test_a_model_the_workspace_fixed_on_a_sub_agent_is_hidden_refused_and_filled(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when saving a sub-agent lock accepts an unlockable argument or a model the workspace has not enabled,
-    or when the fixed model is still offered to the delegating agent, is overridden by a call that supplies one, or
-    is not the model the child runs on and the call records as filled."""
+    """The actual child LLM request uses its saved settings; stale locks neither disable nor override it."""
     db = await _bootstrapped(monkeypatch)
     research = await db.get_agent_by_name("ResearchAgent")
     assert research is not None
-    set_full_context_fixture(None, os.environ["TENANT"], canonical_test_user_id(f"admin-{uuid4().hex}"))
+    saved_config = research.llm_config.copy()
+    saved_metadata = research.metadata
+    effort = "high"
     try:
-        with pytest.raises(ValueError, match=r"can fix only \['model', 'reasoning_effort'\]"):
-            await AgentConfigurationService.update_agent(research.id, {"locked_arguments": {"voice": "candid"}})
-        runnable = (await chat_model_choices()).models
-        with pytest.raises(ValueError, match="is not enabled in this workspace"):
-            await AgentConfigurationService.update_agent(
-                research.id, {"locked_arguments": {"model": _unrunnable_model(runnable)}}
-            )
-        await AgentConfigurationService.update_agent(research.id, {"locked_arguments": {"model": _CHOSEN_MODEL}})
-
-        llm = _DelegatingLLM([{"model": _PARENT_RUN_MODEL}, {}])
-        conversation_id = await _chat(monkeypatch, llm)
-
+        await db.update_agent(
+            research.id,
+            {
+                "llm_config": {"model": _CHOSEN_MODEL, "reasoning": {"mode": "effort", "effort": effort}},
+                "metadata": {
+                    **(saved_metadata or {}),
+                    "locked_arguments": {"model": _PARENT_RUN_MODEL, "reasoning_effort": "low"},
+                    "system_agent_overridden_fields": ["llm_config"],
+                },
+            },
+        )
+        llm = _DelegatingLLM([{}])
+        conversation_id = await _chat(
+            monkeypatch,
+            llm,
+            composer_model=_PARENT_RUN_MODEL,
+            composer_reasoning=ReasoningConfig(mode="effort", effort="low"),
+        )
+        assert llm.models["child"] == [_CHOSEN_MODEL]
+        assert llm.child_reasoning == [ReasoningConfig(mode="effort", effort=effort)]
         offered = {tool["function"]["name"]: tool["function"]["parameters"] for tool in llm.root_tools[0]}
         assert "model" not in offered["ResearchAgent"]["properties"]
-        assert "reasoning_effort" in offered["ResearchAgent"]["properties"]
-        refused_id, accepted_id = llm.delegation_ids
-        assert "a workspace admin fixed this argument" in _tool_result(llm.root_requests[1], refused_id)
-        assert llm.models["child"] == [_CHOSEN_MODEL]
-        request = (await _parts_by_call(conversation_id, "sub_agent_request"))[accepted_id]
-        assert request.extra_metadata[FILLED_ARGUMENTS_KEY] == {"model": _CHOSEN_MODEL}
-        response = (await _parts_by_call(conversation_id, "sub_agent_response"))[accepted_id]
-        assert response.extra_metadata["requested_model"] == _CHOSEN_MODEL
+        assert "reasoning_effort" not in offered["ResearchAgent"]["properties"]
+        response = (await _parts_by_call(conversation_id, "sub_agent_response"))[llm.delegation_ids[0]]
+        assert "requested_model" not in response.extra_metadata
+        assert "requested_reasoning_effort" not in response.extra_metadata
     finally:
-        set_full_context_fixture(None, os.environ["TENANT"], canonical_test_user_id(f"admin-{uuid4().hex}"))
-        await AgentConfigurationService.update_agent(research.id, {"locked_arguments": {}})
-        clear_context()
+        await db.update_agent(research.id, {"llm_config": saved_config, "metadata": saved_metadata})
+
+
+@pytest.mark.parametrize(
+    "argument,value",
+    [("model", _CHOSEN_MODEL), ("reasoning_effort", "high"), ("temperature", 0.3), ("include_reasoning", False)],
+)
+async def test_delegation_rejects_model_controls_before_running_the_child(
+    requires_database: str,
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str,
+    value: Any,
+) -> None:
+    ordinary_child_model = await _ordinary_child_model(monkeypatch)
+    llm = _DelegatingLLM([{argument: value}, {}])
+    await _chat(monkeypatch, llm)
+    refused_id, accepted_id = llm.delegation_ids
+    refusal = json.loads(_tool_result(llm.root_requests[1], refused_id))["error_message"]
+    assert f"does not accept '{argument}'" in refusal
+    assert json.loads(_tool_result(llm.root_requests[2], accepted_id)) == "child done"
+    assert llm.models["child"] == [ordinary_child_model]
+
+
+def test_agent_authoring_rejects_retired_delegation_settings() -> None:
+    from pydantic import ValidationError
+
+    from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
+
+    for request, values in (
+        (AgentCreateRequest, {"name": "Research", "description": "Research tasks"}),
+        (AgentUpdateRequest, {}),
+    ):
+        with pytest.raises(ValidationError, match="locked_arguments"):
+            request(**values, locked_arguments={"model": _CHOSEN_MODEL})
 
 
 async def test_list_models_lists_exactly_the_chat_models_a_model_argument_accepts_for_a_narrowed_principal(
@@ -395,19 +333,18 @@ async def _parent_turn(owned_agent_runtime, conversation_id: str, call_id: str):
 
 
 @pytest.mark.parametrize(
-    ("approved_edit", "child_model"),
+    "approved_edit",
     [
-        ({"message": "approved", "temperature": 0.3}, None),
-        ({"message": "approved", "model": _CHOSEN_MODEL}, _CHOSEN_MODEL),
-        ({"message": "approved"}, None),
+        {"message": "approved", "temperature": 0.3},
+        {"message": "approved", "model": _CHOSEN_MODEL},
+        {"message": "approved", "reasoning_effort": "high"},
+        {"message": "approved"},
     ],
 )
-async def test_an_approver_edit_to_a_blocking_delegation_decides_the_child_model(
-    owned_agent_runtime, monkeypatch, approved_edit: dict[str, Any], child_model: str | None
+async def test_approval_cannot_override_child_model_or_reasoning(
+    owned_agent_runtime, monkeypatch, approved_edit: dict[str, Any]
 ) -> None:
-    """Fails when an approver's edit that adds ``temperature`` starts the sub-agent instead of failing as an invalid
-    approval edit, when an edited ``model`` is not the model the child runs on, or when an approved call that names
-    no model runs the child on the parent run's model."""
+    """Approvals reject runtime model controls before starting a child; normal handoff edits remain supported."""
     get_approval_manager.cache_clear()
     monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
     user_id = owned_agent_runtime.identity.user_id
@@ -449,35 +386,31 @@ async def test_an_approver_edit_to_a_blocking_delegation_decides_the_child_model
                         event.content["id"], ApprovalStatus.APPROVED, user_id, modified_arguments=approved_edit
                     )
         result = _tool_result(context.conversation_history, call_id)
-        if "temperature" in approved_edit:
+        if len(approved_edit) > 1:
             assert child.runs == []
             error = json.loads(result)
             assert error["error_type"] == "APPROVAL_ARGUMENT_VALIDATION"
-            assert "does not accept 'temperature'" in error["error_message"]
+            argument = next(key for key in approved_edit if key != "message")
+            assert f"does not accept '{argument}'" in error["error_message"]
         else:
             assert json.loads(result) == "ack: approved"
             (run,) = child.runs
-            assert (run["model"], run["reasoning"], run["include_reasoning"]) == (child_model, None, None)
+            assert (run["model"], run["reasoning"], run["include_reasoning"]) == (None, None, None)
     finally:
         await ConversationService.delete_conversation(conv.id)
         get_approval_manager.cache_clear()
 
 
-async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_re_decides_it(
+async def test_background_approval_keeps_child_model_and_reasoning_agent_owned(
     owned_agent_runtime, monkeypatch
 ) -> None:
-    """Fails when a background delegation's ``reasoning_effort`` is missing from the queued job, when the worker
-    starts the child with the dispatch-time effort after an approver changed it, or when an approver edit that adds
-    ``temperature`` starts the child."""
+    """Background approvals cannot introduce model or reasoning overrides."""
     configure_test_internal_proxy(monkeypatch)
     monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
     user_id = owned_agent_runtime.identity.user_id
     parent = Agent(name="BackgroundParent", description="t")
     child = _RecordingChild("BackgroundChild")
     parent.register_sub_agent(child)
-    efforts = [e for e in accepted_reasoning_efforts(get_model_spec(_CHOSEN_MODEL)) if e != "none"]
-    dispatched_effort, approved_effort = efforts[0], efforts[-1]
-    assert dispatched_effort != approved_effort
     conv = await ConversationService.create_conversation(
         title="Background effort", owner_user_id=user_id, agent_id=owned_agent_runtime.identity.agent_id
     )
@@ -494,8 +427,6 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
     dispatched_args = {
         "message": "original",
         "blocking": False,
-        "model": _CHOSEN_MODEL,
-        "reasoning_effort": dispatched_effort,
     }
     executor = ToolExecutor(
         tool_manager=parent.tool_manager, memory_manager=parent.memory_manager, agent_name=parent.name
@@ -520,15 +451,15 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
             job = await get_job(handle["task_id"])
             assert job is not None
             config = job["metadata"]["config"]
-            assert (config["model"], ReasoningConfig.model_validate(config["reasoning"])) == (
-                _CHOSEN_MODEL,
-                ReasoningConfig(mode="effort", effort=dispatched_effort),
-            )
+            assert "model" not in config
+            assert "reasoning" not in config
 
             approved_ends: list[dict[str, Any]] = []
             for approved_edit in (
                 {**dispatched_args, "temperature": 0.3},
-                {**dispatched_args, "reasoning_effort": approved_effort},
+                {**dispatched_args, "model": _CHOSEN_MODEL},
+                {**dispatched_args, "reasoning_effort": "high"},
+                {**dispatched_args, "message": "approved"},
             ):
                 runner = _approved_sub_agent_runner(
                     sub_agent=child,
@@ -543,8 +474,7 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
                     parent_call_id=context.call_id,
                     root_call_id=context.call_id,
                     cancellation_token=asyncio.Event(),
-                    runner_kwargs={"call_id": call_id, "model": config["model"], "reasoning": config["reasoning"]},
-                    locked_arguments={},
+                    runner_kwargs={"call_id": call_id},
                     unattended=False,
                 )
 
@@ -560,37 +490,28 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
                                 modified_arguments=approved_edit,
                             )
 
-                if "temperature" in approved_edit:
-                    with pytest.raises(ToolExecutionError, match="does not accept 'temperature'"):
+                if set(approved_edit) - {"message", "blocking"}:
+                    with pytest.raises(ToolExecutionError, match="does not accept"):
                         await _drain()
                     assert child.runs == []
                 else:
                     await _drain()
         (run,) = child.runs
-        assert (run["model"], run["reasoning"]) == (
-            _CHOSEN_MODEL,
-            ReasoningConfig(mode="effort", effort=approved_effort),
-        )
+        assert (run["model"], run["reasoning"]) == (None, None)
         (approved_end,) = approved_ends
-        assert (approved_end["requested_model"], approved_end["requested_reasoning_effort"]) == (
-            _CHOSEN_MODEL,
-            approved_effort,
-        )
+        assert "requested_model" not in approved_end
+        assert "requested_reasoning_effort" not in approved_end
     finally:
         await ConversationService.delete_conversation(conv.id)
 
 
-async def test_a_background_delegation_records_what_it_asked_for_on_its_saved_response(
-    owned_agent_runtime, monkeypatch
-) -> None:
-    """Fails when a background delegation's queued job drops the ``model`` / ``reasoning_effort`` the call asked for,
-    or when the worker's saved response stops recording them, the values the reloaded timeline END reports."""
+async def test_background_delegation_does_not_restore_retired_model_requests(owned_agent_runtime, monkeypatch) -> None:
+    """Queued delegation and its persisted result carry no second model/reasoning configuration."""
     configure_test_internal_proxy(monkeypatch)
     user_id = owned_agent_runtime.identity.user_id
     parent = Agent(name="BackgroundRecorder", description="t")
     child = _RecordingChild("RecordedChild")
     parent.register_sub_agent(child)
-    effort = next(e for e in accepted_reasoning_efforts(get_model_spec(_CHOSEN_MODEL)) if e != "none")
     conv = await ConversationService.create_conversation(
         title="Background request", owner_user_id=user_id, agent_id=owned_agent_runtime.identity.agent_id
     )
@@ -604,11 +525,10 @@ async def test_a_background_delegation_records_what_it_asked_for_on_its_saved_re
         user_id=user_id,
     )
     call_id = build_call_id("recorded_child")
-    arguments = {"message": "original", "blocking": False, "model": _CHOSEN_MODEL, "reasoning_effort": effort}
+    arguments = {"message": "original", "blocking": False}
     executor = ToolExecutor(
         tool_manager=parent.tool_manager, memory_manager=parent.memory_manager, agent_name=parent.name
     )
-    requested = {"requested_model": _CHOSEN_MODEL, "requested_reasoning_effort": effort}
     try:
         async with _parent_turn(owned_agent_runtime, conv.id, context.call_id):
             async for _event in executor.execute(
@@ -629,7 +549,9 @@ async def test_a_background_delegation_records_what_it_asked_for_on_its_saved_re
             job = await get_job(job_id)
             assert job is not None
             config = job["metadata"]["config"]
-            assert config["requested_arguments"] == {"model": _CHOSEN_MODEL, "reasoning_effort": effort}
+            assert "requested_arguments" not in config
+            assert "model" not in config
+            assert "reasoning" not in config
 
             await process_sub_agent_job(
                 job_id,
@@ -645,16 +567,14 @@ async def test_a_background_delegation_records_what_it_asked_for_on_its_saved_re
                 depth=config["depth"],
                 initial_seq=config["initial_seq"],
                 seq_block_end=config["seq_block_end"],
-                model=config["model"],
-                reasoning=config["reasoning"],
-                locked_arguments={},
-                requested_arguments=config["requested_arguments"],
             )
 
         (run,) = child.runs
-        assert run["model"] == _CHOSEN_MODEL
+        assert run["model"] is None
+        assert run["reasoning"] is None
         response = (await _parts_by_call(conv.id, "sub_agent_response"))[call_id]
-        assert {key: response.extra_metadata[key] for key in requested} == requested
+        assert "requested_model" not in response.extra_metadata
+        assert "requested_reasoning_effort" not in response.extra_metadata
     finally:
         await ConversationService.delete_conversation(conv.id)
 
@@ -722,6 +642,8 @@ async def test_a_stored_delegation_that_carries_a_retired_argument_replays_as_it
     request_id = build_execution_part_id(conv.id, call_id)
     stored_arguments = {
         "message": _CHILD_QUERY,
+        "model": _CHOSEN_MODEL,
+        "reasoning_effort": "high",
         "temperature": 0.4,
         "reasoning": {"mode": "effort", "effort": "high"},
         "blocking": True,

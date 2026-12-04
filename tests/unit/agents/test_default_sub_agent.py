@@ -44,11 +44,8 @@ def test_default_sub_agent_compacts_nullable_tool_schema_without_dropping_constr
     schema = DefaultSubAgent().input_schema_openai
 
     assert "temperature" not in schema["properties"]
-    assert schema["properties"]["model"]["type"] == ["string", "null"]
-    effort = Draft202012Validator(schema["properties"]["reasoning_effort"])
-    assert effort.is_valid(None)
-    assert effort.is_valid("high")
-    assert not effort.is_valid("extreme")
+    assert "model" not in schema["properties"]
+    assert "reasoning_effort" not in schema["properties"]
     voice = Draft202012Validator(schema["properties"]["voice"])
     assert voice.is_valid(None)
     assert voice.is_valid("professional")

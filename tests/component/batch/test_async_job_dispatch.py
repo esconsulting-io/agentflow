@@ -991,6 +991,8 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "top_p": 0.55,
         "frequency_penalty": -0.25,
         "presence_penalty": 0.75,
+        "model": "openai/gpt-5.4",
+        "requested_arguments": {"model": "openai/gpt-5.4", "reasoning_effort": "high"},
         "reasoning": {"mode": "effort", "effort": "high"},
         "show_reasoning": False,
         "verbosity": "low",
@@ -1065,13 +1067,11 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         initial_seq=77,
         seq_block_end=65613,
         include_reasoning=False,
-        model=None,
         temperature=None,
         max_tokens=321,
         top_p=0.55,
         frequency_penalty=-0.25,
         presence_penalty=0.75,
-        reasoning={"mode": "effort", "effort": "high"},
         show_reasoning=False,
         voice=None,
         style=None,
@@ -1089,8 +1089,6 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         approval_config=expected_approval,
         approval_wait_id=None,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
-        locked_arguments={},
-        requested_arguments=None,
     )
     clear_context_mock.assert_called_once()
 

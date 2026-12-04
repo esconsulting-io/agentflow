@@ -27,12 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agent_request_options import validate_selected_tools
 from framework.agents._models import resolve_sub_agent_tool_overrides
-from framework.agents.sub_agent_model_choice import (
-    end_event_run_metadata,
-    recorded_request_metadata,
-    resolve_sub_agent_run_choice,
-    with_recorded_request,
-)
+from framework.agents.sub_agent_model_choice import end_event_run_metadata
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
@@ -150,9 +145,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, req
 from framework.extensions.registry import extension_registry
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.llm._prompt_cache import _cache_write_quantities_for_pricing
-from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.providers.errors import ProviderRequestNotSent
-from framework.llm.reasoning import ReasoningConfig
 from framework.llm.task_executor import execute_operation
 from framework.llm.usage_helpers import extract_cache_tokens, extract_reasoning_tokens, usage_int
 from framework.logging.enhanced_logger import get_logger
@@ -2253,13 +2246,11 @@ async def process_async_job(
                     depth=depth,
                     initial_seq=request_payload.get("initial_seq"),
                     seq_block_end=request_payload.get("seq_block_end"),
-                    model=request_payload.get("model"),
                     temperature=request_payload.get("temperature"),
                     max_tokens=request_payload.get("max_tokens"),
                     top_p=request_payload.get("top_p"),
                     frequency_penalty=request_payload.get("frequency_penalty"),
                     presence_penalty=request_payload.get("presence_penalty"),
-                    reasoning=request_payload.get("reasoning"),
                     include_reasoning=(
                         _optional_bool_from_payload(request_payload["include_reasoning"], "include_reasoning")
                         if request_payload.get("include_reasoning") is not None
@@ -2285,8 +2276,6 @@ async def process_async_job(
                     approval_config=approval_config,
                     approval_wait_id=request_payload.get("approval_wait_id"),
                     timeout_seconds=timeout_seconds,
-                    locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
-                    requested_arguments=_requested_arguments_from_payload(request_payload),
                     **sub_agent_guard_kwargs,
                 )
             return
@@ -2979,24 +2968,6 @@ async def _consume_background_runner_events(
     return background_result, status, run_metadata
 
 
-def _requested_arguments_from_payload(request_payload: Mapping[str, Any]) -> dict[str, str] | None:
-    """The ``model`` / ``reasoning_effort`` a queued sub-agent call asked for; ``None`` when it was queued before
-    dispatch recorded them.
-
-    Raises:
-        ValueError: The payload names another argument or a value that is not a non-empty string.
-    """
-    if "requested_arguments" not in request_payload:
-        return None
-    requested = request_payload["requested_arguments"]
-    if not isinstance(requested, dict):
-        raise ValueError("requested_arguments must be an object")
-    for name, value in requested.items():
-        if name not in {"model", "reasoning_effort"} or not isinstance(value, str) or not value:
-            raise ValueError(f"requested_arguments has an invalid entry {name!r}")
-    return requested
-
-
 def _validate_sub_agent_approval_arguments(
     sub_agent: Any,
     *,
@@ -3019,9 +2990,9 @@ def _validate_sub_agent_approval_arguments(
 def _stored_sub_agent_arguments(sub_agent: Any, *, tool_name: str, raw_args: str) -> dict[str, Any]:
     """The arguments a queued sub-agent job was dispatched with, as the sub-agent's tool schema accepts them.
 
-    A job or a continued attempt stored while ``temperature``, ``reasoning`` or ``include_reasoning`` were tool-call
-    arguments carries them; they are left out here, and the run takes its sampling and reasoning from the job's saved
-    configuration. Attempts stored while sub-agents had a ``completion_mode`` control carry that argument too; it is
+    Retired framework controls (including model and reasoning effort) are omitted from older jobs; the child
+    resolves its own model and reasoning. Custom handoff fields with those names remain business input.
+    Attempts stored while sub-agents had a ``completion_mode`` control carry that argument too; it is
     left out unless the sub-agent's own input schema declares a field of that name. Arguments an approver edits are
     validated as supplied.
     """
@@ -3063,7 +3034,6 @@ async def _approved_sub_agent_runner(
     root_call_id: str | None,
     cancellation_token: asyncio.Event,
     runner_kwargs: dict[str, Any],
-    locked_arguments: Mapping[str, Any],
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
     unattended: bool,
@@ -3118,10 +3088,8 @@ async def _approved_sub_agent_runner(
         tool_args=tool_args,
         runner_kwargs=runner_kwargs,
     )
-    # An approver may change the model or reasoning effort; the approved arguments decide what the child runs on.
-    run_choice = await resolve_sub_agent_run_choice(sub_agent, tool_args, locked_arguments, tool_name=tool_name)
-    runner_kwargs["model"] = run_choice.model
-    runner_kwargs["reasoning"] = run_choice.reasoning
+    runner_kwargs["model"] = None
+    runner_kwargs["reasoning"] = None
     # The request is the replay source for explicit continuations. Save the
     # approved handoff before running so a successor cannot restore rejected input.
     if conversation_id is not None:
@@ -3145,14 +3113,13 @@ async def _approved_sub_agent_runner(
         if parent_agent_id is not None and child_id is not None
         else None
     )
-    recorded = run_choice.recorded_metadata()
     if execution_guard_context is None:
         async for event in sub_agent.execute_as_tool(message=run_input, **runner_kwargs):
-            yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
+            yield event
         return
     async with execution_guard_context:
         async for event in sub_agent.execute_as_tool(message=run_input, **runner_kwargs):
-            yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
+            yield event
 
 
 async def _await_background_runner_result(
@@ -3807,13 +3774,11 @@ async def process_sub_agent_job(
     selected_tools: list[str] | None = None,
     initial_seq: int | None = None,
     seq_block_end: int | None = None,
-    model: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
     top_p: float | None = None,
     frequency_penalty: float | None = None,
     presence_penalty: float | None = None,
-    reasoning: ReasoningConfig | dict[str, Any] | None = None,
     include_reasoning: bool | None = None,
     show_reasoning: bool | None = None,
     voice: str | None = None,
@@ -3827,22 +3792,17 @@ async def process_sub_agent_job(
     approval_config: ApprovalConfig | None = None,
     approval_wait_id: str | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
-    locked_arguments: Mapping[str, Any],
-    requested_arguments: Mapping[str, str] | None,
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state.
 
-    ``locked_arguments`` are the arguments the workspace fixed on the sub-agent, which an approval edit cannot set.
-    ``requested_arguments`` are the ``model`` / ``reasoning_effort`` the dispatched call asked for; ``None`` for a job
-    queued before dispatch recorded them. An approved call records what its approved arguments ask for instead.
+    Serialized model and reasoning overrides from older jobs are retired: the child resolves its own settings.
     """
     cancellation_token = await register_call(job_id, require_distributed=True)
     try:
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
-        model = normalize_supported_model_id(model, field_name="background sub-agent model override")
         runner_kwargs = {
             "call_id": tool_call_id,
             "parent_call_id": parent_call_id,
@@ -3856,13 +3816,13 @@ async def process_sub_agent_job(
             "selected_tools": selected_tools,
             "initial_seq": initial_seq,
             "seq_block_end": seq_block_end,
-            "model": model,
+            "model": None,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
-            "reasoning": reasoning,
+            "reasoning": None,
             "include_reasoning": include_reasoning,
             "show_reasoning": show_reasoning,
             "voice": voice,
@@ -3902,7 +3862,6 @@ async def process_sub_agent_job(
                 root_call_id=root_call_id,
                 cancellation_token=cancellation_token,
                 runner_kwargs=runner_kwargs,
-                locked_arguments=locked_arguments,
                 parent_agent_id=parent_agent_id,
                 expected_relationship_fingerprints=expected_relationship_fingerprints,
                 unattended=request_context is not None and request_context.automated,
@@ -3913,15 +3872,6 @@ async def process_sub_agent_job(
                 message=run_input,
                 **runner_kwargs,
             )
-            if requested_arguments:
-                recorded = recorded_request_metadata(requested_arguments)
-                unrecorded_runner = runner
-
-                async def _recording_runner() -> AsyncIterator[Event]:
-                    async for event in unrecorded_runner:
-                        yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
-
-                runner = _recording_runner()
             if parent_agent_id is not None:
                 child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
                 if child_id is None:
