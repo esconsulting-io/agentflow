@@ -16,6 +16,33 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.5.0rc1] - 2026-12-04
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.4.0rc1`: applies migrations declared not backward compatible: `0446_retire_gpt_image_15`.
+>
+> - From `0.5.0.dev1`: applies migrations declared not backward compatible: `0446_retire_gpt_image_15`.
+>
+> - From `0.5.0.dev2`: applies migrations declared not backward compatible: `0446_retire_gpt_image_15`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.5.0rc1 -->
+
+### What's Changed
+#### Other changes
+* perf(billing): restore legacy continuous drains and idle polling by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2718
+* Release 0.4.0rc1 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/2758
+* perf(chat): restore live credentials and redaction fast paths by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2725
+* Preserve completed runs through transient database admission by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2760
+* Retire GPT Image 1.5 and support GPT Image 2.6 by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2761
+* Fix embedding cache metric test credentials by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2762
+* Persist eval run names and unify reasoning defaults by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2763
+* Use agent-owned model and reasoning for delegated calls by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2765
+* feat(usage): report skill bundle and file usage by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2766
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.4.0rc1...v0.5.0rc1
+
 ## [0.4.0rc1] - 2026-12-03
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
