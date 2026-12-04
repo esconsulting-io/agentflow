@@ -115,7 +115,7 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
     completed = 0
     batches_finished = asyncio.Event()
 
-    async def named_database_results(database, specs):
+    async def named_database_results(database, specs, *, interactive=False):
         nonlocal completed
         tagged = []
         for name, _statement, _params, mode in specs:
@@ -128,7 +128,10 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
             else:
                 db.payloads.setdefault(name, [])
             tagged.append((name, sa.text("SELECT 1"), {"name": name}, mode))
-        result = await _execute_usage_metric_query_batch(database, tagged)
+        if interactive:
+            result = await _execute_usage_metric_query_batch(database, tagged, interactive=True)
+        else:
+            result = await _execute_usage_metric_query_batch(database, tagged)
         completed += 1
         if completed == reports:
             batches_finished.set()
@@ -668,3 +671,44 @@ def test_csv_safe_cell_neutralizes_formula_prefixes() -> None:
     assert _csv_safe_cell("  @SUM(A1:A2)") == "'  @SUM(A1:A2)"
     assert _csv_safe_cell("plain text") == "plain text"
     assert _csv_safe_cell(42) == 42
+
+
+@pytest.mark.asyncio
+async def test_skill_usage_does_not_queue_behind_slow_bulk_history(monkeypatch: pytest.MonkeyPatch):
+    """The drill-in must render while a full-history dashboard still holds its bulk leases."""
+    db = _FakeMetricDb()
+    db.blocked_queries = {"bulk"}
+    db.payloads["bulk"] = {"calls": 1}
+    db.payloads["skill_usage"] = [
+        {
+            "skill_name": "brand",
+            "file_path": None,
+            "calls": 1,
+            "successful_reads": 1,
+            "failed_calls": 0,
+            "listings": 0,
+            "searches": 0,
+            "other_calls": 0,
+        }
+    ]
+    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    bulk = asyncio.create_task(
+        _execute_usage_metric_query_batch(
+            cast(PostgreSQLDatabase, db),
+            [("bulk", sa.text("SELECT 1"), {"name": "bulk"}, "one")] * _USAGE_METRICS_QUERY_CONCURRENCY,
+        )
+    )
+    try:
+        await asyncio.wait_for(db.at_concurrency_limit.wait(), timeout=5)
+        app = _metric_http_app(monkeypatch, db)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await asyncio.wait_for(client.get("/api/v1/admin/usage/metrics/skills?range=all"), timeout=1)
+        assert response.status_code == 200, response.text
+        assert response.json()["rows"] == db.payloads["skill_usage"]
+        assert not bulk.done()
+        assert db.peak == _USAGE_METRICS_QUERY_CONCURRENCY + 1
+    finally:
+        db.release_queries.set()
+        await bulk
+    assert db.active == 0
+    assert db.sessions_opened == db.sessions_closed

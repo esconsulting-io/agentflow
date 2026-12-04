@@ -118,6 +118,7 @@ _USAGE_METRICS_SHARED_GATE: bool = USAGE_METRICS_SHARED_GATE
 # The database object owns one tenant pool in this process. Weak keys release
 # the shared reporting gate when the tenant registry evicts that database instance.
 _usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semaphore] = WeakKeyDictionary()
+_interactive_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semaphore] = WeakKeyDictionary()
 _active_usage_metric_deadline: ContextVar[asyncio.Timeout | None] = ContextVar("usage_metric_deadline", default=None)
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
@@ -256,30 +257,36 @@ def _bounded_usage_metric_read(
     return bounded
 
 
-def _usage_metric_query_gate(db: PostgreSQLDatabase) -> asyncio.Semaphore:
+def _usage_metric_query_gate(db: PostgreSQLDatabase, *, interactive: bool = False) -> asyncio.Semaphore:
     # A per-request gate lets R concurrent dashboards take 4R connections, and
     # is the default for unmanaged pools: behind a gate shared across requests a
     # fast report waits for every slow report ahead of it, without bound when no
     # deadline is set. Under the managed registry a session waits for admission
     # for a bounded time and then fails, so 4R usage sessions against the tenant
     # limit turn overlapping reports into DatabaseBusyError. There the gate is
-    # shared per database: usage holds at most four leases and overlapping
+    # shared per database: bulk reports hold at most four leases and overlapping
     # reports wait on this semaphore instead of the bounded admission wait.
     # The shared gate is taken before any session is opened.
+    # Keep one separately bounded lease for interactive drill-ins. A long
+    # dashboard must not consume the drill-in's client deadline waiting here.
+    concurrency = 1 if interactive else _USAGE_METRICS_QUERY_CONCURRENCY
     if _USAGE_METRICS_SHARED_GATE or sessions_are_admission_leases(db):
-        semaphore = _usage_metric_query_gates.get(db)
+        gates = _interactive_usage_metric_query_gates if interactive else _usage_metric_query_gates
+        semaphore = gates.get(db)
         if semaphore is None:
-            semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
-            _usage_metric_query_gates[db] = semaphore
+            semaphore = asyncio.Semaphore(concurrency)
+            gates[db] = semaphore
         return semaphore
-    return asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+    return asyncio.Semaphore(concurrency)
 
 
 async def _execute_usage_metric_query_batch(
     db: PostgreSQLDatabase,
     specs: list[_UsageMetricQuerySpec],
+    *,
+    interactive: bool = False,
 ) -> dict[str, Any]:
-    semaphore = _usage_metric_query_gate(db)
+    semaphore = _usage_metric_query_gate(db, interactive=interactive)
     admission_leases = sessions_are_admission_leases(db)
 
     pending = iter(specs)
@@ -2490,8 +2497,9 @@ async def get_skill_usage(
     skill_filter = (
         f"AND req.input_data->>'skill_name' = :skill_name AND ({action}) = 'read'" if skill_name is not None else ""
     )
+    # Classify once rather than rereading large response JSONB in every aggregate.
     sql = sa.text(f"""
-        WITH skill_calls AS (
+        WITH skill_calls AS MATERIALIZED (
             SELECT req.input_data->>'skill_name' AS skill_name,
                    {file_column} AS file_path,
                    {action} AS action,
@@ -2529,7 +2537,9 @@ async def get_skill_usage(
     db = await get_database()
     try:
         results = await _execute_usage_metric_query_batch(
-            db, scope_usage_metrics_queries([("skill_usage", sql, params, "all")], entitlement, context)
+            db,
+            scope_usage_metrics_queries([("skill_usage", sql, params, "all")], entitlement, context),
+            interactive=True,
         )
     except RuntimeError as exc:
         logger.error("Failed to load skill usage", event="skill_usage_query_failed")
