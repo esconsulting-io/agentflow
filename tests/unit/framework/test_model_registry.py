@@ -1333,7 +1333,16 @@ def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
         Request(model=" openai/gpt-5.4 ")
 
 
-@pytest.mark.parametrize("model", ["openai/gpt-image-1.5", "gemini/gemini-3.1-flash-image"])
+@pytest.mark.parametrize(
+    "model", ["openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-sunburst", "gemini/gemini-3.1-flash-image"]
+)
 def test_image_models_are_not_accepted_as_agent_chat_models(model):
     with pytest.raises(ValueError, match="must be a chat model"):
         build_llm_config({"model": model})
+
+
+def test_shut_down_image_model_cannot_be_selected():
+    """A model retirement must remove both the canonical route and its old snapshot aliases from selection."""
+    for model in ("openai/gpt-image-1.5", "openai/gpt-image-1.5-2025-12-16"):
+        with pytest.raises(ValueError, match="does not support image generation"):
+            model_registry.validate_image_generation_model_id(model)

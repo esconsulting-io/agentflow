@@ -7,6 +7,8 @@ the hold or cap. Settlement always records the entire actual charge.
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from decimal import ROUND_CEILING, Decimal
+from fractions import Fraction
+from math import ceil
 import re
 from typing import Any
 
@@ -131,9 +133,14 @@ def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
     ):
         raise AuthorityUnavailable("Image admission requires one output and a nonempty text prompt")
     if get_model_spec(model).provider == "openai":
-        image_tokens = {"low": 272, "medium": 1056, "high": 4160}[options.quality]
-        if options.size != "1024x1024":
-            image_tokens = {"low": 400, "medium": 1584, "high": 6240}[options.quality]
+        assert options.size is not None and options.quality is not None
+        # GPT Image 2.6's published calculator: quality grid, half-even short edge, then area and quality scaling.
+        # https://developers.openai.com/api/docs/guides/image-generation#calculating-costs
+        width, height = (int(edge) for edge in options.size.split("x"))
+        long_cells = {"low": 16, "medium": 24, "high": 48, "xhigh": 64, "max": 96}[options.quality]
+        short_cells = round(Fraction(long_cells * min(width, height), max(width, height)))
+        base_tokens = ceil(Fraction(long_cells * short_cells * (2_000_000 + width * height), 4_000_000))
+        image_tokens = ceil(base_tokens * {"low": Fraction(42, 10), "medium": Fraction(33, 10)}.get(options.quality, 1))
         text_tokens = 0
     else:
         image_tokens = {"1K": 1120, "2K": 1680, "4K": 2520}[options.size]

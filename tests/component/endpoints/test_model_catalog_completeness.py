@@ -87,6 +87,17 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     assert models_response.status_code == 200
     options_ids = {item["id"] for item in options_response.json()["agentflow_catalog_models"]}
     models_ids = {item["id"] for item in models_response.json()}
+    image_26_ids = {"openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-sunburst"}
+    assert image_26_ids <= options_ids
+    assert image_26_ids.isdisjoint(models_ids)  # The chat picker must never offer image-only models.
+    assert "openai/gpt-image-1.5" not in options_ids | models_ids
+    image_options = {
+        item["id"]: item for item in options_response.json()["agentflow_catalog_models"] if item["id"] in image_26_ids
+    }
+    for option in image_options.values():
+        assert option["category"] == "image_generation"
+        assert option["image_generation"]["qualities"] == ["low", "medium", "high", "xhigh", "max"]
+        assert option["image_generation"]["image_output_cost_per_1k_tokens"] == "0.030"
     restored_openrouter_ids = {
         "openrouter/nvidia/nemotron-3.5-lightning",
         "openrouter/qwen/qwen3.5-122b-a10b",

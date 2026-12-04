@@ -3,6 +3,7 @@
 import base64
 from decimal import Decimal
 import io
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -25,8 +26,8 @@ def provider(monkeypatch):
         "data": [{"b64_json": base64.b64encode(png.getvalue()).decode()}],
         "usage": {
             "input_tokens": 10,
-            "output_tokens": 1056,
-            "total_tokens": 1066,
+            "output_tokens": 1449,
+            "total_tokens": 1459,
             "input_tokens_details": {"text_tokens": 10, "image_tokens": 0},
         },
     }
@@ -53,9 +54,9 @@ def provider(monkeypatch):
     return payload, dispatched, admission, settlement, png.getvalue()
 
 
-async def generate():
+async def generate(model="openai/gpt-image-2.6-flare"):
     return await images.generate_image(
-        model="openai/gpt-image-1.5",
+        model=model,
         options=images.ImageGenerationOptions(),
         prompt="a blue raccoon",
         tenant_id="tenant_a",
@@ -65,14 +66,17 @@ async def generate():
     )
 
 
-async def test_image_request_is_admitted_then_settled_at_captured_rates(provider):
+@pytest.mark.parametrize("model", ["openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-sunburst"])
+async def test_image_request_is_admitted_then_settled_at_captured_rates(provider, model):
     _, dispatched, admission, settlement, png = provider
-    assert (await generate()).data == png
+    assert (await generate(model)).data == png
     assert len(dispatched) == 1
+    assert str(dispatched[0].url) == "https://api.openai.com/v1/images/generations"
+    assert json.loads(dispatched[0].content)["model"] == model.removeprefix("openai/")
     admission.assert_awaited_once()
     receipt = settlement.call_args.kwargs
     assert receipt["usage_event_key"] == "image:test"
-    assert receipt["total_cost_usd"] == Decimal("0.033842")
+    assert receipt["total_cost_usd"] == Decimal("0.043520")
     assert receipt["input_cost_usd"] + receipt["output_cost_usd"] == receipt["execution_charge"].total
     assert receipt["metadata"]["operation"] == "image_generation"
 
@@ -95,10 +99,57 @@ async def test_paid_invalid_media_is_settled_before_failure_and_never_retried(pr
     assert len(dispatched) == 1
 
 
-def test_image_admission_estimate_uses_captured_prices_without_claiming_a_cost_ceiling():
+async def test_provider_rejecting_model_releases_admission_without_settlement_or_retry(provider, monkeypatch):
+    _, dispatched, admission, settlement, _ = provider
+    attempt = object()
+    admission.return_value = attempt
+    cancel = AsyncMock()
+    monkeypatch.setattr(images, "cancel_provider_dispatch_attempt", cancel)
+
+    async def refuse(request):
+        dispatched.append(request)
+        return httpx.Response(
+            400,
+            json={"error": {"param": "model", "code": "invalid_value", "message": "private provider details"}},
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        images, "AsyncClient", lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(refuse))
+    )
+    with pytest.raises(images.ImageModelUnavailableError, match="^The image provider no longer accepts this model\\.$"):
+        await generate()
+    cancel.assert_awaited_once_with(attempt, any_phase=True)
+    settlement.assert_not_awaited()
+    assert len(dispatched) == 1
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-sunburst"])
+@pytest.mark.parametrize(
+    "size,quality,expected",
+    [
+        ("1024x1024", "low", "0.02474000"),
+        ("1024x1024", "medium", "0.04349000"),
+        ("1024x1024", "high", "0.05270000"),
+        ("1024x1024", "xhigh", "0.09368000"),
+        ("1024x1024", "max", "0.21074000"),
+        ("1536x1024", "low", "0.01994000"),
+        ("1536x1024", "medium", "0.03398000"),
+        ("1536x1024", "high", "0.04118000"),
+        ("1536x1024", "xhigh", "0.07379000"),
+        ("1536x1024", "max", "0.16466000"),
+        ("1024x1536", "low", "0.01994000"),
+        ("1024x1536", "medium", "0.03398000"),
+        ("1024x1536", "high", "0.04118000"),
+        ("1024x1536", "xhigh", "0.07379000"),
+        ("1024x1536", "max", "0.16466000"),
+    ],
+)
+def test_image_admission_estimate_uses_captured_prices_without_claiming_a_cost_ceiling(model, size, quality, expected):
+    """Matches OpenAI's published 2.6 calculator for every quality and raster size our tool exposes."""
     snapshot = snapshot_provider_rate_card(
-        rate_card=code_catalog_rate_card(model="openai/gpt-image-1.5", provider="openai", operation="image_generation"),
-        model_name="openai/gpt-image-1.5",
+        rate_card=code_catalog_rate_card(model=model, provider="openai", operation="image_generation"),
+        model_name=model,
         operation=images.IMAGE_OPERATION,
         request_dimensions={},
         ceiling_usd=Decimal(0),
@@ -108,15 +159,15 @@ def test_image_admission_estimate_uses_captured_prices_without_claiming_a_cost_c
         snapshot,
         context_window=None,
         request_params={
-            "model": "openai/gpt-image-1.5",
+            "model": model,
             "prompt": "blue",
             "n": 1,
-            "quality": "medium",
-            "size": "1024x1024",
+            "quality": quality,
+            "size": size,
         },
     )
     assert estimate.operation == "image_generation"
-    assert estimate.ceiling_usd == Decimal("0.033812")
+    assert estimate.ceiling_usd == Decimal(expected)
     assert estimate.conservative is False
 
 
@@ -153,8 +204,6 @@ async def test_google_image_uses_its_provider_and_prices_image_and_thinking_toke
     assert result.data == png
     assert (result.width, result.height, result.model) == (1024, 1024, "gemini/gemini-3.1-flash-image")
     assert len(dispatched) == 1
-    import json
-
     request = dispatched[0]
     assert (
         str(request.url)
@@ -174,8 +223,8 @@ async def test_google_image_uses_its_provider_and_prices_image_and_thinking_toke
 @pytest.mark.parametrize(
     "model,options",
     [
-        ("openai/gpt-image-1.5", {"size": "4K"}),
-        ("openai/gpt-image-1.5", {"background": "transparent", "output_format": "jpeg"}),
+        ("openai/gpt-image-2.6-flare", {"size": "4K"}),
+        ("openai/gpt-image-2.6-flare", {"background": "transparent", "output_format": "jpeg"}),
         ("gemini/gemini-3.1-flash-image", {"quality": "high"}),
         ("gemini/gemini-3.1-flash-image", {"aspect_ratio": "bad"}),
     ],

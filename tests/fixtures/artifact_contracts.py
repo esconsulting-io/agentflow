@@ -13,7 +13,7 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "title": "Mountain landscape",
         "width": 1024,
         "height": 1024,
-        "model": "openai/gpt-image-1.5",
+        "model": "openai/gpt-image-2.6-flare",
         "image_file_id": "image-file-1",
         "filename": "landscape.png",
         "content_type": "image/png",

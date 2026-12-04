@@ -22,7 +22,7 @@ from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch
 from framework.billing.provider_rate_cards import price_provider_rate_card
 from framework.billing.usage_recording import record_llm_usage_event
 from framework.database.migration_models import LLMConfigurationModel
-from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions
+from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions, ImageModelUnavailableError
 from framework.llm.model_registry import (
     get_image_generation_model_ids,
     get_model_spec,
@@ -238,6 +238,7 @@ async def generate_image(
     ):
         raise ImageGenerationError("Image provider credentials or billing identity are unavailable.")
     spec = get_model_spec(model)
+    assert spec is not None  # options.for_model() already validated this catalog model.
     card = code_catalog_rate_card(model=model, provider=spec.provider, operation=IMAGE_OPERATION)
     request_params = {"model": model, "prompt": prompt, "n": 1, **options.model_dump()}
     attempt = await arm_provider_dispatch_accounting(
@@ -267,6 +268,12 @@ async def generate_image(
         async with AsyncClient(timeout=httpx.Timeout(180, connect=10)) as client:
             response = await client.post(url, headers=headers, json=params)
         if response.status_code != 200:
+            if spec.provider == "openai" and response.status_code == 400:
+                error = response.json().get("error")
+                if isinstance(error, dict) and error.get("param") == "model" and error.get("code") == "invalid_value":
+                    if attempt is not None:
+                        await cancel_provider_dispatch_attempt(attempt, any_phase=True)
+                    raise ImageModelUnavailableError("The image provider no longer accepts this model.")
             if attempt is not None and response.status_code in {401, 403, 404, 429}:
                 await cancel_provider_dispatch_attempt(attempt, any_phase=True)
             raise ImageGenerationError(f"Image generation was declined or unavailable (HTTP {response.status_code}).")

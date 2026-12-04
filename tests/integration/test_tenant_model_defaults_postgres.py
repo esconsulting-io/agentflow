@@ -248,13 +248,13 @@ async def test_new_tenant_default_image_model_is_the_first_image_model_the_catal
     enable an image model, or picks one other than the first enabled image model in catalog order."""
     provisioner, (tenant, _) = provisioning_databases
     catalog_defaults = get_default_enabled_model_ids()
-    gemini_image, openai_image = model_registry.get_image_generation_model_ids()
+    gemini_image, *openai_images = model_registry.get_image_generation_model_ids()
     monkeypatch.setattr(
-        model_registry, "get_default_enabled_model_ids", lambda: (*catalog_defaults, openai_image, gemini_image)
+        model_registry, "get_default_enabled_model_ids", lambda: (*catalog_defaults, *openai_images, gemini_image)
     )
 
     await provisioner.provision_tenant(tenant, seed_data=False, provision_s3_bucket=False)
 
     saved = await selection(provisioner, tenant)
-    assert saved["llm_enabled_models"] == [*catalog_defaults, openai_image, gemini_image]
+    assert saved["llm_enabled_models"] == [*catalog_defaults, *openai_images, gemini_image]
     assert saved["default_image_generation_model"] == gemini_image

@@ -580,7 +580,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
     client = TestClient(app)
     static_model = "anthropic/claude-sonnet-4-6"
     current_model = "openai/gpt-5.4-mini"
-    image_model = "openai/gpt-image-1.5"
+    image_model = "openai/gpt-image-2.6-flare"
     removed_model = "openai/model-removed-from-catalog"
     helper_models = dict.fromkeys(_HELPER_MODELS, static_model)
     tenant_service = AsyncMock()

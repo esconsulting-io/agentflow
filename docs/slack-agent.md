@@ -131,9 +131,11 @@ Invite the bot to the test channel and create the Slack user link before testing
 
 `generate_image` is an ordinary assignable tool, usable by any agent through Slack or web chat. It creates a `generated_image` artifact with an `image_file_id` in the normal attachment store. Assign the artifact to agents that should advertise image output. The SPA displays the authenticated image and offers download.
 
-Image models use the existing model catalog, tenant provider integrations, allowlists, and credential policy. Supported catalog entries are OpenAI GPT Image 1.5 and Google Gemini 3.1 Flash Image. Vision input support alone does not make a model capable of generating images.
+Image models use the existing model catalog, tenant provider integrations, allowlists, and credential policy. Supported catalog entries are OpenAI GPT Image 2.6 Flare, OpenAI GPT Image 2.6 Sunburst, and Google Gemini 3.1 Flash Image. Vision input support alone does not make a model capable of generating images.
 
-Choose a tenant default in Model Access, or leave it unset for automatic selection. The shared `generate_image` tool selects only an enabled image model with available credentials under the tenant's key-source policy; OpenAI is not required. Agents have no image-model setting. An explicitly selected model with unavailable credentials or a disabled provider fails clearly; it does not silently switch providers. The agent's conversational model is independent of its image model.
+Choose a tenant default in Model Access. Calls that omit `model` require that default; leaving it unset does not select another model automatically. The shared `generate_image` tool accepts only an enabled image model with available credentials under the tenant's key-source policy; OpenAI is not required. Agents have no image-model setting. An explicitly selected model with unavailable credentials or a disabled provider fails clearly; it does not silently switch providers. The agent's conversational model is independent of its image model.
+
+GPT Image 1.5 was shut down by OpenAI on December 1, 2026 and is no longer selectable. The retirement migration moves saved defaults, enabled/disabled selections, BYO allowlists, and `generate_image` model locks to GPT Image 2.6 Flare. Historical image artifacts and usage retain their original model identity.
 
 The tool accepts `size`, `quality`, `aspect_ratio`, `background`, and `output_format`. Supported values and defaults come from the selected model's catalog capabilities; incompatible options fail before provider dispatch. Each call generates one image. Existing provider admission and durable usage settlement capture actual input, text/thinking output, and image-output token charges. Timeouts are not automatically retried.
 

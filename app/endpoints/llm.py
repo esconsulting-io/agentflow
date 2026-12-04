@@ -2064,7 +2064,7 @@ async def set_llm_image_generation_default(
     request: LLMImageGenerationDefaultRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
-    """Choose the tenant image model; null inherits an available configured provider."""
+    """Choose the tenant image model; null leaves image calls without an explicit model unavailable."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_default_image_generation_model(

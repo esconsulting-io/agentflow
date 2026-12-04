@@ -39,7 +39,8 @@ from tools.internal import generate_image as image_tool
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _GEMINI_IMAGE = "gemini/gemini-3.1-flash-image"
-_OPENAI_IMAGE = "openai/gpt-image-1.5"
+_OPENAI_IMAGE = "openai/gpt-image-2.6-flare"
+_SUNBURST_IMAGE = "openai/gpt-image-2.6-sunburst"
 _IMAGE_ARGUMENTS = {"prompt": "a lighthouse at dusk", "title": "Lighthouse"}
 
 
@@ -102,7 +103,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
     await service.set_model_availability(
         processing_tenant,
         disabled_providers=[],
-        enabled_models=sorted(policy.enabled_models | {_GEMINI_IMAGE, _OPENAI_IMAGE}),
+        enabled_models=sorted(policy.enabled_models | {_GEMINI_IMAGE, _OPENAI_IMAGE, _SUNBURST_IMAGE}),
         updated_by="admin",
     )
     await service.set_default_image_generation_model(processing_tenant, _GEMINI_IMAGE, updated_by="admin")
@@ -246,8 +247,10 @@ async def _catalog_model_argument(workspace: _Workspace, tool_name: str) -> dict
     return entry
 
 
+@pytest.mark.parametrize("chosen_model", [_OPENAI_IMAGE, _SUNBURST_IMAGE])
 async def test_image_model_omitted_runs_the_workspace_default_and_a_chosen_model_runs_as_chosen(
     workspace: _Workspace,
+    chosen_model: str,
 ) -> None:
     """Fails when an image call without ``model`` runs another model than the workspace default image model, when
     its Input does not show that model while the replayed call keeps only what the agent sent, when the catalog
@@ -256,21 +259,21 @@ async def test_image_model_omitted_runs_the_workspace_default_and_a_chosen_model
     catalog_entry = await _catalog_model_argument(workspace, "generate_image")
 
     omitted = await _dispatch(workspace, "generate_image", _IMAGE_ARGUMENTS)
-    chosen = await _dispatch(workspace, "generate_image", {**_IMAGE_ARGUMENTS, "model": _OPENAI_IMAGE})
+    chosen = await _dispatch(workspace, "generate_image", {**_IMAGE_ARGUMENTS, "model": chosen_model, "quality": "max"})
 
-    assert workspace.image_requests == [_GEMINI_IMAGE, _OPENAI_IMAGE]
+    assert workspace.image_requests == [_GEMINI_IMAGE, chosen_model]
     assert omitted.live_input == omitted.shown_input() == {**_IMAGE_ARGUMENTS, "model": _GEMINI_IMAGE}
     assert omitted.requested_input() == _IMAGE_ARGUMENTS
-    assert chosen.live_input == {**_IMAGE_ARGUMENTS, "model": _OPENAI_IMAGE}
+    assert chosen.live_input == {**_IMAGE_ARGUMENTS, "model": chosen_model, "quality": "max"}
     assert catalog_entry == {
         "name": "model",
         "kind": "enum",
-        "options": [_GEMINI_IMAGE, _OPENAI_IMAGE],
+        "options": [_GEMINI_IMAGE, _OPENAI_IMAGE, _SUNBURST_IMAGE],
         "nullable": True,
         "resolved_default": _GEMINI_IMAGE,
     }
     generated = await _artifacts(workspace.tenant, workspace.conversation_id)
-    assert sorted(artifact.content["model"] for artifact in generated) == sorted([_GEMINI_IMAGE, _OPENAI_IMAGE])
+    assert sorted(artifact.content["model"] for artifact in generated) == sorted([_GEMINI_IMAGE, chosen_model])
 
 
 async def test_image_model_the_workspace_cannot_run_is_refused_without_a_substitute(workspace: _Workspace) -> None:
@@ -292,7 +295,8 @@ async def test_image_model_the_workspace_cannot_run_is_refused_without_a_substit
     assert (disabled.error()["error_type"], disabled.error()["retryable"]) == ("VALIDATION_ERROR", False)
     assert disabled.error()["error_message"] == (
         f"model '{_GEMINI_IMAGE}' cannot generate this image: Image model '{_GEMINI_IMAGE}' is disabled or not "
-        f"allowed for this tenant. Available image models: {_OPENAI_IMAGE}. Omit model to use the workspace default."
+        f"allowed for this tenant. Available image models: {_OPENAI_IMAGE}, {_SUNBURST_IMAGE}. "
+        "Omit model to use the workspace default."
     )
     assert "does not support image generation" in chat_model.error()["error_message"]
     assert workspace.image_requests == []
@@ -341,9 +345,28 @@ async def test_locked_image_model_that_became_unavailable_is_reported_to_the_adm
     assert refused.error()["error_message"] == (
         f"The model '{_OPENAI_IMAGE}' a workspace admin fixed for tool 'generate_image' is unavailable and cannot "
         f"generate this image: Image model '{_OPENAI_IMAGE}' is disabled or not allowed for this tenant. Available "
-        f"image models: {_GEMINI_IMAGE}. A workspace admin needs to update this tool's lock on 'model'."
+        f"image models: {_GEMINI_IMAGE}, {_SUNBURST_IMAGE}. "
+        "A workspace admin needs to update this tool's lock on 'model'."
     )
     assert workspace.image_requests == []
+
+
+async def test_provider_rejecting_locked_image_model_reports_admin_action(workspace: _Workspace, monkeypatch) -> None:
+    """A provider retirement must reach the agent as an actionable refusal, without an artifact."""
+    from framework.llm.image_generation import ImageModelUnavailableError
+
+    await _lock("generate_image", {"model": _OPENAI_IMAGE})
+    provider = AsyncMock(side_effect=ImageModelUnavailableError("The image provider no longer accepts this model."))
+    monkeypatch.setattr(image_tool, "generate_image_bytes", provider)
+    refused = await _dispatch(workspace, "generate_image", _IMAGE_ARGUMENTS)
+    assert (refused.error()["error_type"], refused.error()["retryable"]) == ("VALIDATION_ERROR", False)
+    assert refused.error()["error_message"] == (
+        f"The model '{_OPENAI_IMAGE}' a workspace admin fixed for tool 'generate_image' is unavailable and cannot "
+        "generate this image: The image provider no longer accepts this model. "
+        "A workspace admin needs to update this tool's lock on 'model'."
+    )
+    provider.assert_awaited_once()
+    assert await _artifacts(workspace.tenant, workspace.conversation_id) == []
 
 
 async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tools(
@@ -363,6 +386,7 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
         raise ValueError("key material does not decrypt")
 
     monkeypatch.setattr(TenantLLMService, "_get_encryption", lambda _self: SimpleNamespace(decrypt=undecryptable))
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
     db = await get_database()
     await bootstrap_tenant(db)
     async with db.async_session_factory() as session:

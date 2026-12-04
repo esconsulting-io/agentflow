@@ -3707,11 +3707,8 @@
         ]
       }
     },
-    "openai/gpt-image-1.5": {
-      "aliases": [
-        "gpt-image-1.5-2025-12-16",
-        "openai/gpt-image-1.5-2025-12-16"
-      ],
+    "openai/gpt-image-2.6-flare": {
+      "aliases": [],
       "default_enabled": false,
       "spec": {
         "catalog_discovered_at": null,
@@ -3719,13 +3716,13 @@
         "context_window": null,
         "cost_per_1k_tokens": {
           "input": "0.005",
-          "output": "0.032",
+          "output": "0.030",
           "cached": null,
           "cache_write": null
         },
         "decision_question_types": [],
         "default_temperature": 0.0,
-        "description": "Text-to-image generation; use generate_image rather than chat completion.",
+        "description": "Fast text-to-image generation; use generate_image rather than chat completion.",
         "image_generation": {
           "sizes": [
             "1024x1024",
@@ -3735,7 +3732,9 @@
           "qualities": [
             "low",
             "medium",
-            "high"
+            "high",
+            "xhigh",
+            "max"
           ],
           "output_formats": [
             "png",
@@ -3750,7 +3749,7 @@
           "aspect_ratios": [],
           "default_size": "1024x1024",
           "default_quality": "medium",
-          "image_output_cost_per_1k_tokens": "0.032",
+          "image_output_cost_per_1k_tokens": "0.030",
           "pricing_source": "https://developers.openai.com/api/docs/pricing#image-generation"
         },
         "long_context_cost_per_1k_tokens": null,
@@ -3759,7 +3758,7 @@
         "max_temperature": 2.0,
         "max_tokens": 32768,
         "min_temperature": 0.0,
-        "name": "GPT Image 1.5",
+        "name": "GPT Image 2.6 Flare",
         "native_compaction": "none",
         "provider": "openai",
         "reasoning": {
@@ -3775,16 +3774,9 @@
         "reasoning_artifact": "none",
         "reasoning_display": "none",
         "rejects_prefix_change": false,
-        "released_at": "2025-12-16",
+        "released_at": "2026-11-04",
         "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": {
-          "batch": {
-            "cache_write": null,
-            "cached": null,
-            "input": "0.0025",
-            "output": "0.016"
-          }
-        },
+        "service_tier_cost_per_1k_tokens": null,
         "supported_openai_cache_retention": [],
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -3801,8 +3793,108 @@
         "transport": "responses"
       },
       "upstream": {
-        "source_url": "https://developers.openai.com/api/docs/pricing#image-generation",
-        "reviewed_at": "2026-10-30"
+        "kind": "first_party",
+        "reviewed_at": "2026-12-03",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-image-2.6-flare",
+          "https://developers.openai.com/api/docs/guides/image-generation",
+          "https://developers.openai.com/api/docs/models/gpt-image-1.5"
+        ]
+      }
+    },
+    "openai/gpt-image-2.6-sunburst": {
+      "aliases": [],
+      "default_enabled": false,
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": null,
+        "cost_per_1k_tokens": {
+          "input": "0.005",
+          "output": "0.030",
+          "cached": null,
+          "cache_write": null
+        },
+        "decision_question_types": [],
+        "default_temperature": 0.0,
+        "description": "Detailed text-to-image generation; use generate_image rather than chat completion.",
+        "image_generation": {
+          "sizes": [
+            "1024x1024",
+            "1536x1024",
+            "1024x1536"
+          ],
+          "qualities": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "output_formats": [
+            "png",
+            "jpeg",
+            "webp"
+          ],
+          "backgrounds": [
+            "auto",
+            "opaque",
+            "transparent"
+          ],
+          "aspect_ratios": [],
+          "default_size": "1024x1024",
+          "default_quality": "medium",
+          "image_output_cost_per_1k_tokens": "0.030",
+          "pricing_source": "https://developers.openai.com/api/docs/pricing#image-generation"
+        },
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 2.0,
+        "max_tokens": 32768,
+        "min_temperature": 0.0,
+        "name": "GPT Image 2.6 Sunburst",
+        "native_compaction": "none",
+        "provider": "openai",
+        "reasoning": {
+          "state": "unsupported",
+          "effort_support": "unknown",
+          "supported_efforts": [],
+          "supports_max_tokens": null,
+          "default_effort": null,
+          "provider_default_effort": null,
+          "supports_enabled": false,
+          "supports_disabled": false
+        },
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "rejects_prefix_change": false,
+        "released_at": "2026-11-04",
+        "requires_responses_api": false,
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_openai_cache_retention": [],
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": false,
+        "supports_prompt_caching": false,
+        "supports_tools": false,
+        "supports_vision": false,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null,
+        "transport": "responses"
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-12-03",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst",
+          "https://developers.openai.com/api/docs/guides/image-generation",
+          "https://developers.openai.com/api/docs/models/gpt-image-1.5"
+        ]
       }
     },
     "openrouter/anthropic/claude-haiku-4.5": {

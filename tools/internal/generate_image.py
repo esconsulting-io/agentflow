@@ -7,7 +7,7 @@ from pydantic import Field
 from framework import ToolRuntimeContext, tool
 from framework.attachments import ingest_bytes
 from framework.exceptions import ToolError
-from framework.llm.image_generation import ImageGenerationError
+from framework.llm.image_generation import ImageGenerationError, ImageModelUnavailableError
 from framework.llm.model_registry import ImageGenerationModelId
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.artifact_service import ArtifactService
@@ -43,7 +43,7 @@ async def generate_image(
     prompt: Annotated[str, Field(min_length=1, max_length=32000)],
     title: Annotated[str, Field(min_length=1, max_length=140)],
     size: Literal["1024x1024", "1536x1024", "1024x1536", "1K", "2K", "4K"] | None = None,
-    quality: Literal["low", "medium", "high"] | None = None,
+    quality: Literal["low", "medium", "high", "xhigh", "max"] | None = None,
     aspect_ratio: Literal["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"] | None = None,
     background: Literal["auto", "opaque", "transparent"] | None = None,
     output_format: Literal["png", "jpeg", "webp"] = "png",
@@ -57,7 +57,7 @@ async def generate_image(
         prompt: Visual description including the subject, composition, and desired style.
         title: Short image title.
         size: OpenAI supports 1024x1024, 1536x1024, 1024x1536; Gemini supports 1K, 2K, 4K. Omit for default.
-        quality: OpenAI quality: low, medium or high. Omit for other providers.
+        quality: OpenAI quality: low, medium, high, xhigh or max. Omit for other providers.
         aspect_ratio: Gemini aspect ratio. Omit for OpenAI.
         background: OpenAI background: auto, opaque or transparent. Transparency requires PNG or WebP.
         output_format: png, or jpeg/webp when the model supports them (OpenAI).
@@ -87,23 +87,37 @@ async def generate_image(
             reason=str(error),
             alternatives=None,
         ) from error
-    image = await generate_image_bytes(
-        model=image_model,
-        options=ImageGenerationOptions(
-            size=size, quality=quality, aspect_ratio=aspect_ratio, background=background, output_format=output_format
-        ),
-        prompt=prompt,
-        tenant_id=identity.tenant_id,
-        principal_user_id=identity.user_id,
-        usage_context=LLMUsageContext(
-            agent_id=identity.agent_id,
-            conversation_id=conversation.conversation_id,
-            call_id=runtime.execution.call_id,
-            parent_call_id=runtime.execution.parent_call_id,
-            root_call_id=runtime.execution.root_call_id,
-        ),
-        usage_event_key=f"image:{runtime.execution.call_id}",
-    )
+    try:
+        image = await generate_image_bytes(
+            model=image_model,
+            options=ImageGenerationOptions(
+                size=size,
+                quality=quality,
+                aspect_ratio=aspect_ratio,
+                background=background,
+                output_format=output_format,
+            ),
+            prompt=prompt,
+            tenant_id=identity.tenant_id,
+            principal_user_id=identity.user_id,
+            usage_context=LLMUsageContext(
+                agent_id=identity.agent_id,
+                conversation_id=conversation.conversation_id,
+                call_id=runtime.execution.call_id,
+                parent_call_id=runtime.execution.parent_call_id,
+                root_call_id=runtime.execution.root_call_id,
+            ),
+            usage_event_key=f"image:{runtime.execution.call_id}",
+        )
+    except ImageModelUnavailableError as error:
+        raise ModelArgumentUnavailableError(
+            tool_name="generate_image",
+            argument="model",
+            model=image_model,
+            purpose="generate this image",
+            reason=str(error),
+            alternatives=None,
+        ) from error
     stored = await ingest_bytes(
         content_bytes=image.data,
         filename=f"generated-image.{image.extension}",

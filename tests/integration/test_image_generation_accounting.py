@@ -40,8 +40,8 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
                 "data": [{"b64_json": base64.b64encode(png.getvalue()).decode()}],
                 "usage": {
                     "input_tokens": 10,
-                    "output_tokens": 1056,
-                    "total_tokens": 1066,
+                    "output_tokens": 1449,
+                    "total_tokens": 1459,
                     "input_tokens_details": {"text_tokens": 10, "image_tokens": 0},
                 },
             },
@@ -67,7 +67,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         key = "image:" + uuid.uuid4().hex
         result = await images.generate_image(
-            model="openai/gpt-image-1.5",
+            model="openai/gpt-image-2.6-flare",
             options=images.ImageGenerationOptions(),
             prompt="a raccoon",
             tenant_id="budget-disposable",
@@ -92,8 +92,8 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
                 .one()
             )
             assert attempt["phase"] == "settled"
-            assert attempt["model_name"] == "openai/gpt-image-1.5"
-            assert attempt["reserved_ceiling_usd"] == Decimal("0.033837")
+            assert attempt["model_name"] == "openai/gpt-image-2.6-flare"
+            assert attempt["reserved_ceiling_usd"] == Decimal("0.043515")
             usage = (
                 await session.execute(
                     sa.text(
@@ -104,7 +104,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
                     {"key": key},
                 )
             ).scalar_one()
-            assert Decimal(usage["total_cost_usd"]) == Decimal("0.033842")
+            assert Decimal(usage["total_cost_usd"]) == Decimal("0.043520")
 
 
 async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(processing_tenant, monkeypatch):
@@ -132,9 +132,13 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
         session.add(Conversation(id=conversation_id, origin_type="user_chat", agent_id=agent_id, owner_user_id=user_id))
         await session.commit()
     provider = AsyncMock(
-        return_value=images.GeneratedImage(b"generated-media", "image/png", "png", 1024, 1024, "openai/gpt-image-1.5")
+        return_value=images.GeneratedImage(
+            b"generated-media", "image/png", "png", 1024, 1024, "openai/gpt-image-2.6-flare"
+        )
     )
-    monkeypatch.setattr(image_tool, "resolve_image_generation_model", AsyncMock(return_value="openai/gpt-image-1.5"))
+    monkeypatch.setattr(
+        image_tool, "resolve_image_generation_model", AsyncMock(return_value="openai/gpt-image-2.6-flare")
+    )
     storage = SimpleNamespace(
         upload_file=AsyncMock(return_value="attachments/test-output.png"), delete_file=AsyncMock()
     )
@@ -167,7 +171,7 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
         "content_type": "image/png",
         "width": 1024,
         "height": 1024,
-        "model": "openai/gpt-image-1.5",
+        "model": "openai/gpt-image-2.6-flare",
     }
     attachment = await get_attachment_metadata(result["image_file_id"], tenant=processing_tenant)
     assert attachment["conversation_id"] == conversation_id
@@ -246,7 +250,7 @@ async def test_image_model_runs_only_the_workspace_default(processing_tenant, mo
             agent_model,
             "gemini/gemini-3.8-flash",
             "gemini/gemini-3.1-flash-image",
-            "openai/gpt-image-1.5",
+            "openai/gpt-image-2.6-flare",
         ],
         updated_by="admin",
     )
@@ -254,15 +258,19 @@ async def test_image_model_runs_only_the_workspace_default(processing_tenant, mo
     with pytest.raises(images.ImageGenerationError) as refused:
         await images.resolve_image_generation_model(processing_tenant, None)
     assert str(refused.value) == no_default
-    with pytest.raises(ValueError, match="'openai/gpt-image-1.5' is not available in this tenant"):
-        await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
+    with pytest.raises(ValueError, match="'openai/gpt-image-2.6-flare' is not available in this tenant"):
+        await service.set_default_image_generation_model(
+            processing_tenant, "openai/gpt-image-2.6-flare", updated_by="admin"
+        )
     keys["openai"] = "openai-test-only"
     await service.set_default_image_generation_model(
         processing_tenant, "gemini/gemini-3.1-flash-image", updated_by="admin"
     )
     assert await images.resolve_image_generation_model(processing_tenant, None) == "gemini/gemini-3.1-flash-image"
-    await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
-    assert await images.resolve_image_generation_model(processing_tenant, None) == "openai/gpt-image-1.5"
+    await service.set_default_image_generation_model(
+        processing_tenant, "openai/gpt-image-2.6-flare", updated_by="admin"
+    )
+    assert await images.resolve_image_generation_model(processing_tenant, None) == "openai/gpt-image-2.6-flare"
     # An unavailable default is named in the refusal, never replaced by another available image model.
     async with get_async_session() as session:
         await session.execute(sa.text("UPDATE tenant_config SET llm_disabled_providers='[\"openai\"]'::jsonb"))
@@ -270,7 +278,7 @@ async def test_image_model_runs_only_the_workspace_default(processing_tenant, mo
     with pytest.raises(images.ImageGenerationError) as unavailable:
         await images.resolve_image_generation_model(processing_tenant, None)
     assert str(unavailable.value) == (
-        "Image model 'openai/gpt-image-1.5' is disabled or not allowed for this tenant. "
+        "Image model 'openai/gpt-image-2.6-flare' is disabled or not allowed for this tenant. "
         "Available image models: gemini/gemini-3.1-flash-image."
     )
     await service.set_default_image_generation_model(processing_tenant, None, updated_by="admin")
@@ -285,7 +293,7 @@ async def test_image_model_runs_only_the_workspace_default(processing_tenant, mo
         await service.set_model_availability(
             processing_tenant,
             disabled_providers=[],
-            enabled_models=[agent_model, "gemini/gemini-3.8-flash", "openai/gpt-image-1.5"],
+            enabled_models=[agent_model, "gemini/gemini-3.8-flash", "openai/gpt-image-2.6-flare"],
             updated_by="admin",
         )
     assert referenced.value.model_ids == ["gemini/gemini-3.1-flash-image"]

@@ -12,6 +12,10 @@ class ImageGenerationError(RuntimeError):
     """Generation failed; never automatically redispatch a potentially paid request."""
 
 
+class ImageModelUnavailableError(ImageGenerationError):
+    """The provider explicitly rejected the model before generating an image."""
+
+
 class ImageGenerationOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     size: str | None = None
