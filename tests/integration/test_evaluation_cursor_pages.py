@@ -26,6 +26,7 @@ async def test_evaluation_page_retains_ties_after_insert_delete_and_status_chang
     def row(id, *, created=stamp, preview=False):
         return {
             "id": id,
+            "name": f"Named {id}" if id == ids[4] else None,
             "owner_user_id": actor.user_id,
             "status": "completed",
             "created_at": created,
@@ -54,6 +55,7 @@ async def test_evaluation_page_retains_ties_after_insert_delete_and_status_chang
             event.remove(db.engine.sync_engine, "before_cursor_execute", record)
         assert first.status_code == 200, first.text
         assert [item["id"] for item in first.json()["items"]] == ids[:2:-1]
+        assert [item["name"] for item in first.json()["items"]] == [f"Named {ids[4]}", None]
         assert len(statements) == 2  # page-bound aggregates and coverage; no total or per-run detail reads
         cursor = first.json()["next_cursor"]
         assert isinstance(cursor, str)

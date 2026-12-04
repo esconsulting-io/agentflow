@@ -238,6 +238,7 @@ class EvaluationRunListItem:
     completed_candidate_attempt_count: int
     total_cost: EvaluationReportMetric
     total_execution_time: EvaluationReportMetric
+    name: str | None = None
     agent_ids: list[str] = field(default_factory=list)
     model_ids: list[str] = field(default_factory=list)
     source_evaluation: dict[str, Any] | None = None
@@ -1266,6 +1267,7 @@ class EvaluationRunService:
         judge: EvaluationModelConfig,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
+        name: str | None = None,
         max_cost_usd: Decimal | None = None,
         snapshot_questions: Sequence[EvaluationQuestionInput] | None = None,
         source_evaluation: dict[str, Any] | None = None,
@@ -1342,6 +1344,7 @@ class EvaluationRunService:
         job_key = f"evaluation:create:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint(
             {
+                **({"name": name} if name is not None else {}),
                 "question_set_ids": list(question_set_ids),
                 "agent_id": agent_id,
                 "candidates": [
@@ -1474,6 +1477,7 @@ class EvaluationRunService:
                     raise EvaluationQuestionSetNotFoundError(missing_question_set_id)
                 run = EvaluationRun(
                     id=run_id,
+                    name=name,
                     owner_user_id=execution_principal.user_id,
                     status="queued",
                     active_job_id=job_id,
@@ -3055,6 +3059,7 @@ class EvaluationRunService:
             run_page = (
                 select(
                     EvaluationRun.id,
+                    EvaluationRun.name,
                     EvaluationRun.owner_user_id,
                     EvaluationRun.status,
                     EvaluationRun.created_at,
@@ -3120,6 +3125,7 @@ class EvaluationRunService:
             result = await session.execute(
                 select(
                     run_page.c.id,
+                    run_page.c.name,
                     run_page.c.owner_user_id,
                     run_page.c.status,
                     run_page.c.created_at,
@@ -3148,6 +3154,7 @@ class EvaluationRunService:
         return [
             EvaluationRunListItem(
                 id=row.id,
+                name=row.name,
                 owner_user_id=row.owner_user_id,
                 status=row.status,
                 created_at=row.created_at,

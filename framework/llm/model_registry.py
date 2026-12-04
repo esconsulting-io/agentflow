@@ -736,7 +736,6 @@ def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], 
         for model_id, spec in specs.items()
         if spec.reasoning is not None
         and spec.reasoning.state in {"supported", "mandatory"}
-        and spec.provider != OPENROUTER_PROVIDER_ID
         and spec.reasoning.effort_support in {"allowlist", "all"}
         and (
             spec.reasoning.default_effort is None

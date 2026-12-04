@@ -198,6 +198,7 @@ def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = Non
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
     return SimpleNamespace(
         id="eval-1",
+        name=None,
         owner_user_id=_user_principal().user_id,
         agent_configuration=None,
         status=status,
@@ -635,6 +636,7 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
     client = TestClient(_build_test_app(principal))
     run = SimpleNamespace(
         id="eval-1",
+        name=None,
         owner_user_id=principal.user_id,
         status="completed",
         created_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
@@ -749,6 +751,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
 
     assert response.status_code == 404
     create_mock.assert_awaited_once_with(
+        name=None,
         question_set_ids=["question-set-missing"],
         snapshot_questions=None,
         source_evaluation=None,

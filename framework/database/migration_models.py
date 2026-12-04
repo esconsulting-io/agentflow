@@ -447,6 +447,7 @@ class EvaluationRun(Base):
     __tablename__ = "evaluation_runs"
 
     id = Column(String(255), primary_key=True)
+    name = Column(String(160), nullable=True)
     owner_user_id = Column(String(255), nullable=False)
     status = Column(String(32), nullable=False, server_default="queued")
     active_job_id = Column(String(255), nullable=True)
@@ -469,6 +470,7 @@ class EvaluationRun(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(r"name IS NULL OR name ~ '\S'", name="check_evaluation_run_name"),
         CheckConstraint(
             "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
             name="check_evaluation_run_status",

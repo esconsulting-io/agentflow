@@ -143,7 +143,7 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
-    configured_llm_reasoning,
+    agent_turn_reasoning,
     reasoning_config_label,
     resolve_reasoning,
 )
@@ -376,6 +376,7 @@ class EvaluationRunCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=160, pattern=r"\S")
     source_run_id: StrictStr | None = Field(
         default=None,
         min_length=1,
@@ -558,6 +559,7 @@ class EvaluationBulkActivityResponse(BaseModel):
 
 
 class EvaluationRunResponse(BaseModel):
+    name: str | None = None
     is_skill_preview: bool = False
     source_evaluation: EvaluationLabRunLink | None = None
     trial_summary: EvaluationTrialSummary | None = None
@@ -754,6 +756,7 @@ class EvaluationAttemptMetricsResponse(BaseModel):
 
 
 class EvaluationRunListItemResponse(BaseModel):
+    name: str | None = None
     agent_ids: list[str] = Field(default_factory=list)
     model_ids: list[str] = Field(default_factory=list)
     id: str
@@ -874,6 +877,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
     )
     return EvaluationRunResponse(
         id=run.id,
+        name=run.name,
         is_skill_preview=(
             getattr(run, "agent_configuration", None) is not None
             and run.agent_configuration.get("skill_preview") is not None
@@ -978,6 +982,7 @@ def _evaluation_run_list_item_response(
 ) -> EvaluationRunListItemResponse:
     return EvaluationRunListItemResponse(
         id=run.id,
+        name=run.name,
         owner_user_id=run.owner_user_id,
         status=run.status,
         created_at=run.created_at,
@@ -986,7 +991,9 @@ def _evaluation_run_list_item_response(
         max_cost_usd=run.max_cost_usd,
         judge=_evaluation_judge_response(run.judge),
         first_question=run.first_question,
-        source_evaluation=run.source_evaluation,
+        source_evaluation=(
+            EvaluationLabRunLink.model_validate(run.source_evaluation) if run.source_evaluation is not None else None
+        ),
         agent_ids=run.agent_ids,
         model_ids=run.model_ids,
         question_count=run.question_count,
@@ -1475,8 +1482,9 @@ async def _evaluation_judge_config(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not isinstance(judge_model_id, str) or not judge_model_id or judge_model_id != judge_model_id.strip():
         raise HTTPException(status_code=503, detail="The evaluation judge agent has an invalid configured model.")
-    # An agent without a reasoning selector sends none, which is ReasoningConfig's omitted mode.
-    configured_reasoning = configured_llm_reasoning(judge_llm_config) or ReasoningConfig()
+    configured_reasoning = agent_turn_reasoning(
+        judge_llm_config if isinstance(judge_llm_config, dict) else {}, judge_model_id
+    )
     return judge_agent_id, EvaluationModelConfig(model_id=judge_model_id, reasoning=configured_reasoning)
 
 
@@ -2706,6 +2714,7 @@ async def create_evaluation_run(
     )
     try:
         run_id = await EvaluationRunService.create_run(
+            name=request.name,
             question_set_ids=request.question_set_ids,
             snapshot_questions=snapshot_questions,
             source_evaluation=lineage,

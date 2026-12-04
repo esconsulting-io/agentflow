@@ -200,7 +200,7 @@ def resolve_reasoning(config: ReasoningConfig, spec: ModelSpec | None) -> Reason
     if config.mode == "enabled":
         if not capabilities.supports_enabled:
             raise ReasoningNotSupportedError(f"Model '{spec.name}' does not expose an explicit enable control")
-        if spec.provider != OPENROUTER_PROVIDER_ID and capabilities.default_effort is None:
+        if capabilities.effort_support in {"allowlist", "all"} and capabilities.default_effort is None:
             raise ReasoningNotSupportedError(
                 f"Model '{spec.name}' does not expose a default effort for explicit enable"
             )
@@ -378,7 +378,7 @@ def encode_openrouter_reasoning(decision: ReasoningDecision, spec: ModelSpec) ->
     if decision.config.mode == "omitted":
         return {}
     if decision.config.mode == "enabled":
-        return {"enabled": True}
+        return {"effort": decision.effective_effort} if decision.effective_effort is not None else {"enabled": True}
     if decision.config.mode == "disabled":
         return {"enabled": False} if spec.reasoning and spec.reasoning.state in {"supported", "mandatory"} else {}
     if decision.config.mode == "effort":

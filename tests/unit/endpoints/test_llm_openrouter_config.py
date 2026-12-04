@@ -61,6 +61,7 @@ def test_effort_support_all_publishes_a_non_empty_picker(
                 reasoning=ReasoningCapabilities(
                     state="supported" if supports_disabled else "mandatory",
                     effort_support="all",
+                    default_effort="low",
                     supports_enabled=True,
                     supports_disabled=supports_disabled,
                 ),
@@ -78,8 +79,8 @@ def test_effort_support_all_publishes_a_non_empty_picker(
     assert available_model is not None
     # Both surfaces must publish the identical set, or the two pickers disagree.
     assert available_model["supportedReasoningEfforts"] == expected
-    # The provider declares no default here; consumers already tolerate null.
-    assert available_model["defaultReasoningEffort"] is None
+    # The application default is declared even when the provider publishes every effort.
+    assert available_model["defaultReasoningEffort"] == "low"
     assert option.reasoning["effort_support"] == "all"
 
 

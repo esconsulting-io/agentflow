@@ -68,8 +68,8 @@ async def send_chat(monkeypatch):
     [
         (ReasoningConfig(), None, None),
         (ReasoningConfig(), False, {"exclude": True}),
-        (ReasoningConfig(mode="enabled"), None, {"enabled": True}),
-        (ReasoningConfig(mode="enabled"), False, {"enabled": True, "exclude": True}),
+        (ReasoningConfig(mode="enabled"), None, {"effort": "low"}),
+        (ReasoningConfig(mode="enabled"), False, {"effort": "low", "exclude": True}),
         (ReasoningConfig(mode="disabled"), None, {"enabled": False}),
         (ReasoningConfig(mode="effort", effort="high"), None, {"effort": "high"}),
         (ReasoningConfig(mode="budget", reasoning_budget_tokens=4096), True, {"max_tokens": 4096, "exclude": False}),
@@ -98,6 +98,7 @@ async def test_openrouter_reasoning_is_encoded_once_at_provider_boundary(
             state="supported",
             effort_support="allowlist",
             supported_efforts=("low", "high"),
+            default_effort="low",
             supports_max_tokens=True,
             supports_enabled=True,
             supports_disabled=True,

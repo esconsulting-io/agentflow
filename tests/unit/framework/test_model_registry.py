@@ -118,7 +118,7 @@ def test_reasoning_resolver_preserves_explicit_intent_and_fails_closed() -> None
     assert effort.config.mode == "effort"
     assert encode_openrouter_reasoning(effort, spec) == {"effort": "high"}
     assert encode_openrouter_reasoning(resolve_reasoning(ReasoningConfig(mode="enabled"), spec), spec) == {
-        "enabled": True
+        "effort": "low"
     }
     assert encode_openrouter_reasoning(resolve_reasoning(ReasoningConfig(mode="disabled"), spec), spec) == {
         "enabled": False
@@ -200,7 +200,7 @@ def test_openrouter_boolean_reasoning_uses_enabled_disabled_without_fake_effort(
         resolve_reasoning(ReasoningConfig(mode="effort", effort="low"), spec)
 
 
-def test_openrouter_reasoning_capabilities_do_not_require_a_gateway_default_effort() -> None:
+def test_effort_controls_require_a_catalog_default_for_every_provider() -> None:
     model_id = "openrouter/openai/gpt-5.4"
     spec = ModelSpec(
         name="OpenRouter catalog reasoning model",
@@ -216,9 +216,8 @@ def test_openrouter_reasoning_capabilities_do_not_require_a_gateway_default_effo
         released_at="2026-08-23",
     )
 
-    validate_model_specs({model_id: spec}, source="OpenRouter route")
-    assert spec.reasoning is not None
-    assert spec.reasoning.default_effort is None
+    with pytest.raises(ValueError, match="must resolve a default reasoning effort"):
+        validate_model_specs({model_id: spec}, source="OpenRouter route")
 
 
 def test_reasoning_config_rejects_ambiguous_and_legacy_shapes() -> None:

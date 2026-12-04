@@ -302,6 +302,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             ),
         )
         create_args = {
+            "name": "Support baseline",
             "question_set_ids": [question_set_id],
             "agent_id": "agent-a",
             "candidates": [
@@ -325,6 +326,9 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
 
         assert run is not None
         assert run.status == "queued"
+        assert run.name == "Support baseline"
+        with pytest.raises(ValueError, match="different"):
+            await EvaluationRunService.create_run(**{**create_args, "name": "Changed name"})
         assert [question.turns for question in run.questions] == [
             [
                 {
@@ -3324,19 +3328,23 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
                 "/api/v1/evals/runs",
                 headers={"Idempotency-Key": f"sharing-{uuid4().hex}"},
                 json={
+                    "name": "Shared baseline",
                     "question_set_ids": question_set_ids,
                     "agent_id": agent.id,
                     "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
                 },
             )
             assert response.status_code == 202, response.text
+            assert response.json()["name"] == "Shared baseline"
             run_id = response.json()["id"]
             launched = await process_active_job(client)
+            assert launched["name"] == "Shared baseline"
             launch_budget_actors = set(llm.budget_actors)
             llm.budget_actors.clear()
 
             caller["principal"] = teammate
             listed_runs = (await client.get("/api/v1/evals/runs")).json()["runs"]
+            assert next(item for item in listed_runs if item["id"] == run_id)["name"] == "Shared baseline"
             report = await client.get(f"/api/v1/evals/runs/{run_id}/report")
             (plain_source,) = launched["questions"][1]["candidate_attempts"]
             response = await client.post(
