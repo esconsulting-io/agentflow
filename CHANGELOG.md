@@ -16,6 +16,27 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.6.0rc1] - 2026-12-04
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.5.0.dev1`: applies migrations declared not backward compatible: `0446_retire_gpt_image_15`.
+>
+> - From `0.5.0.dev2`: applies migrations declared not backward compatible: `0446_retire_gpt_image_15`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.6.0rc1 -->
+
+### What's Changed
+#### Other changes
+* ci(release): cut a release candidate every weekday and promote it after one working day by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2767
+* docs(release): count later dev-next builds that contain an rc toward its soak by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2769
+* fix(release): wrap the evidence.py docstring to the 120-character limit by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2771
+* Release 0.5.0rc1 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/2770
+* Add tenant-managed icon libraries and safe image delivery by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2768
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.5.0rc1...v0.6.0rc1
+
 ## [0.5.0rc1] - 2026-12-04
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
