@@ -35,7 +35,7 @@ on:
         type: string
         default: ''
       soak_evidence:
-        description: 'stable only: link to the Syncly dev-next rollout/deployment that ran the rc'
+        description: 'stable only: link to the latest Syncly dev-next rollout that ran the rc or a later build containing it'
         type: string
         default: ''
       dry_run:

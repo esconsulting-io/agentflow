@@ -6,7 +6,7 @@ bound to its exact bytes (docs/releasing.md, 2.4).
 
 A stable release is a promotion of an rc (2.1, section 4). `promote` refuses unless the rc's own published evidence
 says rehearsal and the full e2e suite passed, and the rc has had one working day since publication, with a link to
-where it ran (Syncly dev-next). The promotion record goes into the stable's evidence.
+where it ran (Syncly dev-next: the rc itself or a later build that contains its commit). The promotion record goes into the stable's evidence.
 
     python scripts/release/evidence.py assemble --tag v0.3.0rc1 --commit <sha> --channel rc \
         [--rehearsal rehearsal.json] [--e2e passed|failed|not-wired] [--e2e-run URL] [--promotion promotion.json] \

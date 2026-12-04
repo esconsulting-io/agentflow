@@ -371,7 +371,9 @@ merges it, which deploys Syncly dev-next.
 - **Alpha / dev builds:** on demand through the cut workflow, as often as consumers need (today about 6 a day).
 - **Release candidate:** daily, Monday to Friday at 13:00 UTC, from `main` head (decided 2026-12-04: ship every day).
 - **Stable:** an rc becomes stable after it has run for one working day on Syncly dev-next with no release-blocking
-  issue, so each weekday's rc can be promoted the next weekday. Each rc's Release PR moves `main` to the next minor,
+  issue, so each weekday's rc can be promoted the next weekday. The day counts while dev-next runs the rc **or any
+  later build that contains the rc's commit** (consumers keep adopting dev builds between rcs), as long as every
+  dev-next rollout in that time succeeded; `soak_evidence` links the latest of those rollouts (decided 2026-12-04). Each rc's Release PR moves `main` to the next minor,
   so expect about one minor per working day while `0.x`.
 - **Patches:** as needed, main-first.
 - **Support window:** the latest minor gets patches; the previous minor gets security fixes for 30 days.
