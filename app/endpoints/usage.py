@@ -916,7 +916,7 @@ def _successful_execution_flag_expr(
     request_alias: str,
     response_alias: str,
 ) -> str:
-    """Mark completed executions that actually ran (not approval/question timeouts)."""
+    """Classify executions using the sparse false-result index, without detoasting successful results."""
     req = f"{request_alias}."
     resp = f"{response_alias}."
     outcomes = _non_success_completed_outcomes_sql()
@@ -927,7 +927,11 @@ def _successful_execution_flag_expr(
                     {req}extra_metadata->>'terminal_outcome',
                     ''
                  ) NOT IN ({outcomes})
-             AND ({resp}output_data->>'executed') IS DISTINCT FROM 'false'
+             AND NOT EXISTS (
+                 SELECT 1 FROM conversation_parts unexecuted_response
+                 WHERE unexecuted_response.id = {resp}id
+                   AND unexecuted_response.output_data->>'executed' = 'false'
+             )
             THEN 1 ELSE 0 END"""
 
 
@@ -2229,31 +2233,39 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
             WHERE cr.started_at >= :history_since {run_until}
               AND cr.completed_at IS NOT NULL
         ),
+        -- Separate row sets let each branch use its covering partial index.
         main_agent_parts AS (
-            SELECT
-                cp.part_type,
-                {conversation_part_duration_ms} AS duration_ms
+            SELECT cp.part_type, {conversation_part_duration_ms} AS duration_ms
             FROM conversation_parts cp
             WHERE cp.started_at >= :history_since {part_until}
               AND cp.completed_at IS NOT NULL
+              AND cp.part_type IN ('agent_reasoning', 'agent_text')
+              AND cp.parent_call_id IS NULL
+
+            UNION ALL
+
+            SELECT cp.part_type, {conversation_part_duration_ms} AS duration_ms
+            FROM (
+                SELECT 'tool_request' AS part_type, started_at, completed_at, duration_ms,
+                       conversation_id, parent_call_id
+                FROM conversation_parts req
+                WHERE req.part_type = 'tool_request'
+                UNION ALL
+                SELECT 'sub_agent_request' AS part_type, started_at, completed_at, duration_ms,
+                       conversation_id, parent_call_id
+                FROM conversation_parts req
+                WHERE req.part_type = 'sub_agent_request'
+            ) cp
+            WHERE cp.started_at >= :history_since {part_until}
+              AND cp.completed_at IS NOT NULL
               AND (
-                  (
-                      cp.part_type IN ('agent_reasoning', 'agent_text')
-                      AND cp.parent_call_id IS NULL
-                  )
-                  OR (
-                      cp.part_type IN ('tool_request', 'sub_agent_request')
-                      AND (
-                          cp.parent_call_id IS NULL
-                          OR NOT EXISTS (
-                              SELECT 1
-                              FROM conversation_parts sa_lookup
-                              WHERE sa_lookup.part_type = 'sub_agent_request'
-                                AND sa_lookup.conversation_id = cp.conversation_id
-                                AND sa_lookup.call_id = cp.parent_call_id
-                                AND sa_lookup.call_id IS NOT NULL
-                          )
-                      )
+                  cp.parent_call_id IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM conversation_parts sa_lookup
+                      WHERE sa_lookup.part_type = 'sub_agent_request'
+                        AND sa_lookup.conversation_id = cp.conversation_id
+                        AND sa_lookup.call_id = cp.parent_call_id
+                        AND sa_lookup.call_id IS NOT NULL
                   )
               )
         ),

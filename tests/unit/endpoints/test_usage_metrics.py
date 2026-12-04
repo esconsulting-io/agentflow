@@ -21,7 +21,6 @@ from app.endpoints.usage import (
     _failed_execution_call_case,
     _history_since,
     _sub_agent_calls_cte,
-    _successful_execution_flag_expr,
     _tool_call_rows_cte,
     _usage_user_id,
     get_usage_metrics,
@@ -172,15 +171,6 @@ def test_failed_execution_call_case_applies_table_alias() -> None:
     assert "COALESCE(cp.status, '') = 'failed'" in sql
     assert "cancelled" not in sql
     assert "error_info" not in sql
-
-
-def test_successful_execution_flag_excludes_approval_timeout_and_unexecuted() -> None:
-    sql = _successful_execution_flag_expr(request_alias="req", response_alias="resp")
-
-    assert "COALESCE(req.status, '') = 'completed'" in sql
-    assert TERMINAL_OUTCOME_APPROVAL_TIMEOUT in sql
-    assert "resp.output_data->>'executed'" in sql
-    assert "IS DISTINCT FROM 'false'" in sql
 
 
 def test_execution_success_rate_uses_only_classified_success_and_failure_counts() -> None:

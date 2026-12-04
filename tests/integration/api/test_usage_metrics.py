@@ -1982,3 +1982,63 @@ async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_request
         for params in ({"range": "bad"}, {"limit": 101}, {"offset": -1}, {"skill_name": ""}):
             invalid = await client.get("/api/v1/admin/usage/metrics/skills", params=params)
             assert invalid.status_code == 422, invalid.text
+
+
+@pytest.mark.asyncio
+async def test_execution_classification_uses_sparse_index_instead_of_response_payloads():
+    """Large successful results must not be read again merely to count tool success."""
+    now = datetime.now(timezone.utc)
+    agent = "usage_metrics_agent_sparse_outcomes"
+    conversation = f"usage-sparse-{uuid.uuid4().hex}"
+    await _insert_agent(agent_id=agent, agent_name="Sparse outcomes")
+    await _insert_conversation(
+        conversation_id=conversation,
+        user_id=canonical_test_user_id("sparse-outcomes"),
+        agent_id=agent,
+        created_at=now,
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        for size in (1, 1000):
+            await session.execute(sa.text("DELETE FROM conversation_parts"))
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversation_parts
+                    (id, conversation_id, part_type, seq, tool_name, status, started_at, output_data)
+                SELECT 'sparse-' || n, :conversation, 'tool_request', n, 'search',
+                       'completed', CAST(:now AS timestamp), NULL
+                FROM generate_series(1, :size) n
+                UNION ALL
+                SELECT 'sparse-' || n || '__response', :conversation, 'tool_response', n + :size,
+                       'search', 'completed', CAST(:now AS timestamp),
+                       jsonb_build_object('executed', n % 10 <> 0, 'payload', repeat(md5(n::text), 1024))
+                FROM generate_series(1, :size) n
+            """),
+                {"conversation": conversation, "size": size, "now": _naive_utc(now)},
+            )
+            await session.execute(sa.text("ANALYZE conversation_parts"))
+            query = sa.text(
+                f"WITH {usage_endpoints._tool_call_rows_cte()} SELECT sum(is_successful) FROM tool_call_rows"
+            )
+            params = {"history_since": _naive_utc(now - timedelta(days=1))}
+            assert (await session.execute(query, params)).scalar_one() == size - size // 10
+            if size == 1000:
+                plan = (
+                    await session.execute(
+                        sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(query)),
+                        params,
+                    )
+                ).scalar_one()
+                if isinstance(plan, str):
+                    plan = json.loads(plan)
+
+                def outcome_scans(node):
+                    if node.get("Alias") == "unexecuted_response":
+                        yield node
+                    for child in node.get("Plans", []):
+                        yield from outcome_scans(child)
+
+                scans = list(outcome_scans(plan[0]["Plan"]))
+                assert scans, plan
+                assert all(scan.get("Index Name") == "idx_cp_unexecuted_response" for scan in scans), plan
+        await session.rollback()
