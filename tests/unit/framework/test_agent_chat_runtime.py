@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.database.errors import DatabaseBusyError
 from framework.execution import request_lock as request_dedup_module
 from framework.execution.request_lock import RequestLockLease
 from framework.models.executable import Event, EventMetadata, EventType
@@ -69,6 +70,41 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
         "run_123", status="failed", error_info={"error_type": "ToolError"}, consume_receipt_seqs=frozenset()
     )
     create_marker.assert_not_awaited()
+
+
+async def test_completed_run_survives_transient_database_admission_without_replaying_execution(monkeypatch) -> None:
+    finalize = AsyncMock(side_effect=[DatabaseBusyError(scope="tenant", retry_after_seconds=1), None])
+    sleep = AsyncMock()
+    receipts = frozenset({17})
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "finalize_run", finalize)
+    monkeypatch.setattr(agent_chat_runtime.asyncio, "sleep", sleep)
+    monkeypatch.setattr(agent_chat_runtime, "turn_input_receipts", lambda: receipts)
+
+    assert await agent_chat_runtime.settle_conversation_run(run_id="run_123", status="completed") is None
+    assert finalize.await_count == 2
+    for call in finalize.await_args_list:
+        assert call.args == ("run_123",)
+        assert call.kwargs == {"status": "completed", "error_info": None, "consume_receipt_seqs": receipts}
+    sleep.assert_awaited_once_with(1)
+
+
+@pytest.mark.parametrize("failure", [DatabaseBusyError(scope="tenant", retry_after_seconds=1), SQLAlchemyError("lost")])
+async def test_completion_recovery_is_bounded_and_never_retries_uncertain_database_writes(monkeypatch, failure) -> None:
+    finalize = AsyncMock(
+        side_effect=[failure, failure, failure, None] if isinstance(failure, DatabaseBusyError) else [failure, None]
+    )
+    sleep = AsyncMock()
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "finalize_run", finalize)
+    monkeypatch.setattr(agent_chat_runtime.asyncio, "sleep", sleep)
+
+    result = await agent_chat_runtime.settle_conversation_run(run_id="run_123", status="completed")
+    assert result["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
+    expected_attempts = 3 if isinstance(failure, DatabaseBusyError) else 1
+    assert finalize.await_count == expected_attempts + 1
+    assert [call.kwargs["status"] for call in finalize.await_args_list] == ["completed"] * expected_attempts + [
+        "failed"
+    ]
+    assert sleep.await_count == expected_attempts - 1
 
 
 async def test_auto_skip_pending_question_requests_keeps_marker_when_user_cannot_answer(monkeypatch) -> None:

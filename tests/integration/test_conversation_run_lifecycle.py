@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from importlib import import_module
 
@@ -12,7 +14,9 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from framework.database.connection import get_database
+from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.models.executable import Event, EventType
+from framework.services import agent_chat_runtime
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
@@ -103,6 +107,42 @@ async def test_first_terminal_outcome_is_immutable(run_row) -> None:
     assert current.status == "cancelled"
     assert current.completed_at == completed_at
     assert current.updated_at == updated_at
+
+
+async def test_completed_run_waits_out_database_admission_saturation(run_row, monkeypatch) -> None:
+    """A finished judge response must survive a transient full tenant admission gate."""
+    run_id, _ = run_row
+    db = await get_database()
+    settings = TenantDatabaseRegistrySettings.from_env()
+    saturation = asyncio.Event()
+    warning = agent_chat_runtime.logger.warning
+
+    def observe_saturation(*args, **kwargs):
+        if kwargs.get("event") == "conversation_run.finalize_admission_retry":
+            saturation.set()
+        return warning(*args, **kwargs)
+
+    monkeypatch.setattr(agent_chat_runtime.logger, "warning", observe_saturation)
+    completion = None
+    try:
+        async with AsyncExitStack() as held:
+            for _ in range(settings.tenant_admission_limit):
+                await held.enter_async_context(db.async_session_factory())
+            completion = asyncio.create_task(
+                agent_chat_runtime.settle_conversation_run(run_id=run_id, status="completed")
+            )
+            await asyncio.wait_for(saturation.wait(), timeout=5)
+        assert await asyncio.wait_for(completion, timeout=5) is None
+    finally:
+        if completion is not None and not completion.done():
+            completion.cancel()
+            await asyncio.gather(completion, return_exceptions=True)
+
+    saved = await ConversationService.get_run(run_id)
+    assert saved is not None
+    assert saved.status == "completed"
+    assert saved.error_info is None
+    assert await ConversationService.finalize_run(run_id, status="failed") is None
 
 
 @pytest.mark.asyncio

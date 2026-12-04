@@ -19,6 +19,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
 from framework.execution.request_lock import RequestLockLease
 from framework.logging.enhanced_logger import get_logger
@@ -568,9 +569,24 @@ async def settle_conversation_run(
             if receipts:
                 await consume_turn_receipts()
             return None
-        settled = await ConversationService.finalize_run(
-            run_id, status=status, error_info=error_info, consume_receipt_seqs=receipts
-        )
+        for attempt in range(3):
+            try:
+                settled = await ConversationService.finalize_run(
+                    run_id, status=status, error_info=error_info, consume_receipt_seqs=receipts
+                )
+                break
+            except DatabaseBusyError as exc:
+                # Admission rejects before the finalization transaction starts.
+                # Retry only that write, never the completed provider execution or
+                # an SQL/commit failure whose outcome could be uncertain.
+                if attempt == 2 or exc.retry_after_seconds > 5:
+                    raise
+                logger.warning(
+                    "Retrying conversation completion after database admission saturation",
+                    event="conversation_run.finalize_admission_retry",
+                    data={"run_id": run_id, "attempt": attempt + 1, "scope": exc.scope},
+                )
+                await asyncio.sleep(exc.retry_after_seconds)
         if settled is not None and settled.status == "completed":
             note_turn_receipts_consumed(receipts)
         return None
