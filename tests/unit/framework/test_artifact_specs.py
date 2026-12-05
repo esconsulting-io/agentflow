@@ -595,7 +595,15 @@ class TestArtifactDefaults:
         missing = sorted(
             name
             for name, spec in _by_name().items()
-            if name not in {"draft_artifact_renderer", "draft_skill", "draft_tool"}
+            if name
+            not in {
+                "draft_artifact_renderer",
+                "draft_skill",
+                "draft_tool",
+                "draft_agent",
+                "draft_guardrail",
+                "draft_knowledge_base",
+            }
             and spec.default_agents
             and "MainAgent" not in spec.default_agents
         )

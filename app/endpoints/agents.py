@@ -96,6 +96,7 @@ from framework.services.agent_catalog_access import AgentCatalogAccessDenied
 from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.prompt_block_ownership import PromptBlockOwnershipError
+from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     get_tenant_llm_service,
@@ -687,6 +688,7 @@ async def _create_agent(
     *,
     expected_tool_ids: list[str] | None = None,
     prior_disabled_tool_ids: list[str] | None = None,
+    draft_creation: ResourceDraftCreation | None = None,
 ) -> AgentDetail:
     await _require_admin(current_user)
     current_user = await bind_catalog_scope(http_request, current_user)
@@ -709,6 +711,7 @@ async def _create_agent(
         created = await AgentConfigurationService.create_agent(
             user_id=current_user.user_id,
             audit_principal=current_user,
+            draft_creation=draft_creation,
             name=request.name,
             description=request.description,
             parent_ids=parent_ids,

@@ -11,7 +11,7 @@ from framework.exceptions import ToolError
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 
-ResourceType = Literal["skill", "tool", "agent", "guardrail", "artifact_type", "prompt_block"]
+ResourceType = Literal["skill", "tool", "agent", "guardrail", "artifact_type", "prompt_block", "knowledge_base"]
 ResourceOperation = Literal["read", "create", "update", "delete"]
 ResourceHandler = Callable[
     [ResourceOperation, ResourceType, str | None, dict[str, JsonValue], AuthenticatedPrincipal],

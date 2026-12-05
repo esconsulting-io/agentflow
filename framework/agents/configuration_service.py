@@ -75,6 +75,7 @@ from framework.services.prompt_config_service import (
     invalidate_prompt_block_caches,
     require_prompt_cache_tenant_name,
 )
+from framework.services.resource_drafts import ResourceDraftCreation
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
@@ -537,6 +538,7 @@ class AgentConfigurationService:
         clone_fingerprint_snapshot: bool = False,
         record_initial_configuration: bool = False,
         audit_principal: AuthenticatedPrincipal | None = None,
+        draft_creation: ResourceDraftCreation | None = None,
     ) -> AgentConfig:
         """Create a tenant agent; ``parent_ids`` are the agents it is assigned to as a sub-agent.
 
@@ -693,6 +695,9 @@ class AgentConfigurationService:
             block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
         async with db.async_session_factory() as session:
+            origin_draft = None
+            if draft_creation is not None:
+                origin_draft = await draft_creation.lock(session)
             await lock_catalog_resource_assignments(
                 session,
                 knowledge_base_ids=validated_kb_ids,
@@ -885,7 +890,10 @@ class AgentConfigurationService:
                     resource_id=agent_id,
                     before=None,
                     after=stored.model_dump(mode="json"),
+                    origin_draft=origin_draft,
                 )
+            if draft_creation is not None:
+                await draft_creation.finish(session, agent_id)
             await session.commit()
             created = agent_config
 

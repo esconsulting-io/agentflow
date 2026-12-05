@@ -30,6 +30,7 @@ from app.endpoints.knowledge_bases.processors import (
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.resource_draft_context import resource_draft_creation
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
@@ -98,6 +99,7 @@ async def create_kb_from_url(
     becomes active only when that job succeeds. Poll ``GET /batches/{job_id}``.
     It is not assigned to any agent.
     """
+    draft_creation = resource_draft_creation(request)
     selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     creation_scope = selected_scope_path[-1] if selected_scope_path else None
     owner_path = catalog_owner_path(selected_scope_path or ())
@@ -147,6 +149,7 @@ async def create_kb_from_url(
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
         owner_scope=owner_scope,
+        check_name_uniqueness=draft_creation is None,
     )
     resolved_embedding_model = await resolve_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -198,6 +201,7 @@ async def create_kb_from_url(
             tenant_id=current_user.tenant_name,
             budget_context=budget_context,
             creation_scope=creation_scope,
+            draft_creation=draft_creation,
         )
     logger.info(f"Queued KB '{name}' website crawl as job {job_id}: {website_url}")
     return KnowledgeBaseCreateJobResponse(knowledge_base_id=kb.id, job_id=job_id)

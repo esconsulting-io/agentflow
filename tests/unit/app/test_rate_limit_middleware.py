@@ -91,6 +91,7 @@ def test_costly_routes_declare_admission_on_the_mounted_api():
     assert guarded == {
         "/api/v1/knowledge-bases",
         "/api/v1/knowledge-bases/from-url",
+        "/api/v1/knowledge-bases/from-draft",
         "/api/v1/knowledge-bases/{knowledge_base_id}/refresh",
         "/api/v1/knowledge-bases/{knowledge_base_id}/reindex",
         "/api/v1/batches",

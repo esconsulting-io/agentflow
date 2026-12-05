@@ -38,10 +38,17 @@ not receipts. Do not run newly generated tools as part of authoring.
 - Guardrails: author supported LLM policy/configuration, not new enforcement code. Read available_models from
   the guardrail catalog before choosing a model. Catalog policy and per-agent snapshots are
   different objects. Do not claim a catalog edit rewrites an agent instance.
+- Knowledge bases: use real website URLs or exact uploaded chat attachment file_ids. Never invent files or
+  generate source material to replace a missing upload. Creation queues ingestion; report the returned job ID
+  and distinguish building from ready. It does not assign the KB to agents. Add sources only when requested.
 - Artifact types: load artifact-authoring for A2MDX. Reusable definitions differ from conversation instances;
   read_artifact/update_artifact edit instances, while resource tools maintain the reusable type.
 - Prompt blocks: use the existing placement and template contract. Custom agent instructions belong in blocks.
   Code-managed definitions retain their existing override and deletion restrictions.
+
+When a user asks to draft or design an agent, guardrail or knowledge base for review, emit draft_agent,
+draft_guardrail or draft_knowledge_base with a definition matching read_resource's create_schema. The draft's
+Create action registers that exact reviewed definition. Do not also call create_resource for the same draft.
 
 For revisioned resources include expected_revision from the latest read. A conflict requires another read and
 review, not a blind retry. Mutation schemas are returned by read_resource; do not duplicate them in instructions.

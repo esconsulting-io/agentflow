@@ -40,6 +40,7 @@ from framework.guardrails.validation import (
     validate_guardrail_replacement_message,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     chat_model_waterfall,
@@ -383,6 +384,7 @@ async def create_guardrail(
     check_every_n_messages: int,
     on_violation: GuardrailViolationAction,
     created_by: str,
+    draft_creation: ResourceDraftCreation | None = None,
 ) -> GuardrailEditorSetting:
     """Create a workspace LLM guardrail; its initial settings are its shipped defaults."""
     tenant = _require_tenant()
@@ -399,6 +401,8 @@ async def create_guardrail(
     )
     db = await get_database()
     async with db.async_session_factory() as session:
+        if draft_creation is not None:
+            await draft_creation.lock(session)
         row = await db.insert_db_guardrail_in_session(
             session,
             slug=slug,
@@ -414,6 +418,8 @@ async def create_guardrail(
             on_violation=cleaned_action,
             created_by=created_by,
         )
+        if draft_creation is not None:
+            await draft_creation.finish(session, slug)
         await session.commit()
     logger.info(
         f"Workspace guardrail created: guardrail_id={slug} by={created_by}",

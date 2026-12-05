@@ -3,6 +3,25 @@
 from __future__ import annotations
 
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
+    "draft_agent": {"definition": {"name": "AccountReviewer", "description": "Review account evidence."}},
+    "draft_guardrail": {
+        "definition": {
+            "name": "Evidence check",
+            "description": "Check claims.",
+            "policy": "Require evidence.",
+            "model": "openai/gpt-5.4-mini",
+            "stage": "response",
+            "execution_mode": "blocking",
+            "replacement_message": "Provide evidence.",
+        }
+    },
+    "draft_knowledge_base": {
+        "definition": {
+            "name": "Product docs",
+            "description": "Published documentation.",
+            "source": {"type": "website", "url": "https://example.com/docs"},
+        }
+    },
     "saved_file": {
         "file_id": "file-123",
         "name": "Evidence.pdf",

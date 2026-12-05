@@ -20,6 +20,11 @@ DEFAULT_CHUNK_SIZE = 1200
 MIN_CONFIGURABLE_CHUNK_SIZE = 100
 MAX_CONFIGURABLE_CHUNK_SIZE = 10000
 
+# Website source admission, shared by forms and reviewable source definitions.
+MIN_KB_CRAWL_DEPTH = 0
+MAX_KB_CRAWL_DEPTH = 10
+MAX_KB_CRAWL_PAGES = 100
+
 # Maximum context characters for summaries/context windows
 DEFAULT_CONTEXT_MAX_CHARS = 320
 

@@ -13,9 +13,9 @@ from framework.artifacts.custom_renderer import (
 @artifact(
     required_skills=("artifact-authoring",),
     name=CUSTOM_ARTIFACT_DRAFT_TYPE,
-    label="Custom artifact draft",
+    label="Artifact draft",
     icon="ui-card",
-    description="A reviewable MDX custom artifact definition created from Settings before the artifact is saved.",
+    description="A reviewable, editable artifact definition awaiting creation.",
     content_schema=CustomArtifactDefinition,
     state_schema=CustomArtifactDraftState,
     actions={
@@ -23,7 +23,7 @@ from framework.artifacts.custom_renderer import (
     },
     requires_review=True,
     review_resolves_on=["saved"],
-    in_progress_status="Designing",
+    in_progress_status="Drafting",
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
@@ -32,13 +32,13 @@ from framework.artifacts.custom_renderer import (
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:
-        return {"title": "Custom artifact draft", "subtitle": None, "details": None, "preview": ""}
+        return {"title": "Artifact draft", "subtitle": None, "details": None, "preview": ""}
 
     if "render_spec" in content:
         sections = content["render_spec"]["sections"]
         fields = sum(len(section["fields"]) for section in sections)
         return {
-            "title": "Custom artifact draft",
+            "title": "Artifact draft",
             "subtitle": f"{fields} fields",
             "details": None,
             "preview": [section["title"] for section in sections[:5]],
@@ -47,7 +47,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     mdx_source = content["mdx"]["source"]
     surface = mdx_source.splitlines()[0].removeprefix("@surface ").split()[0]
     return {
-        "title": "Custom artifact draft",
+        "title": "Artifact draft",
         "subtitle": f"A2MDX surface: {surface}",
         "details": None,
         "preview": mdx_source[:400],

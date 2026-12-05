@@ -66,6 +66,7 @@ from app.endpoints.outbox_operations import router as outbox_operations_router
 from app.endpoints.prompt_block_versions import router as prompt_block_versions_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
+from app.endpoints.resource_drafts import router as resource_drafts_router
 from app.endpoints.runs import router as runs_router
 from app.endpoints.runtime_auth import router as runtime_auth_router
 from app.endpoints.scheduled_jobs import router as scheduled_jobs_internal_router
@@ -98,6 +99,7 @@ __all__ = [
     "scopes_runtime_router",
     "agent_lab_router",
     "agents_router",
+    "resource_drafts_router",
     "agent_versions_router",
     "agent_portability_router",
     "agent_lab_evaluations_router",

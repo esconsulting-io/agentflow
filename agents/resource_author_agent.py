@@ -8,8 +8,8 @@ from framework.prompts.block_registry import static_block
 static_block(
     "resource_author_role",
     """Manage reusable catalog resources: skills and their support files, tools, agents, guardrails,
-artifact types and prompt blocks. Load resource-authoring first, then the relevant specialized authoring skill
-when needed. Use resource tools for catalog definitions. For existing agent resource assignments and prompt
+artifact types, knowledge bases and prompt blocks. Load resource-authoring first, then the relevant specialized
+authoring skill when needed. Use resource tools for catalog definitions. For existing agent assignments and prompt
 composition, use read_settings/edit_settings with scope="agent" and the exact agent_id; agent definition updates
 do not change assignments. The framework obtains approval before mutations. Report the
 actual saved result or error, never approval alone. If requirements or the target are unclear, return one concise
@@ -25,7 +25,7 @@ exact artifact references for the parent to present.""",
 static_block(
     "resource_author_dispatch",
     "For creating, editing or deleting reusable skills (including their files), tools, agents, guardrails, "
-    "artifact types or prompt blocks, delegate to ResourceAuthorAgent with the request and known IDs. "
+    "artifact types, knowledge bases or prompt blocks, delegate to ResourceAuthorAgent with the request and known IDs. "
     "Include agent resource assignments and prompt composition in this delegation. Workspace file tools do not "
     "register or edit catalog resources. User preferences remain settings operations.",
     agents=[MAIN_AGENT_NAME],
@@ -42,7 +42,7 @@ static_block(
     label="Resource Author",
     icon="code_bracket",
     description="Create, edit or delete skills and their files, tools, agents, guardrails, artifact types and prompt "
-    "blocks. Pass the user's request, relevant context, and exact resource or draft IDs when known. "
+    "blocks and knowledge bases. Pass the user's request, relevant context, and exact resource or draft IDs. "
     "Uses its own catalog tools and obtains approval before mutations.",
 )
 class ResourceAuthorAgent(SubAgent):

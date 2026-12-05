@@ -169,7 +169,7 @@ class ArtifactTypeFromDraftRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    draft_id: str = Field(min_length=1, max_length=255, description="Custom artifact draft instance id")
+    draft_id: str = Field(min_length=1, max_length=255, description="Artifact draft instance id")
     authoring_context: CustomArtifactAuthoringContext | None = Field(
         default=None, description="Explicit replacement for the draft's authoring details"
     )
@@ -772,7 +772,7 @@ def _draft_not_found(draft_id: str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
         "artifact_type_draft_not_found",
-        "Custom artifact draft not found.",
+        "Artifact draft not found.",
         {"draft_id": draft_id},
     )
 

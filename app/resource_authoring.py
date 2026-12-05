@@ -9,6 +9,8 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from app.api_errors import ApiError
 from app.endpoints import agents, artifact_types, guardrails, prompt_blocks, skills, tools
+from app.endpoints.knowledge_bases import delete as kb_delete, list_get as kb_read, update as kb_update
+from app.knowledge_base_authoring import KnowledgeBaseCreateDefinition, create_knowledge_base_definition
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import redact_text
@@ -21,6 +23,7 @@ _MODELS: dict[ResourceType, tuple[type[BaseModel], type[BaseModel]]] = {
     "guardrail": (guardrails.GuardrailCreateRequest, guardrails.GuardrailUpdateRequest),
     "artifact_type": (artifact_types.ArtifactTypeCreateRequest, artifact_types.ArtifactTypeUpdateRequest),
     "prompt_block": (prompt_blocks.PromptBlockCreateRequest, prompt_blocks.PromptBlockUpdateRequest),
+    "knowledge_base": (KnowledgeBaseCreateDefinition, kb_update.UpdateKnowledgeBaseRequest),
 }
 
 
@@ -45,6 +48,17 @@ async def _read(kind: ResourceType, resource_id: str | None, principal: Authenti
                 result = await artifact_types.list_artifact_types(principal, include_unavailable=True)
             case "prompt_block":
                 result = await prompt_blocks.list_prompt_blocks(principal)
+            case "knowledge_base":
+                result = await kb_read.list_knowledge_bases(
+                    _request(),
+                    principal,
+                    include_unavailable=True,
+                    management_view=True,
+                    name=None,
+                    search=None,
+                    limit=100,
+                    offset=0,
+                )
         return _json(result)
     match kind:
         case "skill":
@@ -66,6 +80,8 @@ async def _read(kind: ResourceType, resource_id: str | None, principal: Authenti
             return _json(await artifact_types.get_artifact_type(UUID(resource_id), principal))
         case "prompt_block":
             return _json(await prompt_blocks.get_prompt_block(resource_id, principal))
+        case "knowledge_base":
+            return _json(await kb_read.get_knowledge_base(_request(), UUID(resource_id), principal))
 
 
 async def _mutate(
@@ -98,6 +114,10 @@ async def _mutate(
                 return await prompt_blocks.create_prompt_block(
                     cast(prompt_blocks.PromptBlockCreateRequest, model), principal
                 )
+            case "knowledge_base":
+                return await create_knowledge_base_definition(
+                    cast(KnowledgeBaseCreateDefinition, model), _request(), principal
+                )
     if resource_id is None:
         raise ValueError("An exact resource_id is required for update and delete.")
     if operation == "update":
@@ -123,6 +143,10 @@ async def _mutate(
                 return await prompt_blocks.update_prompt_block(
                     resource_id, cast(prompt_blocks.PromptBlockUpdateRequest, model), principal
                 )
+            case "knowledge_base":
+                return await kb_update.update_knowledge_base(
+                    _request(), UUID(resource_id), cast(kb_update.UpdateKnowledgeBaseRequest, model), principal
+                )
     if definition and kind != "prompt_block":
         raise ValueError("expected_revision is only supported for prompt-block deletion.")
     match kind:
@@ -141,6 +165,8 @@ async def _mutate(
             if type(revision) is not int or revision < 1:
                 raise ValueError("Read the prompt block and supply expected_revision before deleting it.")
             return await prompt_blocks.delete_prompt_block(resource_id, revision, principal)
+        case "knowledge_base":
+            return await kb_delete.delete_knowledge_base(_request(), UUID(resource_id), principal)
 
 
 def _request() -> Request:
@@ -172,7 +198,9 @@ async def execute_resource_operation(
         return {
             "operation": operation,
             "resource_type": resource_type,
-            "resource_id": resource_id if payload is None else payload["id"],
+            "resource_id": resource_id
+            if payload is None
+            else payload["knowledge_base_id" if resource_type == "knowledge_base" and operation == "create" else "id"],
             "result": payload,
         }
     except ValidationError as exc:

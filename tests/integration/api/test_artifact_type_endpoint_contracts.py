@@ -311,7 +311,7 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
         404,
         {
             "code": "artifact_type_draft_not_found",
-            "message": "Custom artifact draft not found.",
+            "message": "Artifact draft not found.",
             "request_id": draft.headers["X-Request-ID"],
             "details": {"draft_id": missing_draft},
         },

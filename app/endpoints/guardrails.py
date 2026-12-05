@@ -25,6 +25,7 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.guardrails.authoring import GuardrailCreateRequest
 from framework.guardrails.catalog import (
     GuardrailBuiltInError,
     GuardrailDeleteForbiddenError,
@@ -51,9 +52,9 @@ from framework.guardrails.validation import (
     GuardrailModelId,
     GuardrailPolicy,
     GuardrailReplacementMessage,
-    validate_guardrail_on_violation_for_stage,
 )
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
+from framework.services.resource_drafts import ResourceDraftCreation
 
 router = APIRouter(tags=["guardrails"])
 
@@ -147,26 +148,6 @@ class AgentGuardrail(GuardrailSummary):
     """A guardrail assigned to the agent, with the agent's instance settings."""
 
     assignment: GuardrailAssignment
-
-
-class GuardrailCreateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    name: Annotated[str, Field(min_length=1, max_length=255)]
-    description: Annotated[str, Field(max_length=1024)] = ""
-    stage: GuardrailStage
-    execution_mode: GuardrailExecutionMode
-    policy: GuardrailPolicy
-    model: GuardrailModelId
-    replacement_message: GuardrailReplacementMessage
-    cadence: GuardrailCadence = "every_turn"
-    check_every_n_messages: GuardrailCheckEveryNMessages = 1
-    on_violation: GuardrailViolationAction = "correct"
-
-    @model_validator(mode="after")
-    def _on_violation_fits_stage(self) -> GuardrailCreateRequest:
-        validate_guardrail_on_violation_for_stage(self.on_violation, self.stage)
-        return self
 
 
 class GuardrailUpdateRequest(BaseModel):
@@ -343,9 +324,20 @@ async def get_guardrail_models(current_user: CurrentUser) -> list[str]:
     responses=api_error_responses(403, 422),
 )
 async def post_guardrail(request: GuardrailCreateRequest, current_user: CurrentUser) -> GuardrailDetail:
+    return await _create_guardrail(request, current_user)
+
+
+async def _create_guardrail(
+    request: GuardrailCreateRequest,
+    current_user: AuthenticatedPrincipal,
+    *,
+    draft_creation: ResourceDraftCreation | None = None,
+) -> GuardrailDetail:
     await _require_guardrail_admin(current_user)
     try:
-        setting = await create_guardrail(**request.model_dump(), created_by=current_user.user_id)
+        setting = await create_guardrail(
+            **request.model_dump(), created_by=current_user.user_id, draft_creation=draft_creation
+        )
     except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
     return _detail(setting, agents=[], caller=_Caller(user_id=current_user.user_id, is_admin=True))

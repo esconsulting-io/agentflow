@@ -26,7 +26,10 @@ class CatalogDraftError(ValueError):
     pass
 
 
-async def require_catalog_draft(draft_id: str, kind: Literal["tool", "skill"], user_id: str) -> Any:
+CatalogDraftKind = Literal["tool", "skill", "agent", "guardrail", "knowledge_base"]
+
+
+async def require_catalog_draft(draft_id: str, kind: CatalogDraftKind, user_id: str) -> Any:
     draft = await (await get_database()).get_artifact(draft_id)
     if draft is None or cast(str, draft.artifact_type) != f"draft_{kind}" or draft.draft is not None:
         raise CatalogDraftError("The catalog draft does not exist.")
@@ -35,7 +38,7 @@ async def require_catalog_draft(draft_id: str, kind: Literal["tool", "skill"], u
 
 
 async def lock_catalog_draft(
-    session: AsyncSession, draft_id: str, kind: Literal["tool", "skill"], content: dict[str, Any]
+    session: AsyncSession, draft_id: str, kind: CatalogDraftKind, content: dict[str, Any]
 ) -> ArtifactInstance:
     draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
     if draft is None or cast(str, draft.artifact_type) != f"draft_{kind}" or draft.draft_owner_call_id is not None:
@@ -49,10 +52,18 @@ async def lock_catalog_draft(
 
 
 async def mark_catalog_draft_created(
-    session: AsyncSession, draft: ArtifactInstance, kind: Literal["tool", "skill"], resource_id: str, *, assigned: bool
+    session: AsyncSession,
+    draft: ArtifactInstance,
+    kind: CatalogDraftKind,
+    resource_id: str,
+    *,
+    assigned: bool,
+    job_id: str | None = None,
 ) -> None:
     now = utc_now_aware()
     state = cast(dict[str, Any], draft.state)
+    if job_id is not None:
+        state = {**state, "job_id": job_id}
     draft.state = {
         **state,
         "created": True,

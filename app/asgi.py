@@ -92,6 +92,7 @@ from app.router_catalog import (
     prompt_block_versions_router,
     prompt_blocks_router,
     prompts_router,
+    resource_drafts_router,
     runs_router,
     runtime_auth_router,
     scheduled_jobs_internal_router,
@@ -823,6 +824,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 # Customer-facing routers mount under /api/v1. Internal routers keep fixed
 # paths for M2M callers; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
+    resource_drafts_router,
     icons_router,
     admin_router,
     admin_scopes_router,

@@ -15,7 +15,13 @@ from pydantic import ValidationError
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.authorization import knowledge_base_name_exists
-from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
+from framework.knowledge.constants import (
+    MAX_CONFIGURABLE_CHUNK_SIZE,
+    MAX_KB_CRAWL_DEPTH,
+    MAX_KB_CRAWL_PAGES,
+    MIN_CONFIGURABLE_CHUNK_SIZE,
+    MIN_KB_CRAWL_DEPTH,
+)
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
@@ -25,9 +31,6 @@ from framework.plugins.contracts import ScopeRef
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE
 MAX_KB_CHUNK_SIZE = MAX_CONFIGURABLE_CHUNK_SIZE
-MIN_KB_CRAWL_DEPTH = 0
-MAX_KB_CRAWL_DEPTH = 10
-MAX_KB_CRAWL_PAGES = 100
 MIN_KB_CRAWL_DELAY_SECONDS = 0.0
 MAX_KB_CRAWL_DELAY_SECONDS = MAX_CRAWL_DELAY_SECONDS
 
@@ -123,6 +126,7 @@ async def validate_kb_config(
     vector_db_type: str,
     chunking_strategy: str | None = None,
     owner_scope: ScopeRef | None = None,
+    check_name_uniqueness: bool = True,
 ) -> None:
     """
     Validate KB configuration parameters.
@@ -161,7 +165,7 @@ async def validate_kb_config(
         chunking_strategy=chunking_strategy,
     )
 
-    if await knowledge_base_name_exists(name, owner_scope=owner_scope):
+    if check_name_uniqueness and await knowledge_base_name_exists(name, owner_scope=owner_scope):
         raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
 
     # Vector DB validation (only pgvector supported)

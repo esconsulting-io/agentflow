@@ -16,6 +16,7 @@ import uuid
 
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
 from app.api_errors import ApiError, api_error_responses
@@ -36,8 +37,10 @@ from app.endpoints.knowledge_bases.processors import (
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.resource_draft_context import resource_draft_creation
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+from framework.database._sqlstate import constraint_name
 from framework.knowledge.creation_runtime import (
     create_kb_instance,
     generate_and_persist_kb_description,
@@ -63,7 +66,9 @@ from framework.knowledge.upload_staging import (
 )
 from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.plugins.contracts import PluginProviderUnavailableError
+from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.catalog_scope_policy import catalog_owner_path
+from framework.services.resource_drafts import ResourceDraftAlreadyCreated
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
@@ -224,6 +229,7 @@ async def create_kb_from_files(
     inactive until that job succeeds; poll ``GET /batches/{job_id}``. It is
     not assigned to any agent.
     """
+    draft_creation = resource_draft_creation(request)
     selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     creation_scope = selected_scope_path[-1] if selected_scope_path else None
     owner_path = catalog_owner_path(selected_scope_path or ())
@@ -240,6 +246,7 @@ async def create_kb_from_files(
     archive_temp_paths: list[str] = []
     archive_temp_dirs: list[str] = []
     kb: Any | None = None
+    queued = False
     try:
         overlap_percentage = resolve_overlap_percentage(
             chunk_size=chunk_size,
@@ -267,6 +274,7 @@ async def create_kb_from_files(
             vector_db_type=vector_db_type,
             chunking_strategy=chunking_strategy,
             owner_scope=owner_scope,
+            check_name_uniqueness=draft_creation is None,
         )
         resolved_embedding_model = await resolve_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -400,7 +408,9 @@ async def create_kb_from_files(
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
             budget_context=budget_context,
+            draft_creation=draft_creation,
         )
+        queued = True
 
         # The description needs only the file names, so it does not wait for ingestion.
         if enable_llm_enrichment and not description.strip():
@@ -420,10 +430,15 @@ async def create_kb_from_files(
     except (HTTPException, UploadValidationError):
         raise
     except Exception as e:
-        if not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
+        name_conflict = (
+            draft_creation is not None
+            and isinstance(e, IntegrityError)
+            and constraint_name(e) in {"uq_knowledge_bases_legacy_name", "uq_knowledge_bases_scoped_name"}
+        )
+        if not name_conflict and not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
             logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
 
-        if kb is not None:
+        if kb is not None and not queued:
             try:
                 cleanup_result = await delete_kb_resources_by_identity(
                     kb_id=kb.id,
@@ -447,7 +462,11 @@ async def create_kb_from_files(
         # Operational failures with dedicated API mappings (429/503 handlers in
         # app/asgi.py) must keep their identity after cleanup — masking them as
         # a generic 500 hid the root cause from operators during live testing.
-        if isinstance(e, (ApiError, *_OPERATIONAL_API_ERRORS)):
+        if name_conflict:
+            raise CatalogDraftError(
+                "A knowledge base with this name exists or is being created. Reload the draft before retrying."
+            ) from e
+        if isinstance(e, (ApiError, CatalogDraftError, ResourceDraftAlreadyCreated, *_OPERATIONAL_API_ERRORS)):
             raise
         if isinstance(e, (PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
             raise knowledge_base_scope_write_error(e) from e
