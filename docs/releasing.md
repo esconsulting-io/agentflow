@@ -370,14 +370,18 @@ merges it, which deploys Syncly dev-next.
 
 - **Alpha / dev builds:** on demand through the cut workflow, as often as consumers need (today about 6 a day).
 - **Release candidate:** daily, Monday to Friday at 13:00 UTC, from `main` head (decided 2026-12-04: ship every day).
-- **Stable:** an rc becomes stable after it has run for one working day on Syncly dev-next with no release-blocking
-  issue, so each weekday's rc can be promoted the next weekday. The day counts while dev-next runs the rc **or any
-  later build that contains the rc's commit** (consumers keep adopting dev builds between rcs), as long as every
-  dev-next rollout in that time succeeded; `soak_evidence` links the latest of those rollouts (decided 2026-12-04). Each rc's Release PR moves `main` to the next minor,
-  so expect about one minor per working day while `0.x`.
+- **Stable:** automatic. **Auto promote** (`.github/workflows/auto-promote.yml`, hourly on weekdays while
+  `AUTO_PROMOTE_ENABLED=true`) promotes an rc once it has run for one working day on Syncly dev-next (decided
+  2026-12-05). The day counts while dev-next runs the rc **or any later build that contains the rc's commit**
+  (consumers keep adopting dev builds between rcs). It starts at the first successful dev-next deploy of such a build;
+  a failed dev-next deploy, or a deploy of a build without the rc, starts it again. The newest qualifying rc wins, so an
+  rc that a newer one supersedes is skipped. Auto promote dispatches Release cut with `channel: stable` and links the
+  latest of those rollouts as `soak_evidence`; Release cut's own check, rehearsal and full e2e still decide. A failed
+  stable cut of an rc stops automatic promotion of that rc until the release owner deals with it. Each rc's Release
+  PR moves `main` to the next minor, so expect about one minor per working day while `0.x`.
 - **Patches:** as needed, main-first.
 - **Support window:** the latest minor gets patches; the previous minor gets security fixes for 30 days.
-- **Release owner:** approves stable promotion, owns failed cuts and decides on rc blockers. Proposed: Ghvstcode
+- **Release owner:** owns failed cuts and failed promotions and decides on rc blockers. Proposed: Ghvstcode
   (Tobi), with a named backup.
 
 ## 4a. Running a release
@@ -390,10 +394,13 @@ promotion before doing it.
 |---|---|---|
 | An on-demand build for a consumer | `main` | `channel: alpha` → `0.3.0aN` until `0.3.0rc1`, then `X.Y.Z.devN` |
 | A release candidate now (the daily one runs by itself while `DAILY_RC_ENABLED=true`) | `main` | `channel: rc` |
-| Promote an rc to stable (release owner) | `main` (or the rc's `release/X.Y`) | `channel: stable`, `rc_tag: v0.3.0rc1`, `soak_evidence:` link to the Syncly dev-next rollout that ran it |
+| Promote an rc to stable by hand (Auto promote does this by itself) | `main` (or the rc's `release/X.Y`) | `channel: stable`, `rc_tag: v0.3.0rc1`, `soak_evidence:` link to the Syncly dev-next rollout that ran it |
 | A patch | `release/X.Y` | `channel: rc`, then promote it as above |
 
-Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED` (`true` runs it; anything else pauses).
+Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED`, and automatic promotion with
+`AUTO_PROMOTE_ENABLED` (`true` runs it; anything else pauses). Auto promote reads Syncly's rollouts with the secret
+`SYNCLY_DEV_NEXT_READ_TOKEN` (Actions and Contents read on `SynclyUS/agentflow-extensions`). Dispatch it with
+`dry_run: true` (the default) to see what it would promote.
 
 **Patch releases.** After `X.Y.0` ships and a fix is needed before the next minor:
 

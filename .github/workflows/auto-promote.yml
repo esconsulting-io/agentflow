@@ -1,0 +1,66 @@
+name: Auto promote
+
+# Promotes an rc to stable once it has run one working day on Syncly dev-next (docs/releasing.md, section 4).
+# scripts/release/auto_promote.py picks the rc and the dev-next rollout that proves it; this workflow then dispatches
+# Release cut with channel stable, whose own promotion check, rehearsal and full e2e still decide.
+#
+# Runs only while the repository variable AUTO_PROMOTE_ENABLED is `true`. Needs the secret SYNCLY_DEV_NEXT_READ_TOKEN:
+# a token with Actions and Contents read on SynclyUS/agentflow-extensions. Without it the run fails and nothing is
+# promoted. A failed stable Release cut of an rc stops automatic promotion of that rc until a person deals with it.
+
+on:
+  schedule:
+    # Every hour, Monday to Friday (UTC). Promotion waits for working days, so weekends have nothing to do.
+    - cron: '30 * * * 1-5'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Report what would be promoted; dispatch nothing'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote a qualified rc
+    if: >-
+      github.repository == 'esconsulting-io/agentflow' &&
+      (vars.AUTO_PROMOTE_ENABLED == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
+      - name: Pick the rc
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNCLY_TOKEN: ${{ secrets.SYNCLY_DEV_NEXT_READ_TOKEN }}
+        run: python -m scripts.release.auto_promote --github-output "$GITHUB_OUTPUT"
+
+      - name: Dispatch the stable Release cut
+        if: steps.pick.outputs.rc_tag != '' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_TAG: ${{ steps.pick.outputs.rc_tag }}
+          SOAK: ${{ steps.pick.outputs.soak_evidence }}
+        run: |
+          set -euo pipefail
+          gh workflow run release-cut.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f channel=stable -f rc_tag="$RC_TAG" -f soak_evidence="$SOAK"
+          echo "- Dispatched Release cut stable $RC_TAG with soak evidence $SOAK" >> "$GITHUB_STEP_SUMMARY"

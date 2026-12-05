@@ -1,4 +1,6 @@
 name: Release cut
+# "Release cut stable v0.3.0rc1": Auto promote finds an earlier failed promotion of an rc by this title.
+run-name: Release cut ${{ inputs.channel || 'rc' }}${{ inputs.rc_tag && format(' {0}', inputs.rc_tag) || '' }}
 
 # The only way to cut a Core release (docs/releasing.md). Nobody picks a number or pushes a tag.
 #
