@@ -4545,9 +4545,16 @@ class LLMRequestSnapshot(Base):
     capture_reason = Column(Text, nullable=True)
     history_scope = Column(Text, nullable=True)
     params = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    prompt_composition = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
+        Index(
+            "llm_request_snapshots_composition_pending_idx",
+            "created_at",
+            "usage_event_key",
+            postgresql_where=sa.text("prompt_composition IS NULL"),
+        ),
         CheckConstraint(
             "history_scope IS NULL OR (history_scope = ANY (ARRAY['conversation'::text, 'delegated'::text]))",
             name="llm_request_snapshots_history_scope_check",

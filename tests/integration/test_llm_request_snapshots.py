@@ -907,3 +907,90 @@ async def _drain_until_clear() -> None:
         if pending == 0:
             return
     raise AssertionError("outbox did not drain")
+
+
+@pytest.mark.asyncio
+async def test_prompt_composition_backfills_snapshots_and_reports_only_authorized_text_coverage(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app.endpoints.usage import PromptCompositionDay
+    from framework.services import prompt_composition_service as composition
+
+    messages = [
+        {"role": "system", "content": "Be helpful."},
+        {"role": "developer", "content": "Use the tools."},
+        {"role": "user", "content": "<turn_context>Page context</turn_context>\nFind my account."},
+        {"role": "assistant", "content": "Checking."},
+        {"role": "tool", "tool_call_id": "search_1", "content": "Found account 123."},
+    ]
+    tools = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object", "properties": {}}}}]
+    await _record_llm_request_snapshot(_payload(messages=messages, tools=tools, usage_event_key="composition_text"))
+    await _record_llm_request_snapshot(
+        _payload(
+            messages=[{"role": "user", "content": [{"type": "image_omitted", "sha256": "redacted"}]}],
+            usage_event_key="composition_media",
+        )
+    )
+    monkeypatch.setattr(composition, "BATCH_SIZE", 1)
+    assert await composition.handle_prompt_composition("unused", {}) == {"processed": 1}
+    assert await composition.handle_prompt_composition("unused", {}) == {"processed": 1}
+    assert await composition.handle_prompt_composition("unused", {}) == {"processed": 0}
+    expected = composition.estimate_prompt_composition(model="openai/gpt-5.4", messages=messages, tools=tools)
+    assert expected["system_tokens"] > 0 and expected["tool_tokens"] > 0 and expected["conversation_tokens"] > 0
+    assert sum(expected[key] for key in ("system_tokens", "tool_tokens", "conversation_tokens")) == (
+        composition.count_local_tokens(model="openai/gpt-5.4", messages=messages, tools=tools)
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        stored = (
+            await session.execute(sa.text("SELECT usage_event_key, prompt_composition FROM llm_request_snapshots"))
+        ).all()
+        assert dict(stored) == {
+            "composition_text": expected,
+            "composition_media": {"version": 1, "status": "unavailable", "reason": "media_not_retained"},
+        }
+        # A compact temporary ledger isolates reporting predicates from unrelated billing admission contracts.
+        await session.execute(
+            sa.text("""CREATE TEMP TABLE llm_usage_events (
+            id text, tenant_name text, created_at timestamptz DEFAULT now(), usage_event_key text,
+            input_tokens bigint, attribution_subject_key text, budget_reporting_lineage jsonb DEFAULT '[]',
+            metadata jsonb DEFAULT '{}'
+        ) ON COMMIT DROP""")
+        )
+        await session.execute(
+            sa.text("""INSERT INTO llm_usage_events
+            (id,tenant_name,usage_event_key,input_tokens,attribution_subject_key,metadata) VALUES
+            ('text','visible','composition_text',100,'selected','{}'),
+            ('media','visible','composition_media',200,'selected','{}'),
+            ('missing','visible','missing',300,'selected','{}'),
+            ('embedding','visible','embedding',9999,'selected','{"operation":"embedding"}'),
+            ('other-scope','visible','other-scope',9999,'other','{}'),
+            ('other-tenant','other','other-tenant',9999,'selected','{}')""")
+        )
+        now = datetime.now(timezone.utc)
+        rows = (
+            (
+                await session.execute(
+                    composition.prompt_composition_query(" AND attribution_subject_key=ANY(CAST(:keys AS text[]))"),
+                    {
+                        "tenant": "visible",
+                        "since": now - timedelta(days=1),
+                        "until": now + timedelta(seconds=1),
+                        "keys": ["selected"],
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        assert len(rows) == 1
+        assert PromptCompositionDay(**rows[0]).model_dump() == {
+            "date": now.strftime("%Y-%m-%d"),
+            "requests": 3,
+            "captured_requests": 2,
+            "estimated_requests": 1,
+            "pending_requests": 0,
+            "input_tokens": 600,
+            "covered_input_tokens": 100,
+            **{key: expected[key] for key in ("system_tokens", "tool_tokens", "conversation_tokens")},
+        }

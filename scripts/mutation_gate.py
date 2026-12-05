@@ -83,6 +83,18 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M164-prompt-runtime-attribution",
+        "framework/services/prompt_composition_service.py",
+        'message["role"] in {"system", "developer"}',
+        'message["role"] in {"system", "developer", "user"}',
+        "User-role runtime context is incorrectly attributed to the system prompt.",
+        (
+            "tests/unit/framework/services/test_prompt_composition.py::"
+            "test_runtime_and_history_growth_does_not_inflate_system_or_tool_estimates",
+        ),
+        function="estimate_prompt_composition",
+    ),
+    Mutation(
         "M163-native-thinking-token-accounting",
         "framework/llm/usage_helpers.py",
         '_optional_count(details, "reasoning_tokens", "thinking_tokens")',

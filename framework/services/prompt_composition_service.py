@@ -1,0 +1,150 @@
+"""Background-only local estimates of retained request composition, never billing counters."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+from typing import Any
+
+import sqlalchemy as sa
+
+from framework.database.connection import get_async_session
+from framework.llm.model_registry import get_model_spec
+from framework.llm.usage_helpers import count_local_tokens
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+BATCH_SIZE = 64
+
+
+def _has_media(value: Any) -> bool:
+    if isinstance(value, dict):
+        kind = value.get("type", "")
+        if isinstance(kind, str) and any(part in kind for part in ("image", "audio", "video")):
+            return True
+        return any(_has_media(item) for item in value.values())
+    return isinstance(value, list) and any(_has_media(item) for item in value)
+
+
+def estimate_prompt_composition(*, model: str, messages: list[dict], tools: list[dict] | None) -> dict[str, Any]:
+    """Attribute message framing to conversation/runtime; tools are the marginal schema cost.
+
+    Independent category counts would duplicate request framing. Instead take the
+    system delta above an empty request and the tools delta above all messages.
+    Media references omit pixels, so those snapshots cannot be estimated honestly.
+    """
+    if get_model_spec(model) is None:
+        return {"version": 1, "status": "unavailable", "reason": "unknown_model"}
+    if _has_media(messages):
+        return {"version": 1, "status": "unavailable", "reason": "media_not_retained"}
+    system = [message for message in messages if message["role"] in {"system", "developer"}]
+    base = count_local_tokens(model=model, messages=[])
+    system_tokens = count_local_tokens(model=model, messages=system) - base if system else 0
+    message_tokens = count_local_tokens(model=model, messages=messages)
+    tools_tokens = count_local_tokens(model=model, messages=messages, tools=tools) - message_tokens if tools else 0
+    conversation_tokens = message_tokens - system_tokens
+    if min(system_tokens, tools_tokens, conversation_tokens) < 0:
+        raise ValueError("Local tokenizer produced inconsistent component counts")
+    return {
+        "version": 1,
+        "status": "available",
+        "system_tokens": system_tokens,
+        "tool_tokens": tools_tokens,
+        "conversation_tokens": conversation_tokens,
+    }
+
+
+def _estimate_batch(rows: list[dict]) -> list[dict]:
+    updates = []
+    for row in rows:
+        try:
+            if row["messages"] is None or not isinstance(row["model"], str) or not row["model"]:
+                result = {"version": 1, "status": "unavailable", "reason": "incomplete_snapshot"}
+            else:
+                result = estimate_prompt_composition(
+                    model=row["model"],
+                    messages=json.loads(gzip.decompress(row["messages"])),
+                    tools=json.loads(gzip.decompress(row["tools"])) if row["tools"] is not None else None,
+                )
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            # A telemetry estimate must not poison the queue or expose prompt text through an exception.
+            logger.warning(
+                "Prompt composition estimate unavailable",
+                event="usage.prompt_composition.unavailable",
+                data={"usage_event_key": row["usage_event_key"], "error_type": type(exc).__name__},
+            )
+            result = {"version": 1, "status": "unavailable", "reason": "tokenizer_unavailable"}
+        updates.append({"key": row["usage_event_key"], "composition": json.dumps(result)})
+    return updates
+
+
+async def handle_prompt_composition(_tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
+    """One indexed bounded batch per tick; no blob reads or tokenization on HTTP paths."""
+    async with get_async_session() as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.text("""
+                WITH pending AS MATERIALIZED (
+                    SELECT usage_event_key, messages_hash, tools_hash, params
+                    FROM llm_request_snapshots WHERE prompt_composition IS NULL
+                    ORDER BY created_at DESC, usage_event_key DESC LIMIT :limit
+                )
+                SELECT s.usage_event_key, s.params->>'model' AS model,
+                       m.content AS messages, t.content AS tools
+                FROM pending s
+                LEFT JOIN llm_request_blobs m ON m.hash = s.messages_hash
+                LEFT JOIN llm_request_blobs t ON t.hash = s.tools_hash
+                """),
+                    {"limit": BATCH_SIZE},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    updates = await asyncio.to_thread(_estimate_batch, [dict(row) for row in rows])
+    if updates:
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                sa.text("""UPDATE llm_request_snapshots SET prompt_composition=CAST(:composition AS jsonb)
+                           WHERE usage_event_key=:key AND prompt_composition IS NULL"""),
+                updates,
+            )
+    return {"processed": len(updates)}
+
+
+def prompt_composition_query(scope_sql: str) -> sa.TextClause:
+    """One scalar-only aggregate; scope is the same extension-authorized predicate as spend."""
+    return sa.text(
+        """WITH events AS (
+            SELECT created_at, usage_event_key, input_tokens, attribution_subject_key, budget_reporting_lineage
+            FROM llm_usage_events e
+            WHERE tenant_name=:tenant AND created_at>=:since AND created_at<:until
+              AND NOT EXISTS (
+                  SELECT 1 FROM llm_usage_events embedding
+                  WHERE embedding.tenant_name=:tenant AND embedding.created_at>=:since
+                    AND embedding.created_at<:until AND embedding.id=e.id
+                    AND COALESCE(embedding.metadata->>'operation', '')='embedding'
+              )
+        ), scoped AS (SELECT * FROM events WHERE TRUE """
+        + scope_sql
+        + """), measured AS (
+            SELECT e.created_at, e.input_tokens, s.usage_event_key AS snapshot_key,
+                   s.prompt_composition AS composition,
+                   s.prompt_composition->>'status'='available' AS available
+            FROM scoped e LEFT JOIN llm_request_snapshots s USING (usage_event_key)
+        )
+        SELECT to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS date,
+               COUNT(*) AS requests, COUNT(snapshot_key) AS captured_requests,
+               COUNT(*) FILTER (WHERE available) AS estimated_requests,
+               COUNT(*) FILTER (WHERE snapshot_key IS NOT NULL AND composition IS NULL) AS pending_requests,
+               COALESCE(SUM(input_tokens),0)::bigint AS input_tokens,
+               COALESCE(SUM(input_tokens) FILTER (WHERE available),0)::bigint AS covered_input_tokens,
+               COALESCE(SUM((composition->>'system_tokens')::bigint) FILTER (WHERE available),0)::bigint
+                   AS system_tokens,
+               COALESCE(SUM((composition->>'tool_tokens')::bigint) FILTER (WHERE available),0)::bigint AS tool_tokens,
+               COALESCE(SUM((composition->>'conversation_tokens')::bigint) FILTER (WHERE available),0)::bigint
+                   AS conversation_tokens
+        FROM measured GROUP BY 1 ORDER BY 1"""
+    )

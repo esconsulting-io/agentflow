@@ -3414,3 +3414,58 @@ async def get_usage_latency_stages(
             for row in rows
         ],
     )
+
+
+class PromptCompositionDay(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    date: str
+    requests: int = Field(ge=0)
+    captured_requests: int = Field(ge=0)
+    estimated_requests: int = Field(ge=0)
+    pending_requests: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    covered_input_tokens: int = Field(ge=0)
+    system_tokens: int = Field(ge=0)
+    tool_tokens: int = Field(ge=0)
+    conversation_tokens: int = Field(ge=0)
+
+
+class PromptCompositionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    range: RangeLiteral
+    by_day: list[PromptCompositionDay]
+
+
+@router.get("/prompt-composition", response_model=PromptCompositionResponse)
+@_bounded_reporting_read
+async def get_prompt_composition(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(resolve_scoped_budget_principal)],
+    range_: Annotated[RangeLiteral, Query(alias="range")] = "7d",
+) -> PromptCompositionResponse:
+    """Snapshot estimates and their coverage, separate from authoritative provider input counts."""
+    from framework.billing.scoped_usage_summary import reporting_scope_predicate
+    from framework.budget.providers import tenant_budget_context
+    from framework.services.prompt_composition_service import prompt_composition_query
+
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for prompt composition."
+    )
+    context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+    entitlement = await _reporting_entitlement(current_user, context)
+    predicate, params = reporting_scope_predicate(entitlement, context)
+    now = datetime.now(timezone.utc)
+    db = await get_database()
+    async with _usage_metric_query_gate(db), db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    prompt_composition_query(predicate),
+                    {"tenant": current_user.tenant_name, "since": _resolve_since(range_, now), "until": now, **params},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return PromptCompositionResponse(range=range_, by_day=[PromptCompositionDay(**row) for row in rows])

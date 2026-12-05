@@ -66,6 +66,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "goal_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "prompt_composition", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
     {"job_type": "sleep_time_memory_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
@@ -365,6 +366,7 @@ def register_all_handlers() -> None:
     """Register the built-in, funder and extension scheduled job handlers with the scheduled job worker."""
     from framework.billing.usage_summary import handle_usage_summary_daily
     from framework.conversation_topics.runner import run as run_conversation_topics
+    from framework.services.prompt_composition_service import handle_prompt_composition
     from framework.workers.funder_recovery_worker import register_funder_handlers
 
     extension_jobs = _extension_scheduled_jobs()
@@ -373,6 +375,7 @@ def register_all_handlers() -> None:
     register_job_handler(PROVIDER_COST_JOB_TYPE, reconcile_daily_provider_costs)
     register_job_handler("goal_reconciliation", handle_goal_reconciliation)
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
+    register_job_handler("prompt_composition", handle_prompt_composition)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
     register_job_handler("sleep_time_memory_recovery", handle_sleep_time_memory_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
