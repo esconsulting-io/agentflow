@@ -25,14 +25,14 @@ async def test_stopped_usage_batch_cancels_postgres_waits_and_returns_pool_conne
         DatabaseConfig(
             database_type="postgresql",
             connection_string=requires_database,
-            pool_size=5,
+            pool_size=3,
             max_overflow=0,
         )
     )
     await db.initialize()
     assert db.engine is not None
     # Two-int advisory keys isolate this test from every other DB user. The
-    # blocker uses one connection; Usage has four remaining and cannot rely
+    # blocker uses one connection; Usage has two remaining and cannot rely
     # on overflow to recover from a leaked connection.
     lock_key = uuid.uuid4().int & 0x7FFFFFFF
     params = {"namespace": 172934, "key": lock_key}
@@ -43,7 +43,7 @@ async def test_stopped_usage_batch_cancels_postgres_waits_and_returns_pool_conne
     )
 
     async def wait_for_blocked_queries(observer: AsyncConnection) -> None:
-        while (await observer.execute(waiting_sql, params)).scalar_one() != 4:
+        while (await observer.execute(waiting_sql, params)).scalar_one() != 2:
             # Each real database round trip yields to the Usage tasks.
             pass
 
@@ -73,10 +73,10 @@ async def test_stopped_usage_batch_cancels_postgres_waits_and_returns_pool_conne
                         await asyncio.wait_for(batch, timeout=5)
 
                 assert (await blocker.execute(waiting_sql, params)).scalar_one() == 0
-                # Check out all four released slots concurrently, while the
+                # Check out both released slots concurrently, while the
                 # blocker still owns the fifth. A leaked session fails here.
                 async with AsyncExitStack() as sessions:
-                    for _ in range(4):
+                    for _ in range(2):
                         session = await sessions.enter_async_context(db.async_session_factory())
                         result = await asyncio.wait_for(session.execute(sa.text("SELECT 1")), timeout=5)
                         assert result.scalar_one() == 1

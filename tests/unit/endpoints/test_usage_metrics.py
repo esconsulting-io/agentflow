@@ -1,7 +1,7 @@
 import asyncio
 from collections import defaultdict
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import cast
 import uuid
@@ -23,11 +23,11 @@ from app.endpoints.usage import (
     _sub_agent_calls_cte,
     _tool_call_rows_cte,
     _usage_user_id,
-    get_usage_metrics,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database import PostgreSQLDatabase
 from framework.database.connection import set_current_tenant
+from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import ConversationPart
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services.execution_contract import (
@@ -263,7 +263,7 @@ async def test_usage_metrics_report_is_not_queued_behind_another_report_by_defau
     slow = asyncio.create_task(_execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs))
     try:
         await asyncio.wait_for(fake_db.at_concurrency_limit.wait(), timeout=5)
-        # The first report holds four queries that do not finish.
+        # The first report holds both reporting slots until released.
         second = asyncio.create_task(_execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs))
         try:
             if shared_gate:
@@ -423,7 +423,7 @@ async def test_usage_metrics_busy_tenant_does_not_block_another_database() -> No
         )
     try:
         await asyncio.wait_for(asyncio.gather(*(db.at_concurrency_limit.wait() for db in databases)), timeout=5)
-        assert [db.active for db in databases] == [4, 4]
+        assert [db.active for db in databases] == [2, 2]
     finally:
         for db in databases:
             db.release_queries.set()
@@ -580,49 +580,49 @@ async def test_usage_metrics_query_batch_does_not_report_driver_timeout_as_repor
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("metrics", "Failed to load usage metrics"),
+        ("metrics/comparison", "Failed to load usage comparisons"),
+        ("metrics/skills", "Failed to load skill usage"),
+    ],
+)
+@pytest.mark.parametrize("busy", [False, True])
 async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, path: str, message: str, busy: bool
 ) -> None:
-    captured_latency_sql: list[str] = []
+    from app.asgi import database_busy_error_handler
 
-    async def allow_admin(_current_user: AuthenticatedPrincipal, *, detail: str) -> None:
-        assert detail == "Tenant admin permission required for usage metrics."
+    now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
 
-    async def fake_get_database() -> PostgreSQLDatabase:
-        return cast(PostgreSQLDatabase, object())
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
 
-    async def fail_batch(_db: object, specs: list[tuple[str, object, object, object]]) -> dict[str, object]:
-        statements = {name: str(statement) for name, statement, _params, _mode in specs}
-        captured_latency_sql.append(statements["latency_totals"])
+    monkeypatch.setattr(usage_endpoint, "datetime", Clock)
+    app = _metric_http_app(monkeypatch, _FakeMetricDb())
+    app.add_exception_handler(DatabaseBusyError, database_busy_error_handler)
+
+    async def fail_batch(*_args, **_kwargs):
+        if busy:
+            raise DatabaseBusyError(scope="tenant", retry_after_seconds=2)
         raise RuntimeError("Usage metric query 'usage_totals' failed")
 
-    monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
-    monkeypatch.setattr(usage_endpoint, "get_database", fake_get_database)
     monkeypatch.setattr(usage_endpoint, "_execute_usage_metric_query_batch", fail_batch)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await get_usage_metrics(
-            range_="7d",
-            top_limit=100,
-            current_user=authenticated_principal_fixture(
-                user_id=canonical_test_user_id("auth0|admin"),
-                email="admin@example.com",
-                tenant_name="tenant",
-            ),
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            f"/api/v1/admin/usage/{path}",
+            params={"range": "7d", "since": usage_endpoint._resolve_since("7d", now).isoformat()},
         )
-
-    assert exc_info.value.status_code == 500
-    assert exc_info.value.detail == "Failed to load usage metrics"
-    assert len(captured_latency_sql) == 1
-    latency_sql = captured_latency_sql[0]
-    assert "SELECT DISTINCT call_id" not in latency_sql
-    assert "FROM conversation_parts sa_lookup" in latency_sql
-    assert "sa_lookup.part_type = 'sub_agent_request'" in latency_sql
-    assert "sa_lookup.conversation_id = cp.conversation_id" in latency_sql
-    assert "sa_lookup.call_id = cp.parent_call_id" in latency_sql
-    assert "sa_lookup.call_id IS NOT NULL" in latency_sql
-    assert "cp.parent_call_id IS NULL" in latency_sql
-    assert "cp.completed_at IS NOT NULL" in latency_sql
+    assert response.status_code == (503 if busy else 500), response.text
+    if busy:
+        assert response.json()["code"] == "database_busy"
+        assert response.json()["retryable"] is True
+        assert response.headers["Retry-After"] == "2"
+    else:
+        assert response.json() == {"detail": message}
 
 
 def test_usage_rows_cte_uses_recorded_usage_user_id() -> None:

@@ -109,7 +109,7 @@ _CHANNEL_REPORTING_SOURCES = (SLACK_REPORTING_SOURCE, TEAMS_REPORTING_SOURCE)
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 
 _USAGE_ENTITY_TREND_LIMIT = 5
-_USAGE_METRICS_QUERY_CONCURRENCY = 4
+_USAGE_METRICS_QUERY_CONCURRENCY = 2
 _USAGE_METRICS_QUERIES_PER_SESSION = 2
 # Opt-in (USAGE_METRICS_SHARED_GATE) for unmanaged pools. Off keeps one gate per
 # report there: a report never waits for another report's queries. Admission-
@@ -258,17 +258,12 @@ def _bounded_usage_metric_read(
 
 
 def _usage_metric_query_gate(db: PostgreSQLDatabase, *, interactive: bool = False) -> asyncio.Semaphore:
-    # A per-request gate lets R concurrent dashboards take 4R connections, and
-    # is the default for unmanaged pools: behind a gate shared across requests a
-    # fast report waits for every slow report ahead of it, without bound when no
-    # deadline is set. Under the managed registry a session waits for admission
-    # for a bounded time and then fails, so 4R usage sessions against the tenant
-    # limit turn overlapping reports into DatabaseBusyError. There the gate is
-    # shared per database: bulk reports hold at most four leases and overlapping
-    # reports wait on this semaphore instead of the bounded admission wait.
-    # The shared gate is taken before any session is opened.
-    # Keep one separately bounded lease for interactive drill-ins. A long
-    # dashboard must not consume the drill-in's client deadline waiting here.
+    # Managed pools share two reporting leases per database. Acquire this gate
+    # before session admission so overlapping reports queue without exhausting
+    # tenant capacity. Unmanaged pools retain a per-report gate unless opted in.
+    # Two readers outperformed four on a million-event report by reducing I/O
+    # and sort contention, while leaving capacity for foreground requests.
+    # One separate interactive lease keeps drill-ins out of the bulk queue.
     concurrency = 1 if interactive else _USAGE_METRICS_QUERY_CONCURRENCY
     if _USAGE_METRICS_SHARED_GATE or sessions_are_admission_leases(db):
         gates = _interactive_usage_metric_query_gates if interactive else _usage_metric_query_gates
@@ -2201,6 +2196,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
             FROM usage_rows
             WHERE user_id IS NOT NULL
               AND principal_type = 'human'
+            GROUP BY user_id
 
             UNION ALL
 
@@ -2439,6 +2435,8 @@ async def get_usage_metrics_comparison(
     db = await get_database()
     try:
         rows = await _execute_usage_metric_query_batch(db, scope_usage_metrics_queries(specs, entitlement, context))
+    except DatabaseBusyError:
+        raise
     except RuntimeError as exc:
         logger.error("Failed to load usage comparisons", event="usage.metrics.comparison_failed")
         raise HTTPException(status_code=500, detail="Failed to load usage comparisons") from exc
@@ -2553,6 +2551,8 @@ async def get_skill_usage(
             scope_usage_metrics_queries([("skill_usage", sql, params, "all")], entitlement, context),
             interactive=True,
         )
+    except DatabaseBusyError:
+        raise
     except RuntimeError as exc:
         logger.error("Failed to load skill usage", event="skill_usage_query_failed")
         raise HTTPException(status_code=500, detail="Failed to load skill usage") from exc
@@ -2606,17 +2606,21 @@ async def get_usage_metrics(
             SELECT provider, model FROM request_groups WHERE is_total = 0
             ORDER BY requests DESC, model ASC, provider ASC
             LIMIT {_USAGE_ENTITY_TREND_LIMIT}
-        ), model_days AS (
-            SELECT leader.provider, leader.model,
+        ),
+        -- Aggregate before the null-safe leader join so it cannot rescan the
+        -- full ledger once for each of the five selected models.
+        model_days AS MATERIALIZED (
+            SELECT src.provider, src.model_name AS model,
                    to_char(src.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS count
             FROM llm_usage_events src
-            JOIN model_leaders leader ON src.provider IS NOT DISTINCT FROM leader.provider
-                AND src.model_name IS NOT DISTINCT FROM leader.model
             WHERE src.tenant_name = :tenant AND src.created_at >= :since
-            GROUP BY leader.provider, leader.model, day
+            GROUP BY src.provider, src.model_name, day
         ), model_history AS (
-            SELECT provider, model, jsonb_object_agg(day, count) AS daily_counts
-            FROM model_days GROUP BY provider, model
+            SELECT days.provider, days.model, jsonb_object_agg(days.day, days.count) AS daily_counts
+            FROM model_days days
+            JOIN model_leaders leader ON days.provider IS NOT DISTINCT FROM leader.provider
+                AND days.model IS NOT DISTINCT FROM leader.model
+            GROUP BY days.provider, days.model
         )
         SELECT request_groups.*, percentiles[1] AS p5_duration_ms,
                percentiles[2] AS p50_duration_ms, percentiles[3] AS p95_duration_ms, model_history.daily_counts
@@ -2692,6 +2696,7 @@ async def get_usage_metrics(
             FROM usage_rows
             WHERE user_id IS NOT NULL
               AND principal_type = 'human'
+            GROUP BY 1, 2
 
             UNION ALL
 
@@ -2701,6 +2706,7 @@ async def get_usage_metrics(
             FROM conversations
             WHERE owner_user_id IS NOT NULL
               AND created_at >= :history_since
+            GROUP BY 1, 2
         ) active_user_rows
         GROUP BY day
         ORDER BY day ASC
@@ -2801,7 +2807,7 @@ async def get_usage_metrics(
         SELECT
             user_id,
             CASE
-                WHEN COUNT(DISTINCT COALESCE(principal_type, 'unknown')) = 1
+                WHEN MIN(COALESCE(principal_type, 'unknown')) = MAX(COALESCE(principal_type, 'unknown'))
                     THEN MAX(COALESCE(principal_type, 'unknown'))
                 ELSE 'mixed'
             END AS principal_type,
@@ -2848,15 +2854,20 @@ async def get_usage_metrics(
     )
     usage_heatmap_sql = _usage_query(
         """
+        , hour_users AS (
+            SELECT EXTRACT(DOW FROM created_at AT TIME ZONE 'UTC')::int AS day_of_week,
+                   EXTRACT(HOUR FROM created_at AT TIME ZONE 'UTC')::int AS hour_utc,
+                   user_id, principal_type, COUNT(*) AS requests
+            FROM usage_rows
+            GROUP BY 1, 2, user_id, principal_type
+        )
         SELECT
-            EXTRACT(DOW FROM created_at AT TIME ZONE 'UTC')::int AS day_of_week,
-            EXTRACT(HOUR FROM created_at AT TIME ZONE 'UTC')::int AS hour_utc,
-            COUNT(*) AS requests,
+            day_of_week, hour_utc, SUM(requests) AS requests,
             COUNT(DISTINCT user_id) FILTER (
                 WHERE user_id IS NOT NULL
                   AND principal_type = 'human'
             ) AS active_users
-        FROM usage_rows
+        FROM hour_users
         GROUP BY 1, 2
         """
     )
@@ -2931,6 +2942,8 @@ async def get_usage_metrics(
                 context,
             ),
         )
+    except DatabaseBusyError:
+        raise
     except RuntimeError as exc:
         logger.error(
             "Failed to load usage metrics",

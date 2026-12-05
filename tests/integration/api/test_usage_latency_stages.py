@@ -199,7 +199,7 @@ async def test_latency_stage_polls_share_metrics_gate_and_return_connections_aft
         nonlocal peak
         held.add(id(record))
         peak = max(peak, len(held))
-        if len(held) == 4:
+        if len(held) == 2:
             occupied.set()
 
     def checkin(_connection, record):
@@ -219,7 +219,7 @@ async def test_latency_stage_polls_share_metrics_gate_and_return_connections_aft
             sa.event.listen(db.engine.sync_engine, "checkin", checkin)
             sa.event.listen(db.engine.sync_engine, "before_cursor_execute", execute)
             # Include the actual /metrics helper's workers in the same load;
-            # a separate stage-only semaphore would permit eight leases.
+            # a separate stage-only semaphore would exceed the two-read limit.
             tasks = [
                 asyncio.create_task(
                     usage_endpoint._execute_usage_metric_query_batch(
@@ -235,7 +235,7 @@ async def test_latency_stage_polls_share_metrics_gate_and_return_connections_aft
             await asyncio.wait_for(occupied.wait(), 5)
             await blocker.rollback()
             results = await asyncio.wait_for(asyncio.gather(*tasks), 10)
-            assert peak == 4
+            assert peak == 2
             assert stage_queries == 2
             assert held == set()
             for response in results[4:8]:

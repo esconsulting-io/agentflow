@@ -3,26 +3,52 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import importlib
+from unittest.mock import AsyncMock
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+import app.endpoints.usage as usage_endpoint
 from framework.billing.usage_rows import usage_rows_cte
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.extensions.budget_context import BudgetReportingEntitlement
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.mark.asyncio
-async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale(requires_database):
+async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale(requires_database, monkeypatch):
     migration = importlib.import_module("migrations.versions.0450_usage_ledger_reporting_indexes")
     maintenance = importlib.import_module("migrations.versions.0451_usage_ledger_visibility")
     db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     assert db.engine is not None
+    queries = {}
+
+    class Captured(Exception):
+        pass
+
+    async def capture(_db, specs):
+        queries.update({name: statement for name, statement, _params, _mode in specs})
+        raise Captured
+
+    monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", AsyncMock())
+    monkeypatch.setattr(
+        usage_endpoint, "_reporting_entitlement", AsyncMock(return_value=BudgetReportingEntitlement.all_history())
+    )
+    monkeypatch.setattr(usage_endpoint, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(usage_endpoint, "_execute_usage_metric_query_batch", capture)
+    with pytest.raises(Captured):
+        await usage_endpoint.get_usage_metrics(
+            current_user=authenticated_principal_fixture(user_id="report-user", tenant_name="reporting"),
+            range_="all",
+            top_limit=100,
+            include_comparison=False,
+        )
     try:
         async with db.engine.connect() as connection:
             await connection.execution_options(isolation_level="AUTOCOMMIT")
@@ -47,6 +73,9 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                 await connection.execute(
                     sa.text("CREATE TEMP TABLE llm_usage_adjustments (usage_event_id text, amount_usd numeric)")
                 )
+                await connection.execute(
+                    sa.text("CREATE TEMP TABLE conversations (owner_user_id text, created_at timestamp)")
+                )
                 for _name, statement in migration._INDEXES:
                     # PostgreSQL does not build temporary-table indexes concurrently.
                     await connection.execute(sa.text(statement.replace("CONCURRENTLY ", "")))
@@ -59,7 +88,7 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                              model_name, input_tokens, output_tokens, accounting_contract_version,
                              total_cost_usd, duration_ms, success, metadata, price_snapshot)
                         SELECT n::text, 'reporting', timestamp '2026-12-01', 'user', 'human',
-                               'provider', 'model', 2, 1, 1, 0.01, 10, true,
+                               'provider', 'model' || (n % 6)::text, 2, 1, 1, 0.01, 10, true,
                                CASE WHEN n % 10 = 1 THEN NULL ELSE jsonb_build_object(
                                    'operation', CASE WHEN n % 10 = 0 THEN 'embedding' ELSE 'chat' END,
                                    'payload', repeat(md5(n::text), 1024)) END,
@@ -131,9 +160,42 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                             for scan in scans
                         )
                         assert heap_rows <= 1, plan
+
+                        # Exercise the endpoint's actual statements, not a test
+                        # rewrite that could hide a repeated full-ledger scan.
+                        reporting_params = {
+                            **params,
+                            "history_since": datetime(1970, 1, 1),
+                            "top_limit": 100,
+                        }
+                        model_plan = (
+                            await connection.execute(
+                                sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(queries["request_metrics"])),
+                                reporting_params,
+                            )
+                        ).scalar_one()[0]["Plan"]
+                        visited = sum(scan["Actual Rows"] * scan["Actual Loops"] for scan in ledger_scans(model_plan))
+                        # Totals and daily model counts each scan once; embedding
+                        # classification and one adjustment lookup are additional.
+                        assert visited <= size * 2 + size // 10 + 1, model_plan
+
+                        await connection.execute(sa.text("SET work_mem = '64kB'"))
+                        for name in ("conversation_activity", "active_users_by_day", "usage_by_user", "usage_heatmap"):
+                            user_plan = (
+                                await connection.execute(
+                                    sa.text("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + str(queries[name])),
+                                    reporting_params,
+                                )
+                            ).scalar_one()[0]["Plan"]
+                            # Repeated events for one user must not spill a large
+                            # distinct-user sort, even with the minimum work_mem.
+                            assert user_plan["Temp Written Blocks"] == 0, (name, user_plan)
             finally:
                 await connection.execute(
-                    sa.text("DROP TABLE IF EXISTS pg_temp.llm_usage_events, pg_temp.llm_usage_adjustments")
+                    sa.text(
+                        "DROP TABLE IF EXISTS pg_temp.llm_usage_events, "
+                        "pg_temp.llm_usage_adjustments, pg_temp.conversations"
+                    )
                 )
     finally:
         await db.close()
