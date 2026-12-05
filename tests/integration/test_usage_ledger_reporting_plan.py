@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import importlib
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
@@ -17,6 +19,7 @@ pytestmark = pytest.mark.integration
 @pytest.mark.asyncio
 async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale(requires_database):
     migration = importlib.import_module("migrations.versions.0450_usage_ledger_reporting_indexes")
+    maintenance = importlib.import_module("migrations.versions.0451_usage_ledger_visibility")
     db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     assert db.engine is not None
@@ -69,7 +72,16 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                         {"size": size},
                     )
                     await connection.execute(sa.text("INSERT INTO llm_usage_adjustments VALUES ('1', 0.5)"))
-                    await connection.execute(sa.text("VACUUM ANALYZE llm_usage_events"))
+
+                    def migrate(sync_connection):
+                        context = MigrationContext.configure(sync_connection)
+                        with context.begin_transaction(), Operations.context(context):
+                            maintenance.upgrade()
+
+                    # Start with newly inserted, unvacuumed rows, as on dev-next.
+                    # The rollout must establish visibility, not assume it exists.
+                    await connection.commit()
+                    await connection.run_sync(migrate)
                     await connection.execute(sa.text("ANALYZE llm_usage_adjustments"))
                     query = sa.text(
                         usage_rows_cte()
