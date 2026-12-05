@@ -102,11 +102,11 @@ async def test_member_list_is_secret_free_user_scoped_and_constant_query(monkeyp
             for row in listed
         ]
         assert "secret" not in str(serialized)
-        from agents.artifact_author_agent import ArtifactAuthorAgent
+        from agents.resource_author_agent import ResourceAuthorAgent
         from framework.agents.agent_factory import AgentFactory
 
         with monkeypatch.context() as restricted:
-            restricted.setitem(AgentFactory._implementations, agent_id, ArtifactAuthorAgent)
+            restricted.setitem(AgentFactory._implementations, agent_id, ResourceAuthorAgent)
             visible = {row.server_id for row in await list_user_connections(principal)}
             assert visible & {server.id for server in servers} == {servers[0].id}
         async with db.async_session_factory() as session, session.begin():

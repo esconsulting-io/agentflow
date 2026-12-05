@@ -1,20 +1,29 @@
 ---
 description: Create concise, valid AgentFlow skill drafts from a user's goal, examples, or imported skill files. Use when authoring or revising a skill.
 agents:
-  - MainAgent
+  - ResourceAuthorAgent
 tags:
   - skills
   - authoring
 required_artifacts:
   - draft_skill
+required_skills:
+  - resource-authoring
 ---
 
 # Skill authoring
 
-Create a reviewable AgentFlow skill draft. Never persist the skill or claim it has been created; the user completes
-that action in the Settings editor.
+Create or revise AgentFlow skills. Use read_resource to load the authoritative skill schemas and complete existing definition.
+Use create_resource or update_resource for approved catalog writes; report creation only after success.
+Skill support files use files to add/replace and delete_files to remove. Preserve all other files.
 
 ## Workflow
+
+For a request to create or apply changes, read_resource supplies the authoritative catalog schema; submit the
+reviewed definition through create_resource/update_resource. Those operations obtain explicit approval.
+The draft procedure below is optional when the user wants an editable preview first. Do not treat a preview as
+registration or use the preview's UI-only fields as catalog API fields.
+
 
 1. Use the request and conversation to draft a useful skill. Ask for clarification only when an unresolved decision prevents a useful draft; otherwise make reasonable assumptions explicit.
 2. Ask only for missing information that materially changes the instructions or bundled resources.

@@ -75,28 +75,19 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_AGENT_TOOLS,
-    # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
-    # small set of context tools: search and read conversations, load
-    # artifact specs and skills, search the web/wiki for
-    # reference material, recall memory, and revise its own draft with
-    # update_artifact. Knowledge-base tools come from the dependency graph
-    # once a KB is assigned to it. It MUST NOT receive tools that render or
-    # export artifacts (no html_canvas / motion_html_canvas / write_file /
-    # save_as_file / etc.).
-    "ArtifactAuthorAgent": frozenset(
+    "ResourceAuthorAgent": frozenset(
         {
-            "suggest_integrations",
-            "load_artifact_spec",
+            "read_settings",
+            "edit_settings",
+            "read_resource",
+            "create_resource",
+            "update_resource",
+            "delete_resource",
             "load_skill",
-            "load_wiki",
-            "read_conversation",
+            "load_artifact_spec",
             "read_artifact",
-            "interact_artifact",
-            "recall_memory",
-            "search_current_conversation",
-            "search_past_conversations",
-            "search_web",
             "update_artifact",
+            "read_conversation",
         }
     ),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS

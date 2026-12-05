@@ -603,7 +603,7 @@ class TestArtifactDefaults:
         assert missing == []
 
     def test_custom_artifact_draft_targets_dedicated_authoring_agent(self):
-        assert _by_name()["draft_artifact_renderer"].default_agents == ["ArtifactAuthorAgent", "MainAgent"]
+        assert _by_name()["draft_artifact_renderer"].default_agents == ["ResourceAuthorAgent"]
 
     def test_specialist_artifacts_target_specialist_agents(self):
         defaults = _by_name()

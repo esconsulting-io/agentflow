@@ -8,27 +8,18 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
-from app.endpoints import manifests
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import (
     get_runtime_resources,
-    set_agent_id,
-    set_artifacts,
     set_auth_principal,
     set_runtime_resources,
-    set_skills,
-    set_tools,
 )
 from framework.database.connection import get_database
-from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
-from framework.prompts.resource_catalogs import render_artifact_catalog, render_skill_catalog
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills.defaults import skill_id_for
 from tests.fixtures.principals import authenticated_principal_fixture
-from tools.internal.load_artifact_spec import load_artifact_spec
-from tools.internal.load_skill import load_skill
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -41,72 +32,27 @@ SKILLS = {pair[0] for pair in AUTHORING.values()}
 ARTIFACTS = {pair[1] for pair in AUTHORING.values()}
 
 
-async def test_managed_main_chat_and_settings_use_the_same_grants_with_different_catalogs(processing_tenant):
+async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing_tenant):
     db = await get_database()
     await bootstrap_tenant(db)
-    principal = authenticated_principal_fixture(user_id="surface-author", tenant_name=processing_tenant)
-    set_auth_principal(principal)
     main = await db.get_agent_by_name("MainAgent")
-    agent = await AgentFactory.create_from_db(main.id)
-    set_agent_id(main.id)
-    set_skills(None)
-    set_artifacts(None)
-    try:
-        before = (await db.get_skills(main.id), await db.get_artifacts(main.id))
-        published_skills = await manifests.skills(db, main.id)
-        published_artifacts = await manifests.artifacts(db, main.id)
-        assert {row["name"] for row in published_skills} >= SKILLS
-        assert {row["name"] for row in published_artifacts} >= ARTIFACTS
-        full = await runtime_resource_catalog(db=db, agent_id=main.id)
-        full_catalog = render_skill_catalog(full.skills) + render_artifact_catalog(full.artifacts)
-        ordinary = RuntimeContext(memory_enabled=False, origin_type="user_chat", origin_surface="chat")
-        await agent.bind_runtime_artifact_types(ordinary)
-        set_tools(agent.resolve_selected_tool_names(None))
-        resources = get_runtime_resources()
-        assert not SKILLS.intersection(skill.name for skill in resources.skills)
-        assert not ARTIFACTS.intersection(artifact.name for artifact in resources.artifacts)
-        normal_catalog = render_skill_catalog(resources.skills) + render_artifact_catalog(resources.artifacts)
-        assert len(normal_catalog) < len(full_catalog)
-        with pytest.raises(ToolError) as missing:
-            await load_skill("skill-authoring")
-        assert missing.value.error_type == "SKILL_NOT_FOUND"
-        for surface, (skill, artifact) in AUTHORING.items():
-            context = RuntimeContext(memory_enabled=False, origin_type="embedded_chat", origin_surface=surface)
-            restored = RuntimeContext.from_payload(context.to_payload())
-            assert restored.origin_surface == surface
-            await agent.bind_runtime_artifact_types(restored)
-            set_tools(agent.resolve_selected_tool_names(None))
+    author = await db.get_agent_by_name("ResourceAuthorAgent")
+    principal = authenticated_principal_fixture(
+        user_id="auth0|author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
+    set_auth_principal(principal)
+    for row, expected in ((main, set()), (author, SKILLS)):
+        agent = await AgentFactory.create_from_db(row.id)
+        before = (await db.get_skills(row.id), await db.get_artifacts(row.id))
+        for surface in (None, *AUTHORING):
+            await agent.bind_runtime_artifact_types(
+                RuntimeContext(memory_enabled=False, origin_type="user_chat", origin_surface=surface)
+            )
             bound = get_runtime_resources()
-            assert SKILLS.intersection(s.name for s in bound.skills) == {skill}
-            assert ARTIFACTS.intersection(a.name for a in bound.artifacts) == {artifact}
-            async with db.async_session_factory() as session:
-                body = await session.scalar(
-                    text("SELECT body FROM skills WHERE name=:name AND is_system_skill"), {"name": skill}
-                )
-            assert (await load_skill(skill)).startswith(body)
-            assert artifact in await load_artifact_spec(artifact)
-        # Old clients may explicitly select resources without sending the new surface field.
-        await agent.bind_runtime_artifact_types(
-            RuntimeContext(memory_enabled=False, origin_type="user_chat", skills=[s.id for s in full.skills])
-        )
-        bound = get_runtime_resources()
-        assert "tool-authoring" in {s.name for s in bound.skills} and "draft_tool" in {a.name for a in bound.artifacts}
-        # Existing non-chat/direct producer calls keep their declared defaults.
-        await agent.bind_runtime_artifact_types(RuntimeContext(memory_enabled=False))
-        assert {s.name for s in get_runtime_resources().skills} >= SKILLS
-        # The purpose-built authoring agent keeps its defaults without a Chat surface.
-        author = await db.get_agent_by_name("ArtifactAuthorAgent")
-        author_agent = await AgentFactory.create_from_db(author.id)
-        await author_agent.bind_runtime_artifact_types(RuntimeContext(memory_enabled=False))
-        assert "artifact-authoring" in {s.name for s in get_runtime_resources().skills}
-        assert (await db.get_skills(main.id), await db.get_artifacts(main.id)) == before
-    finally:
-        set_runtime_resources(None)
-        set_tools(None)
-        set_skills(None)
-        set_artifacts(None)
-        set_agent_id(None)
-        set_auth_principal(None)
+            assert SKILLS.intersection(s.name for s in bound.skills) == expected
+        assert (await db.get_skills(row.id), await db.get_artifacts(row.id)) == before
+    set_runtime_resources(None)
+    set_auth_principal(None)
 
 
 async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_bootstrap(processing_tenant):
@@ -120,9 +66,10 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
                 text("SELECT assignment_source FROM agent_skills WHERE agent_id=:id AND skill_id=CAST(:skill AS uuid)"),
                 {"id": main.id, "skill": chosen},
             )
-            == "system_default"
+            is None
         )
     await db.assign_skill(main.id, chosen)
+    await db.assign_skill(main.id, skill_id_for("artifact-authoring"))
     bulk_chosen = skill_id_for("tool-authoring")
     async with db.async_session_factory() as session, session.begin():
         await db.assign_skill_to_agents([main.id], bulk_chosen, session=session)
@@ -153,7 +100,7 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
                     {"id": main.id},
                 )
             ).scalars().all() == ["user"]
-    catalog = await runtime_resource_catalog(db=db, agent_id=main.id, agent_name="MainAgent")
+    catalog = await runtime_resource_catalog(db=db, agent_id=main.id)
     assert {s.name for s in catalog.skills} >= SKILLS
     assert {a.name for a in catalog.artifacts} >= ARTIFACTS
     assert (await db.get_skills(main.id), await db.get_artifacts(main.id)) == (current_skills, current_artifacts)
@@ -184,3 +131,54 @@ async def test_populated_0425_keeps_unknown_and_old_writer_intent_user_owned(pro
             )
         ).all()
         assert rows == [("old", True, "user"), ("old-writer", True, "user"), ("opted-out", False, "user")]
+
+
+@pytest.fixture(autouse=True)
+def platform_credentials(monkeypatch):
+    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+
+
+async def test_populated_author_cutover_preserves_user_grants_and_old_history(processing_tenant, monkeypatch):
+    from framework.database.migration_models import Agent
+    from framework.services.conversation_service import ConversationService
+
+    db = await get_database()
+    await bootstrap_tenant(db)
+    main = await db.get_agent_by_name("MainAgent")
+    legacy_id = "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20"
+    async with db.async_session_factory() as session, session.begin():
+        session.add(Agent(id=legacy_id, name="ArtifactAuthorAgent", is_system_agent=True))
+        for name, source in (("skill-authoring", "system_default"), ("tool-authoring", "user")):
+            await session.execute(
+                text("""INSERT INTO agent_skills(agent_id,skill_id,is_active,assignment_source)
+                VALUES(:agent,CAST(:skill AS uuid),true,:source)"""),
+                {"agent": main.id, "skill": skill_id_for(name), "source": source},
+            )
+    conversation = await ConversationService.create_conversation(owner_user_id="old-author", agent_id=legacy_id)
+    migration = importlib.import_module("migrations.versions.0453_resource_author")
+    async with db.engine.begin() as connection:
+
+        def upgrade(sync):
+            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(sync)))
+            migration.upgrade()
+
+        await connection.run_sync(upgrade)
+    await bootstrap_tenant(db)
+    async with db.async_session_factory() as session:
+        rows = (
+            await session.execute(
+                text("""SELECT s.name,a.is_active,a.assignment_source
+            FROM agent_skills a JOIN skills s ON s.id=a.skill_id
+            WHERE a.agent_id=:id AND s.name IN ('skill-authoring','tool-authoring') ORDER BY s.name"""),
+                {"id": main.id},
+            )
+        ).all()
+        assert rows == [("skill-authoring", False, "system_default"), ("tool-authoring", True, "user")]
+        assert (
+            await session.execute(text("SELECT is_active FROM agents WHERE id=:id"), {"id": legacy_id})
+        ).scalar_one() is False
+        assert (
+            await session.execute(text("SELECT agent_id FROM conversations WHERE id=:id"), {"id": conversation.id})
+        ).scalar_one() == legacy_id

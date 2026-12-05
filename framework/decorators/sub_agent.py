@@ -36,6 +36,7 @@ def sub_agent(
     tenant_configurable_llm: bool = False,
     require_approval: ApprovalConfigInput = False,
     evictable: bool = True,
+    admin_only: bool = False,
     progress_updates: Sequence[ProgressPhraseInput] = (),
 ) -> Callable[[SubAgentClass], SubAgentClass]:
     """Declare a ``SubAgent`` class's code-owned configuration and delegation contract.
@@ -65,6 +66,7 @@ def sub_agent(
             tenant updates.
         require_approval: Whether delegating needs user approval: a bool, an ``ApprovalConfig``, or the
             ``ApprovalConfig`` fields as a dict. A tenant setting can override it.
+        admin_only: Restrict listing, direct execution and delegation to verified administrators.
         evictable: Whether conversation hydration may replace a large, stale result of this sub-agent with an
             eviction marker.
         progress_updates: ``ProgressPhrase`` entries (or ``(phase, status)`` pairs) shown in rotation while the
@@ -95,6 +97,8 @@ def sub_agent(
             raise InvalidDefinitionError("sub-agent", agent_name, f"class '{cls.__name__}' must inherit from SubAgent")
         if type(tenant_configurable_llm) is not bool:
             raise InvalidDefinitionError("sub-agent", agent_name, "tenant_configurable_llm must be a boolean")
+        if type(admin_only) is not bool:
+            raise InvalidDefinitionError("sub-agent", agent_name, "admin_only must be a boolean")
         if type(evictable) is not bool:
             raise InvalidDefinitionError("sub-agent", agent_name, "evictable must be a boolean")
         if input_model is not None and not (isinstance(input_model, type) and issubclass(input_model, BaseModel)):
@@ -127,6 +131,9 @@ def sub_agent(
             )
         except (ValueError, TypeError) as exc:
             raise InvalidDefinitionError("sub-agent", agent_name, str(exc)) from exc
+        from framework.agents.agent import AgentDefinition
+
+        cls._agent_definition = AgentDefinition(admin_only=admin_only)
         cls._sub_agent_definition = definition
         tool_registry.register_sub_agent_evictability(agent_name, definition.evictable)
 

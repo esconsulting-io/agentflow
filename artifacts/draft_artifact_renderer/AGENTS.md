@@ -18,7 +18,7 @@ conversation; the SPA watches the instance live and renders a preview from its
 - `supports_streaming=False`, `auto_open="on_output"`
 - `actions={"saved": StateAction(timestamp_key="saved_at")}`,
   `requires_review=True`, `review_resolves_on=["saved"]`
-- `agent=["ArtifactAuthorAgent", "MainAgent"]`, `display_mode="panel"`
+- `agent=["ResourceAuthorAgent"]`, `display_mode="panel"`
 - `summarizer`: reports the A2MDX surface id and previews the head of the MDX source.
 
 ## A2MDX document shape
@@ -55,7 +55,7 @@ Existing 65,536-byte example-data and component row-count limits still apply.
    via `POST /api/v1/conversations` (`ConversationCreateRequest`).
 2. Syncly Settings opens `MainAgent`. Core selects the artifact authoring prompt from the recorded
    Settings surface and directs the agent to load the `artifact-authoring` skill. Clients that explicitly
-   select the admin-only `ArtifactAuthorAgent` can use the same draft contract. The agent emits one
+   select the admin-only `ResourceAuthorAgent` can use the same draft contract. The agent emits one
    `<draft_artifact_renderer>` whose JSON body is `{mdx, example_data}`.
    Revisions use `update_artifact` on the same id.
 3. SPA watches artifact-instance events on that conversation; on

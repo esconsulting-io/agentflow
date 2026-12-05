@@ -958,7 +958,7 @@ _SIBLING_HEDGE = re.compile(r"When you have them: (?P<hedged>[^.]*)\.")
 
 
 @pytest.mark.parametrize(
-    "agent_name", ["MainAgent", "ResearchAgent", "DefaultSubAgent", "ArtifactAuthorAgent", "ModelCouncilAgent"]
+    "agent_name", ["MainAgent", "ResearchAgent", "DefaultSubAgent", "ResourceAuthorAgent", "ModelCouncilAgent"]
 )
 async def test_search_web_definition_names_unhedged_only_siblings_the_agent_is_offered(
     tenants: tuple[str, str], tenant_keys: dict[str, str], agent_name: str

@@ -630,11 +630,8 @@ class SubAgent(Agent):
         """
         message = input
         phrases = type(self)._sub_agent_definition.progress_phrases
-        if not phrases:
-            async for event in super()._do(message, context, **kwargs):
-                yield event
-            return
-
+        # Every delegated loop needs a stable task, even without progress phrases: the caller may
+        # resume each __anext__ in a fresh cancellation task whose ContextVars belong to the parent.
         emitter = DeclarativeProgressEmitter(phrases)
         emitter.start()
 
@@ -681,7 +678,11 @@ class SubAgent(Agent):
                 await output_queue.put(progress_failed)
 
         inner_task = asyncio.create_task(_forward_inner_events(), name=f"sub_agent_inner_{context.call_id}")
-        progress_task = asyncio.create_task(_forward_progress_events(), name=f"sub_agent_progress_{context.call_id}")
+        progress_task = (
+            asyncio.create_task(_forward_progress_events(), name=f"sub_agent_progress_{context.call_id}")
+            if phrases
+            else None
+        )
         try:
             while True:
                 queued = await output_queue.get()
@@ -700,7 +701,7 @@ class SubAgent(Agent):
                     # residual it had not yet pulled — drain both, output first
                     # to preserve FIFO across the two queues.
                     await emitter.stop()
-                    if not progress_task.done():
+                    if progress_task is not None and not progress_task.done():
                         progress_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):
                             await progress_task
@@ -717,7 +718,7 @@ class SubAgent(Agent):
                     break
                 yield cast(Event, queued)
         finally:
-            if not progress_task.done():
+            if progress_task is not None and not progress_task.done():
                 progress_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await progress_task

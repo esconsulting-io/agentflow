@@ -1388,16 +1388,11 @@ class Agent(PromptMixin, Executable):
         if not self._db_agent_id:
             resources = RuntimeResourceCatalog(skills=[], artifacts=[])
         else:
-            interactive_chat = (
-                request_context.origin_type in {"user_chat", "embedded_chat"} and not request_context.automated
-            )
             resources = await runtime_resource_catalog(
                 db=await get_database(),
                 agent_id=self._db_agent_id,
                 skill_scope=request_context.skills,
                 artifact_scope=request_context.artifacts,
-                agent_name=self.name if interactive_chat else None,
-                origin_surface=request_context.origin_surface,
                 tool_names=tool_names,
                 goal_mode_active=request_context.goal_mode_active,
                 omit_unavailable_producers=omit_unavailable_producers,

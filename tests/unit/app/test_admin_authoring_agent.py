@@ -24,7 +24,7 @@ async def test_authoring_agent_catalog_and_direct_access(monkeypatch, token_use,
         user_id="auth0|author", tenant_name="tenant", token_use=token_use, token_scopes=scopes
     )
     main = SimpleNamespace(name="MainAgent", config=SimpleNamespace(available=True))
-    author = SimpleNamespace(name="ArtifactAuthorAgent", config=SimpleNamespace(available=True))
+    author = SimpleNamespace(name="ResourceAuthorAgent", config=SimpleNamespace(available=True))
     entries = [(main, {"id": "main", "parent_ids": []}), (author, {"id": "author", "parent_ids": []})]
     monkeypatch.setattr(agents, "get_agent_registry", lambda: object())
     monkeypatch.setattr(agents, "list_agent_catalog", AsyncMock(return_value=entries))
@@ -51,7 +51,7 @@ async def test_authoring_agent_catalog_and_direct_access(monkeypatch, token_use,
 
 
 async def test_authoring_agent_rejects_customer_dispatch_before_execution():
-    from agents.artifact_author_agent import ArtifactAuthorAgent
+    from agents.resource_author_agent import ResourceAuthorAgent
 
     principal = authenticated_principal_fixture(
         user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session"
@@ -59,7 +59,7 @@ async def test_authoring_agent_rejects_customer_dispatch_before_execution():
     set_auth_principal(principal)
     try:
         with pytest.raises(PermissionError, match="Tenant admin permission required"):
-            async for _ in ArtifactAuthorAgent().run("Create a tool"):
+            async for _ in ResourceAuthorAgent().run("Create a tool"):
                 pytest.fail("Customer dispatch must not produce events")
     finally:
         set_auth_principal(None)

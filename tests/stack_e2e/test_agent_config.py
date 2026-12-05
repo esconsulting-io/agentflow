@@ -203,8 +203,10 @@ def test_subagent_is_created_configured_toggled_and_scoped_to_its_parent(
 ) -> None:
     """Fails if a sub-agent's composition/assignments aren't seeded, toggling doesn't stop delegation, or it leaks."""
     research = next(agent["id"] for agent in api.get("/agents").json() if agent["name"] == "ResearchAgent")
-    defaults = api.get(f"/agents/{MAIN_AGENT_ID}/prompt-blocks").json()["prompt_block_ids"]
-    composition = [block for block in defaults if block not in {"citations", "mentions"}]
+    # MainAgent has its own targeted blocks; new sub-agents use the neutral creation template.
+    template = api.get("/agents/new-agent-template")
+    assert template.status_code == 200, template.text
+    composition = template.json()["prompt_block_ids"]
     with disposable_subagent(
         api,
         prompt_block_ids=composition,

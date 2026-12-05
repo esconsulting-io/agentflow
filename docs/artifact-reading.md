@@ -50,7 +50,7 @@ and artifacts in another conversation.
 
 The existing `get_cached_result` complete-result contract is unchanged. It still rejects values that cannot fit in
 one tool-history result. For a large saved artifact, use `read_artifact` instead of replaying its creation or rebuilding
-it from a preview. The reader is a bundled default for normal agents and ArtifactAuthorAgent, and a recommendation
+it from a preview. The reader is a bundled default for normal agents and ResourceAuthorAgent, and a recommendation
 for new agents; explicit tenant tool choices remain authoritative.
 
 

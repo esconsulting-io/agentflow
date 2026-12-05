@@ -16,7 +16,7 @@ from framework.database.connection import _tenant_database_registry, get_current
 from framework.database.tenant_provisioning import TenantProvisioner
 
 EXPECTED_CORE_AGENTS = {
-    "ArtifactAuthorAgent": "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20",
+    "ResourceAuthorAgent": "3795144a-9d91-47b2-a5f0-928f82a9fd21",
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
     "ModelCouncilAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
@@ -24,7 +24,7 @@ EXPECTED_CORE_AGENTS = {
     "SlackAgent": "67029aec-da5c-4895-8855-0bb6a725c503",
     "DefaultSubAgent": "bb51bde8-27ee-42fe-bf31-477315067b8f",
 }
-EXTENSION_OWNED_AGENTS = {"RecordsAgent", "TasksAgent", "ResourceAuthorAgent"}
+EXTENSION_OWNED_AGENTS = {"RecordsAgent", "TasksAgent"}
 
 
 @pytest_asyncio.fixture
@@ -94,7 +94,7 @@ class TestAgentDatabaseSync:
             assert (by_id.name, by_id.id, by_id.is_system_agent) == (name, expected_id, True)
 
     @pytest.mark.asyncio
-    async def test_extension_owned_agents_are_not_seeded_by_core(self, isolated_catalog_tenant):
+    async def test_author_history_and_resource_opt_outs_survive_bootstrap(self, isolated_catalog_tenant):
         """An older composition preserves absent system agents, history, and grant choices."""
         from agents import register_agent_implementations
         from framework.artifacts.defaults import artifact_id_for
@@ -157,7 +157,7 @@ class TestAgentDatabaseSync:
                     (
                         await session.execute(
                             text(f"SELECT {column}::text FROM {table} WHERE agent_id=:agent AND is_active=true"),
-                            {"agent": EXPECTED_CORE_AGENTS["MainAgent"]},
+                            {"agent": EXPECTED_CORE_AGENTS["ResourceAuthorAgent"]},
                         )
                     )
                     .scalars()
@@ -166,7 +166,7 @@ class TestAgentDatabaseSync:
                 assert set(ids) <= set(active)
                 await session.execute(
                     text(f"UPDATE {table} SET is_active=false WHERE agent_id=:agent AND {column}=CAST(:id AS uuid)"),
-                    {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "id": ids[0]},
+                    {"agent": EXPECTED_CORE_AGENTS["ResourceAuthorAgent"], "id": ids[0]},
                 )
             await session.commit()
         visual_names = {
@@ -218,13 +218,13 @@ class TestAgentDatabaseSync:
                 assert (
                     await session.execute(
                         text(f"SELECT is_active FROM {table} WHERE agent_id=:agent AND {column}=CAST(:id AS uuid)"),
-                        {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "id": ident},
+                        {"agent": EXPECTED_CORE_AGENTS["ResourceAuthorAgent"], "id": ident},
                     )
                 ).scalar_one() is False
         agents = await db.list_agents(limit=None, active_only=False)
 
         seeded_extension_agents = EXTENSION_OWNED_AGENTS & {agent.name for agent in agents}
-        assert seeded_extension_agents == {"ResourceAuthorAgent"}  # Existing rows survive a rolling deployment.
+        assert seeded_extension_agents == set()
 
 
 @pytest.mark.integration
@@ -345,3 +345,10 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
         } == {edge: value for edge, value in before.items() if edge != (ids["MainAgent"], ids["ResearchAgent"])}
     finally:
         extension_contribution_registry.restore(snapshot)
+
+
+@pytest.fixture(autouse=True)
+def platform_credentials(monkeypatch):
+    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")

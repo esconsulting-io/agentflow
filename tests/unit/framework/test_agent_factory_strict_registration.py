@@ -145,7 +145,7 @@ import worker_extension
 assert worker_extension.events == [()]
 assert AgentFactory.list_implementations()['WorkerExtensionAgent'] is worker_extension.WorkerExtensionAgent
 if mode == 'default':
-    assert AgentFactory.is_admin_only('ArtifactAuthorAgent')
+    assert AgentFactory.is_admin_only('ResourceAuthorAgent')
     assert AgentFactory.is_registered('MainAgent')
 elif mode == 'extension-only':
     assert list(AgentFactory.list_implementations()) == ['WorkerExtensionAgent']

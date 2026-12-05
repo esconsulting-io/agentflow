@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixt
 AGENT_ROLE_BLOCKS = {
     "ResearchAgent": "research_role",
     "SlackAgent": "slack_role",
-    "ArtifactAuthorAgent": "artifact_author_role",
+    "ResourceAuthorAgent": "resource_author_role",
     "DefaultSubAgent": "default_sub_agent_role",
     "ModelCouncilAgent": "model_council_role",
 }

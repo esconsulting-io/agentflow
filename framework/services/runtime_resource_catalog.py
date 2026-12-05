@@ -6,14 +6,12 @@ from dataclasses import dataclass
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.identity import MAIN_AGENT_NAME
 from framework.artifacts.catalog import Artifact, list_artifacts
 from framework.artifacts.defaults import is_llm_authored_artifact_type
 from framework.context.tool_context import get_auth_principal
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.goals import GOAL_SKILL_NAME
 from framework.models.skill_preview import SkillPreviewDefinition
-from framework.prompts.settings_authoring import AUTHORING_RESOURCES, settings_authoring_resources
 from framework.services.resource_dependencies import ResourceRef, resource_closure, resource_dependencies
 from framework.skills.skill import Skill, list_skills
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, BASELINE_TOOL_LABELS, SKILL_LOADER_TOOL_NAME
@@ -58,8 +56,6 @@ async def runtime_resource_catalog(
     selected: RuntimeResourceCatalog | None = None,
     omit_unavailable_producers: bool = False,
     skill_preview: SkillPreviewDefinition | None = None,
-    agent_name: str | None = None,
-    origin_surface: str | None = None,
 ) -> RuntimeResourceCatalog:
     """Read roots and dependency metadata in one tenant session; never write grants.
 
@@ -84,23 +80,6 @@ async def runtime_resource_catalog(
     callable_producers: set[ResourceRef] = {("tool", name) for name in candidates} if tool_names is not None else set()
     independent_tool_names: set[str] = set()
     async with session_scope(db, None) as session:
-        excluded_roots: set[tuple[str, str]] = set()
-        if agent_name == MAIN_AGENT_NAME and selected is None and (skill_scope is None or artifact_scope is None):
-            managed = await session.execute(
-                text("""SELECT 'skill',s.name FROM agent_skills a JOIN skills s ON s.id=a.skill_id
-                    WHERE a.agent_id=:agent_id AND a.assignment_source='system_default' AND a.is_active
-                    AND s.name=ANY(CAST(:skill_names AS text[]))
-                    UNION ALL
-                    SELECT 'artifact',r.name FROM agent_artifacts a JOIN artifacts r ON r.id=a.artifact_id
-                    WHERE a.agent_id=:agent_id AND a.assignment_source='system_default' AND a.is_active
-                    AND r.name=ANY(CAST(:artifact_names AS text[]))"""),
-                {
-                    "agent_id": agent_id,
-                    "skill_names": sorted(name for kind, name in AUTHORING_RESOURCES if kind == "skill"),
-                    "artifact_names": sorted(name for kind, name in AUTHORING_RESOURCES if kind == "artifact"),
-                },
-            )
-            excluded_roots = {(row[0], row[1]) for row in managed} - settings_authoring_resources(origin_surface)
         assigned_skills = [
             s
             for s in (
@@ -108,9 +87,7 @@ async def runtime_resource_catalog(
                 if selected is not None
                 else await list_skills(db=db, agent_id=agent_id, scope=skill_scope, session=session)
             )
-            if (goal_mode_active or s.name != GOAL_SKILL_NAME)
-            and enabled(("skill", s.name), s)
-            and (skill_scope is not None or ("skill", s.name) not in excluded_roots)
+            if (goal_mode_active or s.name != GOAL_SKILL_NAME) and enabled(("skill", s.name), s)
         ]
         if skill_preview is not None:
             if skill_preview.agent_id != agent_id:
@@ -132,7 +109,6 @@ async def runtime_resource_catalog(
                 )
             )
             if enabled(("artifact", a.name), a)
-            and (artifact_scope is not None or ("artifact", a.name) not in excluded_roots)
         ]
         roots: set[ResourceRef] = {("skill", s.name) for s in assigned_skills}
         roots.update(("artifact", a.name) for a in assigned_artifacts)

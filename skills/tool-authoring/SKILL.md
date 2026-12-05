@@ -1,20 +1,28 @@
 ---
 description: Design or revise a JavaScript tool definition when a user asks to create or update a reusable tool.
 agents:
-  - MainAgent
+  - ResourceAuthorAgent
 tags:
   - tools
   - authoring
 required_artifacts:
   - draft_tool
+required_skills:
+  - resource-authoring
 ---
 
 # Tool authoring
 
-Create one reviewable JavaScript tool draft for the Deno sandbox from the user's goal. Never register a tool or claim it has been saved; the
-user completes that action from the draft.
+Create one reviewable JavaScript tool draft for the Deno sandbox from the user's goal. Read the authoritative create/update schemas with read_resource. Use create_resource or update_resource
+for explicit approval and registration. A generated draft is not saved until that operation succeeds.
 
 ## Workflow
+
+For a request to create or apply changes, read_resource supplies the authoritative catalog schema; submit the
+reviewed definition through create_resource/update_resource. Those operations obtain explicit approval.
+The draft procedure below is optional when the user wants an editable preview first. Do not treat a preview as
+registration or use the preview's UI-only fields as catalog API fields.
+
 
 1. Draft from the request and conversation. Ask only when an unresolved decision prevents a useful or safe draft; state meaningful assumptions and preserve explicit constraints.
 2. Export exactly one function named after the tool. Keep schemas, constants, and helpers unexported; the
@@ -43,13 +51,13 @@ within the tool's declared permissions and keep helpers inline and unexported.
   format within these constraints, explain that before drafting and ask whether an alternative format or a saved API
   integration is acceptable. Never silently substitute SVG/PNG for JPG or claim an unavailable capability works.
 
-## Output contract
+## Optional draft output contract
 
 - `name` is lowercase snake_case and matches the entry function name.
 - `description` says what the tool does and when the agent should use it.
 - `function_code` is exactly one exported JavaScript/TypeScript function for Deno. Its exported name matches `name`;
   do not export schema constants or helper functions or duplicate the argument contract in JSDoc.
-- `args_schema` exactly describes the entry function arguments. Top-level properties map to separate named parameters:
+- `args_schema` in a draft (registration uses the schema returned by read_resource) exactly describes the entry function arguments. Top-level properties map to separate named parameters:
   `export function calculate_total(quantity, unit_price)`, not `calculate_total(args)` for a flat input schema.
   Registration discovers declaration order and invocation passes values in that order, regardless of schema property order.
   Every required parameter must be in `required`; optional inputs need optional/defaulted parameters.

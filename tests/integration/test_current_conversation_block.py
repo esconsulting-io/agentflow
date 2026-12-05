@@ -42,7 +42,7 @@ _SYSTEM_AGENTS = (
     "DefaultSubAgent",
     "ResearchAgent",
     "SlackAgent",
-    "ArtifactAuthorAgent",
+    "ResourceAuthorAgent",
     "ModelCouncilAgent",
 )
 

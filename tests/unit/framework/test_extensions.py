@@ -1421,8 +1421,12 @@ def test_resource_policy_retargets_defaults_without_changing_core_content():
     assert skill_id_for("skill-authoring") in default_skill_ids_for_new_agents()
     assert artifact_id_for("draft_skill") in default_artifact_ids_for_new_agents()
     extension_contribution_registry.restore(baseline)
-    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ("MainAgent",)
-    assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == ["MainAgent"]
+    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == (
+        "ResourceAuthorAgent",
+    )
+    assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == [
+        "ResourceAuthorAgent"
+    ]
     assert runtime_resource_is_enabled(principal, resource_type="skill", resource_name="skill-authoring")
 
 

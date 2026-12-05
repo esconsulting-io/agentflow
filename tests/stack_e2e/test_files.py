@@ -20,7 +20,7 @@ from tests.stack_e2e.stack_client import MAIN_AGENT_ID, echo_token, root_text
 
 pytestmark = [pytest.mark.stack, pytest.mark.live]
 
-ARTIFACT_AUTHOR_AGENT_ID = "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20"  # agents/artifact_author_agent.py
+RESOURCE_AUTHOR_AGENT_ID = "3795144a-9d91-47b2-a5f0-928f82a9fd21"  # agents/resource_author_agent.py
 
 
 # Every dev-bypass principal is a tenant admin (admins may read any attachment), so "another user" is the
@@ -343,7 +343,7 @@ def test_custom_artifact_type_create_draft_availability_assignment_archive(
     conversation_id, events = scripted_chat(
         api,
         provider,
-        ARTIFACT_AUTHOR_AGENT_ID,
+        RESOURCE_AUTHOR_AGENT_ID,
         "Design a gauge card.",
         [{"text": f"<draft_artifact_renderer>{draft}</draft_artifact_renderer>"}],
         origin_metadata={

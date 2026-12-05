@@ -1,0 +1,138 @@
+"""Catalog authoring uses real domain writes; only external provider probes are replaced."""
+
+from uuid import uuid4
+
+import pytest
+
+from app.resource_authoring import register_resource_authoring_runtime
+from framework.context.tool_context import set_auth_principal
+from framework.exceptions import ToolError
+from framework.services.resource_authoring import execute_resource_operation
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.fixture
+async def author(processing_tenant, monkeypatch):
+    from framework.agents import shared_registry
+    from framework.agents.database_registry import DatabaseBackedRegistry
+    from scripts.sync_system_catalog import register_runtime_catalog_modules
+
+    register_runtime_catalog_modules()
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    register_resource_authoring_runtime()
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+    principal = authenticated_principal_fixture(
+        user_id="resource-author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
+    set_auth_principal(principal)
+    return principal
+
+
+@pytest.mark.parametrize("kind", ["skill", "tool", "agent", "guardrail", "artifact_type", "prompt_block"])
+async def test_create_read_update_delete(author, monkeypatch, kind):
+    from unittest.mock import AsyncMock
+
+    from framework.guardrails import catalog as guardrail_catalog
+
+    monkeypatch.setattr(guardrail_catalog, "_probe_submitted_model", AsyncMock())
+    name = f"author_{uuid4().hex[:12]}"
+    definitions = {
+        "skill": {
+            "name": name.replace("_", "-"),
+            "description": "Review contracts",
+            "body": "Read the evidence.",
+            "files": {"references/checklist.md": "Check coverage", "references/keep.md": "Keep me"},
+        },
+        "tool": {
+            "name": name,
+            "description": "Echo the value",
+            "function_code": f"export function {name}(value) {{ return value; }}",
+            "parameters": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},
+        },
+        "agent": {
+            "name": name,
+            "description": "Review contracts",
+            "tool_ids": [],
+            "skill_ids": [],
+            "artifact_type_ids": [],
+            "knowledge_base_ids": [],
+            "prompt_block_ids": [],
+            "parent_ids": [],
+        },
+        "guardrail": {
+            "name": name,
+            "description": "Check claims",
+            "stage": "response",
+            "execution_mode": "blocking",
+            "policy": "Reject unsupported claims.",
+            "model": "openai/gpt-5.4-mini",
+            "replacement_message": "Please provide evidence.",
+        },
+        "artifact_type": {
+            "name": name,
+            "label": "Contract review",
+            "description": "Review output",
+            "body": "Emit a JSON object with a summary string.",
+        },
+        "prompt_block": {"name": name, "body": "Use evidence.", "type": "static"},
+    }
+    schema = await execute_resource_operation("read", kind)
+    assert "name" in schema["create_schema"]["properties"]
+    created = await execute_resource_operation("create", kind, definition=definitions[kind])
+    resource_id = created["result"]["id"]
+    read = await execute_resource_operation("read", kind, resource_id)
+    before = read["resource"]
+    if kind == "agent":
+        # Definition updates must reject assignment fields with actionable diagnostics, not silently ignore them.
+        with pytest.raises(ToolError) as invalid:
+            await execute_resource_operation(
+                "update", kind, resource_id, {"expected_revision": before["revision"], "skill_ids": []}
+            )
+        assert invalid.value.error_type == "VALIDATION_ERROR"
+        assert invalid.value.details == {"errors": [{"path": "skill_ids", "message": "Extra inputs are not permitted"}]}
+        assert (await execute_resource_operation("read", kind, resource_id))["resource"]["revision"] == before[
+            "revision"
+        ]
+    changes = {"description": "Updated review"} if kind != "guardrail" else {"policy": "Reject invented facts."}
+    if "expected_revision" in read["update_schema"]["properties"]:
+        changes["expected_revision"] = before["revision"]
+    if kind == "skill":
+        changes.update(
+            files={"references/checklist.md": "Check insurance", "references/new.md": "New"},
+            delete_files=["references/keep.md"],
+        )
+    updated = await execute_resource_operation("update", kind, resource_id, changes)
+    assert updated["result"]["id"] == resource_id
+    after = (await execute_resource_operation("read", kind, resource_id))["resource"]
+    if kind == "skill":
+        assert after["definition"]["body"] == "Read the evidence."
+        assert after["definition"]["files"] == {
+            "references/checklist.md": "Check insurance",
+            "references/new.md": "New",
+        }
+    elif kind == "guardrail":
+        assert after["policy"] == "Reject invented facts."
+    else:
+        assert after["description"] == "Updated review"
+    if "expected_revision" in changes:
+        with pytest.raises(ToolError) as conflict:
+            await execute_resource_operation("update", kind, resource_id, changes)
+        assert conflict.value.error_type == f"{kind}_revision_conflict"
+    delete = {"expected_revision": after["revision"]} if kind == "prompt_block" else {}
+    deleted = await execute_resource_operation("delete", kind, resource_id, delete)
+    assert deleted["operation"] == "delete"
+    with pytest.raises(ToolError) as missing:
+        await execute_resource_operation("read", kind, resource_id)
+    assert missing.value.error_type == f"{kind}_not_found"
+
+
+async def test_non_admin_cannot_read_or_mutate_catalog(processing_tenant):
+    register_resource_authoring_runtime()
+    set_auth_principal(authenticated_principal_fixture(user_id="member", tenant_name=processing_tenant))
+    for operation in ("read", "create", "update", "delete"):
+        with pytest.raises(ToolError, match="administrator permission") as failure:
+            await execute_resource_operation(operation, "skill", definition={})
+        assert failure.value.error_type == "FORBIDDEN"

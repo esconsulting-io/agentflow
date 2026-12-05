@@ -158,6 +158,10 @@ async def lifespan(app: FastAPI):
 
     register_app_job_runtimes()
 
+    from app.resource_authoring import register_resource_authoring_runtime
+
+    register_resource_authoring_runtime()
+
     app.state.worker_tasks = []
     try:
         from framework.budget.funder_runtime import start_funder_runtime

@@ -46,7 +46,7 @@ pytestmark = [
 ]
 
 _TENANT_PREFIX = "processing-test-settings-agent-access-"
-_ADMIN_ONLY_AGENT = "ArtifactAuthorAgent"
+_ADMIN_ONLY_AGENT = "ResourceAuthorAgent"
 _READ_RESPONSE = {"scope": "agent", "paths": ["response.verbosity"]}
 
 

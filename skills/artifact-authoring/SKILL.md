@@ -1,22 +1,31 @@
 ---
 description: Design or revise a declarative A2MDX definition when a user asks to create a reusable custom artifact.
 agents:
-  - ArtifactAuthorAgent
-  - MainAgent
+  - ResourceAuthorAgent
 tags:
   - artifacts
   - authoring
 required_artifacts:
   - draft_artifact_renderer
+required_skills:
+  - resource-authoring
 ---
 
 # Custom artifact authoring (A2MDX)
 
 Create one reviewable declarative custom artifact definition for the result described in the authoring context. The
-application owns the artifact's name, description, availability, and technical id. Never claim the artifact is saved;
-the user must explicitly select Save artifact in the artifact-lab app.
+application owns the artifact's name, description, availability, and technical id. Use read_resource for the artifact_type create/update schemas. Register the reviewed definition through
+create_resource or update_resource, which obtain explicit approval. Map mdx.source to mdx_source and keep
+example_data at the definition root; supply the requested name, label and description. Never claim success
+before the mutation returns.
 
 ## Workflow
+
+For a request to create or apply changes, read_resource supplies the authoritative catalog schema; submit the
+reviewed definition through create_resource/update_resource. Those operations obtain explicit approval.
+The draft procedure below is optional when the user wants an editable preview first. Do not treat a preview as
+registration or use the preview's UI-only fields as catalog API fields.
+
 
 1. Draft from the request and conversation, using representative example data when needed. Ask only when an unresolved decision prevents a useful draft; state any meaningful assumptions.
 2. Read `references/a2mdx-grammar.md` before drafting. Pick the smallest useful set of named components, choose A2MDX components that match each value, and write a
@@ -75,9 +84,7 @@ visual render was checked.
   one-off HTML page or document. Do not emit `<html_canvas>`, `<motion_html_canvas>`,
   or any other artifact type. The only artifact type for this skill is
   `<draft_artifact_renderer>`.
-- The user owns the save button. You do not write files, send messages, or
-  perform any tenant-side effects. Your deliverable is the artifact definition;
-  the artifact-lab app persists it.
+- Catalog mutations use create_resource/update_resource with explicit approval. Draft editors remain available for review.
 
 ## Catalog constraints
 
