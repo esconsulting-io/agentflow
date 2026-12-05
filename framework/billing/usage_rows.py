@@ -1,4 +1,8 @@
-"""Canonical reporting rows: immutable charges plus linked adjustments."""
+"""Canonical reporting rows: immutable charges plus linked adjustments.
+
+Embedding membership uses a partial ID index, keeping wide event metadata off
+the reporting read path so the scalar projection can use a covering index.
+"""
 
 
 def usage_rows_cte(*, bounded: bool = False) -> str:
@@ -44,9 +48,16 @@ usage_rows AS (
         END AS total_cost_usd,
         event.duration_ms,
         event.success,
-        COALESCE(event.metadata ->> 'operation', '') = 'embedding' AS is_embedding
+        embedding_event.id IS NOT NULL AS is_embedding
     FROM llm_usage_events event
     LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
+    LEFT JOIN (
+        SELECT id FROM llm_usage_events event
+        WHERE event.tenant_name = :tenant
+          AND event.created_at >= :since
+          {event_until}
+          AND COALESCE(event.metadata ->> 'operation', '') = 'embedding'
+    ) embedding_event ON embedding_event.id = event.id
     WHERE event.tenant_name = :tenant
       AND event.created_at >= :since
       {event_until}

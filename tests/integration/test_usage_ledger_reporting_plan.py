@@ -1,0 +1,127 @@
+"""Lifetime reports must read compact ledger indexes rather than wide metadata rows."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+import importlib
+
+import pytest
+import sqlalchemy as sa
+
+from framework.billing.usage_rows import usage_rows_cte
+from framework.database.base import DatabaseConfig
+from framework.database.postgresql import PostgreSQLDatabase
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.mark.asyncio
+async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale(requires_database):
+    migration = importlib.import_module("migrations.versions.0450_usage_ledger_reporting_indexes")
+    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    await db.initialize()
+    assert db.engine is not None
+    try:
+        async with db.engine.connect() as connection:
+            await connection.execution_options(isolation_level="AUTOCOMMIT")
+            try:
+                await connection.execute(
+                    sa.text("""
+                    CREATE TEMP TABLE llm_usage_events (
+                        id text PRIMARY KEY, tenant_name text, created_at timestamptz,
+                        user_id text, principal_type text, budget_subject_key text,
+                        attribution_subject_key text, attribution_provider text,
+                        attribution_subject_type text, attribution_subject_id text,
+                        budget_reporting_lineage jsonb, agent_id text, agent_name text,
+                        conversation_id text, provider text, model_name text,
+                        input_tokens bigint, output_tokens bigint, cached_tokens bigint,
+                        cache_write_tokens bigint, reasoning_tokens bigint,
+                        accounting_contract_version smallint, total_cost_usd numeric,
+                        duration_ms float8, success boolean, metadata jsonb,
+                        price_snapshot jsonb
+                    )
+                """)
+                )
+                await connection.execute(
+                    sa.text("CREATE TEMP TABLE llm_usage_adjustments (usage_event_id text, amount_usd numeric)")
+                )
+                for _name, statement in migration._INDEXES:
+                    # PostgreSQL does not build temporary-table indexes concurrently.
+                    await connection.execute(sa.text(statement.replace("CONCURRENTLY ", "")))
+                for size in (1, 10000):
+                    await connection.execute(sa.text("TRUNCATE llm_usage_events, llm_usage_adjustments"))
+                    await connection.execute(
+                        sa.text("""
+                        INSERT INTO llm_usage_events
+                            (id, tenant_name, created_at, user_id, principal_type, provider,
+                             model_name, input_tokens, output_tokens, accounting_contract_version,
+                             total_cost_usd, duration_ms, success, metadata, price_snapshot)
+                        SELECT n::text, 'reporting', timestamp '2026-12-01', 'user', 'human',
+                               'provider', 'model', 2, 1, 1, 0.01, 10, true,
+                               CASE WHEN n % 10 = 1 THEN NULL ELSE jsonb_build_object(
+                                   'operation', CASE WHEN n % 10 = 0 THEN 'embedding' ELSE 'chat' END,
+                                   'payload', repeat(md5(n::text), 1024)) END,
+                               jsonb_build_object('evidence', (
+                                   SELECT string_agg(md5(n::text || ':' || k::text), '')
+                                   FROM generate_series(1, 32) k
+                               ))
+                        FROM generate_series(1, :size) n
+                    """),
+                        {"size": size},
+                    )
+                    await connection.execute(sa.text("INSERT INTO llm_usage_adjustments VALUES ('1', 0.5)"))
+                    await connection.execute(sa.text("VACUUM ANALYZE llm_usage_events"))
+                    await connection.execute(sa.text("ANALYZE llm_usage_adjustments"))
+                    query = sa.text(
+                        usage_rows_cte()
+                        + """
+                        SELECT count(*) AS requests, sum(input_tokens) AS input_tokens,
+                               sum(total_cost_usd) AS cost,
+                               count(*) FILTER (WHERE is_embedding) AS embeddings
+                        FROM usage_rows
+                    """
+                    )
+                    params = {"tenant": "reporting", "since": datetime(1970, 1, 1, tzinfo=timezone.utc)}
+                    row = (await connection.execute(query, params)).mappings().one()
+                    assert dict(row) == {
+                        "requests": size,
+                        "input_tokens": size * 2,
+                        "cost": Decimal(size) / 100 + Decimal("0.5"),
+                        "embeddings": size // 10,
+                    }
+                    if size == 10000:
+                        plan = (
+                            await connection.execute(
+                                sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(query)),
+                                params,
+                            )
+                        ).scalar_one()
+
+                        def ledger_scans(node):
+                            if node.get("Relation Name") == "llm_usage_events":
+                                yield node
+                            for child in node.get("Plans", []):
+                                yield from ledger_scans(child)
+
+                        scans = list(ledger_scans(plan[0]["Plan"]))
+                        assert scans, plan
+                        # One point lookup may validate the linked adjustment.
+                        # Reading the report or classifying embeddings must not
+                        # fetch wide heap rows as the event count grows.
+                        heap_rows = sum(
+                            scan["Heap Fetches"]
+                            if scan["Node Type"] == "Index Only Scan"
+                            else (
+                                scan["Actual Rows"]
+                                + scan.get("Rows Removed by Filter", 0)
+                                + scan.get("Rows Removed by Index Recheck", 0)
+                            )
+                            * scan["Actual Loops"]
+                            for scan in scans
+                        )
+                        assert heap_rows <= 1, plan
+            finally:
+                await connection.execute(
+                    sa.text("DROP TABLE IF EXISTS pg_temp.llm_usage_events, pg_temp.llm_usage_adjustments")
+                )
+    finally:
+        await db.close()

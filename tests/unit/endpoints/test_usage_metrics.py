@@ -625,11 +625,6 @@ async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails
     assert "cp.completed_at IS NOT NULL" in latency_sql
 
 
-def test_usage_rows_cte_flags_embedding_operations() -> None:
-    assert "COALESCE(event.metadata ->> 'operation', '') = 'embedding' AS is_embedding" in _USAGE_ROWS_CTE
-    assert "FALSE AS is_embedding" not in _USAGE_ROWS_CTE
-
-
 def test_usage_rows_cte_uses_recorded_usage_user_id() -> None:
     assert "user_id" in _USAGE_ROWS_CTE
     assert "c.owner_user_id AS user_id" not in _USAGE_ROWS_CTE
