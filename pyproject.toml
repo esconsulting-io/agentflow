@@ -45,7 +45,7 @@ dependencies = [
     "jiter>=0.14.0",
     "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
-    # Vendor security backport; retain filelock>=4.2.1.
+    # Vendor security backport; retain filelock>=4.3.0.
     "litellm==1.111.0",
     "markdown-it-py>=4.0,<5",
     "mdit-py-plugins>=0.6.1,<0.7",
@@ -127,9 +127,9 @@ constraint-dependencies = [
     # CVE-2026-7246: click.edit() command injection. Reaches us through
     # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
     "click>=8.3.3",
-    # CVE-2026-112940, CVE-2026-112913 and CVE-2026-112907: lock-file
-    # ownership and symlink handling. Reaches us through cache/tooling dependencies.
-    "filelock>=4.2.1",
+    # Lock-file ownership, symlink and SQLite lock handling security fixes.
+    # Reaches us through cache/tooling dependencies.
+    "filelock>=4.3.0",
     # CVE-2026-104851: ReferenceFileSystem renders untrusted templates without
     # sandboxing. Reaches us through huggingface-hub.
     "fsspec>=2026.6.0",

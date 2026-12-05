@@ -139,7 +139,11 @@ async def test_native_anthropic_stream_replays_signed_thinking_and_emits_argumen
         {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"query":'}},
         {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '"A"}'}},
         {"type": "content_block_stop", "index": 1},
-        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 12}},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use"},
+            "usage": {"output_tokens": 12, "output_tokens_details": {"thinking_tokens": 5}},
+        },
         {"type": "message_stop"},
     ]
     async with httpx.AsyncClient(
@@ -188,6 +192,7 @@ async def test_native_anthropic_stream_replays_signed_thinking_and_emits_argumen
     )
     assert accounted.input_tokens == 7
     assert accounted.output_tokens == 12
+    assert accounted.reasoning_tokens == 5
     assert accounted.provider_reported is True
 
 

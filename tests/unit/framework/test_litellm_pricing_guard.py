@@ -259,11 +259,12 @@ def test_extract_cache_tokens_rejects_malformed_present_values():
         extract_cache_tokens(SimpleNamespace(prompt_tokens_details=[]))
 
 
-def test_extract_reasoning_tokens_rejects_malformed_present_values():
+@pytest.mark.parametrize("field", ["reasoning_tokens", "thinking_tokens"])
+def test_extract_reasoning_tokens_rejects_malformed_present_values(field):
     from framework.llm.usage_helpers import extract_reasoning_tokens
 
-    with pytest.raises(ValueError, match="reasoning_tokens"):
-        extract_reasoning_tokens(SimpleNamespace(completion_tokens_details={"reasoning_tokens": -1}))
+    with pytest.raises(ValueError, match=field):
+        extract_reasoning_tokens(SimpleNamespace(completion_tokens_details={field: -1}))
     with pytest.raises(ValueError, match="completion_tokens_details"):
         extract_reasoning_tokens(SimpleNamespace(completion_tokens_details=[]))
 

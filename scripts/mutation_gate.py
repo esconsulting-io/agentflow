@@ -83,6 +83,44 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M163-native-thinking-token-accounting",
+        "framework/llm/usage_helpers.py",
+        '_optional_count(details, "reasoning_tokens", "thinking_tokens")',
+        '_optional_count(details, "reasoning_tokens")',
+        "Native provider thinking tokens are persisted as zero reasoning even when the receipt reports them.",
+        (
+            "tests/integration/test_provider_cost_persistence.py::"
+            "test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and_database"
+            "[anthropic-anthropic/claude-sonnet-4-6]",
+        ),
+        requires_database=True,
+        function="extract_reasoning_tokens",
+    ),
+    Mutation(
+        "M161-image-reasoning-attribution",
+        "framework/services/image_generation_service.py",
+        "reasoning_tokens=reasoning_tokens,",
+        "reasoning_tokens=0,",
+        "Image thinking tokens are billed as output but persisted as completion instead of reasoning.",
+        (
+            "tests/integration/test_image_generation_accounting.py::"
+            "test_image_spend_is_admitted_and_settled_with_real_financial_evidence[gemini]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M162-image-provider-usage-receipt",
+        "framework/services/image_generation_service.py",
+        '**provider_usage_metadata(payload["usage"] if spec.provider == "openai" else payload["usageMetadata"]),',
+        "**{},",
+        "Paid image calls discard their provider usage receipt, preventing later accounting reconciliation.",
+        (
+            "tests/integration/test_image_generation_accounting.py::"
+            "test_image_spend_is_admitted_and_settled_with_real_financial_evidence[openai]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M158-citation-body-releases-unfinished-answer",
         "framework/citations/rendering.py",
         "body_end > remaining",

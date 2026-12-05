@@ -22,10 +22,44 @@ from tests.integration.test_funder_recovery import recovery_stack
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(monkeypatch):
+@pytest.mark.parametrize("provider_name", ["openai", "gemini"])
+async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(monkeypatch, provider_name):
+    """Provider usage and reasoning survive settlement, not just the monetary total."""
     png = io.BytesIO()
     Image.new("RGB", (1024, 1024)).save(png, format="PNG")
     dispatches = []
+    if provider_name == "openai":
+        model = "openai/gpt-image-2.6-flare"
+        provider_usage = {
+            "input_tokens": 10,
+            "output_tokens": 1449,
+            "total_tokens": 1459,
+            "input_tokens_details": {"text_tokens": 10, "image_tokens": 0},
+        }
+        payload = {"data": [{"b64_json": base64.b64encode(png.getvalue()).decode()}], "usage": provider_usage}
+        expected_cost, expected_output, expected_reasoning = Decimal("0.043520"), 1449, 0
+    else:
+        model = "gemini/gemini-3.1-flash-image"
+        provider_usage = {
+            "promptTokenCount": 10,
+            "candidatesTokenCount": 1120,
+            "thoughtsTokenCount": 8,
+            "totalTokenCount": 1138,
+            "candidatesTokensDetails": [{"modality": "IMAGE", "tokenCount": 1120}],
+        }
+        payload = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png.getvalue()).decode()}}
+                        ]
+                    }
+                }
+            ],
+            "usageMetadata": provider_usage,
+        }
+        expected_cost, expected_output, expected_reasoning = Decimal("0.067229"), 1128, 8
 
     async def provider(request):
         async with sessions() as session:
@@ -34,18 +68,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
             )
             assert phase == "dispatchable", "Provider traffic requires a committed dispatch checkpoint"
         dispatches.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "data": [{"b64_json": base64.b64encode(png.getvalue()).decode()}],
-                "usage": {
-                    "input_tokens": 10,
-                    "output_tokens": 1449,
-                    "total_tokens": 1459,
-                    "input_tokens_details": {"text_tokens": 10, "image_tokens": 0},
-                },
-            },
-        )
+        return httpx.Response(200, json=payload)
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
@@ -67,7 +90,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         key = "image:" + uuid.uuid4().hex
         result = await images.generate_image(
-            model="openai/gpt-image-2.6-flare",
+            model=model,
             options=images.ImageGenerationOptions(),
             prompt="a raccoon",
             tenant_id="budget-disposable",
@@ -92,8 +115,9 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
                 .one()
             )
             assert attempt["phase"] == "settled"
-            assert attempt["model_name"] == "openai/gpt-image-2.6-flare"
-            assert attempt["reserved_ceiling_usd"] == Decimal("0.043515")
+            assert attempt["model_name"] == model
+            if provider_name == "openai":
+                assert attempt["reserved_ceiling_usd"] == Decimal("0.043515")
             usage = (
                 await session.execute(
                     sa.text(
@@ -104,7 +128,11 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
                     {"key": key},
                 )
             ).scalar_one()
-            assert Decimal(usage["total_cost_usd"]) == Decimal("0.043520")
+            assert Decimal(usage["total_cost_usd"]) == expected_cost
+            assert usage["input_tokens"] == 10
+            assert usage["output_tokens"] == expected_output
+            assert usage["reasoning_tokens"] == expected_reasoning
+            assert usage["metadata"]["provider_usage"] == provider_usage
 
 
 async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(processing_tenant, monkeypatch):

@@ -735,7 +735,11 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
     )
     response = SimpleNamespace(
         model=model,
-        usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
+        usage=SimpleNamespace(
+            prompt_tokens=100,
+            completion_tokens=20,
+            **({"output_tokens_details": {"thinking_tokens": 7}} if provider == "anthropic" else {}),
+        ),
     )
     context = SimpleNamespace(
         conversation_id=conversation_id,
@@ -762,7 +766,8 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
                 await session.execute(
                     sa.text(
                         "SELECT total_cost_usd, pricing_basis, billable_line_items, charge_source, "
-                        "charge_source_reference, rate_card_id, billing_scope_id, credential_version_id "
+                        "charge_source_reference, rate_card_id, billing_scope_id, credential_version_id, "
+                        "reasoning_tokens "
                         "FROM llm_usage_events WHERE usage_event_key = :usage_event_key"
                     ),
                     {"usage_event_key": usage_event_key},
@@ -777,6 +782,7 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
         )
 
     assert persisted["total_cost_usd"] == Decimal("0.00014")
+    assert persisted["reasoning_tokens"] == (7 if provider == "anthropic" else 0)
     assert persisted["pricing_basis"]["cost_source"] == "published_rate"
     assert persisted["charge_source"] == "rate_card"
     assert persisted["charge_source_reference"] == f"rate-card-{provider}-runtime-test"

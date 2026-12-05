@@ -39,6 +39,7 @@ from tests.integration import (
 )
 
 chat = admission_fixture.chat
+lease_released = admission_fixture.lease_released
 restartable_redis = approval_fixture.restartable_redis
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -78,7 +79,7 @@ async def replay_reads():
     ],
 )
 async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restart(
-    chat, restartable_redis, bootstrapped_tenant, monkeypatch, tmp_path, outcome, replay_reads
+    chat, restartable_redis, bootstrapped_tenant, monkeypatch, tmp_path, outcome, replay_reads, lease_released
 ):
     _original_client, agent_id, conversation_id = chat
     is_chat = outcome.startswith("chat-")
@@ -203,6 +204,8 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
             assert run.root_call_id == request.call_id
         assert not sink.exists()
         assert get_approval_manager().pending_requests == {} and get_approval_manager().response_futures == {}
+        # SSE completion precedes the detached producer's root-turn cleanup.
+        await asyncio.wait_for(lease_released.wait(), timeout=5)
         async with get_async_session() as session:
             retained_checkpoint = await session.scalar(
                 sa.text("SELECT checkpoint FROM foreground_approval_checkpoints WHERE job_id=:id"),

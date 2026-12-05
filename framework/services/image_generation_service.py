@@ -20,6 +20,7 @@ from framework.billing.errors import LLMUsageAccountingError
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch_attempt
 from framework.billing.provider_rate_cards import price_provider_rate_card
+from framework.billing.provider_usage_recording import provider_usage_metadata
 from framework.billing.usage_recording import record_llm_usage_event
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions, ImageModelUnavailableError
@@ -160,7 +161,7 @@ class _GeminiUsage(BaseModel):
     candidatesTokensDetails: list[_GeminiModalityTokens]
 
 
-def _usage(model: str, payload: dict[str, Any]) -> dict[str, int]:
+def _usage(model: str, payload: dict[str, Any]) -> tuple[dict[str, int], int]:
     if get_model_spec(model).provider == "openai":
         usage = _OpenAIUsage.model_validate(payload["usage"])
         details = usage.input_tokens_details
@@ -170,7 +171,7 @@ def _usage(model: str, payload: dict[str, Any]) -> dict[str, int]:
             or usage.total_tokens != usage.input_tokens + usage.output_tokens
         ):
             raise ImageGenerationError("Image response did not contain supported authoritative usage.")
-        return {"input_tokens": usage.input_tokens, "output_tokens": 0, "output_image_tokens": usage.output_tokens}
+        return {"input_tokens": usage.input_tokens, "output_tokens": 0, "output_image_tokens": usage.output_tokens}, 0
     usage = _GeminiUsage.model_validate(payload["usageMetadata"])
     image_tokens = sum(part.tokenCount for part in usage.candidatesTokensDetails if part.modality == "IMAGE")
     if (
@@ -185,7 +186,7 @@ def _usage(model: str, payload: dict[str, Any]) -> dict[str, int]:
         "input_tokens": usage.promptTokenCount,
         "output_tokens": usage.candidatesTokenCount - image_tokens + usage.thoughtsTokenCount,
         "output_image_tokens": image_tokens,
-    }
+    }, usage.thoughtsTokenCount
 
 
 def _decode(model: str, payload: dict[str, Any], options: ImageGenerationOptions) -> GeneratedImage:
@@ -278,7 +279,7 @@ async def generate_image(
                 await cancel_provider_dispatch_attempt(attempt, any_phase=True)
             raise ImageGenerationError(f"Image generation was declined or unavailable (HTTP {response.status_code}).")
         payload = response.json()
-        quantities = _usage(model, payload)
+        quantities, reasoning_tokens = _usage(model, payload)
         charge = price_provider_rate_card(
             rate_card=card,
             model=model,
@@ -296,6 +297,7 @@ async def generate_image(
             model=model,
             input_tokens=quantities["input_tokens"],
             output_tokens=quantities["output_tokens"] + quantities["output_image_tokens"],
+            reasoning_tokens=reasoning_tokens,
             cached_tokens=0,
             cache_write_tokens=0,
             input_cost_usd=input_cost,
@@ -317,7 +319,11 @@ async def generate_image(
             credential_version_id=credentials.credential_version_id,
             rate_card_id=card.rate_card_id,
             provider_dispatch_attempt=attempt,
-            metadata={"operation": IMAGE_OPERATION, "provider_request_id": response.headers.get("x-request-id")},
+            metadata={
+                "operation": IMAGE_OPERATION,
+                "provider_request_id": response.headers.get("x-request-id"),
+                **provider_usage_metadata(payload["usage"] if spec.provider == "openai" else payload["usageMetadata"]),
+            },
         )
         if not recorded:
             raise LLMUsageAccountingError("Image generation spend could not be durably recorded")

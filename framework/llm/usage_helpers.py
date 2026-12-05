@@ -182,21 +182,20 @@ def extract_cache_tokens(usage: Any) -> CacheTokenUsage:
 
 
 def extract_reasoning_tokens(usage: Any) -> int:
-    """Extract provider-reported reasoning tokens from common usage shapes."""
+    """Read reasoning counts, including native Anthropic output thinking tokens."""
     if usage is None:
         return 0
 
     if usage_field(usage, "reasoning_tokens") is not None:
         return usage_int(usage, "reasoning_tokens")
-    reasoning_tokens = 0
     for details_name in ("completion_tokens_details", "output_tokens_details"):
         details = usage_details(usage, details_name)
         if details is None:
             continue
-        if usage_field(details, "reasoning_tokens") is not None:
-            reasoning_tokens = usage_int(details, "reasoning_tokens")
-            break
-    return reasoning_tokens
+        reasoning_tokens = _optional_count(details, "reasoning_tokens", "thinking_tokens")
+        if reasoning_tokens is not None:
+            return reasoning_tokens
+    return 0
 
 
 @dataclass(frozen=True)
