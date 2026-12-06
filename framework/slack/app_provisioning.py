@@ -148,6 +148,90 @@ class _CreatedApp(BaseModel):
     credentials: _AppCredentials
 
 
+# Slack error codes proving apps.manifest.create made no app; anything else may have created one.
+_DEFINITE_CREATE_REJECTIONS = frozenset(
+    {
+        "invalid_manifest",
+        "invalid_app",
+        "invalid_arguments",
+        "invalid_auth",
+        "not_authed",
+        "token_expired",
+        "token_revoked",
+        "account_inactive",
+        "missing_scope",
+        "not_allowed_token_type",
+        "ratelimited",
+        "invalid_manager_app",
+        "managed_app_limit_reached",
+        "team_access_not_granted",
+    }
+)
+
+
+def _require_public_callback_urls(*urls: str) -> None:
+    for url in urls:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        try:
+            private_ip = not ipaddress.ip_address(host).is_global
+        except ValueError:
+            private_ip = False
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or host == "localhost"
+            or host.endswith(".localhost")
+            or private_ip
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
+        ):
+            raise ValueError("Automatic Slack setup requires public HTTPS callback URLs.")
+
+
+def _callback_manifest(
+    manifest: dict[str, Any],
+    *,
+    bot_name: str,
+    commands: list[str],
+    bot_scopes: list[str],
+    command_request_url: str,
+    event_request_url: str,
+    interactivity_request_url: str,
+) -> dict[str, Any]:
+    """Add the commands, interactivity and event callbacks configured once the app exists."""
+    final_manifest = {
+        **manifest,
+        "features": dict(manifest["features"]),
+        "settings": {
+            "socket_mode_enabled": False,
+            "interactivity": {"is_enabled": True, "request_url": interactivity_request_url},
+        },
+    }
+    if commands:
+        final_manifest["features"]["slash_commands"] = [
+            {"command": command, "description": f"Ask {bot_name}", "url": command_request_url} for command in commands
+        ]
+    events = ["app_mention"] if "app_mentions:read" in bot_scopes else []
+    events.extend(
+        event
+        for scope, event in (
+            ("channels:history", "message.channels"),
+            ("groups:history", "message.groups"),
+            ("im:history", "message.im"),
+            ("mpim:history", "message.mpim"),
+        )
+        if scope in bot_scopes
+    )
+    if events:
+        final_manifest["settings"]["event_subscriptions"] = {
+            "request_url": event_request_url,
+            "bot_events": events,
+        }
+    return final_manifest
+
+
 class SlackAppProvisioningService:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport = transport
@@ -506,24 +590,7 @@ class SlackAppProvisioningService:
         redirect = _resolve_oauth_redirect_uri(redirect_uri)
         if redirect is None:
             raise ValueError("Slack OAuth redirect URI is required.")
-        for url in (command_request_url, event_request_url, interactivity_request_url):
-            parsed = urlsplit(url)
-            host = (parsed.hostname or "").lower()
-            try:
-                private_ip = not ipaddress.ip_address(host).is_global
-            except ValueError:
-                private_ip = False
-            if (
-                parsed.scheme != "https"
-                or not parsed.hostname
-                or host == "localhost"
-                or host.endswith(".localhost")
-                or private_ip
-                or parsed.username
-                or parsed.password
-                or parsed.fragment
-            ):
-                raise ValueError("Automatic Slack setup requires public HTTPS callback URLs.")
+        _require_public_callback_urls(command_request_url, event_request_url, interactivity_request_url)
         async with self._session(tenant_id) as session:
             bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
             if bot is None:
@@ -563,35 +630,15 @@ class SlackAppProvisioningService:
                 },
                 "settings": {"socket_mode_enabled": False},
             }
-            final_manifest = {
-                **manifest,
-                "features": dict(manifest["features"]),
-                "settings": {
-                    "socket_mode_enabled": False,
-                    "interactivity": {"is_enabled": True, "request_url": interactivity_request_url},
-                },
-            }
-            if bot.commands:
-                final_manifest["features"]["slash_commands"] = [
-                    {"command": command, "description": f"Ask {bot.name}", "url": command_request_url}
-                    for command in bot.commands
-                ]
-            events = ["app_mention"] if mentions_enabled else []
-            events.extend(
-                event
-                for scope, event in (
-                    ("channels:history", "message.channels"),
-                    ("groups:history", "message.groups"),
-                    ("im:history", "message.im"),
-                    ("mpim:history", "message.mpim"),
-                )
-                if scope in bot.bot_scopes
+            final_manifest = _callback_manifest(
+                manifest,
+                bot_name=bot.name,
+                commands=bot.commands,
+                bot_scopes=bot.bot_scopes,
+                command_request_url=command_request_url,
+                event_request_url=event_request_url,
+                interactivity_request_url=interactivity_request_url,
             )
-            if events:
-                final_manifest["settings"]["event_subscriptions"] = {
-                    "request_url": event_request_url,
-                    "bot_events": events,
-                }
             if state is None or state.stage == "creation_failed":
                 await self._api("apps.manifest.validate", {"manifest": final_manifest}, token=token)
                 state = SlackProvisioningStatus(stage="creating", bot_username=bot_username)
@@ -607,22 +654,7 @@ class SlackAppProvisioningService:
                 await self._api("apps.manifest.create", {"manifest": manifest}, token=token)
             )
         except _SlackRejectedError as exc:
-            uncertain = exc.code not in {
-                "invalid_manifest",
-                "invalid_app",
-                "invalid_arguments",
-                "invalid_auth",
-                "not_authed",
-                "token_expired",
-                "token_revoked",
-                "account_inactive",
-                "missing_scope",
-                "not_allowed_token_type",
-                "ratelimited",
-                "invalid_manager_app",
-                "managed_app_limit_reached",
-                "team_access_not_granted",
-            }
+            uncertain = exc.code not in _DEFINITE_CREATE_REJECTIONS
             stage = "creation_unknown" if uncertain else "creation_failed"
             await self._record_state(
                 tenant_id, bot_id, user_id, SlackProvisioningStatus(stage=stage, bot_username=bot_username)

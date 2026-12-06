@@ -45,6 +45,7 @@ from framework.llm.model_registry import (
     get_canonical_model_id,
 )
 from framework.llm.usage_helpers import (
+    LiteLLMUnitPricing,
     TokenUsage,
     embedding_input_pricing,
     usage_field,
@@ -185,89 +186,19 @@ async def record_raw_chat_completion_usage(
         raise
 
 
-async def record_raw_embedding_usage(
+def _embedding_charge(
     *,
-    tenant_id: str | None,
-    context: Any | None,
+    ceiling: CostBreakdown | None,
+    exact_receipt: ProviderCostReceipt | None,
+    pricing: LiteLLMUnitPricing | None,
+    charge_plan: ProviderChargePlan | None,
     model: str,
+    accounting_model: str,
+    input_tokens: int,
     response: Any,
-    duration_ms: int,
-    usage_event_key: str | None = None,
-    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
-    charge_plan: ProviderChargePlan | None = None,
-    metadata: dict[str, Any] | None = None,
-    requested_model_name: str | None = None,
-    resolved_model_name: str | None = None,
-) -> None:
-    """Record a usage event for an embedding obtained from a raw
-    ``litellm.aembedding`` call that bypasses the embedder pipeline.
-
-    Direct providers use the request-time embedding rate card with Decimal
-    arithmetic. Receipt-authoritative providers must return their exact charge
-    in the completed response or accounting fails closed."""
-    if tenant_id is not None and charge_plan is None:
-        raise LLMUsageAccountingError("Successful raw embedding usage requires a captured provider charge plan")
-    usage = getattr(response, "usage", None)
-    event_metadata = {
-        "operation": "embedding",
-        **(metadata or {}),
-        **provider_usage_metadata(usage),
-        **response_identity_metadata(response),
-    }
-    usage_fields = ("prompt_tokens", "input_tokens", "total_tokens")
-    input_tokens = usage_int(usage, *usage_fields)
-    requested_model = requested_model_name or model
-    resolved_model = resolved_model_name or model
-    served_model = response_model_name(response, resolved_model)
-    accounting_model = served_model
-    ceiling: CostBreakdown | None = None
-    exact_receipt: ProviderCostReceipt | None = None
-    try:
-        exact_receipt = provider_cost_receipt_or_none(requested_model_name=model, result=response, usage=usage)
-        if exact_receipt is None and not any(usage_field(usage, field) is not None for field in usage_fields):
-            raise LLMUsageAccountingError("Successful embedding response omitted billable token usage")
-        if requires_exact_provider_cost_receipt(model) and exact_receipt is None:
-            raise ProviderCostReceiptMissingError(model)
-        if charge_plan is not None and charge_plan.rate_card is not None:
-            accounting_model = rate_card_accounting_model_name(served_model, charge_plan=charge_plan)
-    except (ModelPricingMissingError, ProviderCostReceiptMissingError) as pricing_exc:
-        # The embedding was produced and billed; only its exact price is
-        # unavailable. The flagged bound marks the attempt unknown, never settled.
-        exact_receipt = None
-        ceiling = apply_estimated_ceiling(
-            estimated_ceiling_breakdown(
-                requested_model_name=model,
-                charge_plan=charge_plan,
-                input_tokens=input_tokens,
-            ),
-            exc=pricing_exc,
-            model=model,
-            tenant_id=tenant_id,
-            operation="embedding",
-        )
-    pricing = embedding_input_pricing(accounting_model)
-    if (
-        ceiling is None
-        and not requires_exact_provider_cost_receipt(model)
-        and input_tokens > 0
-        and pricing is None
-        and (charge_plan is None or charge_plan.rate_card is None)
-    ):
-        # Preflight proved the REQUESTED embedding model priceable; the provider
-        # served a model id we have no rate for. The embedding was produced and
-        # billed, so bound the charge instead of dropping it. The ceiling still
-        # re-raises when no basis exists at all.
-        ceiling = apply_estimated_ceiling(
-            estimated_ceiling_breakdown(
-                requested_model_name=model,
-                charge_plan=charge_plan,
-                input_tokens=input_tokens,
-            ),
-            exc=ModelPricingMissingError(accounting_model),
-            model=accounting_model,
-            tenant_id=tenant_id,
-            operation="embedding",
-        )
+    usage: Any,
+) -> tuple[Decimal, str, dict[str, Any], ExecutionCharge | None, str | None]:
+    """Price an embedding: ceiling, then provider receipt, then captured rate card, then code catalog rate."""
     rate = pricing["rate"] if pricing is not None else None
     cost = Decimal(input_tokens) * rate if rate is not None and input_tokens > 0 else Decimal(0)
     pricing_version = pricing["pricing_version"] if pricing is not None else get_pricing_version()
@@ -355,6 +286,103 @@ async def record_raw_embedding_usage(
         )
     else:
         pricing_basis = {"pricing_source": "missing", "operation": "embedding"}
+    return cost, pricing_version, pricing_basis, execution_charge, rate_card_id
+
+
+async def record_raw_embedding_usage(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    model: str,
+    response: Any,
+    duration_ms: int,
+    usage_event_key: str | None = None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
+    charge_plan: ProviderChargePlan | None = None,
+    metadata: dict[str, Any] | None = None,
+    requested_model_name: str | None = None,
+    resolved_model_name: str | None = None,
+) -> None:
+    """Record a usage event for an embedding obtained from a raw
+    ``litellm.aembedding`` call that bypasses the embedder pipeline.
+
+    Direct providers use the request-time embedding rate card with Decimal
+    arithmetic. Receipt-authoritative providers must return their exact charge
+    in the completed response or accounting fails closed."""
+    if tenant_id is not None and charge_plan is None:
+        raise LLMUsageAccountingError("Successful raw embedding usage requires a captured provider charge plan")
+    usage = getattr(response, "usage", None)
+    event_metadata = {
+        "operation": "embedding",
+        **(metadata or {}),
+        **provider_usage_metadata(usage),
+        **response_identity_metadata(response),
+    }
+    usage_fields = ("prompt_tokens", "input_tokens", "total_tokens")
+    input_tokens = usage_int(usage, *usage_fields)
+    requested_model = requested_model_name or model
+    resolved_model = resolved_model_name or model
+    served_model = response_model_name(response, resolved_model)
+    accounting_model = served_model
+    ceiling: CostBreakdown | None = None
+    exact_receipt: ProviderCostReceipt | None = None
+    try:
+        exact_receipt = provider_cost_receipt_or_none(requested_model_name=model, result=response, usage=usage)
+        if exact_receipt is None and not any(usage_field(usage, field) is not None for field in usage_fields):
+            raise LLMUsageAccountingError("Successful embedding response omitted billable token usage")
+        if requires_exact_provider_cost_receipt(model) and exact_receipt is None:
+            raise ProviderCostReceiptMissingError(model)
+        if charge_plan is not None and charge_plan.rate_card is not None:
+            accounting_model = rate_card_accounting_model_name(served_model, charge_plan=charge_plan)
+    except (ModelPricingMissingError, ProviderCostReceiptMissingError) as pricing_exc:
+        # The embedding was produced and billed; only its exact price is
+        # unavailable. The flagged bound marks the attempt unknown, never settled.
+        exact_receipt = None
+        ceiling = apply_estimated_ceiling(
+            estimated_ceiling_breakdown(
+                requested_model_name=model,
+                charge_plan=charge_plan,
+                input_tokens=input_tokens,
+            ),
+            exc=pricing_exc,
+            model=model,
+            tenant_id=tenant_id,
+            operation="embedding",
+        )
+    pricing = embedding_input_pricing(accounting_model)
+    if (
+        ceiling is None
+        and not requires_exact_provider_cost_receipt(model)
+        and input_tokens > 0
+        and pricing is None
+        and (charge_plan is None or charge_plan.rate_card is None)
+    ):
+        # Preflight proved the REQUESTED embedding model priceable; the provider
+        # served a model id we have no rate for. The embedding was produced and
+        # billed, so bound the charge instead of dropping it. The ceiling still
+        # re-raises when no basis exists at all.
+        ceiling = apply_estimated_ceiling(
+            estimated_ceiling_breakdown(
+                requested_model_name=model,
+                charge_plan=charge_plan,
+                input_tokens=input_tokens,
+            ),
+            exc=ModelPricingMissingError(accounting_model),
+            model=accounting_model,
+            tenant_id=tenant_id,
+            operation="embedding",
+        )
+    cost, pricing_version, pricing_basis, execution_charge, rate_card_id = _embedding_charge(
+        ceiling=ceiling,
+        exact_receipt=exact_receipt,
+        pricing=pricing,
+        charge_plan=charge_plan,
+        model=model,
+        accounting_model=accounting_model,
+        input_tokens=input_tokens,
+        response=response,
+        usage=usage,
+    )
 
     # A request-total charge (a provider receipt, or a ceiling with no card
     # behind it) allocates nothing across meters.

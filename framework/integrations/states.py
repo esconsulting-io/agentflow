@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
 import sqlalchemy as sa
+from sqlalchemy import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.access import agent_is_accessible
 from framework.connections.availability import unmet_reason
-from framework.connections.store import default_user_connections
+from framework.connections.store import ConnectionRecord, default_user_connections
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
@@ -123,6 +124,105 @@ def integration_actions(
     return (IntegrationAction("connect", "Connect"),)
 
 
+async def _agent_tool_requirements(session: AsyncSession, agent_id: str) -> tuple[dict[str, set[str]], set[str]]:
+    """Return the agent's assigned tools' user connection requirements and the MCP servers they come from."""
+    tools = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT tool.name, tool.source, tool.configuration
+        FROM agent_tools AS assignment JOIN tools AS tool ON tool.id = assignment.tool_id
+        WHERE assignment.agent_id = :agent_id AND assignment.is_active
+          AND tool.available AND tool.archived_at IS NULL
+    """),
+                {"agent_id": agent_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    requirements: dict[str, set[str]] = {}
+    assigned_servers: set[str] = set()
+    for row in tools:
+        tool = tool_registry.get_tool(row["name"])
+        if tool is not None:
+            for requirement in tool.connection_requirements:
+                if requirement.owner == "user" and requirement.provider is not None:
+                    requirements.setdefault(requirement.provider, set()).update(requirement.capabilities)
+        if row["source"] == "mcp_server":
+            assigned_servers.add(row["configuration"]["mcp"]["server_id"])
+    return requirements, assigned_servers
+
+
+def _entry_state(
+    entry: DirectoryEntry,
+    *,
+    requirements: Mapping[str, set[str]],
+    connections: Mapping[str, ConnectionRecord],
+    assigned_servers: set[str],
+    pending_imports: set[str],
+    credentials: Mapping[tuple[str, str], RowMapping],
+    failure: RowMapping | None,
+) -> tuple[IntegrationState, str | None, tuple[str, ...]]:
+    """Return one entry's state, connection label and missing capabilities."""
+    state: IntegrationState
+    missing: tuple[str, ...] = ()
+    label = None
+    if entry.family == "connection":
+        provider_id = cast(str, entry.provider_id)
+        record = connections.get(provider_id)
+        required = requirements.get(provider_id, set())
+        reason = unmet_reason(required, record, provider_registered=True)
+        label = record.label if record is not None else None
+        missing = tuple(
+            capability
+            for capability in CONNECTION_PROVIDERS[provider_id].capabilities
+            if capability in required and (record is None or capability not in record.granted_capabilities)
+        )
+        state = (
+            "not_on_agent"
+            if provider_id not in requirements
+            else (
+                "ready"
+                if reason is None
+                else "needs_reauth"
+                if reason == "needs_reauth"
+                else "missing_capabilities"
+                if reason == "missing_capabilities"
+                else "not_connected"
+            )
+        )
+    elif entry.server_id is None:
+        state = "not_installed"
+    elif entry.server_id not in assigned_servers:
+        state = "not_on_agent"
+    elif entry.auth_type == "none":
+        state = "ready"
+    else:
+        scope = "user" if entry.auth_type == "oauth" else "tenant"
+        credential = credentials.get((entry.server_id, scope))
+        state = (
+            "not_connected"
+            if credential is None or credential["status"] == "disabled"
+            else (
+                "needs_reauth"
+                if credential["status"] == "needs_reauth"
+                else "connecting"
+                if credential["status"] == "pending_projection" or entry.server_id in pending_imports
+                else "ready"
+            )
+        )
+    if state == "ready" and failure is not None:
+        if failure["reason"] == "missing_capabilities":
+            state = "missing_capabilities"
+            missing = tuple(failure["missing_capabilities"])
+        elif failure["reason"] == "needs_reauth":
+            state = "needs_reauth"
+        elif failure["recent"] and failure["consecutive_failures"] >= 3:
+            state = "failed"
+    return state, label, missing
+
+
 async def resolve_integration_states(
     session: AsyncSession,
     *,
@@ -163,31 +263,7 @@ async def resolve_integration_states(
             raise UnknownIntegrationEntry(f"Unknown integration entries: {unknown}. Valid entries: {sorted(by_id)}")
         selected = set(entry_ids)
         directory = tuple(entry for entry in directory if entry.entry_id in selected)
-    tools = (
-        (
-            await session.execute(
-                sa.text("""
-        SELECT tool.name, tool.source, tool.configuration
-        FROM agent_tools AS assignment JOIN tools AS tool ON tool.id = assignment.tool_id
-        WHERE assignment.agent_id = :agent_id AND assignment.is_active
-          AND tool.available AND tool.archived_at IS NULL
-    """),
-                {"agent_id": agent_id},
-            )
-        )
-        .mappings()
-        .all()
-    )
-    requirements: dict[str, set[str]] = {}
-    assigned_servers: set[str] = set()
-    for row in tools:
-        tool = tool_registry.get_tool(row["name"])
-        if tool is not None:
-            for requirement in tool.connection_requirements:
-                if requirement.owner == "user" and requirement.provider is not None:
-                    requirements.setdefault(requirement.provider, set()).update(requirement.capabilities)
-        if row["source"] == "mcp_server":
-            assigned_servers.add(row["configuration"]["mcp"]["server_id"])
+    requirements, assigned_servers = await _agent_tool_requirements(session, agent_id)
     explicit_assignments = (
         (
             await session.execute(
@@ -252,62 +328,15 @@ async def resolve_integration_states(
     can_manage = is_admin or agent["created_by_user_id"] == principal.user_id
     states: list[IntegrationEntryState] = []
     for entry in directory:
-        state: IntegrationState
-        missing: tuple[str, ...] = ()
-        label = None
-        if entry.family == "connection":
-            provider_id = cast(str, entry.provider_id)
-            record = connections.get(provider_id)
-            required = requirements.get(provider_id, set())
-            reason = unmet_reason(required, record, provider_registered=True)
-            label = record.label if record is not None else None
-            missing = tuple(
-                capability
-                for capability in CONNECTION_PROVIDERS[provider_id].capabilities
-                if capability in required and (record is None or capability not in record.granted_capabilities)
-            )
-            state = (
-                "not_on_agent"
-                if provider_id not in requirements
-                else (
-                    "ready"
-                    if reason is None
-                    else "needs_reauth"
-                    if reason == "needs_reauth"
-                    else "missing_capabilities"
-                    if reason == "missing_capabilities"
-                    else "not_connected"
-                )
-            )
-        elif entry.server_id is None:
-            state = "not_installed"
-        elif entry.server_id not in assigned_servers:
-            state = "not_on_agent"
-        elif entry.auth_type == "none":
-            state = "ready"
-        else:
-            scope = "user" if entry.auth_type == "oauth" else "tenant"
-            credential = credentials.get((entry.server_id, scope))
-            state = (
-                "not_connected"
-                if credential is None or credential["status"] == "disabled"
-                else (
-                    "needs_reauth"
-                    if credential["status"] == "needs_reauth"
-                    else "connecting"
-                    if credential["status"] == "pending_projection" or entry.server_id in pending_imports
-                    else "ready"
-                )
-            )
-        failure = ledger.get(entry.entry_id)
-        if state == "ready" and failure is not None:
-            if failure["reason"] == "missing_capabilities":
-                state = "missing_capabilities"
-                missing = tuple(failure["missing_capabilities"])
-            elif failure["reason"] == "needs_reauth":
-                state = "needs_reauth"
-            elif failure["recent"] and failure["consecutive_failures"] >= 3:
-                state = "failed"
+        state, label, missing = _entry_state(
+            entry,
+            requirements=requirements,
+            connections=connections,
+            assigned_servers=assigned_servers,
+            pending_imports=pending_imports,
+            credentials=credentials,
+            failure=ledger.get(entry.entry_id),
+        )
         states.append(
             IntegrationEntryState(
                 entry,

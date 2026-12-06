@@ -322,6 +322,63 @@ def _cache_rate(
     return substitute_rate, True
 
 
+def _effective_cache_write_rate(
+    rates: RateTable,
+    *,
+    provider: str,
+    model_name: str,
+    cache_write_tokens: int,
+    cache_write_ttl: str | None,
+    input_rate: Decimal,
+) -> tuple[Decimal, bool]:
+    """Return the cache-write rate that bills this call and whether it is a conservative estimate."""
+    # A published ``cache_write`` rate is the only signal that the model supports
+    # cache creation at all, so it is what makes the 1-hour TTL an exact published
+    # price (2x input) rather than a derivation. Without it the bucket falls to the
+    # conservative ceiling below — the same 2x number, but flagged estimated rather
+    # than silently charged as published.
+    if provider in ANTHROPIC_CACHE_WRITE_PROVIDERS and cache_write_ttl == "1h" and rates.get("cache_write") is not None:
+        return input_rate * _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER, False
+    return _cache_rate(
+        rates,
+        "cache_write",
+        model_name=model_name,
+        token_count=cache_write_tokens,
+        input_rate=input_rate,
+    )
+
+
+def _token_execution_charge(
+    lines: tuple[tuple[str, int, Decimal, Decimal, dict[str, str]], ...],
+    *,
+    total: Decimal,
+    priced_at_ceiling: bool,
+) -> ExecutionCharge:
+    """Build the rate-card charge from ``(meter, tokens, rate per 1k, amount, dimensions)`` lines."""
+    execution_charge = ExecutionCharge(
+        source="rate_card",
+        source_reference=PRICING_VERSION,
+        currency="USD",
+        lines=tuple(
+            BillableLineItem(
+                meter=meter,
+                quantity=Decimal(quantity),
+                unit="token",
+                unit_size=Decimal(1000),
+                unit_price=unit_price,
+                amount=amount,
+                dimensions=dimensions,
+            )
+            for meter, quantity, unit_price, amount, dimensions in lines
+        ),
+        total=total,
+    )
+    # A charge that priced any bucket at its conservative ceiling is a bound, not
+    # a published price. Re-flagging it keeps that fact on the charge, its digest,
+    # and the persisted row, so settlement can never present it as rate_card.
+    return as_estimated_ceiling(execution_charge) if priced_at_ceiling else execution_charge
+
+
 def compute_cost(
     *,
     model_name: str,
@@ -401,26 +458,14 @@ def compute_cost(
     input_cost = Decimal(input_tokens) * input_rate / token_rate_unit
     output_cost = Decimal(output_tokens) * output_rate / token_rate_unit
     cached_cost = Decimal(cached_tokens) * cached_rate / token_rate_unit
-    # A published ``cache_write`` rate is the only signal that the model supports
-    # cache creation at all, so it is what makes the 1-hour TTL an exact published
-    # price (2x input) rather than a derivation. Without it the bucket falls to the
-    # conservative ceiling below — the same 2x number, but flagged estimated rather
-    # than silently charged as published.
-    if (
-        spec.provider in ANTHROPIC_CACHE_WRITE_PROVIDERS
-        and cache_write_ttl == "1h"
-        and rates.get("cache_write") is not None
-    ):
-        effective_cache_write_rate = input_rate * _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER
-        cache_write_estimated = False
-    else:
-        effective_cache_write_rate, cache_write_estimated = _cache_rate(
-            rates,
-            "cache_write",
-            model_name=canonical_model_name,
-            token_count=cache_write_tokens,
-            input_rate=input_rate,
-        )
+    effective_cache_write_rate, cache_write_estimated = _effective_cache_write_rate(
+        rates,
+        provider=spec.provider,
+        model_name=canonical_model_name,
+        cache_write_tokens=cache_write_tokens,
+        cache_write_ttl=cache_write_ttl,
+        input_rate=input_rate,
+    )
     cache_write_cost = Decimal(cache_write_tokens) * effective_cache_write_rate / token_rate_unit
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
     priced_at_ceiling = cached_estimated or cache_write_estimated
@@ -450,55 +495,22 @@ def compute_cost(
         "rate_tier": rate_tier,
         "service_tier": service_tier or "default",
     }
-    execution_charge = ExecutionCharge(
-        source="rate_card",
-        source_reference=PRICING_VERSION,
-        currency="USD",
-        lines=(
-            BillableLineItem(
-                meter="input_tokens",
-                quantity=Decimal(input_tokens),
-                unit="token",
-                unit_size=token_rate_unit,
-                unit_price=input_rate,
-                amount=input_cost,
-                dimensions=common_dimensions,
-            ),
-            BillableLineItem(
-                meter="output_tokens",
-                quantity=Decimal(output_tokens),
-                unit="token",
-                unit_size=token_rate_unit,
-                unit_price=output_rate,
-                amount=output_cost,
-                dimensions=common_dimensions,
-            ),
-            BillableLineItem(
-                meter="cached_input_tokens",
-                quantity=Decimal(cached_tokens),
-                unit="token",
-                unit_size=token_rate_unit,
-                unit_price=cached_rate,
-                amount=cached_cost,
-                dimensions=common_dimensions,
-            ),
-            BillableLineItem(
-                meter="cache_write_input_tokens",
-                quantity=Decimal(cache_write_tokens),
-                unit="token",
-                unit_size=token_rate_unit,
-                unit_price=effective_cache_write_rate,
-                amount=cache_write_cost,
-                dimensions={**common_dimensions, "cache_write_ttl": cache_write_ttl or "5m"},
+    execution_charge = _token_execution_charge(
+        (
+            ("input_tokens", input_tokens, input_rate, input_cost, common_dimensions),
+            ("output_tokens", output_tokens, output_rate, output_cost, common_dimensions),
+            ("cached_input_tokens", cached_tokens, cached_rate, cached_cost, common_dimensions),
+            (
+                "cache_write_input_tokens",
+                cache_write_tokens,
+                effective_cache_write_rate,
+                cache_write_cost,
+                {**common_dimensions, "cache_write_ttl": cache_write_ttl or "5m"},
             ),
         ),
         total=total_cost,
+        priced_at_ceiling=priced_at_ceiling,
     )
-    # A charge that priced any bucket at its conservative ceiling is a bound, not
-    # a published price. Re-flagging it keeps that fact on the charge, its digest,
-    # and the persisted row, so settlement can never present it as rate_card.
-    if priced_at_ceiling:
-        execution_charge = as_estimated_ceiling(execution_charge)
 
     return {
         "input_cost_usd": input_cost,

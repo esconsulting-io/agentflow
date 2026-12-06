@@ -1156,6 +1156,26 @@ async def _require_current_authorization_configuration(
         raise McpOauthFlowError("MCP OAuth server configuration changed before the grant was accepted")
 
 
+def _consumed_credential_payload(token: OAuthToken, consumed: _ConsumedState) -> dict[str, Any]:
+    """Build the credential payload for a token exchanged under a consumed OAuth state."""
+    payload = _credential_payload_from_token(
+        token=token,
+        client_info=consumed.client_info,
+        authorization_server=consumed.authorization_server,
+        resource=consumed.resource,
+        token_endpoint=consumed.token_endpoint,
+        grant_types_supported=consumed.grant_types_supported,
+    )
+    if token.scope is None and consumed.scopes is not None:
+        # RFC 6749 section 5.1: omitted token scope retains the requested grant.
+        payload["tokens"]["scope"] = consumed.scopes
+    payload["revocation_endpoint"] = consumed.revocation_endpoint
+    # Validate ISO expiry parses before write (defensive: McpService re-parses).
+    if "expires_at" in payload["tokens"]:
+        parse_oauth_expires_at(payload["tokens"]["expires_at"])
+    return payload
+
+
 async def exchange_authorization_pending_completion(
     *,
     server: McpServerRecord,
@@ -1251,21 +1271,7 @@ async def exchange_authorization_pending_completion(
             raise _redacted(f"OAuth token response is invalid: {exc}") from exc
 
         await _require_current_authorization_configuration(active_session, server=server, consumed=consumed)
-        payload = _credential_payload_from_token(
-            token=token,
-            client_info=consumed.client_info,
-            authorization_server=consumed.authorization_server,
-            resource=consumed.resource,
-            token_endpoint=consumed.token_endpoint,
-            grant_types_supported=consumed.grant_types_supported,
-        )
-        if token.scope is None and consumed.scopes is not None:
-            # RFC 6749 section 5.1: omitted token scope retains the requested grant.
-            payload["tokens"]["scope"] = consumed.scopes
-        payload["revocation_endpoint"] = consumed.revocation_endpoint
-        # Validate ISO expiry parses before write (defensive: McpService re-parses).
-        if "expires_at" in payload["tokens"]:
-            parse_oauth_expires_at(payload["tokens"]["expires_at"])
+        payload = _consumed_credential_payload(token, consumed)
 
         try:
             credential = await McpService.upsert_credential(

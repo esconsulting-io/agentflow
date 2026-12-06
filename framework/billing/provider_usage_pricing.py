@@ -314,6 +314,224 @@ def _ceiling_cache_charge(
     )
 
 
+def _provider_receipt_breakdown(
+    provider_reported_cost: ProviderCostReceipt,
+    *,
+    provider: str,
+    requested_model_name: str,
+    observed_model_name: str,
+    service_tier: str | None,
+    result: Any | None,
+    usage: Any | None,
+) -> CostBreakdown:
+    """Charge exactly the provider-reported total for a receipt-authoritative model."""
+    pricing_version = f"provider-receipt:{provider_reported_cost.source}"
+    breakdown: CostBreakdown = {
+        "input_cost_usd": Decimal(0),
+        "output_cost_usd": Decimal(0),
+        "cached_cost_usd": Decimal(0),
+        "cache_write_cost_usd": Decimal(0),
+        "total_cost_usd": Decimal(0),
+        "pricing_version": pricing_version,
+        "pricing_basis": {
+            "model_name": requested_model_name,
+            "provider": provider,
+            "service_tier": service_tier or "default",
+            "pricing_version": pricing_version,
+            "pricing_source": "provider_receipt",
+            "cost_source": "provider_reported_total",
+        },
+        "execution_charge": ExecutionCharge(
+            source="provider_receipt",
+            source_reference=provider_reported_cost.reference or provider_reported_cost.source,
+            lines=(
+                BillableLineItem(
+                    meter="provider_request_total",
+                    quantity=Decimal(1),
+                    unit="request",
+                    unit_size=Decimal(1),
+                    unit_price=Decimal(0),
+                    amount=Decimal(0),
+                    dimensions={"model_name": requested_model_name, "provider": provider},
+                ),
+            ),
+            total=Decimal(0),
+        ),
+    }
+    apply_provider_reported_total_cost(
+        breakdown,
+        total_cost_usd=provider_reported_cost.total_cost_usd,
+        source=provider_reported_cost.source,
+        reference=provider_reported_cost.reference,
+    )
+    breakdown["pricing_basis"] = with_openrouter_receipt(
+        breakdown["pricing_basis"],
+        requested_model_name=requested_model_name,
+        observed_model_name=observed_model_name,
+        result=result,
+        usage=usage,
+        receipt=provider_reported_cost,
+    )
+    return breakdown
+
+
+def _base_token_charges(
+    *,
+    rate_card: ProviderRateCard,
+    operation: str,
+    priced_model: str,
+    model_name: str,
+    base_dimensions: Mapping[str, str],
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+) -> list[ExecutionCharge]:
+    """Price input/output/cached-read tokens, bounding an unpublished cached-read rate at its ceiling."""
+    charges: list[ExecutionCharge] = []
+    base_quantities = {
+        "input_tokens": Decimal(input_tokens),
+        "output_tokens": Decimal(output_tokens),
+        "cached_input_tokens": Decimal(cached_tokens),
+    }
+    if not any(base_quantities.values()) and cache_write_tokens:
+        return charges
+    try:
+        base_charge = price_provider_rate_card(
+            rate_card=rate_card,
+            model=priced_model,
+            operation=operation,
+            request_dimensions=base_dimensions,
+            meter_quantities=base_quantities,
+        )
+    except ProviderRateCardMissingEntryError as exc:
+        # The card publishes no cached-read rate. Price the tokens at their
+        # ceiling rather than failing a call the provider was already paid
+        # for; input/output have no ceiling and still fail closed.
+        if not cached_tokens:
+            raise ModelPricingMissingError(model_name) from exc
+        priced_quantities = {key: value for key, value in base_quantities.items() if key != "cached_input_tokens"}
+        try:
+            if any(priced_quantities.values()):
+                charges.append(
+                    price_provider_rate_card(
+                        rate_card=rate_card,
+                        model=priced_model,
+                        operation=operation,
+                        request_dimensions=base_dimensions,
+                        meter_quantities=priced_quantities,
+                    )
+                )
+            charges.append(
+                _ceiling_cache_charge(
+                    rate_card=rate_card,
+                    model=priced_model,
+                    operation=operation,
+                    request_dimensions=base_dimensions,
+                    input_dimensions=base_dimensions,
+                    bucket="cached",
+                    meter="cached_input_tokens",
+                    quantity=cached_tokens,
+                )
+            )
+        except ProviderRateCardMissingEntryError as inner:
+            raise ModelPricingMissingError(model_name) from inner
+        except ProviderRateCardPricingError as inner:
+            raise LLMUsageAccountingError(str(inner)) from inner
+    except ProviderRateCardPricingError as exc:
+        raise LLMUsageAccountingError(str(exc)) from exc
+    else:
+        charges.append(base_charge)
+    return charges
+
+
+def _cache_write_charge(
+    *,
+    rate_card: ProviderRateCard,
+    operation: str,
+    priced_model: str,
+    model_name: str,
+    request_dimensions: Mapping[str, str],
+    input_dimensions: Mapping[str, str],
+    quantity: int,
+) -> ExecutionCharge:
+    """Price one cache-write TTL bucket, bounding an unpublished rate at its ceiling."""
+    try:
+        return price_provider_rate_card(
+            rate_card=rate_card,
+            model=priced_model,
+            operation=operation,
+            request_dimensions=request_dimensions,
+            meter_quantities={"cache_write_input_tokens": Decimal(quantity)},
+        )
+    except ProviderRateCardMissingEntryError:
+        # No published cache-creation rate for this route or TTL. Bound it.
+        try:
+            return _ceiling_cache_charge(
+                rate_card=rate_card,
+                model=priced_model,
+                operation=operation,
+                request_dimensions=request_dimensions,
+                input_dimensions=input_dimensions,
+                bucket="cache_write",
+                meter="cache_write_input_tokens",
+                quantity=quantity,
+            )
+        except ProviderRateCardMissingEntryError as inner:
+            raise ModelPricingMissingError(model_name) from inner
+        except ProviderRateCardPricingError as inner:
+            raise LLMUsageAccountingError(str(inner)) from inner
+    except ProviderRateCardPricingError as exc:
+        raise LLMUsageAccountingError(str(exc)) from exc
+
+
+def _rate_card_breakdown(
+    charges: list[ExecutionCharge],
+    *,
+    rate_card: ProviderRateCard,
+    provider: str,
+    priced_model: str,
+    service_tier: str | None,
+    cache_write_5m_tokens: int,
+    cache_write_1h_tokens: int,
+) -> CostBreakdown:
+    # One bounded line makes the whole charge a bound: the source travels with
+    # the charge and its digest so settlement can never present it as exact.
+    priced_at_ceiling = any(partial.source == "estimated_ceiling" for partial in charges)
+    charge = ExecutionCharge(
+        source="estimated_ceiling" if priced_at_ceiling else "rate_card",
+        source_reference=rate_card.rate_card_id,
+        lines=tuple(line for partial in charges for line in partial.lines),
+        total=sum((partial.total for partial in charges), Decimal(0)),
+    )
+
+    def meter_total(meter: str) -> Decimal:
+        return sum((line.amount for line in charge.lines if line.meter == meter), Decimal(0))
+
+    return {
+        "input_cost_usd": meter_total("input_tokens"),
+        "output_cost_usd": meter_total("output_tokens"),
+        "cached_cost_usd": meter_total("cached_input_tokens"),
+        "cache_write_cost_usd": meter_total("cache_write_input_tokens"),
+        "total_cost_usd": charge.total,
+        "pricing_version": rate_card.source_version,
+        "pricing_basis": {
+            "model_name": priced_model,
+            "provider": provider,
+            "service_tier": service_tier or "default",
+            "cache_write_5m_tokens": cache_write_5m_tokens,
+            "cache_write_1h_tokens": cache_write_1h_tokens,
+            "pricing_version": rate_card.source_version,
+            "pricing_source": "provider_rate_card",
+            "rate_card_id": rate_card.rate_card_id,
+            "rate_card_source": rate_card.source,
+            "rate_card_digest": rate_card.digest,
+            "cost_source": "estimated_ceiling" if priced_at_ceiling else "published_rate",
+        },
+        "execution_charge": charge,
+    }
+
+
 def cost_breakdown_for_exact_model(
     *,
     model_name: str,
@@ -353,54 +571,18 @@ def cost_breakdown_for_exact_model(
                 data={"model": requested_model_name, "observed_model": model_name},
             )
             raise ProviderCostReceiptMissingError(requested_model_name)
-        pricing_version = f"provider-receipt:{provider_reported_cost.source}"
-        breakdown: CostBreakdown = {
-            "input_cost_usd": Decimal(0),
-            "output_cost_usd": Decimal(0),
-            "cached_cost_usd": Decimal(0),
-            "cache_write_cost_usd": Decimal(0),
-            "total_cost_usd": Decimal(0),
-            "pricing_version": pricing_version,
-            "pricing_basis": {
-                "model_name": requested_model_name,
-                "provider": provider,
-                "service_tier": service_tier or "default",
-                "pricing_version": pricing_version,
-                "pricing_source": "provider_receipt",
-                "cost_source": "provider_reported_total",
-            },
-            "execution_charge": ExecutionCharge(
-                source="provider_receipt",
-                source_reference=provider_reported_cost.reference or provider_reported_cost.source,
-                lines=(
-                    BillableLineItem(
-                        meter="provider_request_total",
-                        quantity=Decimal(1),
-                        unit="request",
-                        unit_size=Decimal(1),
-                        unit_price=Decimal(0),
-                        amount=Decimal(0),
-                        dimensions={"model_name": requested_model_name, "provider": provider},
-                    ),
-                ),
-                total=Decimal(0),
+        return (
+            _provider_receipt_breakdown(
+                provider_reported_cost,
+                provider=provider,
+                requested_model_name=requested_model_name,
+                observed_model_name=model_name,
+                service_tier=service_tier,
+                result=result,
+                usage=usage,
             ),
-        }
-        apply_provider_reported_total_cost(
-            breakdown,
-            total_cost_usd=provider_reported_cost.total_cost_usd,
-            source=provider_reported_cost.source,
-            reference=provider_reported_cost.reference,
+            False,
         )
-        breakdown["pricing_basis"] = with_openrouter_receipt(
-            breakdown["pricing_basis"],
-            requested_model_name=requested_model_name,
-            observed_model_name=model_name,
-            result=result,
-            usage=usage,
-            receipt=provider_reported_cost,
-        )
-        return breakdown, False
 
     if charge_plan is None or charge_plan.rate_card is None:
         raise ModelPricingMissingError(model_name)
@@ -422,12 +604,6 @@ def cost_breakdown_for_exact_model(
     except ValueError as exc:
         raise LLMUsageAccountingError(str(exc)) from exc
 
-    charges: list[ExecutionCharge] = []
-    base_quantities = {
-        "input_tokens": Decimal(input_tokens),
-        "output_tokens": Decimal(output_tokens),
-        "cached_input_tokens": Decimal(cached_tokens),
-    }
     base_dimensions = captured_rate_card_dimensions(
         charge_plan=charge_plan,
         model=priced_model,
@@ -436,61 +612,26 @@ def cost_breakdown_for_exact_model(
         cache_write_tokens=0,
         cache_write_ttl=None,
     )
-    if any(base_quantities.values()) or not cache_write_tokens:
-        try:
-            base_charge = price_provider_rate_card(
-                rate_card=charge_plan.rate_card,
-                model=priced_model,
-                operation=charge_plan.operation,
-                request_dimensions=base_dimensions,
-                meter_quantities=base_quantities,
-            )
-        except ProviderRateCardMissingEntryError as exc:
-            # The card publishes no cached-read rate. Price the tokens at their
-            # ceiling rather than failing a call the provider was already paid
-            # for; input/output have no ceiling and still fail closed.
-            if not cached_tokens:
-                raise ModelPricingMissingError(model_name) from exc
-            priced_quantities = {key: value for key, value in base_quantities.items() if key != "cached_input_tokens"}
-            try:
-                if any(priced_quantities.values()):
-                    charges.append(
-                        price_provider_rate_card(
-                            rate_card=charge_plan.rate_card,
-                            model=priced_model,
-                            operation=charge_plan.operation,
-                            request_dimensions=base_dimensions,
-                            meter_quantities=priced_quantities,
-                        )
-                    )
-                charges.append(
-                    _ceiling_cache_charge(
-                        rate_card=charge_plan.rate_card,
-                        model=priced_model,
-                        operation=charge_plan.operation,
-                        request_dimensions=base_dimensions,
-                        input_dimensions=base_dimensions,
-                        bucket="cached",
-                        meter="cached_input_tokens",
-                        quantity=cached_tokens,
-                    )
-                )
-            except ProviderRateCardMissingEntryError as inner:
-                raise ModelPricingMissingError(model_name) from inner
-            except ProviderRateCardPricingError as inner:
-                raise LLMUsageAccountingError(str(inner)) from inner
-        except ProviderRateCardPricingError as exc:
-            raise LLMUsageAccountingError(str(exc)) from exc
-        else:
-            charges.append(base_charge)
+    charges = _base_token_charges(
+        rate_card=charge_plan.rate_card,
+        operation=charge_plan.operation,
+        priced_model=priced_model,
+        model_name=model_name,
+        base_dimensions=base_dimensions,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+        cache_write_tokens=cache_write_tokens,
+    )
     for cache_ttl, quantity in cache_write_quantities.items():
         if not quantity:
             continue
-        try:
-            cache_charge = price_provider_rate_card(
+        charges.append(
+            _cache_write_charge(
                 rate_card=charge_plan.rate_card,
-                model=priced_model,
                 operation=charge_plan.operation,
+                priced_model=priced_model,
+                model_name=model_name,
                 request_dimensions=captured_rate_card_dimensions(
                     charge_plan=charge_plan,
                     model=priced_model,
@@ -499,73 +640,20 @@ def cost_breakdown_for_exact_model(
                     cache_write_tokens=quantity,
                     cache_write_ttl=cache_ttl,
                 ),
-                meter_quantities={"cache_write_input_tokens": Decimal(quantity)},
+                input_dimensions=base_dimensions,
+                quantity=quantity,
             )
-        except ProviderRateCardMissingEntryError:
-            # No published cache-creation rate for this route or TTL. Bound it.
-            try:
-                cache_charge = _ceiling_cache_charge(
-                    rate_card=charge_plan.rate_card,
-                    model=priced_model,
-                    operation=charge_plan.operation,
-                    request_dimensions=captured_rate_card_dimensions(
-                        charge_plan=charge_plan,
-                        model=priced_model,
-                        service_tier=service_tier,
-                        billable_input_tokens=billable_input_tokens,
-                        cache_write_tokens=quantity,
-                        cache_write_ttl=cache_ttl,
-                    ),
-                    input_dimensions=base_dimensions,
-                    bucket="cache_write",
-                    meter="cache_write_input_tokens",
-                    quantity=quantity,
-                )
-            except ProviderRateCardMissingEntryError as inner:
-                raise ModelPricingMissingError(model_name) from inner
-            except ProviderRateCardPricingError as inner:
-                raise LLMUsageAccountingError(str(inner)) from inner
-        except ProviderRateCardPricingError as exc:
-            raise LLMUsageAccountingError(str(exc)) from exc
-        charges.append(cache_charge)
-    # One bounded line makes the whole charge a bound: the source travels with
-    # the charge and its digest so settlement can never present it as exact.
-    priced_at_ceiling = any(partial.source == "estimated_ceiling" for partial in charges)
-    charge = ExecutionCharge(
-        source="estimated_ceiling" if priced_at_ceiling else "rate_card",
-        source_reference=charge_plan.rate_card.rate_card_id,
-        lines=tuple(line for partial in charges for line in partial.lines),
-        total=sum((partial.total for partial in charges), Decimal(0)),
+        )
+    breakdown = _rate_card_breakdown(
+        charges,
+        rate_card=charge_plan.rate_card,
+        provider=charge_plan.provider,
+        priced_model=priced_model,
+        service_tier=service_tier,
+        cache_write_5m_tokens=cache_write_5m_tokens,
+        cache_write_1h_tokens=cache_write_1h_tokens,
     )
-
-    def meter_total(meter: str) -> Decimal:
-        return sum((line.amount for line in charge.lines if line.meter == meter), Decimal(0))
-
-    return (
-        {
-            "input_cost_usd": meter_total("input_tokens"),
-            "output_cost_usd": meter_total("output_tokens"),
-            "cached_cost_usd": meter_total("cached_input_tokens"),
-            "cache_write_cost_usd": meter_total("cache_write_input_tokens"),
-            "total_cost_usd": charge.total,
-            "pricing_version": charge_plan.rate_card.source_version,
-            "pricing_basis": {
-                "model_name": priced_model,
-                "provider": charge_plan.provider,
-                "service_tier": service_tier or "default",
-                "cache_write_5m_tokens": cache_write_5m_tokens,
-                "cache_write_1h_tokens": cache_write_1h_tokens,
-                "pricing_version": charge_plan.rate_card.source_version,
-                "pricing_source": "provider_rate_card",
-                "rate_card_id": charge_plan.rate_card.rate_card_id,
-                "rate_card_source": charge_plan.rate_card.source,
-                "rate_card_digest": charge_plan.rate_card.digest,
-                "cost_source": "estimated_ceiling" if priced_at_ceiling else "published_rate",
-            },
-            "execution_charge": charge,
-        },
-        False,
-    )
+    return breakdown, False
 
 
 def _card_priced_ceiling(
