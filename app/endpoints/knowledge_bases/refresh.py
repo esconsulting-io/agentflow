@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import Depends, Request, status  # type: ignore
+from fastapi import Depends, Request, status
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router

@@ -41,9 +41,8 @@ def selected_scope_ref_from_headers(request: Request) -> ScopeRef | None:
     if any(not value or value != value.strip() for value in values if value is not None):
         raise InvalidSelectedScopeHeaders
     provider, scope_type, scope_id = values
-    assert provider is not None
-    assert scope_type is not None
-    assert scope_id is not None
+    if provider is None or scope_type is None or scope_id is None:
+        raise RuntimeError("selected scope headers were validated as complete")
     try:
         return ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)
     except ValueError as exc:

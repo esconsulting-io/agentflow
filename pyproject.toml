@@ -292,6 +292,15 @@ select = [
     "SIM",
     "TID",
     "ARG",
+    # Roadmap A2: rules with no remaining offenders (rulebook DATA-2, ASYNC-1, ASYNC-3, OBS-1, OBS-2, TYPE-1, SEC-5).
+    "DTZ",
+    "RUF006",
+    "ASYNC110",
+    "ASYNC230",
+    "LOG014",
+    "LOG015",
+    "PGH003",
+    "S101",
 ]
 ignore = [
     "B008",
@@ -308,8 +317,16 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "app/agent_start_service.py" = ["ARG001"]
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "framework/plugins/defaults.py" = ["ARG002"]
-"tests/**/*.py" = ["ARG001", "ARG002"]
 "artifacts/**/ARTIFACT.py" = ["E501"]
+"tests/**/*.py" = ["ARG001", "ARG002", "DTZ", "ASYNC110", "ASYNC230", "S101"]
+# SEC-5: no `assert` in request, auth or scope code. Everywhere else S101 is not enforced.
+"!{app/middleware/**,app/mcp_server/**,app/scope_headers.py,app/endpoints/execution_principal.py,app/endpoints/conversation_read_scope.py,framework/identity/**}" = ["S101"]
+# LAYER-1: only settings and standalone entrypoints load .env files.
+"config/settings.py" = ["TID251"]
+"scripts/**/*.py" = ["TID251"]
+"benchmarks/**/*.py" = ["TID251"]
+"migrations/env.py" = ["TID251"]
+"tests/unit/test_pytest_environment_isolation.py" = ["TID251"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["framework", "app", "tools", "agents", "config"]
@@ -318,6 +335,9 @@ combine-as-imports = true
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"dotenv.load_dotenv".msg = "LAYER-1: only config/settings.py and scripts load .env files; read settings instead."
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

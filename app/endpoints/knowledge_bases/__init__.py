@@ -1,6 +1,6 @@
 import importlib as _importlib
 
-from fastapi import APIRouter  # type: ignore
+from fastapi import APIRouter
 
 from framework.logging.enhanced_logger import get_logger
 

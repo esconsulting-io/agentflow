@@ -31,7 +31,8 @@ async def get_execution_principal(
         return current_user
     if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
         raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
-    assert request is not None
+    if request is None:
+        raise RuntimeError("scope selection headers require a request")
     selected = await resolve_scoped_budget_principal(request, current_user)
     path = tuple(
         ScopeRef(provider=scope["provider"], scope_type=scope["scopeType"], scope_id=scope["scopeId"])
@@ -67,7 +68,8 @@ async def get_scoped_personal_principal(
         return current_user
     if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
         raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
-    assert request is not None
+    if request is None:
+        raise RuntimeError("scope selection headers require a request")
     return await resolve_scoped_personal_principal(request, current_user)
 
 

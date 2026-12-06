@@ -259,7 +259,8 @@ async def authorize(request: Request) -> Response:
 
     existing_binding = request.cookies.get(BINDING_COOKIE_NAME)
     binding = existing_binding if is_well_formed_binding(existing_binding) else new_binding_value()
-    assert binding is not None
+    if binding is None:
+        raise RuntimeError("authorize binding was just resolved")
     ticket = sign_ticket(
         "authorize",
         {

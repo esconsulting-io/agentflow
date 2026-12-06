@@ -112,7 +112,8 @@ class _GZipResponder:
         await self.app(scope, receive, self._send_wrapper)
 
     async def _send_wrapper(self, message: Message) -> None:
-        assert self._send is not None
+        if self._send is None:
+            raise RuntimeError("send wrapper called before __call__")
 
         if message["type"] == "http.response.start":
             # Decide up front from the declared headers; the first body

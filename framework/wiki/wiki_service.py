@@ -284,7 +284,7 @@ def validate_wiki_expected_updated_at(value: object) -> datetime:
         parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValueError("expected_updated_at must match the naive ISO timestamp returned by load_wiki") from exc
-    if parsed == datetime.max:
+    if parsed == datetime.max:  # noqa: DTZ901  # DATA-2: load_wiki returns naive timestamps by contract
         raise ValueError("expected_updated_at must be earlier than the maximum supported datetime")
     return parsed
 

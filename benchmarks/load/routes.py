@@ -6,7 +6,7 @@ API therefore shows up in the next run without anyone editing a list.
 """
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -75,8 +75,8 @@ async def discover_fixtures(client: httpx.AsyncClient, *, agent_name: str, tenan
         "agent_id": agent_id,
         "agent_name": agent_name,
         "tenant": tenant,
-        "today": date.today().isoformat(),
-        "month_ago": (date.today() - timedelta(days=30)).isoformat(),
+        "today": datetime.now(UTC).date().isoformat(),
+        "month_ago": (datetime.now(UTC).date() - timedelta(days=30)).isoformat(),
         "seed_unique": SEED_UNIQUE,
         "sub_agent_id": _first(await get(f"/api/v1/agents/{agent_id}/sub-agents"), "id"),
         "conversation_id": _first(conversations, "id"),

@@ -8,8 +8,8 @@ import shutil
 import tempfile
 from typing import Any
 
-from fastapi import Depends, File, Form, HTTPException, UploadFile  # type: ignore
-from starlette.responses import StreamingResponse  # type: ignore
+from fastapi import Depends, File, Form, HTTPException, UploadFile
+from starlette.responses import StreamingResponse
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
@@ -238,7 +238,7 @@ async def preview_knowledge_base(
             try:
                 gen = src.load()
                 count = 0
-                async for doc in gen:  # type: ignore
+                async for doc in gen:
                     if isinstance(doc.metadata, dict):
                         metadata_keys.update(doc.metadata)
 
@@ -472,7 +472,7 @@ async def preview_website_knowledge_base(
     metadata_keys: set[str] = set()
 
     try:
-        async for doc in source.load():  # type: ignore
+        async for doc in source.load():
             metadata = doc.metadata or {}
             page_url = str(metadata.get("url") or metadata.get("source_file") or website_url)
             if page_url not in page_map:

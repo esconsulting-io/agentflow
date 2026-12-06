@@ -93,7 +93,7 @@ def _log_failure(tool_name: str, file_id: str, exc: BaseException) -> None:
         "Attachment read failed",
         event=f"tool.{tool_name}.failed",
         data={"file_id": file_id, "error_class": type(exc).__name__},
-        exc_info=True,
+        exc_info=exc,
     )
 
 

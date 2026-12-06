@@ -81,5 +81,6 @@ def binding_matches(ticket: dict[str, Any], cookie_value: str | None) -> bool:
     expected = ticket.get("binding")
     if not isinstance(expected, str) or not is_well_formed_binding(cookie_value):
         return False
-    assert cookie_value is not None
+    if cookie_value is None:
+        raise RuntimeError("binding cookie was validated as well formed")
     return hmac.compare_digest(expected, binding_hash(cookie_value))

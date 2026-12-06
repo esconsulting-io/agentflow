@@ -981,7 +981,7 @@ def production_like_environment() -> bool:
 
 
 # Invalid installation configuration must fail startup in every environment.
-settings = Settings()  # type: ignore
+settings = Settings()
 logger.info("Settings loaded successfully")
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production

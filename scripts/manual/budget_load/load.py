@@ -385,7 +385,7 @@ async def scenario_rpm(lab: Lab, args: list[str]) -> dict[str, Any]:
     limit = int(args[2])
     burst = 20
     tag = uuid.uuid4().hex[:6]
-    while datetime.now(timezone.utc).second > 40:  # keep the burst inside one limiter window
+    while datetime.now(timezone.utc).second > 40:  # noqa: ASYNC110  # keep the burst inside one limiter window
         await asyncio.sleep(1)
     window = int(time.time() // 60)
     before_requests = len(fake_requests(lab))
@@ -463,7 +463,7 @@ async def scenario_fresh_unestimated(lab: Lab, args: list[str]) -> dict[str, Any
     steps.append({"step": "first unestimated chat", "http": first["status"], "body": first["body"][:200]})
     steps.append({"step": "after first", "authority": await authority_state()})
     deadline = time.monotonic() + 180
-    while not any(row["status"] == "active" for row in await authority_state()) and time.monotonic() < deadline:
+    while not any(row["status"] == "active" for row in await authority_state()) and time.monotonic() < deadline:  # noqa: ASYNC110
         await asyncio.sleep(3)
     steps.append({"step": "enrolled", "authority": await authority_state()})
     second = await direct_call(fresh, f"fresh-{tag}", f"fresh second {tag}", stream=False, model=model)

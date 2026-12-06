@@ -81,12 +81,22 @@ class DocumentMetadata:
         if self.keywords is None:
             self.keywords = []
         if self.extraction_timestamp is None:
-            self.extraction_timestamp = datetime.now()
+            self.extraction_timestamp = datetime.now(timezone.utc)
         if self.chunk_metadata is None:
             self.chunk_metadata = {}
 
 
 _DOCUMENT_DATE_FIELDS = frozenset({"created_date", "modified_date"})
+
+
+def _read_text_utf8_or_latin1(file_path: str) -> str:
+    try:
+        with open(file_path, encoding="utf-8") as f:
+            return f.read()
+    except UnicodeDecodeError:
+        # Try with different encoding
+        with open(file_path, encoding="latin-1") as f:
+            return f.read()
 
 
 def _utc_document_date(field: str, value: Any) -> datetime:
@@ -223,13 +233,7 @@ class MetadataExtractor:
 
     async def _load_content(self, file_path: str) -> str:
         """Load document content."""
-        try:
-            with open(file_path, encoding="utf-8") as f:
-                return f.read()
-        except UnicodeDecodeError:
-            # Try with different encoding
-            with open(file_path, encoding="latin-1") as f:
-                return f.read()
+        return await asyncio.to_thread(_read_text_utf8_or_latin1, file_path)
 
     def _extract_content_metadata(self, content: str) -> dict[str, Any]:
         """Extract content-based metadata."""

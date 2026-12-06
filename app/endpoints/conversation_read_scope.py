@@ -34,7 +34,8 @@ async def resolve_conversation_read_visibility(
         selection = await resolve_verified_scope_selection(request, current_user, scope_label="Conversation")
     except ScopeDirectoryError as exc:
         raise HTTPException(503, detail="Conversation scope resolution is temporarily unavailable.") from exc
-    assert selection is not None
+    if selection is None:
+        raise RuntimeError("scope selection headers were present")
     provider, path = selection
     leaf = path.leaf
     if len(path.segments) == 1 and leaf.scope_type in {"product", "tenant"}:

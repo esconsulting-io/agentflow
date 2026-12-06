@@ -1242,7 +1242,7 @@ async def test_normalization_strips_name_from_non_user_roles(service):
 async def test_invalid_message_not_dict_raises(service):
     with pytest.raises(ValueError, match="must be a dictionary"):
         await service.create_chat_completion(
-            messages=["not a dict"],  # type: ignore
+            messages=["not a dict"],  # pyright: ignore[reportArgumentType]
             model="openai/gpt-5.4",
             temperature=0.7,
         )

@@ -1,6 +1,6 @@
 import asyncio
 
-from fastapi import Depends, Request, status  # type: ignore
+from fastapi import Depends, Request, status
 import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_responses

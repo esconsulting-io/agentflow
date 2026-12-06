@@ -714,7 +714,7 @@ class KnowledgeBase:
             self._vector_db = self._create_vector_db()
 
             source_loader = self.source.load()
-            async for doc in source_loader:  # type: ignore
+            async for doc in source_loader:  # pyright: ignore[reportGeneralTypeIssues]
                 docs_to_embed.append(doc)
 
             if (
@@ -1085,8 +1085,7 @@ class KnowledgeBase:
             if source_record is not None:
                 file_hash = verify_local_source_file(local_path, source_record)
             else:
-                with open(local_path, "rb") as f:
-                    file_hash = hashlib.sha256(f.read()).hexdigest()
+                file_hash = hashlib.sha256(await asyncio.to_thread(Path(local_path).read_bytes)).hexdigest()
 
             if not force_reprocess and source_record is None:
                 existing_info = await self.vector_db.get_document_info(document_id)

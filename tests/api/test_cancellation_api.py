@@ -364,6 +364,7 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
     manager.pending_requests[approval_requests[1].id] = approval_requests[1]
     manager.response_futures[approval_requests[1].id] = concurrent_future
     resolve_request = manager._resolve_request
+    finishing_tasks: set[asyncio.Task[None]] = set()
 
     async def _resolve_with_concurrent_winner(request: ApprovalRequest, response):
         if request.id != approval_requests[1].id:
@@ -373,7 +374,9 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
             await manager._persist_response_state(request, response, request_already_persisted=True)
             concurrent_future.set_result(response)
 
-        asyncio.create_task(_finish_resolution())
+        finishing = asyncio.create_task(_finish_resolution())
+        finishing_tasks.add(finishing)
+        finishing.add_done_callback(finishing_tasks.discard)
         return None
 
     artifact_lookups: list[str | None] = []

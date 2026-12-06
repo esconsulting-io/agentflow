@@ -196,7 +196,8 @@ def _is_int_not_bool(value: object) -> TypeGuard[int]:
 def _trace_phase_event_sort_key(event: Event) -> tuple[int, str]:
     return (
         event.seq if _is_int_not_bool(event.seq) else 2**31 - 1,
-        event.timestamp.isoformat() if isinstance(event.timestamp, datetime) else datetime.max.isoformat(),
+        # A string sort sentinel that orders untimed events last; it is never compared as a datetime.
+        event.timestamp.isoformat() if isinstance(event.timestamp, datetime) else datetime.max.isoformat(),  # noqa: DTZ901
     )
 
 

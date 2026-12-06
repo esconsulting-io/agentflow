@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, Query, Request  # type: ignore
+from fastapi import Depends, Query, Request
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router

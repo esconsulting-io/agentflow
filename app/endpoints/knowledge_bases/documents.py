@@ -1,5 +1,6 @@
 """Knowledge Base Document Management Endpoints"""
 
+import asyncio
 import hashlib
 import mimetypes
 from pathlib import Path as PathLib
@@ -24,6 +25,11 @@ from framework.knowledge.source_files import SourceFileInput, SourceGenerationCo
 from framework.knowledge.source_jobs import submit_uploaded_source_job
 from framework.services.s3_service import build_s3_key, get_s3_service
 from framework.utils.async_tasks import await_cancellation_safe
+
+
+def _sha256_file(file_path: str) -> str:
+    with open(file_path, "rb") as original:
+        return hashlib.file_digest(original, "sha256").hexdigest()
 
 
 @router.post(
@@ -100,8 +106,7 @@ async def upload_kb_documents(
             await s3_service.upload_kb_file(
                 kb.id, file_path, original_filename=upload.filename, expected_kb_created_at=kb.created_at
             )
-            with open(file_path, "rb") as original:
-                checksum = hashlib.file_digest(original, "sha256").hexdigest()
+            checksum = await asyncio.to_thread(_sha256_file, file_path)
             sources.append(
                 SourceFileInput(
                     document_id=str(_uuid.uuid4()),

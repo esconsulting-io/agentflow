@@ -140,7 +140,7 @@ def _capabilities(scopes: tuple[str, ...]) -> dict[str, bool]:
 
 
 def _http_unavailable_from_provider_error(exc: Exception) -> HTTPException:
-    logger.error(f"Runtime auth provider configuration failed: {exc}", exc_info=True)
+    logger.error(f"Runtime auth provider configuration failed: {exc}", exc_info=exc)
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Runtime authentication provider is not available.",

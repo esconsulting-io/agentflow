@@ -5,6 +5,7 @@ File Attachment Endpoints.
 Handles file upload, processing, and management for agent conversations.
 """
 
+import asyncio
 import mimetypes
 import os
 import shutil
@@ -268,12 +269,13 @@ async def _write_upload_to_temp(file: UploadFile, original_filename: str) -> tup
     file_path = os.path.join(temp_dir, f"{uuid.uuid4()}_{original_filename}")
     bytes_written = 0
     try:
-        with open(file_path, "wb") as buffer:
+        buffer = await asyncio.to_thread(open, file_path, "wb")
+        with buffer:
             while chunk := await file.read(1024 * 1024):
                 bytes_written += len(chunk)
                 if bytes_written > MAX_UPLOAD_SIZE:
                     raise _upload_size_error(bytes_written)
-                buffer.write(chunk)
+                await asyncio.to_thread(buffer.write, chunk)
     except BaseException:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise

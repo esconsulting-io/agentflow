@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import zipfile
 
-from fastapi.testclient import TestClient  # type: ignore
+from fastapi.testclient import TestClient
 import pytest
 
 from app.asgi import app

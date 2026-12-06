@@ -2,7 +2,7 @@ import copy
 from typing import Annotated, Self
 from urllib.parse import urlparse
 
-from fastapi import Depends, Request, status  # type: ignore
+from fastapi import Depends, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.api_errors import ApiError, api_error_responses

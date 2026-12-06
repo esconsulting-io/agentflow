@@ -370,14 +370,14 @@ class EnhancedLogger:
 
         if not isinstance(numeric_level, int):
             # Use getLevelName for int -> str conversion
-            logging.warning(
+            logging.warning(  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
                 f"Invalid log level provided: {level}. Keeping previous level: {logging.getLevelName(self.min_level)}"
             )
             return
         self.min_level = numeric_level
         self.logger.setLevel(self.min_level)
         # Use getLevelName for int -> str conversion
-        logging.info(f"Logger '{self.name}' level set to {logging.getLevelName(self.min_level)}")
+        logging.info(f"Logger '{self.name}' level set to {logging.getLevelName(self.min_level)}")  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
 
     def _log(
         self,
@@ -618,5 +618,5 @@ def get_logger() -> EnhancedLogger:
     global _enhanced_logger_singleton
     if _enhanced_logger_singleton is None:
         _enhanced_logger_singleton = EnhancedLogger("agent_framework", level=logging.INFO)
-        logging.info("EnhancedLogger singleton created.")
+        logging.info("EnhancedLogger singleton created.")  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
     return _enhanced_logger_singleton
