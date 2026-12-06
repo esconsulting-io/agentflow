@@ -93,8 +93,8 @@ def upgrade() -> None:
         sa.Column("refresh_token_hash", sa.String(64), nullable=True),
         sa.Column("previous_refresh_token_hash", sa.String(64), nullable=True),
         sa.Column("refresh_expires_at", sa.DateTime(timezone=True), nullable=True),
-        # The user's Auth0 refresh token (encrypted with ENCRYPTION_KEY), used only to mint the user's own Syncly
-        # API token for ask_agent runs. Cleared whenever the grant is revoked.
+        # The user's Auth0 refresh token (encrypted with ENCRYPTION_KEY), used only to mint the user's own host
+        # application API token for ask_agent runs. Cleared whenever the grant is revoked.
         sa.Column("upstream_refresh_token_encrypted", sa.Text(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("last_used_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),

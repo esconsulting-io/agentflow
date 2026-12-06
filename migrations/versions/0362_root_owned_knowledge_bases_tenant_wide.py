@@ -7,8 +7,8 @@ was owned by the root scope. This migration clears that owner, so every caller t
 scope bindings are unchanged.
 
 Root scopes are those whose ``owner_scope_type`` is a directory root level: ``product`` (the root level of the
-standalone scope directory) or ``tenant``. Syncly runs the empty default directory, so it has no owned KBs and this
-migration changes no rows there.
+standalone scope directory) or ``tenant``. An installation that runs the empty default directory has no owned KBs, so
+this migration changes no rows there.
 
 A KB is now bound to the scope it was created in when its row is inserted, rather than to its owner when its creation
 job finishes. Unpublished owned KBs (inactive with a non-empty index state) are bound to their owner first, so a
