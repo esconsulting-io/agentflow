@@ -95,6 +95,8 @@ jobs:
 
       - name: Check first-party import layering
         run: python scripts/check_import_layering.py
+      - name: No new import cycles; cold-import main and every cycle member (LAYER-2)
+        run: uv run python scripts/check_cold_imports.py
       - name: Retain identified security tests
         run: python scripts/check_protected_tests.py
       - name: Keep bundled icons on the UI icon contract
