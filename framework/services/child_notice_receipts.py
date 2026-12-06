@@ -239,6 +239,47 @@ async def persist_child_notice_in_session(
     )
 
 
+def _receipt_source_conditions(
+    conversation_id: str, child_message: Any, job_config: Any
+) -> tuple[sa.ColumnElement[bool], sa.ColumnElement[bool]]:
+    """Match a receipt to its terminal background completion or to its source child message."""
+    response = aliased(ConversationPart)
+    valid_result = sa.exists(
+        sa.select(1).where(
+            response.conversation_id == conversation_id,
+            response.call_id == job_config["tool_call_id"].astext,
+            response.tool_name == job_config["tool_name"].astext,
+            response.parent_call_id == job_config["parent_call_id"].astext,
+            response.root_call_id == job_config["root_call_id"].astext,
+            response.part_type
+            == sa.case(
+                (BatchJob.job_metadata["operation"].astext == "sub_agent_async", "sub_agent_response"),
+                else_="tool_response",
+            ),
+            response.status == BatchJob.status,
+            response.replaced_at.is_(None),
+        )
+    )
+    completion = sa.and_(
+        ConversationPart.id == sa.func.concat("msg_bg_", BatchJob.id),
+        ConversationPart.root_call_id == sa.func.concat("agent_bg_follow_up_", BatchJob.id),
+        BatchJob.status.in_(("completed", "failed", "cancelled")),
+        valid_result,
+    )
+    message = sa.and_(
+        ConversationPart.id == sa.func.concat("msg_childmsg_", BatchJob.id, "_", child_message.seq),
+        child_message.id == ConversationPart.extra_metadata["source_message_part_id"].astext,
+        child_message.conversation_id == conversation_id,
+        child_message.call_id == job_config["tool_call_id"].astext,
+        child_message.parent_call_id == job_config["tool_call_id"].astext,
+        child_message.root_call_id == job_config["root_call_id"].astext,
+        child_message.part_type == "agent_text",
+        child_message.extra_metadata["message_kind"].astext == "child_agent_message",
+        child_message.replaced_at.is_(None),
+    )
+    return completion, message
+
+
 async def pending_root_child_notices(
     *,
     conversation_id: str,
@@ -258,7 +299,6 @@ async def pending_root_child_notices(
     if lease is None or lease.authority.conversation_id != conversation_id:
         return []
     child_message = aliased(ConversationPart)
-    response = aliased(ConversationPart)
     job_config = BatchJob.job_metadata["config"]
     editable_by_user = sa.or_(
         Conversation.owner_user_id == user_id,
@@ -284,39 +324,7 @@ async def pending_root_child_notices(
         unseen = pending - lease.input_receipt_seqs
         if not unseen:
             return []
-        valid_result = sa.exists(
-            sa.select(1).where(
-                response.conversation_id == conversation_id,
-                response.call_id == job_config["tool_call_id"].astext,
-                response.tool_name == job_config["tool_name"].astext,
-                response.parent_call_id == job_config["parent_call_id"].astext,
-                response.root_call_id == job_config["root_call_id"].astext,
-                response.part_type
-                == sa.case(
-                    (BatchJob.job_metadata["operation"].astext == "sub_agent_async", "sub_agent_response"),
-                    else_="tool_response",
-                ),
-                response.status == BatchJob.status,
-                response.replaced_at.is_(None),
-            )
-        )
-        completion = sa.and_(
-            ConversationPart.id == sa.func.concat("msg_bg_", BatchJob.id),
-            ConversationPart.root_call_id == sa.func.concat("agent_bg_follow_up_", BatchJob.id),
-            BatchJob.status.in_(("completed", "failed", "cancelled")),
-            valid_result,
-        )
-        message = sa.and_(
-            ConversationPart.id == sa.func.concat("msg_childmsg_", BatchJob.id, "_", child_message.seq),
-            child_message.id == ConversationPart.extra_metadata["source_message_part_id"].astext,
-            child_message.conversation_id == conversation_id,
-            child_message.call_id == job_config["tool_call_id"].astext,
-            child_message.parent_call_id == job_config["tool_call_id"].astext,
-            child_message.root_call_id == job_config["root_call_id"].astext,
-            child_message.part_type == "agent_text",
-            child_message.extra_metadata["message_kind"].astext == "child_agent_message",
-            child_message.replaced_at.is_(None),
-        )
+        completion, message = _receipt_source_conditions(conversation_id, child_message, job_config)
         rows = await session.execute(
             sa.select(
                 ConversationPart.id,

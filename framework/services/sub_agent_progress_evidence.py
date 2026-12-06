@@ -22,6 +22,12 @@ from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.validation import require_non_empty_str
 
 EVIDENCE_LIMIT = 20
+CLOSED_TASK_EVIDENCE_SUMMARY = (
+    "Recorded activity is incomplete evidence, not completed analysis. Completed tool effects may "
+    "remain; cancellation does not roll them back. Descendant receipts prove a recorded tool "
+    "completion, not an external effect; arguments, results and reasoning of descendants are excluded. "
+    "Descendants without a provable active parent/target binding are omitted."
+)
 
 
 def _activity(parts: list[ConversationPartData]) -> list[dict[str, Any]]:
@@ -54,17 +60,11 @@ def _activity(parts: list[ConversationPartData]) -> list[dict[str, Any]]:
     return records
 
 
-async def closed_task_evidence(
-    *,
-    task_id: str,
-    job: dict[str, Any],
-    runtime: ToolRuntimeContext,
-) -> dict[str, Any]:
-    """Four bounded reads, independent of transcript size and descendant count; never invokes a child."""
-    config = job["metadata"]["config"]
-    conversation_id, call_id, root_call_id = (
-        config[key] for key in ("conversation_id", "tool_call_id", "root_call_id")
-    )
+def _require_parent_task_coordinates(
+    task_id: str, coordinates: tuple[str, str, str], config: dict[str, Any], runtime: ToolRuntimeContext
+) -> tuple[str, str, str]:
+    """Validate exact task coordinates and the caller's parent binding; return tenant, user and agent ids."""
+    conversation_id, call_id, root_call_id = coordinates
     tenant_id = require_non_empty_str(runtime.identity.tenant_id, "tenant_id")
     user_id = require_non_empty_str(runtime.identity.user_id, "user_id")
     agent_id = require_non_empty_str(runtime.identity.agent_id, "agent_id")
@@ -77,6 +77,11 @@ async def closed_task_evidence(
         not caller_is_root and runtime.execution.root_call_id != root_call_id
     ):
         raise PermissionError("Only the immediate delegating parent may inspect this task")
+    return tenant_id, user_id, agent_id
+
+
+def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, tenant_id: str, user_id: str) -> sa.CTE:
+    """Async tasks of this root the user may inspect, with each one's executing agent."""
     job_config = BatchJob.job_metadata["config"]
     operation = BatchJob.job_metadata["operation"].astext
     dispatcher = aliased(Agent)
@@ -143,6 +148,13 @@ async def closed_task_evidence(
         )
         .cte("eligible")
     )
+    return eligible
+
+
+def _descendant_receipts_statements(
+    eligible: sa.CTE, *, task_id: str, call_id: str, agent_id: str, conversation_id: str, root_call_id: str
+) -> tuple[sa.Select[Any], sa.Select[Any]]:
+    """Return the task's authorization anchor and the bounded completed-descendant receipt query."""
     anchor = sa.select(eligible.c.id, eligible.c.call_id, eligible.c.executing_agent_id).where(
         eligible.c.id == task_id, eligible.c.call_id == call_id, eligible.c.agent_id == agent_id
     )
@@ -184,12 +196,14 @@ async def closed_task_evidence(
         .order_by(ConversationPart.seq.desc(), ConversationPart.completed_at.desc(), ConversationPart.id.desc())
         .limit(EVIDENCE_LIMIT + 1)
     )
-    async with get_async_session() as session:
-        authorized = (await session.execute(anchor.limit(1))).first()
-        if authorized is None:
-            raise PermissionError("Closed-task evidence is no longer authorized in this conversation")
-        rows = (await session.execute(stmt)).mappings().all()
-    activity_stmt = (
+    return anchor, stmt
+
+
+def _recorded_activity_statement(
+    eligible: sa.CTE, *, task_id: str, agent_id: str, conversation_id: str, root_call_id: str
+) -> sa.Select[Any]:
+    """Return the bounded read of the task's own public transcript parts."""
+    return (
         sa.select(
             ConversationPart.id,
             ConversationPart.conversation_id,
@@ -225,6 +239,41 @@ async def closed_task_evidence(
         .order_by(ConversationPart.seq.desc(), ConversationPart.id.desc())
         .limit(EVIDENCE_LIMIT)
     )
+
+
+async def closed_task_evidence(
+    *,
+    task_id: str,
+    job: dict[str, Any],
+    runtime: ToolRuntimeContext,
+) -> dict[str, Any]:
+    """Four bounded reads, independent of transcript size and descendant count; never invokes a child."""
+    config = job["metadata"]["config"]
+    conversation_id, call_id, root_call_id = (
+        config[key] for key in ("conversation_id", "tool_call_id", "root_call_id")
+    )
+    tenant_id, user_id, agent_id = _require_parent_task_coordinates(
+        task_id, (conversation_id, call_id, root_call_id), config, runtime
+    )
+    eligible = _eligible_tasks_cte(
+        conversation_id=conversation_id, root_call_id=root_call_id, tenant_id=tenant_id, user_id=user_id
+    )
+    anchor, stmt = _descendant_receipts_statements(
+        eligible,
+        task_id=task_id,
+        call_id=call_id,
+        agent_id=agent_id,
+        conversation_id=conversation_id,
+        root_call_id=root_call_id,
+    )
+    async with get_async_session() as session:
+        authorized = (await session.execute(anchor.limit(1))).first()
+        if authorized is None:
+            raise PermissionError("Closed-task evidence is no longer authorized in this conversation")
+        rows = (await session.execute(stmt)).mappings().all()
+    activity_stmt = _recorded_activity_statement(
+        eligible, task_id=task_id, agent_id=agent_id, conversation_id=conversation_id, root_call_id=root_call_id
+    )
     async with get_async_session() as session:
         public_parts = (await session.execute(activity_stmt)).mappings().all()
         parts = [ConversationPartData.model_validate(part) for part in reversed(public_parts)]
@@ -235,12 +284,7 @@ async def closed_task_evidence(
     parts = await expand_visible_citation_parts(parts, surface="closed_task_evidence")
     return {
         "summary_mode": "recorded_partial",
-        "summary": (
-            "Recorded activity is incomplete evidence, not completed analysis. Completed tool effects may "
-            "remain; cancellation does not roll them back. Descendant receipts prove a recorded tool "
-            "completion, not an external effect; arguments, results and reasoning of descendants are excluded. "
-            "Descendants without a provable active parent/target binding are omitted."
-        ),
+        "summary": CLOSED_TASK_EVIDENCE_SUMMARY,
         "recorded_activity": _activity(parts),
         "completed_descendant_tool_executions": [
             {

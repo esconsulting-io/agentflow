@@ -102,6 +102,17 @@ _ACTIVE_CONTINUATION_STATUS_SQL = (
 )
 _GOAL_STATE_DIGEST_METADATA_KEY = "goal_state_digest"
 _USER_GOAL_ACTION_ACTOR_TYPE = "user"
+_ATTENTION_EPISODE_MARKER_SQL = """
+                    SELECT created_at
+                    FROM conversation_markers
+                    WHERE id = :marker_id
+                      AND conversation_id = :conversation_id
+                      AND source_type = :source_type
+                      AND source_id = :goal_id
+                      AND kind = :kind
+                      AND state = 'active'
+                    FOR UPDATE
+                    """
 
 
 def _goal_completed_part_id(goal_id: str) -> str:
@@ -1750,79 +1761,17 @@ class GoalService:
             raise GoalNotFoundError(f"Continuation {continuation_id} not found")
 
         existing_event = await GoalService._fetch_event_by_idempotency_key(
-            session,
-            goal_id=goal.id,
-            idempotency_key=payload.idempotency_key,
+            session, goal_id=goal.id, idempotency_key=payload.idempotency_key
         )
         if existing_event is not None:
-            existing_actor_id = _validate_continuation_actor(existing_event.actor_type, existing_event.actor_id)
-            continuation_status = continuation.status
-            event_sequence: int | None = None
-            closed_continuation: GoalContinuationData | None = None
-            if existing_event.event_type == "continuation_requested":
-                completed = await GoalService._mark_continuation_completed(
-                    session,
-                    continuation_id=continuation.id,
-                    now=now,
-                )
-                if completed is not None:
-                    closed_continuation = completed
-                    continuation_status = completed.status
-                    event_sequence = await GoalService._append_continuation_closed_event(
-                        session,
-                        goal=goal,
-                        continuation=completed,
-                        previous_status=continuation.status,
-                        actor_type=existing_event.actor_type,
-                        actor_id=existing_actor_id,
-                        now=now,
-                    )
-                    await GoalService._refresh_conversation_goal_summary(
-                        session,
-                        conversation_id=goal.conversation_id,
-                        goal_id=goal.id,
-                        status=goal.status,
-                        version=goal.version,
-                        event_sequence=event_sequence,
-                        now=now,
-                    )
-            snapshot = await GoalService._fetch_snapshot(session, goal.id)
-            after_state = await GoalService._capture_transition_state(session, goal.id, snapshot=snapshot)
-            await GoalService._write_goal_transition_event(
-                session,
-                after=after_state,
-                event_sequence=event_sequence,
-                event_type=_continuation_request_transition_event_type(closed_continuation, None),
-            )
-            existing_payload = existing_event.payload
-            existing_summary = existing_payload.get("summary")
-            existing_metadata = existing_payload.get("metadata")
-            return _GoalContinuationRequestMutation(
-                record=GoalContinuationRequestRecord(
-                    snapshot=snapshot,
-                    continuation_id=continuation.id,
-                    idempotency_key=payload.idempotency_key,
-                    event_type=existing_event.event_type,
-                    summary=existing_summary if isinstance(existing_summary, str) else payload.summary,
-                    source_event_id=existing_event.source_event_id,
-                    actor_type=existing_event.actor_type,
-                    actor_id=existing_actor_id,
-                    metadata=existing_metadata if isinstance(existing_metadata, dict) else payload.metadata,
-                    continuation_status=continuation_status,
-                    duplicate=True,
-                ),
-                event_sequence=event_sequence,
-                closed_continuation=closed_continuation,
+            return await GoalService._replay_continuation_request_in_session(
+                session, goal=goal, continuation=continuation, existing_event=existing_event, payload=payload, now=now
             )
 
         from framework.services.goal_wake import continuation_wake_event_type
 
         event_type, ignore_reason = continuation_wake_event_type(
-            goal=goal,
-            continuation=continuation,
-            payload=payload,
-            reason=wake_reason,
-            feature_enabled=feature_enabled,
+            goal=goal, continuation=continuation, payload=payload, reason=wake_reason, feature_enabled=feature_enabled
         )
         event_payload: dict[str, Any] = {"continuation_id": continuation.id}
         if payload.summary is not None:
@@ -1833,8 +1782,7 @@ class GoalService:
             event_payload["reason"] = ignore_reason
 
         actor_id = _validate_continuation_actor(
-            payload.actor_type,
-            payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
+            payload.actor_type, payload.actor_id or continuation.workflow_run_id or continuation.workflow_id
         )
         event_sequence = await GoalService._append_event(
             session,
@@ -1856,23 +1804,12 @@ class GoalService:
         continuation_status = continuation.status
         closed_continuation: GoalContinuationData | None = None
         if event_type == "continuation_requested":
-            completed = await GoalService._mark_continuation_completed(
-                session,
-                continuation_id=continuation.id,
-                now=now,
+            closed = await GoalService._complete_requested_continuation(
+                session, goal, continuation, actor_type=payload.actor_type, actor_id=actor_id, now=now
             )
-            if completed is not None:
-                closed_continuation = completed
-                continuation_status = completed.status
-                event_sequence = await GoalService._append_continuation_closed_event(
-                    session,
-                    goal=goal,
-                    continuation=completed,
-                    previous_status=continuation.status,
-                    actor_type=payload.actor_type,
-                    actor_id=actor_id,
-                    now=now,
-                )
+            if closed is not None:
+                closed_continuation, event_sequence = closed
+                continuation_status = closed_continuation.status
         if goal.archived_at is None:
             await GoalService._refresh_conversation_goal_summary(
                 session,
@@ -1903,6 +1840,66 @@ class GoalService:
                 actor_id=actor_id,
                 metadata=payload.metadata,
                 continuation_status=continuation_status,
+            ),
+            event_sequence=event_sequence,
+            closed_continuation=closed_continuation,
+        )
+
+    @staticmethod
+    async def _replay_continuation_request_in_session(
+        session: Any,
+        *,
+        goal: GoalRunData,
+        continuation: GoalContinuationData,
+        existing_event: GoalEventData,
+        payload: GoalContinuationRequest,
+        now: datetime,
+    ) -> _GoalContinuationRequestMutation:
+        """Answer a same-key retry from its recorded event, completing a still-open requested continuation."""
+        existing_actor_id = _validate_continuation_actor(existing_event.actor_type, existing_event.actor_id)
+        continuation_status = continuation.status
+        event_sequence: int | None = None
+        closed_continuation: GoalContinuationData | None = None
+        if existing_event.event_type == "continuation_requested":
+            closed = await GoalService._complete_requested_continuation(
+                session, goal, continuation, actor_type=existing_event.actor_type, actor_id=existing_actor_id, now=now
+            )
+            if closed is not None:
+                closed_continuation, event_sequence = closed
+                continuation_status = closed_continuation.status
+                await GoalService._refresh_conversation_goal_summary(
+                    session,
+                    conversation_id=goal.conversation_id,
+                    goal_id=goal.id,
+                    status=goal.status,
+                    version=goal.version,
+                    event_sequence=event_sequence,
+                    now=now,
+                )
+        snapshot = await GoalService._fetch_snapshot(session, goal.id)
+        after_state = await GoalService._capture_transition_state(session, goal.id, snapshot=snapshot)
+        await GoalService._write_goal_transition_event(
+            session,
+            after=after_state,
+            event_sequence=event_sequence,
+            event_type=_continuation_request_transition_event_type(closed_continuation, None),
+        )
+        existing_payload = existing_event.payload
+        existing_summary = existing_payload.get("summary")
+        existing_metadata = existing_payload.get("metadata")
+        return _GoalContinuationRequestMutation(
+            record=GoalContinuationRequestRecord(
+                snapshot=snapshot,
+                continuation_id=continuation.id,
+                idempotency_key=payload.idempotency_key,
+                event_type=existing_event.event_type,
+                summary=existing_summary if isinstance(existing_summary, str) else payload.summary,
+                source_event_id=existing_event.source_event_id,
+                actor_type=existing_event.actor_type,
+                actor_id=existing_actor_id,
+                metadata=existing_metadata if isinstance(existing_metadata, dict) else payload.metadata,
+                continuation_status=continuation_status,
+                duplicate=True,
             ),
             event_sequence=event_sequence,
             closed_continuation=closed_continuation,
@@ -2097,19 +2094,7 @@ class GoalService:
             raise GoalServiceError("Archived goals cannot be checkpointed")
         if is_attention_reminder:
             marker_result = await session.execute(
-                sa.text(
-                    """
-                    SELECT created_at
-                    FROM conversation_markers
-                    WHERE id = :marker_id
-                      AND conversation_id = :conversation_id
-                      AND source_type = :source_type
-                      AND source_id = :goal_id
-                      AND kind = :kind
-                      AND state = 'active'
-                    FOR UPDATE
-                    """
-                ),
+                sa.text(_ATTENTION_EPISODE_MARKER_SQL),
                 {
                     "marker_id": goal_attention_marker_id(goal_id),
                     "conversation_id": goal.conversation_id,
@@ -2122,9 +2107,7 @@ class GoalService:
             if current_episode_started_at != expected_attention_episode_started_at:
                 raise GoalAttentionEpisodeConflictError(f"Goal {goal_id} attention episode changed before its reminder")
         if payload.idempotency_key is not None and await GoalService._has_event_idempotency_key(
-            session,
-            goal_id=goal_id,
-            idempotency_key=payload.idempotency_key,
+            session, goal_id=goal_id, idempotency_key=payload.idempotency_key
         ):
             snapshot = await GoalService._fetch_snapshot(session, goal_id)
             return _GoalCheckpointMutation(snapshot, goal, None)
@@ -2143,10 +2126,7 @@ class GoalService:
         validate_completed_checkpoint(criteria, payload)
 
         updated_criteria = await GoalService._apply_criterion_updates(
-            session,
-            criteria=criteria,
-            updates=payload.criterion_updates,
-            now=now,
+            session, criteria=criteria, updates=payload.criterion_updates, now=now
         )
         if updated_criteria:
             criteria_by_id.update({criterion.id: criterion for criterion in updated_criteria})
@@ -2215,18 +2195,12 @@ class GoalService:
                 await GoalService._close_open_continuations(session, goal_id=goal_id, status="cancelled", now=now) or []
             )
         await GoalService._project_goal_attention_marker(
-            session,
-            goal=updated_goal,
-            marker_kind=user_attention_marker_kind,
-            now=now,
+            session, goal=updated_goal, marker_kind=user_attention_marker_kind, now=now
         )
         snapshot = await GoalService._fetch_snapshot(session, goal_id)
         after_state = await GoalService._capture_transition_state(session, goal_id, snapshot=snapshot)
         await GoalService._write_goal_transition_event(
-            session,
-            event_type="checkpointed",
-            after=after_state,
-            event_sequence=event_sequence,
+            session, event_type="checkpointed", after=after_state, event_sequence=event_sequence
         )
         return _GoalCheckpointMutation(snapshot, goal, event_sequence, tuple(closed_continuations))
 
@@ -2763,6 +2737,30 @@ class GoalService:
         )
         row = result.mappings().one_or_none()
         return GoalService._continuation_from_row(row) if row is not None else None
+
+    @staticmethod
+    async def _complete_requested_continuation(
+        session: Any,
+        goal: GoalRunData,
+        continuation: GoalContinuationData,
+        *,
+        actor_type: GoalActorType,
+        actor_id: str,
+        now: Any,
+    ) -> tuple[GoalContinuationData, int] | None:
+        """Complete a requested continuation and append its closed event; None when it already closed."""
+        completed = await GoalService._mark_continuation_completed(session, continuation_id=continuation.id, now=now)
+        if completed is None:
+            return None
+        return completed, await GoalService._append_continuation_closed_event(
+            session,
+            goal=goal,
+            continuation=completed,
+            previous_status=continuation.status,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            now=now,
+        )
 
     @staticmethod
     async def _append_continuation_closed_event(

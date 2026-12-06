@@ -816,9 +816,38 @@ class TimelineBuilder:
         is_non_blocking = input_payload.get("blocking") is False
         execution_status = response_part.status if response_part is not None else ep.status
 
-        start_seq = ep.seq if ep.seq is not None else 0
+        events.extend(
+            self._tool_opening_events(
+                ep, ep.call_id, response_part, display_label, call_type, is_non_blocking, execution_status
+            )
+        )
 
-        events.append(
+        # Keep nested content at its conversation-wide persisted position.
+        if ep.call_id and ep.call_id in self._children_by_parent:
+            for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
+                events.extend(self._tool_child_events(ep, child, call_type=call_type, display_label=display_label))
+
+        terminal_event = self._tool_terminal_event(
+            ep, response_part, events, dm, display_label, call_type, is_non_blocking, execution_status
+        )
+        if terminal_event is not None:
+            events.append(terminal_event)
+        return events
+
+    def _tool_opening_events(
+        self,
+        ep: ConversationPartData,
+        call_id: str,
+        response_part: ConversationPartData | None,
+        display_label: str | None,
+        call_type: str,
+        is_non_blocking: bool,
+        execution_status: str | None,
+    ) -> list[dict[str, Any]]:
+        """Return the start event plus any saved live-output delta that open one execution's span."""
+        dm = ep.display_metadata
+        start_seq = ep.seq if ep.seq is not None else 0
+        events: list[dict[str, Any]] = [
             {
                 "type": "start",
                 "call_id": ep.call_id,
@@ -843,7 +872,7 @@ class TimelineBuilder:
                     **(
                         {
                             "task_id": async_job_id(
-                                "sub_agent" if call_type == "sub_agent" else "tool", ep.conversation_id, ep.call_id
+                                "sub_agent" if call_type == "sub_agent" else "tool", ep.conversation_id, call_id
                             ),
                             **(
                                 {"continued_from_task_id": ep.extra_metadata["continued_from_task_id"]}
@@ -862,8 +891,7 @@ class TimelineBuilder:
                 "call_name": ep.tool_name,
                 "seq": start_seq,
             }
-        )
-
+        ]
         live_output = ep.output_data if isinstance(ep.output_data, dict) else None
         live_content_type = get_live_stream_content_type(live_output)
         # Saved artifact snapshots synchronize open panels even when the tool
@@ -894,133 +922,154 @@ class TimelineBuilder:
                     "seq": start_seq + 1,
                 }
             )
+        return events
 
-        # Keep nested content at its conversation-wide persisted position.
-        if ep.call_id and ep.call_id in self._children_by_parent:
-            for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
-                child_seq = child.seq if child.seq is not None else 0
-                child_extra = child.extra_metadata
-                interaction_event_type = _interaction_event_type(child_extra, part=child)
+    def _tool_child_events(
+        self,
+        ep: ConversationPartData,
+        child: ConversationPartData,
+        *,
+        call_type: str,
+        display_label: str | None,
+    ) -> list[dict[str, Any]]:
+        """Project one nested part at its conversation-wide persisted position."""
+        events: list[dict[str, Any]] = []
+        child_seq = child.seq if child.seq is not None else 0
+        child_extra = child.extra_metadata
+        interaction_event_type = _interaction_event_type(child_extra, part=child)
 
-                if child.part_type == "user":
-                    memory_recall_event = self._build_memory_recall_event(
-                        child,
-                        call_id=ep.call_id,
-                        parent_call_id=ep.parent_call_id,
-                        root_call_id=ep.root_call_id or ep.call_id,
-                        seq=child_seq,
-                        call_name=ep.tool_name or display_label or "Agent",
-                    )
-                    if memory_recall_event is not None:
-                        events.append(memory_recall_event)
+        if child.part_type == "user":
+            memory_recall_event = self._build_memory_recall_event(
+                child,
+                call_id=ep.call_id,
+                parent_call_id=ep.parent_call_id,
+                root_call_id=ep.root_call_id or ep.call_id,
+                seq=child_seq,
+                call_name=ep.tool_name or display_label or "Agent",
+            )
+            if memory_recall_event is not None:
+                events.append(memory_recall_event)
 
-                if child.part_type == AGENT_TEXT_PART_TYPE and interaction_event_type is not None:
-                    events.append(
-                        self._interaction_event(
-                            child,
-                            event_type=interaction_event_type,
-                            call_id=ep.call_id,
-                            parent_call_id=ep.parent_call_id,
-                            root_call_id=ep.root_call_id or ep.call_id,
-                            call_type=call_type,
-                            call_name=ep.tool_name,
-                            seq=child_seq,
-                        )
-                    )
-                elif child.part_type == AGENT_REASONING_PART_TYPE and child.content:
-                    child_metadata = _transcript_event_metadata(child, default_show_in_timeline=False)
-                    events.append(
-                        {
-                            "type": "delta",
-                            "call_id": ep.call_id,
-                            "parent_call_id": ep.parent_call_id,
-                            "root_call_id": ep.root_call_id or ep.call_id,
-                            "content": child.content,
-                            "metadata": child_metadata,
-                            "timestamp": child.started_at.isoformat() if child.started_at else None,
-                            "call_type": call_type,
-                            "call_name": ep.tool_name,
-                            "seq": child_seq,
-                        }
-                    )
-                elif child.part_type == AGENT_TEXT_PART_TYPE and child.content:
-                    child_metadata = _transcript_event_metadata(child, default_show_in_timeline=True)
-                    if "show_in_timeline" in child_extra:
-                        child_metadata["show_in_timeline"] = child_extra.get("show_in_timeline")
-                    for transcript_key in (
-                        "message_kind",
-                        "message_direction",
-                        "message_mode",
-                        "sub_agent_name",
-                        "source",
-                    ):
-                        if child_extra.get(transcript_key):
-                            child_metadata[transcript_key] = child_extra.get(transcript_key)
-                    events.append(
-                        {
-                            "type": "delta",
-                            "call_id": ep.call_id,
-                            "parent_call_id": ep.parent_call_id,
-                            "root_call_id": ep.root_call_id or ep.call_id,
-                            "content": child.content,
-                            "metadata": child_metadata or None,
-                            "timestamp": child.started_at.isoformat() if child.started_at else None,
-                            "call_type": call_type,
-                            "call_name": ep.tool_name,
-                            "seq": child_seq,
-                        }
-                    )
-                elif _is_timeline_execution_request_part_type(child.part_type):
-                    events.extend(self._build_tool_events(child))
-                elif child.part_type in SYSTEM_EVENT_PART_TYPES:
-                    if child_extra.get("show_in_timeline") is False:
-                        continue
-                    events.append(
-                        {
-                            "type": "event",
-                            "id": child.id,
-                            "role": "event",
-                            "content": str(child_extra.get("trigger_display", "System update")),
-                            "call_id": ep.call_id,
-                            "parent_call_id": ep.parent_call_id,
-                            "root_call_id": ep.root_call_id or ep.call_id,
-                            "timestamp": self._to_timestamp_ms(child.started_at, child.completed_at),
-                            "call_type": call_type,
-                            "call_name": ep.tool_name,
-                            "seq": child_seq,
-                            "metadata": self._system_event_metadata(child_extra),
-                        }
-                    )
-                elif (
-                    child.part_type == "user"
-                    and child.content
-                    and child_extra.get("ui_hidden") is not True
-                    and (child_extra.get("injected") or child_extra.get("message_kind") == "parent_agent_message")
-                ):
-                    injected_metadata: dict[str, Any] = {
-                        "source": child_extra.get("source", "parent_agent"),
-                        "source_agent_name": child_extra.get("source_agent_name"),
-                        "injected": True,
-                    }
-                    for transcript_key in ("message_kind", "message_mode"):
-                        if child_extra.get(transcript_key):
-                            injected_metadata[transcript_key] = child_extra.get(transcript_key)
-                    events.append(
-                        {
-                            "type": "message",
-                            "role": "injected_user",
-                            "content": child.content,
-                            "call_id": ep.call_id,
-                            "parent_call_id": ep.parent_call_id,
-                            "root_call_id": ep.root_call_id or ep.call_id,
-                            "timestamp": child.started_at.isoformat() if child.started_at else None,
-                            "call_type": call_type,
-                            "call_name": ep.tool_name,
-                            "seq": child_seq,
-                            "metadata": injected_metadata,
-                        }
-                    )
+        if child.part_type == AGENT_TEXT_PART_TYPE and interaction_event_type is not None:
+            events.append(
+                self._interaction_event(
+                    child,
+                    event_type=interaction_event_type,
+                    call_id=ep.call_id,
+                    parent_call_id=ep.parent_call_id,
+                    root_call_id=ep.root_call_id or ep.call_id,
+                    call_type=call_type,
+                    call_name=ep.tool_name,
+                    seq=child_seq,
+                )
+            )
+        elif child.part_type == AGENT_REASONING_PART_TYPE and child.content:
+            child_metadata = _transcript_event_metadata(child, default_show_in_timeline=False)
+            events.append(
+                {
+                    "type": "delta",
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "content": child.content,
+                    "metadata": child_metadata,
+                    "timestamp": child.started_at.isoformat() if child.started_at else None,
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": child_seq,
+                }
+            )
+        elif child.part_type == AGENT_TEXT_PART_TYPE and child.content:
+            child_metadata = _transcript_event_metadata(child, default_show_in_timeline=True)
+            if "show_in_timeline" in child_extra:
+                child_metadata["show_in_timeline"] = child_extra.get("show_in_timeline")
+            for transcript_key in (
+                "message_kind",
+                "message_direction",
+                "message_mode",
+                "sub_agent_name",
+                "source",
+            ):
+                if child_extra.get(transcript_key):
+                    child_metadata[transcript_key] = child_extra.get(transcript_key)
+            events.append(
+                {
+                    "type": "delta",
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "content": child.content,
+                    "metadata": child_metadata or None,
+                    "timestamp": child.started_at.isoformat() if child.started_at else None,
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": child_seq,
+                }
+            )
+        elif _is_timeline_execution_request_part_type(child.part_type):
+            events.extend(self._build_tool_events(child))
+        elif child.part_type in SYSTEM_EVENT_PART_TYPES:
+            if child_extra.get("show_in_timeline") is False:
+                return events
+            events.append(
+                {
+                    "type": "event",
+                    "id": child.id,
+                    "role": "event",
+                    "content": str(child_extra.get("trigger_display", "System update")),
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "timestamp": self._to_timestamp_ms(child.started_at, child.completed_at),
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": child_seq,
+                    "metadata": self._system_event_metadata(child_extra),
+                }
+            )
+        elif (
+            child.part_type == "user"
+            and child.content
+            and child_extra.get("ui_hidden") is not True
+            and (child_extra.get("injected") or child_extra.get("message_kind") == "parent_agent_message")
+        ):
+            injected_metadata: dict[str, Any] = {
+                "source": child_extra.get("source", "parent_agent"),
+                "source_agent_name": child_extra.get("source_agent_name"),
+                "injected": True,
+            }
+            for transcript_key in ("message_kind", "message_mode"):
+                if child_extra.get(transcript_key):
+                    injected_metadata[transcript_key] = child_extra.get(transcript_key)
+            events.append(
+                {
+                    "type": "message",
+                    "role": "injected_user",
+                    "content": child.content,
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "timestamp": child.started_at.isoformat() if child.started_at else None,
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": child_seq,
+                    "metadata": injected_metadata,
+                }
+            )
+        return events
 
+    def _tool_terminal_event(
+        self,
+        ep: ConversationPartData,
+        response_part: ConversationPartData | None,
+        events: list[dict[str, Any]],
+        dm: dict[str, Any],
+        display_label: str | None,
+        call_type: str,
+        is_non_blocking: bool,
+        execution_status: str | None,
+    ) -> dict[str, Any] | None:
+        """Return the end, error or cancelled event that closes an execution span, if any."""
         terminal_part = response_part or ep
         # Outbox response rows receive a storage seq at apply time, after the
         # live event. Retain the event's position, not that later storage seq.
@@ -1035,13 +1084,12 @@ class TimelineBuilder:
             raise ValueError("terminal_event_seq must be a non-negative integer")
         term_args = (ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, end_seq)
         if terminal_part.status == "completed" and terminal_part.completed_at:
-            events.append(self._end_event(*term_args))
+            return self._end_event(*term_args)
         elif terminal_part.status == "failed" and terminal_part.error_info:
-            events.append(self._error_event(*term_args))
+            return self._error_event(*term_args)
         elif terminal_part.status == "cancelled":
-            events.append(self._cancelled_event(*term_args))
-
-        return events
+            return self._cancelled_event(*term_args)
+        return None
 
     # ------------------------------------------------------------------
     # Phase 4: Build UI messages from turns
@@ -1309,30 +1357,7 @@ class TimelineBuilder:
                 asst_metadata["error_type"] = error_extra.get("error_type")
             if error_extra.get("error_message"):
                 asst_metadata["error_message"] = error_extra.get("error_message")
-        stream_state_parts = [
-            ap
-            for ap in agent_parts
-            if ap.extra_metadata.get("stream_state")
-            or (ap.status or "") in {"streaming", "failed_partial", "cancelled_partial"}
-        ]
-        if stream_state_parts:
-            stream_part = stream_state_parts[-1]
-            stream_extra = stream_part.extra_metadata
-            stream_state = stream_extra.get("stream_state") or stream_part.status
-            if stream_state:
-                asst_metadata["stream_state"] = stream_state
-            asst_metadata["partial"] = bool(
-                stream_extra.get("partial")
-                or stream_part.status in {"streaming", "failed_partial", "cancelled_partial"}
-            )
-            if stream_part.status:
-                asst_metadata["status"] = stream_part.status
-
-        for ap in all_agent_parts:
-            guardrail_review = guardrail_review_from_assistant_extra(ap.extra_metadata)
-            if guardrail_review is not None:
-                asst_metadata["guardrails"] = guardrail_review
-                break
+        self._annotate_assistant_stream_state(asst_metadata, agent_parts, all_agent_parts)
 
         if root_call_id:
             # The client addresses a variant server-side by its root execution,
@@ -1387,6 +1412,38 @@ class TimelineBuilder:
             asst_msg["reasoningSummary"] = reasoning_summary
         return asst_msg
 
+    def _annotate_assistant_stream_state(
+        self,
+        asst_metadata: dict[str, Any],
+        agent_parts: list[ConversationPartData],
+        all_agent_parts: list[ConversationPartData],
+    ) -> None:
+        """Add the latest stream state and the first guardrail review to assistant metadata."""
+        stream_state_parts = [
+            ap
+            for ap in agent_parts
+            if ap.extra_metadata.get("stream_state")
+            or (ap.status or "") in {"streaming", "failed_partial", "cancelled_partial"}
+        ]
+        if stream_state_parts:
+            stream_part = stream_state_parts[-1]
+            stream_extra = stream_part.extra_metadata
+            stream_state = stream_extra.get("stream_state") or stream_part.status
+            if stream_state:
+                asst_metadata["stream_state"] = stream_state
+            asst_metadata["partial"] = bool(
+                stream_extra.get("partial")
+                or stream_part.status in {"streaming", "failed_partial", "cancelled_partial"}
+            )
+            if stream_part.status:
+                asst_metadata["status"] = stream_part.status
+
+        for ap in all_agent_parts:
+            guardrail_review = guardrail_review_from_assistant_extra(ap.extra_metadata)
+            if guardrail_review is not None:
+                asst_metadata["guardrails"] = guardrail_review
+                break
+
     def _build_unified_events(
         self,
         user_part: ConversationPartData | None,
@@ -1412,29 +1469,15 @@ class TimelineBuilder:
 
         # Agent START event
         if root_call_id and (has_nested_events or len(all_agent_parts) > 1):
-            first_part = all_agent_parts[0]
-            all_seqs = [ap.seq for ap in all_agent_parts if ap.seq is not None]
-            all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
-            all_seqs.extend(p.seq for p in direct_interaction_parts if p.seq is not None)
-            if memory_recall_event is not None:
-                all_seqs.append(memory_recall_event["seq"])
-            min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
-            agent_start_seq = min_seq - 1 if min_seq > 0 else 0
             unified_events.append(
-                {
-                    "type": "start",
-                    "call_id": root_call_id,
-                    "parent_call_id": None,
-                    "root_call_id": root_call_id,
-                    "content": {},
-                    "metadata": {"display_name": "Assistant"},
-                    "timestamp": root_started_at.isoformat()
-                    if root_started_at
-                    else (first_part.started_at.isoformat() if first_part.started_at else None),
-                    "call_type": "agent",
-                    "call_name": "Assistant",
-                    "seq": agent_start_seq,
-                }
+                self._root_agent_start_event(
+                    root_call_id,
+                    all_agent_parts,
+                    exec_parts,
+                    direct_interaction_parts,
+                    memory_recall_event,
+                    root_started_at,
+                )
             )
 
         if memory_recall_event is not None:
@@ -1497,49 +1540,105 @@ class TimelineBuilder:
             and (has_nested_events or len(all_agent_parts) > 1 or is_cancelled_root)
         )
         if should_emit_terminal:
-            max_seq = max((ev.get("seq", 0) for ev in unified_events if isinstance(ev.get("seq"), int)), default=0)
-            agent_end_seq = max_seq + 1
-            last_agent = next(
-                (ap for ap in reversed(all_agent_parts) if ap.part_type == AGENT_TEXT_PART_TYPE),
-                all_agent_parts[-1],
+            unified_events.append(
+                self._root_agent_terminal_event(
+                    root_call_id,
+                    unified_events,
+                    all_agent_parts,
+                    full_content,
+                    is_cancelled_root,
+                    root_completed_at,
+                    root_duration_ms,
+                )
             )
-            if is_cancelled_root:
-                terminal_metadata = {
-                    "display_name": "Cancelled",
-                    "icon": "x_circle",
-                    "execution_status": "cancelled",
-                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
-                }
-                terminal_content: dict[str, Any] = {
-                    "result": full_content,
-                    "cancelled": True,
-                    "status": "cancelled",
-                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
-                }
-            else:
-                terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
-                terminal_content = {"result": full_content}
-            terminal_event: dict[str, Any] = {
-                "type": "end",
-                "call_id": root_call_id,
-                "parent_call_id": None,
-                "root_call_id": root_call_id,
-                "content": terminal_content,
-                "metadata": terminal_metadata,
-                "timestamp": root_completed_at.isoformat()
-                if root_completed_at
-                else (last_agent.started_at.isoformat() if last_agent.started_at else None),
-                "call_type": "agent",
-                "call_name": "Assistant",
-                "seq": agent_end_seq,
-            }
-            if root_duration_ms is not None:
-                terminal_event["display_config"] = {"duration_ms": root_duration_ms}
-            unified_events.append(terminal_event)
 
         # Sort by seq for deterministic ordering
         unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e.get("type") == "start" else 1))
         return unified_events
+
+    def _root_agent_start_event(
+        self,
+        root_call_id: str,
+        all_agent_parts: list[ConversationPartData],
+        exec_parts: list[ConversationPartData],
+        direct_interaction_parts: list[ConversationPartData],
+        memory_recall_event: dict[str, Any] | None,
+        root_started_at: datetime | None,
+    ) -> dict[str, Any]:
+        """Return the root agent start event, placed just before its earliest nested seq."""
+        first_part = all_agent_parts[0]
+        all_seqs = [ap.seq for ap in all_agent_parts if ap.seq is not None]
+        all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
+        all_seqs.extend(p.seq for p in direct_interaction_parts if p.seq is not None)
+        if memory_recall_event is not None:
+            all_seqs.append(memory_recall_event["seq"])
+        min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
+        agent_start_seq = min_seq - 1 if min_seq > 0 else 0
+        return {
+            "type": "start",
+            "call_id": root_call_id,
+            "parent_call_id": None,
+            "root_call_id": root_call_id,
+            "content": {},
+            "metadata": {"display_name": "Assistant"},
+            "timestamp": root_started_at.isoformat()
+            if root_started_at
+            else (first_part.started_at.isoformat() if first_part.started_at else None),
+            "call_type": "agent",
+            "call_name": "Assistant",
+            "seq": agent_start_seq,
+        }
+
+    def _root_agent_terminal_event(
+        self,
+        root_call_id: str | None,
+        unified_events: list[dict[str, Any]],
+        all_agent_parts: list[ConversationPartData],
+        full_content: str,
+        is_cancelled_root: bool,
+        root_completed_at: datetime | None,
+        root_duration_ms: int | None,
+    ) -> dict[str, Any]:
+        """Return the root agent end event, placed after every projected seq."""
+        max_seq = max((ev.get("seq", 0) for ev in unified_events if isinstance(ev.get("seq"), int)), default=0)
+        agent_end_seq = max_seq + 1
+        last_agent = next(
+            (ap for ap in reversed(all_agent_parts) if ap.part_type == AGENT_TEXT_PART_TYPE),
+            all_agent_parts[-1],
+        )
+        if is_cancelled_root:
+            terminal_metadata = {
+                "display_name": "Cancelled",
+                "icon": "x_circle",
+                "execution_status": "cancelled",
+                "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+            }
+            terminal_content: dict[str, Any] = {
+                "result": full_content,
+                "cancelled": True,
+                "status": "cancelled",
+                "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+            }
+        else:
+            terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
+            terminal_content = {"result": full_content}
+        terminal_event: dict[str, Any] = {
+            "type": "end",
+            "call_id": root_call_id,
+            "parent_call_id": None,
+            "root_call_id": root_call_id,
+            "content": terminal_content,
+            "metadata": terminal_metadata,
+            "timestamp": root_completed_at.isoformat()
+            if root_completed_at
+            else (last_agent.started_at.isoformat() if last_agent.started_at else None),
+            "call_type": "agent",
+            "call_name": "Assistant",
+            "seq": agent_end_seq,
+        }
+        if root_duration_ms is not None:
+            terminal_event["display_config"] = {"duration_ms": root_duration_ms}
+        return terminal_event
 
     def _root_agent_bounds(
         self,

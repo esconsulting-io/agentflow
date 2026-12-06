@@ -7,7 +7,7 @@ only their admitted issuer; replay never installs a live root lease.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -138,6 +138,67 @@ _RECLAIMED_NESTED_REQUEST_ERROR = {
     "message": "Tool execution interrupted when its owning worker lease expired.",
 }
 _RECLAIMED_NESTED_REQUEST_METADATA = {"completed_at_source": "stale_recovery_sweep"}
+_RECLAIMED_SUB_AGENT_OWNER_REQUESTS_SQL = """
+        SELECT scopes.job_id
+        FROM unnest(
+            CAST(:job_ids AS VARCHAR(255)[]),
+            CAST(:conversation_ids AS VARCHAR(255)[]),
+            CAST(:owner_request_ids AS VARCHAR(255)[]),
+            CAST(:call_ids AS VARCHAR(255)[]),
+            CAST(:parent_call_ids AS VARCHAR(255)[]),
+            CAST(:root_call_ids AS VARCHAR(255)[]),
+            CAST(:tool_names AS VARCHAR(255)[])
+        ) AS scopes(job_id, conversation_id, owner_request_id, call_id, parent_call_id, root_call_id, tool_name)
+        JOIN conversation_parts AS owner
+          ON owner.id = scopes.owner_request_id
+         AND owner.conversation_id = scopes.conversation_id
+         AND owner.call_id = scopes.call_id
+         AND owner.parent_call_id IS NOT DISTINCT FROM scopes.parent_call_id
+         AND owner.root_call_id IS NOT DISTINCT FROM scopes.root_call_id
+         AND owner.tool_name = scopes.tool_name
+        WHERE owner.part_type = 'sub_agent_request' AND owner.status = 'queued'
+        ORDER BY owner.conversation_id, owner.seq, owner.id
+        FOR UPDATE OF owner
+        """
+_RECLAIMED_SUB_AGENT_NESTED_REQUESTS_SQL = """
+            SELECT scopes.job_id, scopes.parent_call_id, scopes.root_call_id,
+                   p.id, p.conversation_id, p.call_id, p.tool_name
+            FROM unnest(
+                CAST(:job_ids AS VARCHAR(255)[]),
+                CAST(:conversation_ids AS VARCHAR(255)[]),
+                CAST(:parent_call_ids AS VARCHAR(255)[]),
+                CAST(:root_call_ids AS VARCHAR(255)[])
+            ) AS scopes(job_id, conversation_id, parent_call_id, root_call_id)
+            JOIN conversation_parts AS p
+              ON p.conversation_id = scopes.conversation_id
+             AND p.parent_call_id = scopes.parent_call_id
+             AND p.root_call_id IS NOT DISTINCT FROM scopes.root_call_id
+            WHERE p.part_type = 'tool_request'
+              AND p.status = 'running'
+              AND p.replaced_at IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM conversation_parts AS response
+                  WHERE response.id = p.id || '__response'
+                    AND response.status IN ('completed', 'failed', 'cancelled')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM persistence_outbox AS completion
+                  WHERE completion.handler = :completion_handler
+                    AND completion.payload->'intent'->>'part_id' = p.id
+                    AND (
+                        completion.payload->'intent'->>'conversation_id' IS NULL
+                        OR completion.payload->'intent'->>'conversation_id' = p.conversation_id
+                    )
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM batch_jobs AS independent
+                  WHERE independent.metadata->>'operation' = 'tool_async'
+                    AND independent.metadata->'config'->>'conversation_id' = p.conversation_id
+                    AND independent.metadata->'config'->>'tool_call_id' = p.call_id
+              )
+            ORDER BY p.conversation_id, p.seq, p.id
+            FOR UPDATE OF p
+            """
 
 
 def _lost(message: str):
@@ -1210,6 +1271,59 @@ async def load_recovered_job_settlements_in_session(
     return sources
 
 
+def _reclaimed_sub_agent_scope(
+    row: Mapping[str, Any], *, tenant_name: str, async_job_id: Callable[[str, str, str], str], job_id_prefix: str
+) -> dict[str, Any]:
+    """Validate one reclaimed sub-agent job against its queued recovery evidence and return its request scope."""
+    metadata = row["metadata"]
+    config = metadata.get("config") if isinstance(metadata, dict) else None
+    if not isinstance(metadata, dict) or metadata.get("operation") != "sub_agent_async":
+        raise _lost("Reclaimed nested settlement received a non-sub-agent job")
+    if (
+        row["status"] != "queued"
+        or row["started_at"] is not None
+        or row["completed_at"] is not None
+        or row["claim_token"] is not None
+        or row["claim_started_at"] is not None
+        or row["lease_expires_at"] is not None
+        or row["heartbeat_at"] is not None
+        or row["abandonment_reason"] != "lease_expired"
+        or metadata.get("tenant_id") != tenant_name
+        or not isinstance(config, dict)
+    ):
+        raise _lost("Reclaimed sub-agent job no longer matches its queued recovery evidence")
+    conversation_id = _identity(config.get("conversation_id"))
+    call_id = _identity(config.get("tool_call_id"))
+    tool_name = _identity(config.get("tool_name"))
+    parent_call_id = None if config.get("parent_call_id") is None else _identity(config["parent_call_id"])
+    root_call_id = None if config.get("root_call_id") is None else _identity(config["root_call_id"])
+    scope_partition_key = config.get("scope_partition_key")
+    if (
+        "scope_partition_key" in config
+        and scope_partition_key is not None
+        and (
+            not isinstance(scope_partition_key, str)
+            or not scope_partition_key
+            or scope_partition_key != scope_partition_key.strip()
+        )
+    ):
+        raise _lost("Reclaimed sub-agent scope partition is malformed")
+    if row["id"] != async_job_id(job_id_prefix, conversation_id, call_id):
+        raise _lost("Reclaimed sub-agent job does not identify its execution request")
+    return {
+        "job_id": row["id"],
+        "metadata_json": canonical_json_bytes(metadata),
+        "conversation_id": conversation_id,
+        "call_id": call_id,
+        "parent_call_id": parent_call_id,
+        "root_call_id": root_call_id,
+        "tool_name": tool_name,
+        "scope_partition_key": scope_partition_key,
+        "scope_partition_key_present": "scope_partition_key" in config,
+        "owner_request_id": build_execution_part_id(conversation_id, call_id),
+    }
+
+
 async def load_reclaimed_sub_agent_nested_requests_in_session(
     session: Any, reclaimed_jobs: Sequence[Mapping[str, Any]], *, completed_at: datetime
 ) -> list[_ReclaimedNestedRequestSource]:
@@ -1225,59 +1339,12 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
     if not job_ids:
         return []
 
-    scopes: list[dict[str, Any]] = []
-    for row in sorted(reclaimed_jobs, key=lambda row: row["id"]):
-        metadata = row["metadata"]
-        config = metadata.get("config") if isinstance(metadata, dict) else None
-        if not isinstance(metadata, dict) or metadata.get("operation") != "sub_agent_async":
-            raise _lost("Reclaimed nested settlement received a non-sub-agent job")
-        if (
-            row["status"] != "queued"
-            or row["started_at"] is not None
-            or row["completed_at"] is not None
-            or row["claim_token"] is not None
-            or row["claim_started_at"] is not None
-            or row["lease_expires_at"] is not None
-            or row["heartbeat_at"] is not None
-            or row["abandonment_reason"] != "lease_expired"
-            or metadata.get("tenant_id") != tenant_name
-            or not isinstance(config, dict)
-        ):
-            raise _lost("Reclaimed sub-agent job no longer matches its queued recovery evidence")
-
-        conversation_id = _identity(config.get("conversation_id"))
-        call_id = _identity(config.get("tool_call_id"))
-        tool_name = _identity(config.get("tool_name"))
-        parent_call_id = None if config.get("parent_call_id") is None else _identity(config["parent_call_id"])
-        root_call_id = None if config.get("root_call_id") is None else _identity(config["root_call_id"])
-        scope_partition_key = config.get("scope_partition_key")
-        if (
-            "scope_partition_key" in config
-            and scope_partition_key is not None
-            and (
-                not isinstance(scope_partition_key, str)
-                or not scope_partition_key
-                or scope_partition_key != scope_partition_key.strip()
-            )
-        ):
-            raise _lost("Reclaimed sub-agent scope partition is malformed")
-        if row["id"] != async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, conversation_id, call_id):
-            raise _lost("Reclaimed sub-agent job does not identify its execution request")
-        scopes.append(
-            {
-                "job_id": row["id"],
-                "metadata_json": canonical_json_bytes(metadata),
-                "conversation_id": conversation_id,
-                "call_id": call_id,
-                "parent_call_id": parent_call_id,
-                "root_call_id": root_call_id,
-                "tool_name": tool_name,
-                "scope_partition_key": scope_partition_key,
-                "scope_partition_key_present": "scope_partition_key" in config,
-                "owner_request_id": build_execution_part_id(conversation_id, call_id),
-            }
+    scopes = [
+        _reclaimed_sub_agent_scope(
+            row, tenant_name=tenant_name, async_job_id=async_job_id, job_id_prefix=SUB_AGENT_ASYNC_JOB_ID_PREFIX
         )
-
+        for row in sorted(reclaimed_jobs, key=lambda row: row["id"])
+    ]
     conversation_ids = sorted({scope["conversation_id"] for scope in scopes})
     conversation_rows = await session.execute(
         sa.text(
@@ -1297,28 +1364,7 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
         return []
 
     owner_result = await session.execute(
-        sa.text("""
-        SELECT scopes.job_id
-        FROM unnest(
-            CAST(:job_ids AS VARCHAR(255)[]),
-            CAST(:conversation_ids AS VARCHAR(255)[]),
-            CAST(:owner_request_ids AS VARCHAR(255)[]),
-            CAST(:call_ids AS VARCHAR(255)[]),
-            CAST(:parent_call_ids AS VARCHAR(255)[]),
-            CAST(:root_call_ids AS VARCHAR(255)[]),
-            CAST(:tool_names AS VARCHAR(255)[])
-        ) AS scopes(job_id, conversation_id, owner_request_id, call_id, parent_call_id, root_call_id, tool_name)
-        JOIN conversation_parts AS owner
-          ON owner.id = scopes.owner_request_id
-         AND owner.conversation_id = scopes.conversation_id
-         AND owner.call_id = scopes.call_id
-         AND owner.parent_call_id IS NOT DISTINCT FROM scopes.parent_call_id
-         AND owner.root_call_id IS NOT DISTINCT FROM scopes.root_call_id
-         AND owner.tool_name = scopes.tool_name
-        WHERE owner.part_type = 'sub_agent_request' AND owner.status = 'queued'
-        ORDER BY owner.conversation_id, owner.seq, owner.id
-        FOR UPDATE OF owner
-        """),
+        sa.text(_RECLAIMED_SUB_AGENT_OWNER_REQUESTS_SQL),
         {
             "job_ids": [scope["job_id"] for scope in scopes],
             "conversation_ids": [scope["conversation_id"] for scope in scopes],
@@ -1333,62 +1379,17 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
     scopes = [scope for scope in scopes if scope["job_id"] in valid_job_ids]
     if not scopes:
         return []
-
-    rows = (
-        (
-            await session.execute(
-                sa.text("""
-            SELECT scopes.job_id, scopes.parent_call_id, scopes.root_call_id,
-                   p.id, p.conversation_id, p.call_id, p.tool_name
-            FROM unnest(
-                CAST(:job_ids AS VARCHAR(255)[]),
-                CAST(:conversation_ids AS VARCHAR(255)[]),
-                CAST(:parent_call_ids AS VARCHAR(255)[]),
-                CAST(:root_call_ids AS VARCHAR(255)[])
-            ) AS scopes(job_id, conversation_id, parent_call_id, root_call_id)
-            JOIN conversation_parts AS p
-              ON p.conversation_id = scopes.conversation_id
-             AND p.parent_call_id = scopes.parent_call_id
-             AND p.root_call_id IS NOT DISTINCT FROM scopes.root_call_id
-            WHERE p.part_type = 'tool_request'
-              AND p.status = 'running'
-              AND p.replaced_at IS NULL
-              AND NOT EXISTS (
-                  SELECT 1 FROM conversation_parts AS response
-                  WHERE response.id = p.id || '__response'
-                    AND response.status IN ('completed', 'failed', 'cancelled')
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM persistence_outbox AS completion
-                  WHERE completion.handler = :completion_handler
-                    AND completion.payload->'intent'->>'part_id' = p.id
-                    AND (
-                        completion.payload->'intent'->>'conversation_id' IS NULL
-                        OR completion.payload->'intent'->>'conversation_id' = p.conversation_id
-                    )
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM batch_jobs AS independent
-                  WHERE independent.metadata->>'operation' = 'tool_async'
-                    AND independent.metadata->'config'->>'conversation_id' = p.conversation_id
-                    AND independent.metadata->'config'->>'tool_call_id' = p.call_id
-              )
-            ORDER BY p.conversation_id, p.seq, p.id
-            FOR UPDATE OF p
-            """),
-                {
-                    "job_ids": [scope["job_id"] for scope in scopes],
-                    "conversation_ids": [scope["conversation_id"] for scope in scopes],
-                    "parent_call_ids": [scope["call_id"] for scope in scopes],
-                    "root_call_ids": [scope["root_call_id"] for scope in scopes],
-                    "completion_handler": HANDLER_COMPLETE_EXECUTION_PART,
-                },
-            )
-        )
-        .mappings()
-        .all()
+    nested_result = await session.execute(
+        sa.text(_RECLAIMED_SUB_AGENT_NESTED_REQUESTS_SQL),
+        {
+            "job_ids": [scope["job_id"] for scope in scopes],
+            "conversation_ids": [scope["conversation_id"] for scope in scopes],
+            "parent_call_ids": [scope["call_id"] for scope in scopes],
+            "root_call_ids": [scope["root_call_id"] for scope in scopes],
+            "completion_handler": HANDLER_COMPLETE_EXECUTION_PART,
+        },
     )
-
+    rows = nested_result.mappings().all()
     completed_at = as_utc_naive(completed_at)
     response_json = canonical_json_bytes(
         {

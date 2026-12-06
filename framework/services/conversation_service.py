@@ -135,6 +135,97 @@ _CONTEXT_REF_INPUT_FIELDS = frozenset(
         "metadata",
     }
 )
+# Each marker projection writes the marker and its run status in one statement.
+_ACTIVE_MARKER_AND_RUN_STATUS_SQL = """
+                WITH marker_write AS (
+                    INSERT INTO conversation_markers (
+                        id,
+                        conversation_id,
+                        user_id,
+                        kind,
+                        state,
+                        source_type,
+                        source_id,
+                        value,
+                        created_at,
+                        updated_at,
+                        resolved_at
+                    )
+                    VALUES (
+                        :marker_id,
+                        :conversation_id,
+                        :user_id,
+                        :kind,
+                        'active',
+                        :source_type,
+                        :source_id,
+                        CAST(:value_json AS jsonb),
+                        :now,
+                        :now,
+                        NULL
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        conversation_id = EXCLUDED.conversation_id,
+                        user_id = EXCLUDED.user_id,
+                        kind = EXCLUDED.kind,
+                        state = 'active',
+                        source_type = EXCLUDED.source_type,
+                        source_id = EXCLUDED.source_id,
+                        value = EXCLUDED.value,
+                        updated_at = EXCLUDED.updated_at,
+                        resolved_at = NULL
+                    WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id
+                      AND conversation_markers.kind = EXCLUDED.kind
+                      AND (
+                          conversation_markers.user_id IS DISTINCT FROM EXCLUDED.user_id
+                          OR conversation_markers.state IS DISTINCT FROM 'active'
+                          OR conversation_markers.source_type IS DISTINCT FROM EXCLUDED.source_type
+                          OR conversation_markers.source_id IS DISTINCT FROM EXCLUDED.source_id
+                          OR conversation_markers.value IS DISTINCT FROM EXCLUDED.value
+                          OR conversation_markers.resolved_at IS NOT NULL
+                      )
+                    RETURNING id
+                ),
+                run_write AS (
+                    UPDATE conversation_runs
+                    SET status = 'waiting_for_user',
+                        updated_at = :now
+                    WHERE CAST(:run_id AS text) IS NOT NULL
+                      AND id = CAST(:run_id AS text)
+                      AND conversation_id = :conversation_id
+                      AND status = 'running'
+                    RETURNING id
+                )
+                SELECT
+                    (SELECT count(*) FROM marker_write) AS marker_count,
+                    (SELECT count(*) FROM run_write) AS run_count
+                """
+_RESOLVED_MARKER_AND_RUN_STATUS_SQL = """
+                WITH marker_write AS (
+                    UPDATE conversation_markers
+                    SET state = 'resolved',
+                        resolved_at = :now,
+                        updated_at = :now
+                    WHERE id = :marker_id
+                      AND conversation_id = :conversation_id
+                      AND kind = :kind
+                      AND (state <> 'resolved' OR resolved_at IS NULL)
+                    RETURNING id
+                ),
+                run_write AS (
+                    UPDATE conversation_runs
+                    SET status = 'running',
+                        updated_at = :now
+                    WHERE CAST(:run_id AS text) IS NOT NULL
+                      AND id = CAST(:run_id AS text)
+                      AND conversation_id = :conversation_id
+                      AND status = 'waiting_for_user'
+                    RETURNING id
+                )
+                SELECT
+                    (SELECT count(*) FROM marker_write) AS marker_count,
+                    (SELECT count(*) FROM run_write) AS run_count
+                """
 
 
 async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
@@ -1503,72 +1594,7 @@ class ConversationService:
         db = await get_database()
         if marker_state == "active":
             marker_value = json_object_arg(value, "value")
-            stmt = text(
-                """
-                WITH marker_write AS (
-                    INSERT INTO conversation_markers (
-                        id,
-                        conversation_id,
-                        user_id,
-                        kind,
-                        state,
-                        source_type,
-                        source_id,
-                        value,
-                        created_at,
-                        updated_at,
-                        resolved_at
-                    )
-                    VALUES (
-                        :marker_id,
-                        :conversation_id,
-                        :user_id,
-                        :kind,
-                        'active',
-                        :source_type,
-                        :source_id,
-                        CAST(:value_json AS jsonb),
-                        :now,
-                        :now,
-                        NULL
-                    )
-                    ON CONFLICT (id) DO UPDATE SET
-                        conversation_id = EXCLUDED.conversation_id,
-                        user_id = EXCLUDED.user_id,
-                        kind = EXCLUDED.kind,
-                        state = 'active',
-                        source_type = EXCLUDED.source_type,
-                        source_id = EXCLUDED.source_id,
-                        value = EXCLUDED.value,
-                        updated_at = EXCLUDED.updated_at,
-                        resolved_at = NULL
-                    WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id
-                      AND conversation_markers.kind = EXCLUDED.kind
-                      AND (
-                          conversation_markers.user_id IS DISTINCT FROM EXCLUDED.user_id
-                          OR conversation_markers.state IS DISTINCT FROM 'active'
-                          OR conversation_markers.source_type IS DISTINCT FROM EXCLUDED.source_type
-                          OR conversation_markers.source_id IS DISTINCT FROM EXCLUDED.source_id
-                          OR conversation_markers.value IS DISTINCT FROM EXCLUDED.value
-                          OR conversation_markers.resolved_at IS NOT NULL
-                      )
-                    RETURNING id
-                ),
-                run_write AS (
-                    UPDATE conversation_runs
-                    SET status = 'waiting_for_user',
-                        updated_at = :now
-                    WHERE CAST(:run_id AS text) IS NOT NULL
-                      AND id = CAST(:run_id AS text)
-                      AND conversation_id = :conversation_id
-                      AND status = 'running'
-                    RETURNING id
-                )
-                SELECT
-                    (SELECT count(*) FROM marker_write) AS marker_count,
-                    (SELECT count(*) FROM run_write) AS run_count
-                """
-            )
+            stmt = text(_ACTIVE_MARKER_AND_RUN_STATUS_SQL)
             params = {
                 "marker_id": marker_id,
                 "conversation_id": conversation_id,
@@ -1581,34 +1607,7 @@ class ConversationService:
                 "run_id": run_id,
             }
         elif marker_state == "resolved":
-            stmt = text(
-                """
-                WITH marker_write AS (
-                    UPDATE conversation_markers
-                    SET state = 'resolved',
-                        resolved_at = :now,
-                        updated_at = :now
-                    WHERE id = :marker_id
-                      AND conversation_id = :conversation_id
-                      AND kind = :kind
-                      AND (state <> 'resolved' OR resolved_at IS NULL)
-                    RETURNING id
-                ),
-                run_write AS (
-                    UPDATE conversation_runs
-                    SET status = 'running',
-                        updated_at = :now
-                    WHERE CAST(:run_id AS text) IS NOT NULL
-                      AND id = CAST(:run_id AS text)
-                      AND conversation_id = :conversation_id
-                      AND status = 'waiting_for_user'
-                    RETURNING id
-                )
-                SELECT
-                    (SELECT count(*) FROM marker_write) AS marker_count,
-                    (SELECT count(*) FROM run_write) AS run_count
-                """
-            )
+            stmt = text(_RESOLVED_MARKER_AND_RUN_STATUS_SQL)
             params = {
                 "marker_id": marker_id,
                 "conversation_id": conversation_id,
