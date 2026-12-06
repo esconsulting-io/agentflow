@@ -30,7 +30,8 @@ not receipts. Do not run newly generated tools as part of authoring.
 - Tools: load tool-authoring. The creation API schema is authoritative; draft artifact fields may differ from
   registration fields. Preserve the exact executable argument contract and declare permissions explicitly.
 - Agents: compose configuration and existing authorized resources, not Python classes. Use exact resource IDs.
-  Omitted resource lists on creation use the new-agent template; explicit empty lists mean none. A definition
+  Omitted resource lists on creation use the new-agent template; explicit empty lists mean no optional selections.
+  Required baseline tools and resource loaders still converge; do not try removing required tools. A definition
   update is not a resource assignment operation: only send fields supported by the update schema.
   For an existing agent's tool/skill/artifact/KB selections or prompt composition, reuse read_settings and
   edit_settings with scope="agent" and its explicit agent_id. Read the supported paths and current values first;
@@ -43,7 +44,9 @@ not receipts. Do not run newly generated tools as part of authoring.
   and distinguish building from ready. It does not assign the KB to agents. Add sources only when requested.
 - Artifact types: load artifact-authoring for A2MDX. Reusable definitions differ from conversation instances;
   read_artifact/update_artifact edit instances, while resource tools maintain the reusable type.
-- Prompt blocks: use the existing placement and template contract. Custom agent instructions belong in blocks.
+- Prompt blocks: names use lowercase letters, digits and underscores, never hyphens. Target exact agent names
+  from the agent catalog, not display labels or IDs. Use the existing placement and template contract.
+  Custom agent instructions belong in blocks.
   Code-managed definitions retain their existing override and deletion restrictions.
 
 When a user asks to draft or design an agent, guardrail or knowledge base for review, emit draft_agent,

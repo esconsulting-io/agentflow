@@ -35,7 +35,6 @@ from app.endpoints.request_context import set_request_tool_context as _set_reque
 from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.settings import MAIN_AGENT_NAME
-from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy, set_tools
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database
@@ -111,18 +110,24 @@ def _not_editable(message: str) -> ApiError:
 
 
 def _validate_agent_names(value: Any, *, allow_empty: bool = False) -> list[str]:
-    AgentFactory.ensure_implementations_registered()
-    return validate_prompt_block_agents(
-        value,
-        known_agent_names=AgentFactory.list_implementations(),
-        allow_empty=allow_empty,
-    )
+    return validate_prompt_block_agents(value, allow_empty=allow_empty)
+
+
+async def _validate_tenant_agent_targets(names: list[str] | None) -> None:
+    if not names:
+        return
+    db = await get_database()
+    identities = await db.list_agent_identities()
+    try:
+        validate_prompt_block_agents(names, known_agent_names={name for _, name in identities})
+    except PromptBlockContractError as exc:
+        raise _invalid(str(exc)) from exc
 
 
 class PromptBlockCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str
+    name: str = Field(description="Lowercase letters, digits and underscores; must not start with a digit.")
     description: str = ""
     message: Literal["system", "user"] | None = None
     type: Literal["static", "dynamic"] = "static"
@@ -131,7 +136,13 @@ class PromptBlockCreateRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     order: int | None = None
     ttl: int | None = Field(default=None, ge=1, le=3600)
-    agents: list[str] | None = None
+    agents: list[str] | None = Field(
+        default=None,
+        description=(
+            "Exact active agent names, including tenant-created agents. "
+            "Omit to target all agents; empty is invalid on creation."
+        ),
+    )
     body: str
     available: bool = True
 
@@ -674,6 +685,7 @@ async def list_prompt_blocks(current_user: PromptBlockAdmin) -> list[PromptBlock
 )
 async def create_prompt_block(request: PromptBlockCreateRequest, current_user: PromptBlockAdmin) -> PromptBlockDetail:
     """Create a scoped fixed-text block or template, or a tenant override of a code-registered static block."""
+    await _validate_tenant_agent_targets(request.agents)
     owner_scope = catalog_creation_owner(current_user)
     reg = prompt_block_registry.get_block(request.name)
     if reg is not None and owner_scope is not None:
@@ -782,6 +794,7 @@ async def _update_prompt_block_impl(
 
     Returns the block's row afterwards; ``None`` when a code-registered block has no row and the update was empty.
     """
+    await _validate_tenant_agent_targets(request.agents)
     updates = _validated_update_payload(request)
     expected_revision = request.expected_revision
     _validate_body_payload(block_name, updates)

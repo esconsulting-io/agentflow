@@ -64,6 +64,9 @@ class _FakePromptBlockDB:
         # These tests own request validation; PG history tests own transaction behavior.
         yield SimpleNamespace(commit=AsyncMock())
 
+    async def list_agent_identities(self):
+        return [("qa-agent-id", "ChatCreatedAgent"), ("main-id", "MainAgent"), ("council-id", "ModelCouncilAgent")]
+
     async def list_prompt_blocks(
         self, agent_name: str | None = None, *, include_body: bool = True
     ) -> list[PromptBlockData]:
@@ -386,9 +389,6 @@ def test_prompt_block_update_rejects_malformed_agent_targets():
 
     with pytest.raises(ValidationError, match="duplicate agent name 'MainAgent'"):
         PromptBlockUpdateRequest(agents=["MainAgent", "MainAgent"])
-
-    with pytest.raises(ValidationError, match="unknown agent name 'TypoAgent'"):
-        PromptBlockUpdateRequest(agents=["TypoAgent"])
 
     with pytest.raises(ValidationError, match="agent alias 'all_agents' is not supported"):
         PromptBlockUpdateRequest(agents=["all_agents"])
@@ -878,3 +878,24 @@ async def test_creation_uses_authenticated_selected_scope(fake_db):
     result = await create_prompt_block(PromptBlockCreateRequest(name="hq_custom", body="HQ rules"), current_user=user)
     assert result.owner_scope == owner
     assert fake_db.rows["hq_custom"].owner_scope == owner
+
+
+async def test_prompt_targets_accept_tenant_created_agent_and_reject_unknown(fake_db):
+    created = await create_prompt_block(
+        PromptBlockCreateRequest(name="chat_created_target", body="Original.", agents=["ChatCreatedAgent"]),
+        current_user=_user(),
+    )
+    assert created.agents == ["ChatCreatedAgent"]
+    updated = await update_prompt_block(
+        "chat_created_target",
+        PromptBlockUpdateRequest(body="Edited.", agents=["ChatCreatedAgent"], expected_revision=created.revision),
+        current_user=_user(),
+    )
+    assert updated.body == "Edited."
+    assert updated.agents == ["ChatCreatedAgent"]
+    with pytest.raises(ApiError, match="unknown agent name"):
+        await create_prompt_block(
+            PromptBlockCreateRequest(name="invalid_target", body="Never saved.", agents=["UnknownAgent"]),
+            current_user=_user(),
+        )
+    assert "invalid_target" not in fake_db.rows
