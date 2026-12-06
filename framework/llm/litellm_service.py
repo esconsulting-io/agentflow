@@ -1881,7 +1881,7 @@ async def _await_stream_chunk(
     stream_iter: AsyncIterator[Any],
     *,
     model: str,
-    timeout: float,
+    timeout: float,  # noqa: ASYNC109  # ASYNC-1: per-chunk idle budget re-armed by the Responses heartbeat
     stage: str,
     responses_event_heartbeat: _ResponsesEventHeartbeat | None,
     provider_accepted: bool = False,
