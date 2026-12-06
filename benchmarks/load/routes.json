@@ -15,10 +15,12 @@
     "^/api/v1/documents/slide-preview$"
   ],
   "fixtures": {
+    "icon_asset_id": {"path": "/api/v1/icons", "items": "icons", "field": "id"},
     "attachment_metadata_id": {"path": "/api/v1/attachments?query=load-test-metadata.txt&limit=1", "items": "attachments", "field": "file_id"},
     "inventory_kb_id": {"path": "/api/v1/knowledge-bases?search=Load%20test%20source%20inventory", "field": "id"}
   },
   "path_params": [
+    {"pattern": "^/api/v1/icons/[^/]+/image$", "param": "asset_id", "fixture": "icon_asset_id"},
     {"pattern": "^/api/v1/attachments/[^/]+/metadata$", "param": "file_id", "fixture": "attachment_metadata_id"},
     {"pattern": "^/api/v1/evals/", "param": "question_set_id", "fixture": "question_set_id"},
     {"pattern": "^/api/v1/evals/", "param": "run_id", "fixture": "run_id"},

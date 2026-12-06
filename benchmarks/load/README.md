@@ -490,6 +490,11 @@ content, excerpt and download routes retain their separate coverage requirements
 The first local read-profile run measured one checkout per metadata request with
 all requests successful; it stays within the existing default budget.
 
+The seed reuses an existing tenant icon or uploads a small PNG through the icon API.
+Its `icon_asset_id` is recorded in the dataset manifest and discovered from `/api/v1/icons`,
+so `GET /api/v1/icons/{asset_id}/image` is measured against the default checkout budget.
+The image bytes live in PostgreSQL; no object-storage fixture or route exclusion is needed.
+
 The usage-metrics endpoint executes 29 queries for finite ranges: 28 dashboard queries plus
 one aggregate query for all four previous-period headline comparisons. This count is independent
 of returned users, agents and events; query concurrency is capped at four. Managed tenant admission

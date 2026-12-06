@@ -121,6 +121,25 @@ async def seed_source_inventory() -> str:
     return kb.id
 
 
+async def seed_icon(client: httpx.AsyncClient) -> str:
+    """Keep one real, database-backed PNG available for the icon image read."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    icons = (await client.get("/api/v1/icons")).raise_for_status().json()["icons"]
+    if icons:
+        return icons[0]["id"]
+    png = BytesIO()
+    Image.new("RGBA", (64, 64), (37, 99, 235, 255)).save(png, format="PNG")
+    response = await client.post(
+        "/api/v1/icons",
+        data={"name": "Load test icon"},
+        files={"file": ("load-test-icon.png", png.getvalue(), "image/png")},
+    )
+    return response.raise_for_status().json()["id"]
+
+
 async def seed_attachment_metadata(client: httpx.AsyncClient) -> str:
     """Seed display metadata only; the load profile does not read object storage."""
     from framework.attachments import save_attachment_metadata
@@ -220,6 +239,7 @@ async def seed(
         agents = (await client.get("/api/v1/agents")).raise_for_status().json()
         agent_id = next(agent["id"] for agent in agents if agent["name"] == agent_name)
         evaluation_reads = await seed_evaluation_reads(agent_id) if local_fixtures else None
+        icon_asset_id = await seed_icon(client)
         present = await existing_titles(client)
         # Conversations run their turns side by side; a conversation's own turns run in order.
         # Kept under the per-user stream cap (MAX_SSE_CONNECTIONS_PER_USER, default 10).
@@ -266,6 +286,7 @@ async def seed(
         "budget_authority": "enrolled",
         "source_inventory_kb_id": inventory_kb_id,
         "attachment_metadata_id": attachment_metadata_id,
+        "icon_asset_id": icon_asset_id,
     }
 
 
