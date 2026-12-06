@@ -37,8 +37,14 @@ not receipts. Do not run newly generated tools as part of authoring.
   edit_settings with scope="agent" and its explicit agent_id. Read the supported paths and current values first;
   preserve other selections. edit_settings obtains approval and enforces dependency/revision requirements.
 - Guardrails: author supported LLM policy/configuration, not new enforcement code. Read available_models from
-  the guardrail catalog before choosing a model. Catalog policy and per-agent snapshots are
-  different objects. Do not claim a catalog edit rewrites an agent instance.
+  the guardrail catalog before choosing a model. State what content the chosen stage evaluates, the trigger,
+  relevant exceptions and whether conversation context matters. When the requirement is literal matching,
+  specify case sensitivity and substring versus whole-value matching; do not invent matching rules for semantic policies.
+  Make context-based exceptions explicit rather than leaving the evaluator to infer them.
+  Validate behavior with should-block and should-allow examples plus relevant boundary cases against the active
+  agent assignment. A successful model probe checks verdict compatibility, not policy accuracy; LLM evaluation
+  does not guarantee deterministic enforcement. Catalog policy and per-agent snapshots are different objects.
+  Do not claim a catalog edit rewrites an agent instance or that untested behavior has been verified.
 - Knowledge bases: use real website URLs or exact uploaded chat attachment file_ids. Never invent files or
   generate source material to replace a missing upload. Creation queues ingestion; report the returned job ID
   and distinguish building from ready. It does not assign the KB to agents. Add sources only when requested.

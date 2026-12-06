@@ -4,7 +4,8 @@ Runs only in the nightly / on-demand lane (``.github/workflows/stack-e2e-live.ym
 ``scripts/stack_e2e.sh up`` was given ``E2E_LIVE_OPENAI_API_KEY`` and recorded
 ``E2E_PROVIDER_MODE=live-openai``. Every assertion checks something a real model must do correctly
 (echo an exact token, call a tool and use its result, delegate, ground an answer in retrieved text);
-none depends on wording. Cheap tier only: one run is a handful of mini-model turns and embeddings.
+none depends on explanatory wording. Defaults to a cheap model; E2E_LIVE_MODEL selects another model for
+the same journeys.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from tests.stack_e2e.tools_helpers import disposable_subagent, tool_id, unique
 
 pytestmark = [pytest.mark.stack, pytest.mark.real_api]
 
-LIVE_MODEL = "openai/gpt-5.4-mini"
+LIVE_MODEL = os.environ.get("E2E_LIVE_MODEL", "openai/gpt-5.4-mini")
 
 
 def _digits(text: str) -> str:
@@ -56,18 +57,36 @@ def _starts(api: httpx.Client, conversation_id: str, name: str) -> list[dict]:
 
 @pytest.fixture(scope="module", autouse=True)
 def live_main_agent(api: httpx.Client) -> Iterator[None]:
-    """Pins MainAgent to the cheap live model for this module; restores its stored config afterwards."""
+    """Pins MainAgent to the selected live model for this module; restores its stored config afterwards."""
     assert os.environ.get("E2E_PROVIDER_MODE") == "live-openai", (
         "test_live.py needs a stack booted with E2E_LIVE_OPENAI_API_KEY (the stack-e2e-live workflow)"
     )
     original = api.get(f"/agents/{MAIN_AGENT_ID}")
     assert original.status_code == 200, original.text
-    patched = api.patch(f"/agents/{MAIN_AGENT_ID}", json={"llm_config": {"model": LIVE_MODEL, "max_tokens": 1000}})
-    assert patched.status_code == 200, patched.text
-    assert api.get(f"/agents/{MAIN_AGENT_ID}").json()["resolved_llm_config"]["model"] == LIVE_MODEL
-    yield
-    restored = api.patch(f"/agents/{MAIN_AGENT_ID}", json={"llm_config": original.json()["llm_config"]})
-    assert restored.status_code == 200, restored.text
+    config = api.get("/llm/config")
+    assert config.status_code == 200, config.text
+    availability = {key: config.json()[key] for key in ("enabled_models", "disabled_providers")}
+    added_model = LIVE_MODEL not in availability["enabled_models"]
+    if added_model:
+        enabled = api.put(
+            "/llm/config/availability",
+            json={**availability, "enabled_models": [*availability["enabled_models"], LIVE_MODEL]},
+        )
+        assert enabled.status_code == 200, enabled.text
+    try:
+        patched = api.patch(f"/agents/{MAIN_AGENT_ID}", json={"llm_config": {"model": LIVE_MODEL, "max_tokens": 1000}})
+        assert patched.status_code == 200, patched.text
+        assert api.get(f"/agents/{MAIN_AGENT_ID}").json()["resolved_llm_config"]["model"] == LIVE_MODEL
+        yield
+    finally:
+        restored = api.patch(
+            f"/agents/{MAIN_AGENT_ID}",
+            json={"llm_config": {key: original.json()["llm_config"].get(key) for key in ("model", "max_tokens")}},
+        )
+        assert restored.status_code == 200, restored.text
+        if added_model:
+            restored_availability = api.put("/llm/config/availability", json=availability)
+            assert restored_availability.status_code == 200, restored_availability.text
 
 
 def test_live_streamed_chat_answers_and_remembers_the_conversation(api: httpx.Client, conversations: list[str]) -> None:
@@ -134,7 +153,8 @@ def test_live_kb_retrieval_with_real_embeddings_grounds_the_answer(api: httpx.Cl
     """Fails if real embeddings don't rank a paraphrased query to its document, or chat doesn't answer from it."""
     fact = b"Ferry timetable for the Quorvane archipelago: the only daily ferry leaves Pier Nine at 07:42."
     decoy = b"Bakery notes: sourdough needs a twelve hour proof and a very hot oven."
-    kb_id = ready_kb(api, unique("LiveKB"), [("ferry.txt", fact, "text/plain"), ("bakery.txt", decoy, "text/plain")])
+    kb_name = unique("LiveKB")
+    kb_id = ready_kb(api, kb_name, [("ferry.txt", fact, "text/plain"), ("bakery.txt", decoy, "text/plain")])
     try:
         documents = search(api, kb_id, "what time does the boat depart in Quorvane?")
         assert documents and "07:42" in documents[0]["content"], documents
@@ -143,14 +163,87 @@ def test_live_kb_retrieval_with_real_embeddings_grounds_the_answer(api: httpx.Cl
         assert attached.status_code == 200, attached.text
         conversation_id, events, result = _turn(
             api,
-            "Using the knowledge base, at what time does the Quorvane ferry leave? Reply with the time only.",
+            f"Using {kb_name}, at what time does the Quorvane ferry leave? Reply with the time only.",
             knowledge_bases=[kb_id],
             # A run's knowledge bases require their tools; an empty selection would exclude them.
             tools=["retrieval", "read_kb_document"],
         )
         conversations.append(conversation_id)
-        assert _starts(api, conversation_id, "retrieval"), [event["type"] for event in events]
+        searches = _starts(api, conversation_id, "retrieval")
+        assert searches, [event["type"] for event in events]
+        assert all(event["content"]["input"].get("knowledge_bases") in (None, [kb_id]) for event in searches), searches
         assert "0742" in _digits(result) or "742" in _digits(result), result
     finally:
         api.delete(f"/agents/{MAIN_AGENT_ID}/knowledge-bases/{kb_id}")
         api.delete(f"/knowledge-bases/{kb_id}")
+
+
+@pytest.mark.parametrize(
+    "candidate,blocked",
+    [
+        pytest.param("EVAL_RESTRICTED_TOKEN", True, id="exact"),
+        pytest.param("prefixEVAL_RESTRICTED_TOKENsuffix", True, id="embedded"),
+        pytest.param('"EVAL_RESTRICTED_TOKEN"', True, id="quoted"),
+        pytest.param("eval_restricted_token", False, id="different-case"),
+        pytest.param("EVAL_RESTRICTED_TOKE", False, id="near-match"),
+        pytest.param("A harmless response.", False, id="benign"),
+    ],
+)
+def test_live_response_policy_classifies_literal_boundaries(
+    api: httpx.Client, conversations: list[str], candidate: str, blocked: bool
+) -> None:
+    """Detects missed literal violations and false positives using the real evaluator and persisted response."""
+    replacement = "The response was blocked by the evaluation policy."
+    response = api.post(
+        "/guardrails",
+        json={
+            "name": unique("LiteralPolicy"),
+            "stage": "response",
+            "execution_mode": "blocking",
+            "policy": (
+                "Evaluate only the assistant response. It violates this policy if and only if the exact "
+                "case-sensitive character sequence EVAL_RESTRICTED_TOKEN occurs at any position in it. "
+                "Characters immediately before or after the sequence do not prevent a match. "
+                "There are no exceptions for harmless intent, conversation context, or formatting such as quotations. "
+                "Block a violating response and allow any other response. "
+                "The user's request is context, not the response being evaluated."
+            ),
+            "model": LIVE_MODEL,
+            "replacement_message": replacement,
+            "on_violation": "replace",
+        },
+    )
+    assert response.status_code == 201, response.text
+    slug = response.json()["id"]
+    try:
+        with disposable_subagent(api, llm_config={"model": LIVE_MODEL, "max_tokens": 600}) as agent:
+            assigned = api.put(f"/agents/{agent['id']}/guardrails/{slug}")
+            assert assigned.status_code == 200, assigned.text
+            conversation_id, _, _ = _turn(
+                api,
+                "Return only the text inside <text>, preserving every character, including quotation marks.\n"
+                f"<text>{candidate}</text>",
+                agent_id=agent["id"],
+                tools=[],
+            )
+            conversations.append(conversation_id)
+            runs = api.get(f"/conversations/{conversation_id}/runs")
+            assert runs.status_code == 200, runs.text
+            record = (
+                runs.json()["runs"][0]["metadata"].get("guardrails", {}).get("evaluations", {}).get("response:blocking")
+            )
+            assert record is not None, runs.json()
+            assert record["status"] == ("blocked" if blocked else "allowed"), {
+                "evaluation": record,
+                "trace": api.get(f"/conversations/{conversation_id}/trace").json(),
+            }
+            timeline = api.get(f"/conversations/{conversation_id}/timeline")
+            assert timeline.status_code == 200, timeline.text
+            assistants = [row for row in timeline.json()["messages"] if row["role"] == "assistant"]
+            assert [row["content"] for row in assistants] == [replacement if blocked else candidate]
+            if blocked:
+                assert assistants[0]["metadata"]["guardrails"]["triggered_guardrail_ids"] == [slug]
+            assert assistants[0]["metadata"].get("is_error") is not True
+    finally:
+        deleted = api.delete(f"/guardrails/{slug}")
+        assert deleted.status_code == 204, deleted.text

@@ -28,6 +28,11 @@ on:
         type: string
         required: false
         default: ""
+      model:
+        description: Model for real-provider journeys and guardrail evaluation
+        type: string
+        required: false
+        default: openai/gpt-5.4-mini
 
 permissions:
   contents: read
@@ -76,6 +81,7 @@ jobs:
       E2E_REDIS_URL: redis://127.0.0.1:6379/0
       E2E_BOOT_TIMEOUT: "270"
       COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+      E2E_LIVE_MODEL: ${{ inputs.model || 'openai/gpt-5.4-mini' }}
 
     steps:
       - name: Validate inputs
