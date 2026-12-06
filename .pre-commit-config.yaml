@@ -100,6 +100,13 @@ repos:
         pass_filenames: false
         files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools)/.*\.py|main\.py|scripts/check_ratchet\.py|verification/ratchet_baseline\.json)$
 
+      - id: check-migrations
+        name: Lint migrations above the frozen watermark (MIG-2 to MIG-5)
+        entry: python scripts/check_migrations.py
+        language: python
+        pass_filenames: true
+        files: ^migrations/versions/.*\.py$
+
       - id: check-database-test-boundaries
         name: Keep database test doubles in their consumers
         entry: python scripts/check_database_test_boundaries.py

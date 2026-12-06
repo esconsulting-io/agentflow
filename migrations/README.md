@@ -24,6 +24,22 @@ Migrations are numbered sequentially starting at `0001_baseline_schema.py`.
 Each revision has exactly one parent, so `alembic heads` should return a
 single head in normal operation.
 
+Create a revision with `make db-new-migration MSG="..."`. It numbers the new
+revision after the single head and names the file after the revision id
+(`NNNN_<slug>.py`).
+
+Revisions above `0453` are linted by `scripts/check_migrations.py` (CI lint
+and pre-commit): file name equals the revision id, one string `down_revision`,
+a `downgrade()` that inverts the revision or raises
+`IrreversibleMigration(reason)` (`migrations/irreversible.py`), indexes on
+existing tables built with `migrations/online_index_v1.py`, no
+`lock_timeout`/`statement_timeout` settings, no `framework`/`app`/`config`/
+`tools` imports, and no single-statement `UPDATE`/`DELETE` of
+`conversation_parts`, `conversations`, `llm_usage_events` or `kb_chunks`.
+A justified exception carries `# migration-lint: allow <RULE> <reason>` on the
+reported line. `irreversible.py` and `online_index_v1.py` are imported by
+revisions, so they are append-only: a change ships as a new `_v2` module.
+
 ## Multi-head resolution
 
 Two migrations both start with `0018_`:

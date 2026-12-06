@@ -101,6 +101,8 @@ jobs:
         run: uv run python scripts/check_icon_contract.py
       - name: Keep runtime schema changes in migrations
         run: python scripts/check_runtime_ddl.py
+      - name: Lint migrations above the frozen watermark
+        run: python scripts/check_migrations.py
       - name: Keep database test doubles in their consumers
         run: python scripts/check_database_test_boundaries.py
       - name: Code-quality ratchet (violation counts only shrink)

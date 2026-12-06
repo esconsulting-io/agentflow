@@ -2,12 +2,11 @@
 """
 Create Alembic migrations with the repo's numbered revision ID convention.
 
-This repo has historically used revision IDs like:
-  037_make_attachment_conversation_nullable
-
-Alembic does not auto-increment that format by itself, so this helper:
-- Finds the highest numeric prefix in existing revision IDs
-- Creates the next revision using `alembic revision --rev-id NNN_<slug> -m "<message>"`
+Revision IDs and file names are ``NNNN_<slug>`` (e.g. ``0453_resource_author``). Alembic does not
+auto-increment that format by itself, so this helper:
+- Finds the single Alembic head and numbers the new revision after it
+- Creates it with `alembic revision --rev-id NNNN_<slug> --head <head> -m "<message>"`, so the file name is the
+  revision id (scripts/check_migrations.py enforces both above the watermark)
 
 Usage:
   uv run python scripts/new_migration.py "rename artifact types"
@@ -19,6 +18,7 @@ import argparse
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS_DIR = ROOT / "migrations" / "versions"
@@ -32,36 +32,42 @@ def _slugify(message: str) -> str:
     return msg or "migration"
 
 
-def _next_revision_prefix() -> str:
-    max_n = 0
-    if VERSIONS_DIR.exists():
-        for path in VERSIONS_DIR.glob("*.py"):
-            name = path.stem  # e.g. "037_make_attachment..."
-            m = re.match(r"^(\d{3})_", name)
-            if not m:
-                continue
-            try:
-                n = int(m.group(1))
-            except ValueError:
-                continue
-            max_n = max(max_n, n)
-    return f"{max_n + 1:03d}"
+def _single_head() -> str:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    heads = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_heads()
+    if len(heads) != 1:
+        raise SystemExit(f"expected one Alembic head, found {sorted(heads)}; merge them first (make db-heads)")
+    return heads[0]
+
+
+def _next_revision_prefix(head: str) -> str:
+    match = re.match(r"^(\d{4})_", head)
+    if match is None:
+        raise SystemExit(f"head revision {head!r} does not start with a 4-digit number")
+    taken = {path.stem[:4] for path in VERSIONS_DIR.glob("*.py")}
+    number = int(match.group(1)) + 1
+    while f"{number:04d}" in taken:
+        number += 1
+    return f"{number:04d}"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="new_migration.py",
-        description="Create an Alembic migration with numbered revision ID (NNN_slug).",
+        description="Create an Alembic migration with numbered revision ID (NNNN_slug).",
     )
     parser.add_argument("message", nargs="+", help='Migration message, e.g. "add artifacts table"')
     args = parser.parse_args()
 
     message = " ".join(args.message).strip()
     slug = _slugify(message)
-    prefix = _next_revision_prefix()
+    head = _single_head()
+    prefix = _next_revision_prefix(head)
     rev_id = f"{prefix}_{slug}"
 
-    cmd = ["alembic", "revision", "--rev-id", rev_id, "-m", message]
+    cmd = [sys.executable, "-m", "alembic", "revision", "--rev-id", rev_id, "--head", head, "-m", message]
     print(f"Creating migration: {rev_id}")
     result = subprocess.run(cmd, cwd=str(ROOT))
     return int(result.returncode)
