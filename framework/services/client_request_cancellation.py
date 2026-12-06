@@ -32,7 +32,7 @@ from framework.database.migration_models import (
 from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.identity.principal import parse_canonical_principal_id
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.plugins.contracts import ScopeRef
@@ -290,25 +290,16 @@ async def record_client_request_producer_drained(admission: ClientRequestAdmissi
         await session.commit()
 
 
-async def cancel_client_request_scope(
+async def _record_client_request_stop(
+    principal: AuthenticatedPrincipal,
+    current_scope: ClientRequestScope,
     *,
-    client_call_id: str,
     scope_id: str,
+    client_call_id: str,
     execution_principal_id: str,
     authority: Literal["owner", "tenant_admin"],
-    after_admission_id: UUID | None = None,
-) -> ClientRequestCancellationReceipt:
-    """Suppress admission, then advance one bounded pass over actual producers.
-
-    The signed HTTP admin guard supplies authority. The prepared scope and
-    principal are preconditions, never permission or namespace suggestions.
-    A cursor advances scanned admissions, never asserts an atomic drain. The
-    caller starts another pass after the last page while confirmed is false.
-    """
-    principal = get_auth_principal()
-    current_scope = current_client_request_scope(client_call_id)
-    if principal is None or authority not in {"owner", "tenant_admin"}:
-        raise PermissionError("Client-request Stop requires authenticated cancellation authority")
+) -> tuple[ClientRequestScope, PrincipalRef]:
+    """Lock the prepared fence in the authorized namespace and commit its Stop suppression."""
     async with get_async_session() as session:
         fence = await session.scalar(
             sa.select(ClientRequestCancellationFence)
@@ -349,6 +340,288 @@ async def cancel_client_request_scope(
         # Release suppression before touching jobs or delivering cancellation.
         # Admission uses conversation -> fence, so Stop never inverts that lock order.
         await session.commit()
+    return scope, execution_actor
+
+
+async def _suppress_admitted_client_runs(
+    session: AsyncSession, scope: ClientRequestScope, rows: list[ClientRequestExecutionAdmission]
+) -> None:
+    """Revoke writers and mark background cancellation on the actual runs behind saved admissions."""
+    # Resolve only actual saved admission coordinates. A prepared fence
+    # without a matching server run remains suppression, never a guessed run.
+    admitted_runs = (
+        (
+            await session.execute(
+                sa.text("""
+                    SELECT admission.id AS admission_id, run.id AS run_id, run.conversation_id
+                    FROM client_request_execution_admissions admission
+                    JOIN client_request_cancellation_fences fence ON fence.id=admission.fence_id
+                    JOIN conversation_runs run ON run.conversation_id=admission.conversation_id
+                      AND run.root_call_id=admission.root_call_id AND run.user_id=fence.user_id
+                      AND run.extra_metadata->>'agent_id'=admission.agent_id
+                    JOIN conversations conversation ON conversation.id=run.conversation_id
+                    WHERE admission.id=ANY(CAST(:admission_ids AS uuid[])) AND fence.id=:fence_id
+                      AND fence.user_id=:user_id AND fence.tenant_id=:tenant_id
+                      AND fence.scope_partition_key IS NOT DISTINCT FROM CAST(:partition AS text)
+                      AND conversation.scope_partition_key IS NOT DISTINCT FROM fence.scope_partition_key
+                      AND fence.authorization_scope_path=CAST(:scope_path AS jsonb)
+                """),
+                {
+                    "admission_ids": [str(row.id) for row in rows],
+                    "fence_id": scope.fence_id,
+                    "user_id": scope.user_id,
+                    "tenant_id": scope.tenant_id,
+                    "partition": scope.scope_partition_key,
+                    "scope_path": json.dumps([ref.model_dump(mode="json") for ref in scope.authorization_scope_path]),
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if len({row["admission_id"] for row in admitted_runs}) != len(admitted_runs):
+        raise PermissionError("Saved admission matches more than one actual run")
+    pairs = sorted({(row["conversation_id"], row["run_id"]) for row in admitted_runs})
+    await revoke_run_writers_in_session(session, pairs)
+    if pairs:
+        await session.execute(
+            sa.text("""
+                        UPDATE conversation_runs run SET extra_metadata=jsonb_set(
+                            run.extra_metadata, '{background_cancelled}', 'true'::jsonb)
+                        FROM jsonb_to_recordset(CAST(:pairs AS jsonb)) selected(conversation_id text, run_id text)
+                        WHERE run.id=selected.run_id AND run.conversation_id=selected.conversation_id
+                    """),
+            {
+                "pairs": json.dumps(
+                    [{"conversation_id": conversation_id, "run_id": run_id} for conversation_id, run_id in pairs]
+                )
+            },
+        )
+
+
+async def _load_prior_client_stop_jobs(
+    session: AsyncSession, scope: ClientRequestScope, rows: list[ClientRequestExecutionAdmission]
+) -> dict[Any, BatchJob]:
+    prior_ids = [row.stop_job_id for row in rows if row.stop_job_id is not None]
+    return (
+        {
+            job.id: job
+            for job in (
+                await session.scalars(
+                    sa.select(BatchJob)
+                    .where(
+                        BatchJob.id.in_(prior_ids),
+                        BatchJob.created_by_user_id == scope.user_id,
+                        BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
+                        BatchJob.job_metadata["operation"].astext == SUBTREE_CANCELLATION_OPERATION,
+                    )
+                    .order_by(BatchJob.id)
+                )
+            ).all()
+        }
+        if prior_ids
+        else {}
+    )
+
+
+def _plan_client_request_stops(
+    rows: list[ClientRequestExecutionAdmission],
+    scope: ClientRequestScope,
+    prior_jobs: dict[Any, BatchJob],
+    *,
+    stop_ids: dict[UUID, str],
+    expected_configs: dict[UUID, dict[str, Any]],
+) -> tuple[list[RetainedRootStop], list[UUID], bool]:
+    """Fill reusable Stop links and expected configs; return new Stops to reserve and whether any row is unknown."""
+    unknown = False
+    new_stops: list[RetainedRootStop] = []
+    new_admissions: list[UUID] = []
+    for row in rows:
+        if row.execution_started_at is None:
+            # Only the actual producer's closed cleanup can prove this
+            # admission never crossed its executable-effect boundary.
+            if row.stop_job_id is not None:
+                unknown = True
+            continue
+        root_scope = RootCancellationScope(
+            root_call_id=row.root_call_id,
+            agent_id=row.agent_id,
+            scope_partition_key=scope.scope_partition_key,
+        )
+        source = AdmissionCancellationSource(kind="client_request_admission", admission_id=str(row.id))
+        expected_configs[row.id] = {
+            "background_auth_mode": "internal_proxy",
+            "conversation_id": row.conversation_id,
+            "parent_call_id": row.root_call_id,
+            "root_scope": root_scope.model_dump(),
+            "scope_source": source.model_dump(),
+        }
+        if row.stop_job_id is not None:
+            prior = prior_jobs.get(row.stop_job_id)
+            if (
+                prior is None
+                or not isinstance(prior.job_metadata, dict)
+                or prior.job_metadata.get("config") != expected_configs[row.id]
+            ):
+                unknown = True
+                continue
+            stop_ids[row.id] = prior.id
+            if prior.status not in {"failed", "cancelled"}:
+                continue
+        new_stops.append(
+            RetainedRootStop(
+                conversation_id=row.conversation_id,
+                root_scope=root_scope,
+                source=source,
+                retry_of_job_id=row.stop_job_id,
+            )
+        )
+        new_admissions.append(row.id)
+    return new_stops, new_admissions, unknown
+
+
+async def _link_new_client_request_stops(
+    session: AsyncSession,
+    scope: ClientRequestScope,
+    new_stops: list[RetainedRootStop],
+    new_admissions: list[UUID],
+    stop_ids: dict[UUID, str],
+) -> None:
+    admission = ClientRequestExecutionAdmission
+    reserved = await enqueue_retained_root_stops_in_session(
+        session, tenant_id=scope.tenant_id, user_id=scope.user_id, stops=new_stops
+    )
+    links = [(admission_id, job_id) for admission_id, (job_id, _payload) in zip(new_admissions, reserved, strict=True)]
+    stop_ids.update(links)
+    linked = sa.values(sa.column("id", sa.Uuid()), sa.column("stop_job_id", sa.String())).data(links).alias("linked")
+    await session.execute(
+        sa.update(admission)
+        .where(admission.fence_id == scope.fence_id, admission.id == linked.c.id)
+        .values(stop_job_id=linked.c.stop_job_id)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def _deliver_client_request_stops(
+    rows: list[ClientRequestExecutionAdmission], scope: ClientRequestScope
+) -> tuple[set[UUID], bool]:
+    """Signal each admitted root; return the admissions proven inactive and whether delivery is unknown."""
+    unknown = False
+    inactive_ids: set[UUID] = set()
+    if not config_settings.REDIS_URL:
+        unknown = bool(rows)
+    else:
+        for row in rows:
+            if not await deliver_call_cancellation(row.root_call_id, tenant=scope.tenant_id, user_id=scope.user_id):
+                unknown = True
+                continue
+            try:
+                if await wait_for_call_inactive(row.root_call_id, timeout=0, require_visibility=True):
+                    inactive_ids.add(row.id)
+            except OperationCancelled:
+                unknown = True
+    return inactive_ids, unknown
+
+
+def _proven_client_request_stops(
+    rows: list[ClientRequestExecutionAdmission],
+    inactive_ids: set[UUID],
+    *,
+    stop_ids: dict[UUID, str],
+    outcomes: dict[str, Any],
+    expected_configs: dict[UUID, dict[str, Any]],
+) -> tuple[list[tuple[UUID, str | None]], bool]:
+    """Admissions whose drain and exact Stop outcome are proven, and whether any proof is unknown."""
+    unknown = False
+    proven: list[tuple[UUID, str | None]] = []
+    for row in rows:
+        if row.id not in inactive_ids:
+            continue
+        if row.execution_started_at is None:
+            if row.stop_job_id is None:
+                proven.append((row.id, None))
+            continue
+        if row.drained_at is None and row.producer_recovered_at is None:
+            continue
+        stop_id = stop_ids.get(row.id)
+        outcome = outcomes.get(stop_id)
+        if outcome is None:
+            unknown = True
+            continue
+        metadata = outcome["metadata"]
+        if not isinstance(metadata, dict) or metadata.get("config") != expected_configs[row.id]:
+            unknown = True
+        elif outcome["status"] == "completed":
+            if outcome["item_count"] == 1 and outcome["completed_count"] == 1:
+                proven.append((row.id, stop_id))
+            else:
+                unknown = True
+        elif outcome["status"] not in {"queued", "processing"}:
+            unknown = True
+    return proven, unknown
+
+
+async def _confirm_proven_client_request_stops(
+    session: AsyncSession, scope: ClientRequestScope, proven: list[tuple[UUID, str | None]]
+) -> None:
+    admission = ClientRequestExecutionAdmission
+    proof = sa.values(sa.column("id", sa.Uuid()), sa.column("stop_job_id", sa.String())).data(proven).alias("proof")
+    await session.execute(
+        sa.update(admission)
+        .where(
+            admission.fence_id == scope.fence_id,
+            admission.id == proof.c.id,
+            admission.stop_job_id.is_not_distinct_from(proof.c.stop_job_id),
+            sa.or_(
+                admission.execution_started_at.is_(None),
+                admission.drained_at.is_not(None),
+                admission.producer_recovered_at.is_not(None),
+            ),
+            admission.stop_confirmed_at.is_(None),
+        )
+        .values(
+            stop_confirmed_at=sa.func.now(),
+            # A closed admission that never began cannot cross the
+            # executable fence later. Its missing finalizer is not a drain.
+            producer_recovered_at=sa.case(
+                (
+                    admission.drained_at.is_(None),
+                    sa.func.coalesce(admission.producer_recovered_at, sa.func.now()),
+                ),
+                else_=admission.producer_recovered_at,
+            ),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def cancel_client_request_scope(
+    *,
+    client_call_id: str,
+    scope_id: str,
+    execution_principal_id: str,
+    authority: Literal["owner", "tenant_admin"],
+    after_admission_id: UUID | None = None,
+) -> ClientRequestCancellationReceipt:
+    """Suppress admission, then advance one bounded pass over actual producers.
+
+    The signed HTTP admin guard supplies authority. The prepared scope and
+    principal are preconditions, never permission or namespace suggestions.
+    A cursor advances scanned admissions, never asserts an atomic drain. The
+    caller starts another pass after the last page while confirmed is false.
+    """
+    principal = get_auth_principal()
+    current_scope = current_client_request_scope(client_call_id)
+    if principal is None or authority not in {"owner", "tenant_admin"}:
+        raise PermissionError("Client-request Stop requires authenticated cancellation authority")
+    scope, execution_actor = await _record_client_request_stop(
+        principal,
+        current_scope,
+        scope_id=scope_id,
+        client_call_id=client_call_id,
+        execution_principal_id=execution_principal_id,
+        authority=authority,
+    )
 
     logger.info(
         "Durable client-request Stop requested",
@@ -379,221 +652,32 @@ async def cancel_client_request_scope(
         )
         rows = scanned[:_STOP_PAGE_SIZE]
         next_id = str(rows[-1].id) if len(scanned) > _STOP_PAGE_SIZE else None
-        # Resolve only actual saved admission coordinates. A prepared fence
-        # without a matching server run remains suppression, never a guessed run.
         if rows:
-            admitted_runs = (
-                (
-                    await session.execute(
-                        sa.text("""
-                    SELECT admission.id AS admission_id, run.id AS run_id, run.conversation_id
-                    FROM client_request_execution_admissions admission
-                    JOIN client_request_cancellation_fences fence ON fence.id=admission.fence_id
-                    JOIN conversation_runs run ON run.conversation_id=admission.conversation_id
-                      AND run.root_call_id=admission.root_call_id AND run.user_id=fence.user_id
-                      AND run.extra_metadata->>'agent_id'=admission.agent_id
-                    JOIN conversations conversation ON conversation.id=run.conversation_id
-                    WHERE admission.id=ANY(CAST(:admission_ids AS uuid[])) AND fence.id=:fence_id
-                      AND fence.user_id=:user_id AND fence.tenant_id=:tenant_id
-                      AND fence.scope_partition_key IS NOT DISTINCT FROM CAST(:partition AS text)
-                      AND conversation.scope_partition_key IS NOT DISTINCT FROM fence.scope_partition_key
-                      AND fence.authorization_scope_path=CAST(:scope_path AS jsonb)
-                """),
-                        {
-                            "admission_ids": [str(row.id) for row in rows],
-                            "fence_id": scope.fence_id,
-                            "user_id": scope.user_id,
-                            "tenant_id": scope.tenant_id,
-                            "partition": scope.scope_partition_key,
-                            "scope_path": json.dumps(
-                                [ref.model_dump(mode="json") for ref in scope.authorization_scope_path]
-                            ),
-                        },
-                    )
-                )
-                .mappings()
-                .all()
-            )
-            if len({row["admission_id"] for row in admitted_runs}) != len(admitted_runs):
-                raise PermissionError("Saved admission matches more than one actual run")
-            pairs = sorted({(row["conversation_id"], row["run_id"]) for row in admitted_runs})
-            await revoke_run_writers_in_session(session, pairs)
-            if pairs:
-                await session.execute(
-                    sa.text("""
-                        UPDATE conversation_runs run SET extra_metadata=jsonb_set(
-                            run.extra_metadata, '{background_cancelled}', 'true'::jsonb)
-                        FROM jsonb_to_recordset(CAST(:pairs AS jsonb)) selected(conversation_id text, run_id text)
-                        WHERE run.id=selected.run_id AND run.conversation_id=selected.conversation_id
-                    """),
-                    {
-                        "pairs": json.dumps(
-                            [
-                                {"conversation_id": conversation_id, "run_id": run_id}
-                                for conversation_id, run_id in pairs
-                            ]
-                        )
-                    },
-                )
-        prior_ids = [row.stop_job_id for row in rows if row.stop_job_id is not None]
-        prior_jobs = (
-            {
-                job.id: job
-                for job in (
-                    await session.scalars(
-                        sa.select(BatchJob)
-                        .where(
-                            BatchJob.id.in_(prior_ids),
-                            BatchJob.created_by_user_id == scope.user_id,
-                            BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
-                            BatchJob.job_metadata["operation"].astext == SUBTREE_CANCELLATION_OPERATION,
-                        )
-                        .order_by(BatchJob.id)
-                    )
-                ).all()
-            }
-            if prior_ids
-            else {}
+            await _suppress_admitted_client_runs(session, scope, rows)
+        prior_jobs = await _load_prior_client_stop_jobs(session, scope, rows)
+        new_stops, new_admissions, plan_unknown = _plan_client_request_stops(
+            rows, scope, prior_jobs, stop_ids=stop_ids, expected_configs=expected_configs
         )
-        new_stops: list[RetainedRootStop] = []
-        new_admissions: list[UUID] = []
-        for row in rows:
-            if row.execution_started_at is None:
-                # Only the actual producer's closed cleanup can prove this
-                # admission never crossed its executable-effect boundary.
-                if row.stop_job_id is not None:
-                    unknown = True
-                continue
-            root_scope = RootCancellationScope(
-                root_call_id=row.root_call_id,
-                agent_id=row.agent_id,
-                scope_partition_key=scope.scope_partition_key,
-            )
-            source = AdmissionCancellationSource(kind="client_request_admission", admission_id=str(row.id))
-            expected_configs[row.id] = {
-                "background_auth_mode": "internal_proxy",
-                "conversation_id": row.conversation_id,
-                "parent_call_id": row.root_call_id,
-                "root_scope": root_scope.model_dump(),
-                "scope_source": source.model_dump(),
-            }
-            if row.stop_job_id is not None:
-                prior = prior_jobs.get(row.stop_job_id)
-                if (
-                    prior is None
-                    or not isinstance(prior.job_metadata, dict)
-                    or prior.job_metadata.get("config") != expected_configs[row.id]
-                ):
-                    unknown = True
-                    continue
-                stop_ids[row.id] = prior.id
-                if prior.status not in {"failed", "cancelled"}:
-                    continue
-            new_stops.append(
-                RetainedRootStop(
-                    conversation_id=row.conversation_id,
-                    root_scope=root_scope,
-                    source=source,
-                    retry_of_job_id=row.stop_job_id,
-                )
-            )
-            new_admissions.append(row.id)
+        unknown = unknown or plan_unknown
         if new_stops:
-            reserved = await enqueue_retained_root_stops_in_session(
-                session, tenant_id=scope.tenant_id, user_id=scope.user_id, stops=new_stops
-            )
-            links = [
-                (admission_id, job_id)
-                for admission_id, (job_id, _payload) in zip(new_admissions, reserved, strict=True)
-            ]
-            stop_ids.update(links)
-            linked = (
-                sa.values(sa.column("id", sa.Uuid()), sa.column("stop_job_id", sa.String())).data(links).alias("linked")
-            )
-            await session.execute(
-                sa.update(admission)
-                .where(admission.fence_id == scope.fence_id, admission.id == linked.c.id)
-                .values(stop_job_id=linked.c.stop_job_id)
-                .execution_options(synchronize_session=False)
-            )
+            await _link_new_client_request_stops(session, scope, new_stops, new_admissions, stop_ids)
         await session.commit()
         # The existing tenant batch worker owns delivery of these queued jobs.
         # Do not fan out a second worker per row from the HTTP request.
 
-    inactive_ids: set[UUID] = set()
-    if not config_settings.REDIS_URL:
-        unknown = bool(rows) or unknown
-    else:
-        for row in rows:
-            if not await deliver_call_cancellation(row.root_call_id, tenant=scope.tenant_id, user_id=scope.user_id):
-                unknown = True
-                continue
-            try:
-                if await wait_for_call_inactive(row.root_call_id, timeout=0, require_visibility=True):
-                    inactive_ids.add(row.id)
-            except OperationCancelled:
-                unknown = True
+    inactive_ids, delivery_unknown = await _deliver_client_request_stops(rows, scope)
+    unknown = unknown or delivery_unknown
 
     async with get_async_session() as session:
         outcomes = await read_subtree_cancellation_results(
             session, list(stop_ids.values()), tenant_id=scope.tenant_id, user_id=scope.user_id
         )
-        proven: list[tuple[UUID, str | None]] = []
-        for row in rows:
-            if row.id not in inactive_ids:
-                continue
-            if row.execution_started_at is None:
-                if row.stop_job_id is None:
-                    proven.append((row.id, None))
-                continue
-            if row.drained_at is None and row.producer_recovered_at is None:
-                continue
-            stop_id = stop_ids.get(row.id)
-            outcome = outcomes.get(stop_id)
-            if outcome is None:
-                unknown = True
-                continue
-            metadata = outcome["metadata"]
-            if not isinstance(metadata, dict) or metadata.get("config") != expected_configs[row.id]:
-                unknown = True
-            elif outcome["status"] == "completed":
-                if outcome["item_count"] == 1 and outcome["completed_count"] == 1:
-                    proven.append((row.id, stop_id))
-                else:
-                    unknown = True
-            elif outcome["status"] not in {"queued", "processing"}:
-                unknown = True
+        proven, proof_unknown = _proven_client_request_stops(
+            rows, inactive_ids, stop_ids=stop_ids, outcomes=outcomes, expected_configs=expected_configs
+        )
+        unknown = unknown or proof_unknown
         if proven:
-            proof = (
-                sa.values(sa.column("id", sa.Uuid()), sa.column("stop_job_id", sa.String())).data(proven).alias("proof")
-            )
-            await session.execute(
-                sa.update(admission)
-                .where(
-                    admission.fence_id == scope.fence_id,
-                    admission.id == proof.c.id,
-                    admission.stop_job_id.is_not_distinct_from(proof.c.stop_job_id),
-                    sa.or_(
-                        admission.execution_started_at.is_(None),
-                        admission.drained_at.is_not(None),
-                        admission.producer_recovered_at.is_not(None),
-                    ),
-                    admission.stop_confirmed_at.is_(None),
-                )
-                .values(
-                    stop_confirmed_at=sa.func.now(),
-                    # A closed admission that never began cannot cross the
-                    # executable fence later. Its missing finalizer is not a drain.
-                    producer_recovered_at=sa.case(
-                        (
-                            admission.drained_at.is_(None),
-                            sa.func.coalesce(admission.producer_recovered_at, sa.func.now()),
-                        ),
-                        else_=admission.producer_recovered_at,
-                    ),
-                )
-                .execution_options(synchronize_session=False)
-            )
+            await _confirm_proven_client_request_stops(session, scope, proven)
         pending = await session.scalar(
             sa.select(sa.exists().where(admission.fence_id == scope.fence_id, admission.stop_confirmed_at.is_(None)))
         )

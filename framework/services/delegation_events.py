@@ -477,6 +477,44 @@ async def cancel_delegation_event_target(
         return await _cancel_delegation_event_target(target, authority=authority, access=access)
 
 
+async def _proven_delegation_stop_status(
+    target: DelegatedExecutionTarget,
+    *,
+    tenant_id: str,
+    execution_user_id: str,
+    stop_job_id: str,
+    expected_stop_config: dict[str, Any],
+) -> Literal["STOPPING", "STOPPED", "UNKNOWN"]:
+    """Deliver the Stop signal, then report STOPPED only for a proven drain of the exact Stop job."""
+    delivered = await deliver_call_cancellation(target.task_id, tenant=tenant_id, user_id=execution_user_id)
+    if not config_settings.REDIS_URL or not delivered:
+        return "UNKNOWN"
+    status: Literal["STOPPING", "STOPPED", "UNKNOWN"] = "STOPPING"
+    try:
+        inactive = await wait_for_call_inactive(target.task_id, timeout=0, require_visibility=True)
+    except OperationCancelled:
+        inactive = False
+        status = "UNKNOWN"
+    async with get_async_session() as session:
+        outcomes = await read_subtree_cancellation_results(
+            session, [stop_job_id], tenant_id=tenant_id, user_id=execution_user_id
+        )
+    outcome = outcomes.get(stop_job_id)
+    if outcome is None:
+        return "UNKNOWN"
+    stop_metadata = outcome["metadata"]
+    if not isinstance(stop_metadata, dict) or stop_metadata.get("config") != expected_stop_config:
+        return "UNKNOWN"
+    if outcome["status"] == "completed":
+        if outcome["item_count"] != 1 or outcome["completed_count"] != 1:
+            return "UNKNOWN"
+        if inactive:
+            return "STOPPED"
+    elif outcome["status"] not in {"queued", "processing"}:
+        return "UNKNOWN"
+    return status
+
+
 async def _cancel_delegation_event_target(
     target: DelegatedExecutionTarget, *, authority: Literal["owner", "tenant_admin"], access: _DelegationTargetAccess
 ) -> DelegationCancellationReceipt:
@@ -597,34 +635,13 @@ async def _cancel_delegation_event_target(
     # Suppression and its retained Stop were committed before any network I/O.
     if scheduled is not None:
         schedule_subtree_cancellation(*scheduled, tenant_id=tenant_id, user_id=execution_user_id)
-    delivered = await deliver_call_cancellation(target.task_id, tenant=tenant_id, user_id=execution_user_id)
-    status: Literal["STOPPING", "STOPPED", "UNKNOWN"] = "STOPPING"
-    if not config_settings.REDIS_URL or not delivered:
-        status = "UNKNOWN"
-    else:
-        try:
-            inactive = await wait_for_call_inactive(target.task_id, timeout=0, require_visibility=True)
-        except OperationCancelled:
-            inactive = False
-            status = "UNKNOWN"
-        async with get_async_session() as session:
-            outcomes = await read_subtree_cancellation_results(
-                session, [stop_job_id], tenant_id=tenant_id, user_id=execution_user_id
-            )
-        outcome = outcomes.get(stop_job_id)
-        if outcome is None:
-            status = "UNKNOWN"
-        else:
-            stop_metadata = outcome["metadata"]
-            if not isinstance(stop_metadata, dict) or stop_metadata.get("config") != expected_stop_config:
-                status = "UNKNOWN"
-            elif outcome["status"] == "completed":
-                if outcome["item_count"] != 1 or outcome["completed_count"] != 1:
-                    status = "UNKNOWN"
-                elif inactive:
-                    status = "STOPPED"
-            elif outcome["status"] not in {"queued", "processing"}:
-                status = "UNKNOWN"
+    status = await _proven_delegation_stop_status(
+        target,
+        tenant_id=tenant_id,
+        execution_user_id=cast(str, execution_user_id),
+        stop_job_id=stop_job_id,
+        expected_stop_config=expected_stop_config,
+    )
     return DelegationCancellationReceipt(
         **target.model_dump(),
         tenant_id=tenant_id,

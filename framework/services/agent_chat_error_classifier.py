@@ -312,20 +312,8 @@ def _category_from_status(status_code: int | None) -> AgentChatErrorCategory | N
     return None
 
 
-def _category_from_error(
-    error_type: str,
-    error_message: str,
-    status_code: int | None,
-    *,
-    structured_tool_error: bool = False,
-    transported_error_type: bool = False,
-    prefer_status_code: bool = False,
-) -> AgentChatErrorCategory:
-    normalized_message = _message_key(error_message)
-
-    if prefer_status_code and (status_category := _category_from_status(status_code)):
-        return status_category
-
+def _category_from_platform_error_type(error_type: str) -> AgentChatErrorCategory | None:
+    """Categories for AgentFlow's own budget, policy, coordination and validation errors."""
     if error_type in {"RunBudgetReached", "run_budget_reached"}:
         return "run_budget"
     if error_type in {"BudgetLimitReached", "budget_limit_reached"}:
@@ -371,7 +359,13 @@ def _category_from_error(
         return "generation_failed"
     if error_type == "ToolDraftValidationUnavailableError":
         return "tool_unavailable"
+    return None
 
+
+def _category_from_provider_error_type(
+    error_type: str, normalized_message: str, status_code: int | None
+) -> AgentChatErrorCategory | None:
+    """Categories for model-provider errors and domain operations, checked after platform errors."""
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
     if error_type in _PROVIDER_TIMEOUT_TYPES:
@@ -399,7 +393,17 @@ def _category_from_error(
         return "provider_safety_policy"
     if error_type in _PROVIDER_REQUEST_TYPES:
         return "provider_rejected_request"
+    return None
 
+
+def _category_from_tool_error_type(
+    error_type: str,
+    normalized_message: str,
+    *,
+    structured_tool_error: bool,
+    transported_error_type: bool,
+) -> AgentChatErrorCategory | None:
+    """Categories for tool and persistence failures, checked after provider errors."""
     if structured_tool_error:
         if error_type in _TOOL_WRAPPER_ERROR_TYPES:
             return "tool_failure"
@@ -415,8 +419,35 @@ def _category_from_error(
         return _TOOL_ERROR_CATEGORY_BY_TYPE[error_type]
     if error_type in {"PersistenceError", "PersistenceFailure"} or "could_not_save" in normalized_message:
         return "persistence_failure"
+    return None
 
-    return _category_from_status(status_code) or "internal_error"
+
+def _category_from_error(
+    error_type: str,
+    error_message: str,
+    status_code: int | None,
+    *,
+    structured_tool_error: bool = False,
+    transported_error_type: bool = False,
+    prefer_status_code: bool = False,
+) -> AgentChatErrorCategory:
+    normalized_message = _message_key(error_message)
+
+    if prefer_status_code and (status_category := _category_from_status(status_code)):
+        return status_category
+
+    return (
+        _category_from_platform_error_type(error_type)
+        or _category_from_provider_error_type(error_type, normalized_message, status_code)
+        or _category_from_tool_error_type(
+            error_type,
+            normalized_message,
+            structured_tool_error=structured_tool_error,
+            transported_error_type=transported_error_type,
+        )
+        or _category_from_status(status_code)
+        or "internal_error"
+    )
 
 
 def _category_from_provider_failure(exc: BaseException | None) -> AgentChatErrorCategory | None:
@@ -431,56 +462,46 @@ def _category_from_provider_failure(exc: BaseException | None) -> AgentChatError
     return None
 
 
-def classify_agent_chat_error(
-    *,
-    error_type: str | None = None,
-    error_message: str | None = None,
-    exc: BaseException | None = None,
-    status_code: int | None = None,
-    retryable: bool | None = None,
-    retry_after_seconds: int | None = None,
-    request_id: str | None = None,
-    provider: str | None = None,
-    model: str | None = None,
-    prefer_status_code: bool = False,
-) -> dict[str, Any]:
-    """Return optional public classification fields for a root chat error."""
-
-    transported_error_type = False
+def _effective_error_type(error_type: str | None, exc: BaseException | None) -> tuple[str, bool]:
+    """Return the error type to classify and whether it was transported from an earlier boundary."""
     if isinstance(exc, ToolError) and (not error_type or error_type in _TOOL_WRAPPER_ERROR_TYPES):
-        effective_error_type = _specific_tool_error_type(exc) or type(exc).__name__
-    elif error_type:
-        effective_error_type = error_type
-        transported_error_type = True
-    elif exc is not None:
+        return _specific_tool_error_type(exc) or type(exc).__name__, False
+    if error_type:
+        return error_type, True
+    if exc is not None:
         exc_error_type = getattr(exc, "error_type", None)
         if isinstance(exc_error_type, str) and exc_error_type:
-            effective_error_type = exc_error_type
-        else:
-            effective_error_type = type(exc).__name__
-    else:
-        effective_error_type = "ExecutionError"
-    effective_error_message = error_message if error_message is not None else (str(exc) if exc is not None else "")
-    effective_status_code = status_code if status_code is not None else getattr(exc, "status_code", None)
-    structured_tool_error = isinstance(exc, ToolError)
-    category = _category_from_provider_failure(exc) or _category_from_error(
-        effective_error_type,
-        effective_error_message,
-        effective_status_code,
-        structured_tool_error=structured_tool_error,
-        transported_error_type=transported_error_type,
-        prefer_status_code=prefer_status_code,
-    )
-    clean_provider, clean_model = _extract_provider_and_model(exc, provider, model)
-    explicit_retryable = retryable
-    if explicit_retryable is None and isinstance(exc, ToolError):
-        explicit_retryable = exc.is_retryable
+            return exc_error_type, False
+        return type(exc).__name__, False
+    return "ExecutionError", False
 
-    result: dict[str, Any] = {
-        "error_source": _source_for_category(category),
-        "error_category": category,
-        "retryable": _default_retryable(category) if explicit_retryable is None else bool(explicit_retryable),
-    }
+
+def _provider_rate_limit_user_message(
+    exc: BaseException | None, retry_after_seconds: int | None
+) -> tuple[str, int | None]:
+    # The provider's own message can carry account identifiers, so the
+    # user sees fixed wording plus the provider's requested wait.
+    if retry_after_seconds is None and exc is not None:
+        provider_wait = provider_retry_after_seconds(exc)
+        if provider_wait is not None:
+            retry_after_seconds = math.ceil(provider_wait)
+    message = (
+        f"The model provider is rate limiting requests. Try again in about {retry_after_seconds} seconds."
+        if isinstance(retry_after_seconds, int) and retry_after_seconds > 0
+        else "The model provider is rate limiting requests. Try again in a moment."
+    )
+    return message, retry_after_seconds
+
+
+def _apply_retry_aware_user_message(
+    result: dict[str, Any],
+    *,
+    category: str,
+    effective_error_type: str,
+    exc: BaseException | None,
+    retry_after_seconds: int | None,
+) -> tuple[bool, int | None]:
+    """First half of the user-message precedence; returns (matched, retry_after_seconds)."""
     if category == "internal_error":
         result["user_message"] = "We couldn't complete your request. Please try again."
     elif effective_error_type == "ToolDraftValidationUnavailableError":
@@ -505,18 +526,7 @@ def classify_agent_chat_error(
             retry_after_seconds = getattr(exc, "retry_after_seconds", None)
         result["user_message"] = "Request coordination is temporarily unavailable. Retry shortly."
     elif category == "provider_rate_limit":
-        # The provider's own message can carry account identifiers, so the
-        # user sees fixed wording plus the provider's requested wait.
-        if retry_after_seconds is None and exc is not None:
-            provider_wait = provider_retry_after_seconds(exc)
-            if provider_wait is not None:
-                retry_after_seconds = math.ceil(provider_wait)
-        result["user_message"] = (
-            f"The model provider is rate limiting requests. Try again in about {retry_after_seconds} seconds."
-            if isinstance(retry_after_seconds, int) and retry_after_seconds > 0
-            else "The model provider is rate limiting requests. Try again in a moment."
-        )
-
+        result["user_message"], retry_after_seconds = _provider_rate_limit_user_message(exc, retry_after_seconds)
     elif effective_error_type == "PlatformSecretUnavailable":
         result["user_message"] = PLATFORM_SECRET_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:
@@ -525,7 +535,14 @@ def classify_agent_chat_error(
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:
             retry_after_seconds = PROMPT_CONFIG_RETRY_AFTER_SECONDS
-    elif effective_error_type in _APPROVAL_USER_MESSAGES:
+    else:
+        return False, retry_after_seconds
+    return True, retry_after_seconds
+
+
+def _apply_static_user_message(result: dict[str, Any], effective_error_type: str, effective_error_message: str) -> None:
+    """Second half of the user-message precedence, for fixed or sanitized messages."""
+    if effective_error_type in _APPROVAL_USER_MESSAGES:
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
     elif effective_error_type in _MODEL_PRICING_USER_MESSAGES:
         result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
@@ -539,6 +556,54 @@ def classify_agent_chat_error(
         transport_message := _clean_string(effective_error_message)
     ):
         result["user_message"] = transport_message
+
+
+def classify_agent_chat_error(
+    *,
+    error_type: str | None = None,
+    error_message: str | None = None,
+    exc: BaseException | None = None,
+    status_code: int | None = None,
+    retryable: bool | None = None,
+    retry_after_seconds: int | None = None,
+    request_id: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    prefer_status_code: bool = False,
+) -> dict[str, Any]:
+    """Return optional public classification fields for a root chat error."""
+
+    effective_error_type, transported_error_type = _effective_error_type(error_type, exc)
+    effective_error_message = error_message if error_message is not None else (str(exc) if exc is not None else "")
+    effective_status_code = status_code if status_code is not None else getattr(exc, "status_code", None)
+    structured_tool_error = isinstance(exc, ToolError)
+    category = _category_from_provider_failure(exc) or _category_from_error(
+        effective_error_type,
+        effective_error_message,
+        effective_status_code,
+        structured_tool_error=structured_tool_error,
+        transported_error_type=transported_error_type,
+        prefer_status_code=prefer_status_code,
+    )
+    clean_provider, clean_model = _extract_provider_and_model(exc, provider, model)
+    explicit_retryable = retryable
+    if explicit_retryable is None and isinstance(exc, ToolError):
+        explicit_retryable = exc.is_retryable
+
+    result: dict[str, Any] = {
+        "error_source": _source_for_category(category),
+        "error_category": category,
+        "retryable": _default_retryable(category) if explicit_retryable is None else bool(explicit_retryable),
+    }
+    handled, retry_after_seconds = _apply_retry_aware_user_message(
+        result,
+        category=category,
+        effective_error_type=effective_error_type,
+        exc=exc,
+        retry_after_seconds=retry_after_seconds,
+    )
+    if not handled:
+        _apply_static_user_message(result, effective_error_type, effective_error_message)
     if clean_provider:
         result["provider"] = clean_provider
     if clean_model:

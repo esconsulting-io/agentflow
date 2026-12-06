@@ -990,22 +990,10 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"deliver_call_cancellation\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
-    "path": "framework/services/delegation_events.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"enqueue_subtree_cancellation_job_in_session\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
     "path": "framework/services/delegation_events.py",
     "rule": "reportArgumentType",
     "count": 2
-  },
-  {
-    "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"read_subtree_cancellation_results\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
-    "path": "framework/services/delegation_events.py",
-    "rule": "reportArgumentType",
-    "count": 1
   },
   {
     "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"schedule_subtree_cancellation\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
