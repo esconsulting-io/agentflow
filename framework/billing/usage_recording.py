@@ -79,6 +79,111 @@ def _decimal_cost(amount: CostAmount) -> Decimal:
     return Decimal(str(amount))
 
 
+def _validate_billable_charge(
+    *,
+    execution_charge: ExecutionCharge | None,
+    tenant_id: str | None,
+    billing_scope_id: str | None,
+    credential_version_id: str | None,
+    total_cost_usd: float | Decimal,
+    captured_snapshot: Any,
+    pricing_basis: dict[str, Any] | None,
+    usage_event_key: str | None,
+    model: str,
+    rate_card_id: str | None,
+) -> dict[str, Any] | None:
+    """Check a billable charge's identities, total and card provenance; return pricing_basis with breach evidence."""
+    require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
+    if not isinstance(execution_charge, ExecutionCharge):
+        raise LLMUsageAccountingError("Billable LLM usage requires a complete ExecutionCharge")
+    identities = {
+        "billing_scope_id": billing_scope_id,
+        "credential_version_id": credential_version_id,
+    }
+    missing_identities = [name for name, value in identities.items() if type(value) is not str or not value]
+    if missing_identities:
+        raise LLMUsageAccountingError(
+            f"Billable LLM usage requires billing identities: {', '.join(missing_identities)}"
+        )
+    try:
+        recorded_total = _decimal_cost(total_cost_usd)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("record_llm_usage payload 'total_cost_usd' must be numeric") from exc
+    if execution_charge.total != recorded_total:
+        raise LLMUsageAccountingError("ExecutionCharge total must equal total_cost_usd")
+    if (
+        captured_snapshot is not None
+        and captured_snapshot.conservative
+        and execution_charge.total > captured_snapshot.ceiling_usd
+    ):
+        overage = execution_charge.total - captured_snapshot.ceiling_usd
+        pricing_basis = {
+            **(pricing_basis or {}),
+            "price_snapshot_ceiling_breached": True,
+            "price_snapshot_ceiling_usd": canonical_decimal(captured_snapshot.ceiling_usd),
+            "price_snapshot_actual_usd": canonical_decimal(execution_charge.total),
+            "price_snapshot_ceiling_overage_usd": canonical_decimal(overage),
+        }
+        logger.error(
+            "Provider execution charge exceeded its immutable pre-dispatch price ceiling; "
+            "recording the exact charge with breach evidence",
+            event="llm.cost_accounting.price_snapshot_ceiling_breached",
+            data={
+                "tenant_id": tenant_id,
+                "usage_event_key": usage_event_key,
+                "model": model,
+                "price_snapshot_digest": captured_snapshot.digest,
+                "ceiling_usd": canonical_decimal(captured_snapshot.ceiling_usd),
+                "actual_usd": canonical_decimal(execution_charge.total),
+                "overage_usd": canonical_decimal(overage),
+            },
+        )
+    if execution_charge.source == "rate_card" or (
+        execution_charge.source == "estimated_ceiling" and rate_card_id is not None
+    ):
+        if rate_card_id is None and captured_snapshot is None:
+            raise LLMUsageAccountingError("Card-priced execution charges require a captured price snapshot")
+        if rate_card_id is not None and rate_card_id != execution_charge.source_reference:
+            raise LLMUsageAccountingError("Card-priced execution charges require the matching rate_card_id")
+    elif rate_card_id is not None:
+        raise LLMUsageAccountingError("Request-total execution charges cannot carry rate_card_id")
+    return pricing_basis
+
+
+def _canonical_usage_model(
+    *,
+    model: str,
+    served_model_name: str | None,
+    resolved_model_name: str | None,
+    billing_provider: str | None,
+    captured_snapshot: Any,
+) -> str:
+    """The billing model identity for a usage row, reconciled with the captured price snapshot."""
+    canonical_model = get_canonical_model_id(served_model_name or model) or served_model_name or model
+    if (
+        captured_snapshot is not None
+        and captured_snapshot.provider == "openrouter"
+        and canonical_model == captured_snapshot.model_name.removeprefix("openrouter/")
+    ):
+        # OpenRouter reports the routed model without LiteLLM's provider prefix.
+        # This is the same identity, not permission to accept a different model.
+        canonical_model = captured_snapshot.model_name
+    if captured_snapshot is not None and captured_snapshot.provider == BEDROCK_PROVIDER_ID:
+        # The usage calculator returns the foundation-model pricing key, but
+        # retained evidence identifies the actual dispatch profile. Keep that
+        # identity only after proving both resolve to the same pricing model.
+        qualified_model = canonical_model if "/" in canonical_model else f"bedrock/{canonical_model}"
+        if bedrock_pricing_model_id(qualified_model) == bedrock_pricing_model_id(captured_snapshot.model_name):
+            canonical_model = captured_snapshot.model_name
+    if captured_snapshot is not None and captured_snapshot.operation == "decision":
+        # Native decisions report a versioned served model outside the request catalog.
+        # The admitted request owns the billing model; served_model_name retains the response identity.
+        if resolved_model_name != captured_snapshot.model_name or billing_provider != captured_snapshot.provider:
+            raise LLMUsageAccountingError("Decision usage does not match its admitted provider and model")
+        canonical_model = captured_snapshot.model_name
+    return canonical_model
+
+
 async def record_llm_usage_event(
     *,
     tenant_id: str | None,
@@ -143,60 +248,18 @@ async def record_llm_usage_event(
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         raise LLMUsageAccountingError("Successful LLM usage requires a complete ExecutionCharge")
     if billable:
-        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-        if not isinstance(execution_charge, ExecutionCharge):
-            raise LLMUsageAccountingError("Billable LLM usage requires a complete ExecutionCharge")
-        identities = {
-            "billing_scope_id": billing_scope_id,
-            "credential_version_id": credential_version_id,
-        }
-        missing_identities = [name for name, value in identities.items() if type(value) is not str or not value]
-        if missing_identities:
-            raise LLMUsageAccountingError(
-                f"Billable LLM usage requires billing identities: {', '.join(missing_identities)}"
-            )
-        try:
-            recorded_total = _decimal_cost(total_cost_usd)
-        except (InvalidOperation, TypeError, ValueError) as exc:
-            raise ValueError("record_llm_usage payload 'total_cost_usd' must be numeric") from exc
-        if execution_charge.total != recorded_total:
-            raise LLMUsageAccountingError("ExecutionCharge total must equal total_cost_usd")
-        if (
-            captured_snapshot is not None
-            and captured_snapshot.conservative
-            and execution_charge.total > captured_snapshot.ceiling_usd
-        ):
-            overage = execution_charge.total - captured_snapshot.ceiling_usd
-            pricing_basis = {
-                **(pricing_basis or {}),
-                "price_snapshot_ceiling_breached": True,
-                "price_snapshot_ceiling_usd": canonical_decimal(captured_snapshot.ceiling_usd),
-                "price_snapshot_actual_usd": canonical_decimal(execution_charge.total),
-                "price_snapshot_ceiling_overage_usd": canonical_decimal(overage),
-            }
-            logger.error(
-                "Provider execution charge exceeded its immutable pre-dispatch price ceiling; "
-                "recording the exact charge with breach evidence",
-                event="llm.cost_accounting.price_snapshot_ceiling_breached",
-                data={
-                    "tenant_id": tenant_id,
-                    "usage_event_key": usage_event_key,
-                    "model": model,
-                    "price_snapshot_digest": captured_snapshot.digest,
-                    "ceiling_usd": canonical_decimal(captured_snapshot.ceiling_usd),
-                    "actual_usd": canonical_decimal(execution_charge.total),
-                    "overage_usd": canonical_decimal(overage),
-                },
-            )
-        if execution_charge.source == "rate_card" or (
-            execution_charge.source == "estimated_ceiling" and rate_card_id is not None
-        ):
-            if rate_card_id is None and captured_snapshot is None:
-                raise LLMUsageAccountingError("Card-priced execution charges require a captured price snapshot")
-            if rate_card_id is not None and rate_card_id != execution_charge.source_reference:
-                raise LLMUsageAccountingError("Card-priced execution charges require the matching rate_card_id")
-        elif rate_card_id is not None:
-            raise LLMUsageAccountingError("Request-total execution charges cannot carry rate_card_id")
+        pricing_basis = _validate_billable_charge(
+            execution_charge=execution_charge,
+            tenant_id=tenant_id,
+            billing_scope_id=billing_scope_id,
+            credential_version_id=credential_version_id,
+            total_cost_usd=total_cost_usd,
+            captured_snapshot=captured_snapshot,
+            pricing_basis=pricing_basis,
+            usage_event_key=usage_event_key,
+            model=model,
+            rate_card_id=rate_card_id,
+        )
     if not tenant_id:
         return False
     conversation_id = _resolve_usage_conversation_id(context)
@@ -204,28 +267,13 @@ async def record_llm_usage_event(
         # No precomputed cost breakdown (failure paths, zero-token calls):
         # stamp the rate snapshot in effect when the row is written.
         pricing_version = get_pricing_version()
-    canonical_model = get_canonical_model_id(served_model_name or model) or served_model_name or model
-    if (
-        captured_snapshot is not None
-        and captured_snapshot.provider == "openrouter"
-        and canonical_model == captured_snapshot.model_name.removeprefix("openrouter/")
-    ):
-        # OpenRouter reports the routed model without LiteLLM's provider prefix.
-        # This is the same identity, not permission to accept a different model.
-        canonical_model = captured_snapshot.model_name
-    if captured_snapshot is not None and captured_snapshot.provider == BEDROCK_PROVIDER_ID:
-        # The usage calculator returns the foundation-model pricing key, but
-        # retained evidence identifies the actual dispatch profile. Keep that
-        # identity only after proving both resolve to the same pricing model.
-        qualified_model = canonical_model if "/" in canonical_model else f"bedrock/{canonical_model}"
-        if bedrock_pricing_model_id(qualified_model) == bedrock_pricing_model_id(captured_snapshot.model_name):
-            canonical_model = captured_snapshot.model_name
-    if captured_snapshot is not None and captured_snapshot.operation == "decision":
-        # Native decisions report a versioned served model outside the request catalog.
-        # The admitted request owns the billing model; served_model_name retains the response identity.
-        if resolved_model_name != captured_snapshot.model_name or billing_provider != captured_snapshot.provider:
-            raise LLMUsageAccountingError("Decision usage does not match its admitted provider and model")
-        canonical_model = captured_snapshot.model_name
+    canonical_model = _canonical_usage_model(
+        model=model,
+        served_model_name=served_model_name,
+        resolved_model_name=resolved_model_name,
+        billing_provider=billing_provider,
+        captured_snapshot=captured_snapshot,
+    )
     canonical_requested_model = (
         get_canonical_model_id(requested_model_name) or requested_model_name if requested_model_name else None
     )

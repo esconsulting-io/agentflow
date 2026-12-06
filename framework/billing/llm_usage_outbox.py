@@ -350,6 +350,16 @@ class LlmUsageOutboxPayload:
     usage_event_digest: str = field(init=False)
 
     def __post_init__(self) -> None:
+        self._normalize_identity_and_amounts()
+        self._validate_contract_and_charge_shape()
+        self._normalize_budget_strings()
+        self._validate_charge_identity()
+        self._validate_charge_costs()
+        self._validate_budget_fields()
+        canonical_event = {"schema": "agentflow.llm_usage_event.v2", "event": self._payload_without_event_digest()}
+        object.__setattr__(self, "usage_event_digest", canonical_json_digest(canonical_event))
+
+    def _normalize_identity_and_amounts(self) -> None:
         object.__setattr__(self, "usage_event_key", _require_unpadded_string(self.usage_event_key, "usage_event_key"))
         object.__setattr__(self, "tenant_name", _require_unpadded_string(self.tenant_name, "tenant_name"))
         object.__setattr__(self, "user_id", _optional_unpadded_string(self.user_id, "user_id"))
@@ -384,6 +394,8 @@ class LlmUsageOutboxPayload:
         object.__setattr__(self, "duration_ms", _non_negative_int(self.duration_ms, "duration_ms"))
         if type(self.success) is not bool:
             raise ValueError("record_llm_usage payload 'success' must be a bool")
+
+    def _validate_contract_and_charge_shape(self) -> None:
         if (
             type(self.accounting_contract_version) is not int
             or self.accounting_contract_version != CURRENT_ACCOUNTING_CONTRACT_VERSION
@@ -402,6 +414,8 @@ class LlmUsageOutboxPayload:
             if not isinstance(self.created_at, datetime) or self.created_at.tzinfo is None:
                 raise ValueError("record_llm_usage payload 'created_at' must be timezone-aware")
             object.__setattr__(self, "created_at", self.created_at.astimezone(timezone.utc))
+
+    def _normalize_budget_strings(self) -> None:
         for field_name in (
             "budget_provider",
             "budget_subject_type",
@@ -422,6 +436,8 @@ class LlmUsageOutboxPayload:
             *_CHARGE_IDENTITY_FIELDS,
         ):
             object.__setattr__(self, field_name, _optional_unpadded_string(getattr(self, field_name), field_name))
+
+    def _validate_charge_identity(self) -> None:
         if self.price_snapshot is not None:
             if self.price_snapshot.provider != self.provider:
                 raise ValueError("record_llm_usage price snapshot provider must match the usage event")
@@ -462,6 +478,8 @@ class LlmUsageOutboxPayload:
                     raise ValueError("record_llm_usage execution charge source does not match its price snapshot")
             elif self.rate_card_id is not None:
                 raise ValueError("record_llm_usage payload rate_card_id must be absent for a request-total charge")
+
+    def _validate_charge_costs(self) -> None:
         if self.execution_charge is None:
             if self.success:
                 raise ValueError("record_llm_usage current successful payload requires an execution charge")
@@ -503,6 +521,8 @@ class LlmUsageOutboxPayload:
             expected_reference = f"attempt_price_snapshot:{self.price_snapshot.digest}"
             if self.execution_charge.source_reference != expected_reference:
                 raise ValueError("record_llm_usage request-total charge must reference its price snapshot digest")
+
+    def _validate_budget_fields(self) -> None:
         if self.budget_period_start is not None:
             date.fromisoformat(_require_unpadded_string(self.budget_period_start, "budget_period_start"))
         if self.budget_operation_id is not None:
@@ -531,8 +551,6 @@ class LlmUsageOutboxPayload:
                 "budget_context_snapshot",
                 _json_object(self.budget_context_snapshot, "budget_context_snapshot"),
             )
-        canonical_event = {"schema": "agentflow.llm_usage_event.v2", "event": self._payload_without_event_digest()}
-        object.__setattr__(self, "usage_event_digest", canonical_json_digest(canonical_event))
 
     @property
     def _has_rate_card_allocation(self) -> bool:

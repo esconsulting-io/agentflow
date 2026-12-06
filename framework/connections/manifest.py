@@ -267,6 +267,12 @@ class ConnectionProviderSpec:
     public_settings: tuple[ConnectionPublicSetting, ...]
 
     def __post_init__(self) -> None:
+        self._validate_icon_and_access()
+        self._validate_capabilities()
+        self._validate_identity_and_headers()
+        self._validate_rate_limit_and_settings()
+
+    def _validate_icon_and_access(self) -> None:
         if self.icon not in UI_ICON_KEYS:
             raise ValueError(f"connection icon {self.icon!r} is not a UI icon key")
         if not isinstance(self.auth_methods, tuple) or not self.auth_methods:
@@ -285,6 +291,8 @@ class ConnectionProviderSpec:
             _require_https_url("connection api_base_url", base_url)
             if base_url.endswith("/"):
                 raise ValueError(f"connection api_base_url {base_url!r} must not end with '/'")
+
+    def _validate_capabilities(self) -> None:
         if not isinstance(self.capabilities, tuple) or not self.capabilities:
             raise ValueError("connection capabilities must be a non-empty tuple")
         if not all(isinstance(capability, ConnectionCapability) for capability in self.capabilities):
@@ -302,6 +310,8 @@ class ConnectionProviderSpec:
                     f"connection capability {capability.name!r} must not declare scopes; the provider's app "
                     "permissions fix what a grant may read"
                 )
+
+    def _validate_identity_and_headers(self) -> None:
         if not isinstance(self.account_identity, ConnectionAccountIdentity):
             raise ValueError("connection account_identity must be a ConnectionAccountIdentity")
         if not url_is_under_base(self.account_identity.url, self.api_base_urls):
@@ -321,6 +331,8 @@ class ConnectionProviderSpec:
             raise ValueError("connection request_headers must not set Authorization; the connection supplies it")
         if len(header_names) != len(set(header_names)):
             raise ValueError("connection request_headers contain a header twice")
+
+    def _validate_rate_limit_and_settings(self) -> None:
         if not isinstance(self.rate_limit, ConnectionRateLimitPolicy):
             raise ValueError("connection rate_limit must be a ConnectionRateLimitPolicy")
         if not isinstance(self.public_settings, tuple) or not all(
