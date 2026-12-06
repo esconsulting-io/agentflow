@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta, timezone
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -209,28 +209,8 @@ async def _refresh_credential_after_lock(
     session: AsyncSession | None,
     http: httpx.AsyncClient | None,
 ) -> McpCredentialRecord:
-    current = await _read_credential(server=server, credential=credential, session=session)
-    if current is None:
-        raise McpTokenRefreshError(f"MCP credential for server '{server.name}' was removed before refresh")
-    if current.status == "needs_reauth":
-        raise McpReauthRequiredError(
-            server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
-        )
-    allowed_statuses = {"active", "pending_projection"} if credential.status == "pending_projection" else {"active"}
-    if current.status not in allowed_statuses or current.auth_type != "oauth":
-        raise McpTokenRefreshError(f"MCP credential for server '{server.name}' is not a refreshable oauth credential")
-    if current.oauth_grant_id != credential.oauth_grant_id:
-        raise McpTokenRefreshError("OAuth grant changed before token refresh")
-    if reason == "runtime_401":
-        current_payload = current.plaintext_payload()
-        rejected_payload = credential.plaintext_payload()
-        if current_payload is None or rejected_payload is None:
-            raise McpTokenRefreshError("MCP OAuth credential payload is missing")
-        current_tokens = current_payload["tokens"]
-        rejected_tokens = rejected_payload["tokens"]
-        if current_tokens["access_token"] != rejected_tokens["access_token"]:
-            return current
-    elif _expires_beyond_skew(current, skew_seconds=skew_seconds):
+    current = await _current_refreshable_credential(server=server, credential=credential, session=session)
+    if _already_refreshed(current, credential, reason=reason, skew_seconds=skew_seconds):
         return current
 
     payload = current.plaintext_payload()
@@ -239,49 +219,12 @@ async def _refresh_credential_after_lock(
     # Legacy grants predate the capability snapshot. Resolve once under the
     # same single-flight lock, then fence the write against reconnect/rotation.
     if current.refreshable and "grant_types_supported" not in payload:
-        issuer = payload.get("authorization_server")
-        if isinstance(issuer, str) and issuer:
-            try:
-                async with asyncio.timeout(5):
-                    discovered = await discover_authorization_server(
-                        server, authorization_server_url=issuer, client=http
-                    )
-            except (McpOauthFlowError, TimeoutError):
-                # A metadata outage is not evidence that an existing refresh
-                # grant is unusable. Preserve the old refresh path and retry
-                # discovery at the next expiry rather than persist a guess.
-                logger.warning(
-                    "OAuth refresh capability discovery unavailable",
-                    event="mcp.oauth.capability_unavailable",
-                    data={"server_id": server.id},
-                )
-            else:
-                grants = discovered.grant_types_supported
-                payload["grant_types_supported"] = list(grants) if grants is not None else None
-                refreshed_capability = current.refreshable and (grants is None or "refresh_token" in grants)
-                updated = await McpService.update_credential(
-                    server_id=server.id,
-                    credential_id=current.id,
-                    auth_type="oauth",
-                    payload=payload,
-                    status=current.status,
-                    background_safe=current.background_safe,
-                    refreshable=refreshed_capability,
-                    expected_oauth_grant_id=current.oauth_grant_id,
-                    session=session,
-                )
-                if updated is None:
-                    raise McpTokenRefreshError("OAuth credential changed while its capabilities were resolving")
-                current = updated
+        current = await _resolve_refresh_capability(
+            server=server, current=current, payload=payload, session=session, http=http
+        )
     grants = payload.get("grant_types_supported")
     if not current.refreshable or (grants is not None and "refresh_token" not in grants):
-        if not oauth_token_needs_refresh(current, skew_seconds=0):
-            return current
-        if not await _mark_needs_reauth(server=server, credential=current, session=session):
-            raise McpTokenRefreshError("OAuth credential changed while its token was expiring")
-        raise McpReauthRequiredError(
-            server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
-        )
+        return await _expire_without_refresh_grant(server=server, current=current, session=session)
     tokens = payload.get("tokens")
     refresh_token = tokens.get("refresh_token") if isinstance(tokens, dict) else None
     if not isinstance(refresh_token, str) or not refresh_token:
@@ -289,60 +232,22 @@ async def _refresh_credential_after_lock(
 
     token_endpoint = await _guarded_token_endpoint(payload.get("token_endpoint"))
     client_info = _stored_client_info(payload)
-
-    oauth_client = (
-        OAuthClient.from_registration(client_info) if client_info is not None else OAuthClient(None, None, "none")
+    response = await _request_token_refresh(
+        client_info=client_info,
+        token_endpoint=token_endpoint,
+        refresh_token=refresh_token,
+        resource=payload.get("resource"),
+        http=http,
     )
-    resource = payload.get("resource")
-    owns_client = http is None
-    client = http or oauth_http_client(timeout_seconds=_HTTP_TIMEOUT_SECONDS)
-    try:
-        try:
-            response = await oauth_client.refresh(
-                client, token_endpoint, refresh_token=refresh_token, resource=resource
-            )
-        except httpx.HTTPError as exc:
-            raise McpTokenRefreshError(redact_text(f"OAuth token refresh request failed: {exc}")) from exc
-    finally:
-        if owns_client:
-            await client.aclose()
-
     if response.status_code != 200:
-        oauth_error = safe_oauth_error_code(response)
-        logger.warning(
-            "MCP OAuth token endpoint rejected refresh",
-            event="mcp.oauth.refresh_rejected",
-            data={
-                "server_id": server.id,
-                "credential_scope": current.credential_scope,
-                "http_status": response.status_code,
-                "oauth_error": oauth_error,
-                "reason": reason,
-            },
-        )
-        registration_invalidated = False
-        if oauth_error == "invalid_client" and client_info is not None:
-            issuer = payload.get("authorization_server")
-            redirects = client_info.redirect_uris
-            if isinstance(issuer, str) and redirects and client_info.client_id:
-                if session is None:
-                    raise McpTokenRefreshError("OAuth registration invalidation requires the refresh transaction")
-                registration_invalidated = await invalidate_registered_oauth_client(
-                    server_id=server.id,
-                    issuer=issuer,
-                    redirect_uri=str(redirects[0]),
-                    client_id=client_info.client_id,
-                    session=session,
-                )
-        if is_definitive_invalid_grant(response) or registration_invalidated:
-            marked = await _mark_needs_reauth(server=server, credential=current, session=session)
-            if not marked:
-                raise McpTokenRefreshError("OAuth credential changed while its token was refreshing")
-            raise McpReauthRequiredError(
-                server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
-            )
-        raise McpTokenRefreshError(
-            f"OAuth token refresh failed: HTTP {response.status_code} (oauth_error={oauth_error})"
+        await _reject_refresh(
+            server=server,
+            current=current,
+            payload=payload,
+            client_info=client_info,
+            response=response,
+            reason=reason,
+            session=session,
         )
 
     try:
@@ -379,6 +284,165 @@ async def _refresh_credential_after_lock(
         },
     )
     return refreshed
+
+
+async def _current_refreshable_credential(
+    *, server: McpServerRecord, credential: McpCredentialRecord, session: AsyncSession | None
+) -> McpCredentialRecord:
+    """Re-read the credential under the lock and require it to still be the same refreshable oauth grant."""
+    current = await _read_credential(server=server, credential=credential, session=session)
+    if current is None:
+        raise McpTokenRefreshError(f"MCP credential for server '{server.name}' was removed before refresh")
+    if current.status == "needs_reauth":
+        raise McpReauthRequiredError(
+            server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
+        )
+    allowed_statuses = {"active", "pending_projection"} if credential.status == "pending_projection" else {"active"}
+    if current.status not in allowed_statuses or current.auth_type != "oauth":
+        raise McpTokenRefreshError(f"MCP credential for server '{server.name}' is not a refreshable oauth credential")
+    if current.oauth_grant_id != credential.oauth_grant_id:
+        raise McpTokenRefreshError("OAuth grant changed before token refresh")
+    return current
+
+
+def _already_refreshed(
+    current: McpCredentialRecord, rejected: McpCredentialRecord, *, reason: str, skew_seconds: int
+) -> bool:
+    """A concurrent refresh already replaced the rejected token, or the token is still fresh."""
+    if reason != "runtime_401":
+        return _expires_beyond_skew(current, skew_seconds=skew_seconds)
+    current_payload = current.plaintext_payload()
+    rejected_payload = rejected.plaintext_payload()
+    if current_payload is None or rejected_payload is None:
+        raise McpTokenRefreshError("MCP OAuth credential payload is missing")
+    return current_payload["tokens"]["access_token"] != rejected_payload["tokens"]["access_token"]
+
+
+async def _resolve_refresh_capability(
+    *,
+    server: McpServerRecord,
+    current: McpCredentialRecord,
+    payload: dict[str, Any],
+    session: AsyncSession | None,
+    http: httpx.AsyncClient | None,
+) -> McpCredentialRecord:
+    """Snapshot a legacy grant's refresh capability from authorization-server metadata (mutates ``payload``)."""
+    issuer = payload.get("authorization_server")
+    if not isinstance(issuer, str) or not issuer:
+        return current
+    try:
+        async with asyncio.timeout(5):
+            discovered = await discover_authorization_server(server, authorization_server_url=issuer, client=http)
+    except (McpOauthFlowError, TimeoutError):
+        # A metadata outage is not evidence that an existing refresh
+        # grant is unusable. Preserve the old refresh path and retry
+        # discovery at the next expiry rather than persist a guess.
+        logger.warning(
+            "OAuth refresh capability discovery unavailable",
+            event="mcp.oauth.capability_unavailable",
+            data={"server_id": server.id},
+        )
+        return current
+    grants = discovered.grant_types_supported
+    payload["grant_types_supported"] = list(grants) if grants is not None else None
+    refreshed_capability = current.refreshable and (grants is None or "refresh_token" in grants)
+    updated = await McpService.update_credential(
+        server_id=server.id,
+        credential_id=current.id,
+        auth_type="oauth",
+        payload=payload,
+        status=current.status,
+        background_safe=current.background_safe,
+        refreshable=refreshed_capability,
+        expected_oauth_grant_id=current.oauth_grant_id,
+        session=session,
+    )
+    if updated is None:
+        raise McpTokenRefreshError("OAuth credential changed while its capabilities were resolving")
+    return updated
+
+
+async def _expire_without_refresh_grant(
+    *, server: McpServerRecord, current: McpCredentialRecord, session: AsyncSession | None
+) -> McpCredentialRecord:
+    """Keep a non-refreshable token until it expires, then require reauthorization."""
+    if not oauth_token_needs_refresh(current, skew_seconds=0):
+        return current
+    if not await _mark_needs_reauth(server=server, credential=current, session=session):
+        raise McpTokenRefreshError("OAuth credential changed while its token was expiring")
+    raise McpReauthRequiredError(
+        server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
+    )
+
+
+async def _request_token_refresh(
+    *,
+    client_info: Any,
+    token_endpoint: str,
+    refresh_token: str,
+    resource: Any,
+    http: httpx.AsyncClient | None,
+) -> httpx.Response:
+    oauth_client = (
+        OAuthClient.from_registration(client_info) if client_info is not None else OAuthClient(None, None, "none")
+    )
+    owns_client = http is None
+    client = http or oauth_http_client(timeout_seconds=_HTTP_TIMEOUT_SECONDS)
+    try:
+        try:
+            return await oauth_client.refresh(client, token_endpoint, refresh_token=refresh_token, resource=resource)
+        except httpx.HTTPError as exc:
+            raise McpTokenRefreshError(redact_text(f"OAuth token refresh request failed: {exc}")) from exc
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+async def _reject_refresh(
+    *,
+    server: McpServerRecord,
+    current: McpCredentialRecord,
+    payload: dict[str, Any],
+    client_info: Any,
+    response: httpx.Response,
+    reason: str,
+    session: AsyncSession | None,
+) -> NoReturn:
+    """Classify a non-200 token response: definitive rejection requires reauth, anything else is retryable."""
+    oauth_error = safe_oauth_error_code(response)
+    logger.warning(
+        "MCP OAuth token endpoint rejected refresh",
+        event="mcp.oauth.refresh_rejected",
+        data={
+            "server_id": server.id,
+            "credential_scope": current.credential_scope,
+            "http_status": response.status_code,
+            "oauth_error": oauth_error,
+            "reason": reason,
+        },
+    )
+    registration_invalidated = False
+    if oauth_error == "invalid_client" and client_info is not None:
+        issuer = payload.get("authorization_server")
+        redirects = client_info.redirect_uris
+        if isinstance(issuer, str) and redirects and client_info.client_id:
+            if session is None:
+                raise McpTokenRefreshError("OAuth registration invalidation requires the refresh transaction")
+            registration_invalidated = await invalidate_registered_oauth_client(
+                server_id=server.id,
+                issuer=issuer,
+                redirect_uri=str(redirects[0]),
+                client_id=client_info.client_id,
+                session=session,
+            )
+    if is_definitive_invalid_grant(response) or registration_invalidated:
+        marked = await _mark_needs_reauth(server=server, credential=current, session=session)
+        if not marked:
+            raise McpTokenRefreshError("OAuth credential changed while its token was refreshing")
+        raise McpReauthRequiredError(
+            server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
+        )
+    raise McpTokenRefreshError(f"OAuth token refresh failed: HTTP {response.status_code} (oauth_error={oauth_error})")
 
 
 async def _mark_needs_reauth(

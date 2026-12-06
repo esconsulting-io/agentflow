@@ -4,6 +4,7 @@ Batch processing models.
 Shared Pydantic models for batch operation requests and job management.
 """
 
+from collections.abc import Callable
 import ipaddress
 from typing import Any, Literal
 
@@ -99,6 +100,65 @@ class OperationItemModel(BaseModel):
         return self.model_dump()
 
 
+_BakedPrompts = tuple[str | None, str | None, dict[str, Any] | None]
+_BakedDefaults = tuple[
+    Callable[[], str] | None,
+    Callable[[], str] | None,
+    Callable[[], dict[str, Any]] | None,
+]
+
+
+def _fill_missing(prompts: _BakedPrompts, defaults: _BakedDefaults) -> _BakedPrompts:
+    """Fill each empty slot from its default; a caller-provided value always wins."""
+    system_prompt, user_template, response_format = prompts
+    system_default, user_default, format_default = defaults
+    if not system_prompt and system_default is not None:
+        system_prompt = system_default()
+    if not user_template and user_default is not None:
+        user_template = user_default()
+    if not response_format and format_default is not None:
+        response_format = format_default()
+    return system_prompt, user_template, response_format
+
+
+_FIXED_OPERATION_DEFAULTS: dict[str, _BakedDefaults] = {
+    "sentiment": (
+        lambda: (
+            "You are a sentiment analysis assistant. Return only JSON with a sentiment label, "
+            "a numeric score from -1 to 1, and confidence from 0 to 1."
+        ),
+        lambda: "Analyze the sentiment of this content:\n\n{content}",
+        lambda: strict_json_schema(
+            "sentiment_score",
+            {
+                "sentiment": {"type": "string", "enum": ["negative", "neutral", "positive"]},
+                "score": {"type": "number"},
+                "confidence": {"type": "number"},
+            },
+            ["sentiment", "score", "confidence"],
+        ),
+    ),
+    "boolean": (
+        lambda: "You are a precise boolean classifier. Return only JSON.",
+        lambda: "{content}\n\nAnswer the requested question as true or false.",
+        lambda: strict_json_schema(
+            "boolean_classification",
+            {"value": {"type": "boolean"}, "confidence": {"type": "number"}},
+            ["value", "confidence"],
+        ),
+    ),
+    "numeric": (
+        lambda: "You are a precise numeric extraction assistant. Return only JSON.",
+        lambda: "{content}\n\nExtract the requested numeric value.",
+        lambda: strict_json_schema(
+            "numeric_extraction",
+            {"value": {"type": "number"}, "confidence": {"type": "number"}},
+            ["value", "confidence"],
+        ),
+    ),
+}
+
+
 class CompletionRequest(BaseModel):
     """General-purpose completion request for completion and batch operations."""
 
@@ -184,150 +244,109 @@ class CompletionRequest(BaseModel):
         return parsed.geturl()
 
     def _build_baked_prompts(self) -> tuple[str | None, str | None, dict[str, Any] | None]:
-        """Build system prompt, user template, and response format from baked-in logic."""
-        system_prompt = self.system_prompt
-        user_template = self.user_prompt_template
-        response_format = self.response_format
+        """Build system prompt, user template, and response format from baked-in logic.
 
-        # Classification: triggers either when an explicit category list is
-        # given (typed batch API) or when the caller signals a label-style
-        # operation. API AI enrichment also maps `category`, `purpose`, and
-        # `severity` here.
-        # Each default below is applied independently rather than gated on
-        # `not system_prompt`. A custom `system_prompt` shouldn't quietly
-        # drop the JSON `response_format` default — losing the structured
-        # output guarantee silently was the bug behind the previous gating.
-        is_label_operation = self.operation in {"label", "category", "purpose", "severity"}
-        if (self.categories or is_label_operation) and not self.template:
-            if not system_prompt:
-                if self.categories:
-                    categories_str = ", ".join(self.categories)
-                    system_prompt = build_classification_prompt(categories_str, multi_label=self.multi_label)
-                else:
-                    # `operation="label"` without `categories`: free-form classifier.
-                    system_prompt = (
-                        "You are a classification assistant. Analyze the provided content and return a label. "
-                        "Return a json object with 'label' and 'confidence' keys."
-                    )
-            if not user_template:
-                user_template = "Classify this content:\n\n{content}"
-            if not response_format:
-                response_format = (
-                    build_classification_response_format(self.categories, multi_label=self.multi_label)
-                    if self.categories
-                    else {"type": "json_object"}
-                )
+        Each operation contributes defaults that fill only the slots the caller left empty. They apply
+        independently rather than gated on ``not system_prompt``: a custom ``system_prompt`` must not quietly
+        drop the JSON ``response_format`` default (the bug behind the previous gating). A named ``template``
+        owns all three slots, so no default applies.
+        """
+        prompts: _BakedPrompts = (self.system_prompt, self.user_prompt_template, self.response_format)
+        if self.template:
+            return prompts
+        for defaults in (
+            self._label_defaults(),
+            self._summary_defaults(),
+            self._extraction_defaults(),
+            self._enrichment_defaults(),
+            _FIXED_OPERATION_DEFAULTS.get(self.operation or ""),
+        ):
+            if defaults is not None:
+                prompts = _fill_missing(prompts, defaults)
+        return prompts
 
-        # Summarization with instructions. Each default below is applied
-        # independently rather than gated on `not system_prompt`. A custom
-        # `system_prompt` shouldn't silently drop the `user_template` default
-        # that injects the caller's `summary_instructions` into the prompt —
-        # same gating bug the label/extraction/enrichment blocks had.
-        if self.summary_instructions and not self.template:
-            if not system_prompt:
-                system_prompt = "You are a concise summarization assistant."
-            if not user_template:
-                user_template = (
-                    f"{{content}}\n\nInstructions:\n{self.summary_instructions}\n"
-                    "Return the summary as short paragraphs."
-                )
-
-        # Extraction with instructions. Each default below is applied
-        # independently rather than gated on `not system_prompt`. A custom
-        # `system_prompt` shouldn't quietly drop the JSON `response_format`
-        # default — same gating bug the label and enrichment blocks had.
-        if self.extraction_instructions and not self.template:
-            if not system_prompt:
-                system_prompt = (
-                    "You are a precise information extraction assistant. "
-                    "Return only valid JSON that matches the requested format."
-                )
-            if not user_template:
-                user_template = f"{{content}}\n\nFollow these instructions:\n{self.extraction_instructions}"
-            if not response_format:
-                response_format = {"type": "json_object"}
-
-        # Enrichment with field definitions. Each default below is applied
-        # independently rather than gated on `not system_prompt`. A custom
-        # `system_prompt` shouldn't quietly drop the strict JSON schema
-        # `response_format` default — same gating bug the label block had.
-        if self.fields and not self.template:
-            schema = EnrichmentSchema.from_dict(
-                {
-                    "fields": self.fields,
-                    "model": self.model,
-                    "temperature": self.temperature,
-                    "max_tokens": min(self.max_tokens or BATCH_MAX_TOKENS, 4096),
-                }
+    def _label_defaults(self) -> _BakedDefaults | None:
+        # Classification triggers when an explicit category list is given (typed batch API) or when the caller
+        # signals a label-style operation. API AI enrichment also maps `category`, `purpose` and `severity` here.
+        if not self.categories and self.operation not in {"label", "category", "purpose", "severity"}:
+            return None
+        categories = self.categories
+        if categories:
+            categories_str = ", ".join(categories)
+            return (
+                lambda: build_classification_prompt(categories_str, multi_label=self.multi_label),
+                lambda: "Classify this content:\n\n{content}",
+                lambda: build_classification_response_format(categories, multi_label=self.multi_label),
             )
-            if not system_prompt:
-                system_prompt = "You are a metadata extraction assistant. Return ONLY JSON matching the schema."
-            if not user_template:
-                field_instructions = []
-                for field in schema.fields:
-                    parts = [f"- {field.name} ({field.type.value})"]
-                    if field.prompt:
-                        parts.append(f": {field.prompt}")
-                    if field.type == EnrichmentType.CATEGORY:
-                        categories = (self.runtime_categories or {}).get(field.name) or field.categories or []
-                        if categories:
-                            parts.append(f" [choose from: {', '.join(categories)}]")
-                        if field.category_mode == CategoryMode.MULTI:
-                            parts.append(" (multi-select)")
-                    field_instructions.append("".join(parts))
-                context_hint = "\nRelevant metadata is available in the prompt fields." if self.include_context else ""
-                user_template = "{content}\n\nFields to extract:\n" + "\n".join(field_instructions) + context_hint
-            if not response_format:
-                response_format = strict_json_schema(
-                    "enrichment_extraction",
-                    {field.name: _enrichment_field_schema(field, self.runtime_categories) for field in schema.fields},
-                    [field.name for field in schema.fields],
-                )
+        # `operation="label"` without `categories`: free-form classifier.
+        return (
+            lambda: (
+                "You are a classification assistant. Analyze the provided content and return a label. "
+                "Return a json object with 'label' and 'confidence' keys."
+            ),
+            lambda: "Classify this content:\n\n{content}",
+            lambda: {"type": "json_object"},
+        )
 
-        if self.operation == "sentiment" and not self.template:
-            if not system_prompt:
-                system_prompt = (
-                    "You are a sentiment analysis assistant. Return only JSON with a sentiment label, "
-                    "a numeric score from -1 to 1, and confidence from 0 to 1."
-                )
-            if not user_template:
-                user_template = "Analyze the sentiment of this content:\n\n{content}"
-            if not response_format:
-                response_format = strict_json_schema(
-                    "sentiment_score",
-                    {
-                        "sentiment": {"type": "string", "enum": ["negative", "neutral", "positive"]},
-                        "score": {"type": "number"},
-                        "confidence": {"type": "number"},
-                    },
-                    ["sentiment", "score", "confidence"],
-                )
+    def _summary_defaults(self) -> _BakedDefaults | None:
+        if not self.summary_instructions:
+            return None
+        instructions = self.summary_instructions
+        return (
+            lambda: "You are a concise summarization assistant.",
+            lambda: f"{{content}}\n\nInstructions:\n{instructions}\nReturn the summary as short paragraphs.",
+            None,
+        )
 
-        if self.operation == "boolean" and not self.template:
-            if not system_prompt:
-                system_prompt = "You are a precise boolean classifier. Return only JSON."
-            if not user_template:
-                user_template = "{content}\n\nAnswer the requested question as true or false."
-            if not response_format:
-                response_format = strict_json_schema(
-                    "boolean_classification",
-                    {"value": {"type": "boolean"}, "confidence": {"type": "number"}},
-                    ["value", "confidence"],
-                )
+    def _extraction_defaults(self) -> _BakedDefaults | None:
+        if not self.extraction_instructions:
+            return None
+        instructions = self.extraction_instructions
+        return (
+            lambda: (
+                "You are a precise information extraction assistant. "
+                "Return only valid JSON that matches the requested format."
+            ),
+            lambda: f"{{content}}\n\nFollow these instructions:\n{instructions}",
+            lambda: {"type": "json_object"},
+        )
 
-        if self.operation == "numeric" and not self.template:
-            if not system_prompt:
-                system_prompt = "You are a precise numeric extraction assistant. Return only JSON."
-            if not user_template:
-                user_template = "{content}\n\nExtract the requested numeric value."
-            if not response_format:
-                response_format = strict_json_schema(
-                    "numeric_extraction",
-                    {"value": {"type": "number"}, "confidence": {"type": "number"}},
-                    ["value", "confidence"],
-                )
+    def _enrichment_defaults(self) -> _BakedDefaults | None:
+        if not self.fields:
+            return None
+        schema = EnrichmentSchema.from_dict(
+            {
+                "fields": self.fields,
+                "model": self.model,
+                "temperature": self.temperature,
+                "max_tokens": min(self.max_tokens or BATCH_MAX_TOKENS, 4096),
+            }
+        )
+        return (
+            lambda: "You are a metadata extraction assistant. Return ONLY JSON matching the schema.",
+            lambda: self._enrichment_user_template(schema),
+            lambda: strict_json_schema(
+                "enrichment_extraction",
+                {field.name: _enrichment_field_schema(field, self.runtime_categories) for field in schema.fields},
+                [field.name for field in schema.fields],
+            ),
+        )
 
-        return system_prompt, user_template, response_format
+    def _enrichment_user_template(self, schema: EnrichmentSchema) -> str:
+        field_instructions = []
+        for field in schema.fields:
+            parts = [f"- {field.name} ({field.type.value})"]
+            if field.prompt:
+                parts.append(f": {field.prompt}")
+            if field.type == EnrichmentType.CATEGORY:
+                categories = (self.runtime_categories or {}).get(field.name) or field.categories or []
+                if categories:
+                    parts.append(f" [choose from: {', '.join(categories)}]")
+                if field.category_mode == CategoryMode.MULTI:
+                    parts.append(" (multi-select)")
+            field_instructions.append("".join(parts))
+        context_hint = "\nRelevant metadata is available in the prompt fields." if self.include_context else ""
+        return "{content}\n\nFields to extract:\n" + "\n".join(field_instructions) + context_hint
 
     def to_config(self) -> OperationConfig:
         system_prompt, user_template, response_format = self._build_baked_prompts()
