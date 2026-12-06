@@ -135,6 +135,55 @@ RULES: dict[str, Rule] = {
             "config/tenant_database.py:38",
         ),
         Rule(
+            "STRM-1/streaming-response",
+            "StreamingResponse built outside framework/streaming/response.py",
+            "Return `create_sse_response(...)` from framework.streaming.response: it holds the SSE slot lease, "
+            "sets the headers and picks an explicit disconnect mode.",
+            "framework/streaming/response.py:92",
+        ),
+        Rule(
+            "DATA-6/table",
+            "SQLAlchemy Table declared outside the model files",
+            "Declare the table once, as a mapped class in framework/database/migration_models.py (or in "
+            "sql_managed_schema.py for SQL-managed tables), and import it from there.",
+            "framework/database/sql_managed_schema.py:11",
+        ),
+        Rule(
+            "ERR-2/error-frame",
+            'hand-built {"type": "error"} stream frame',
+            "Build error frames with `create_error_event(...)` in framework/streaming/event_json.py so live, replayed "
+            "and saved frames share one redacted, public shape.",
+            "framework/streaming/event_json.py:230",
+        ),
+        Rule(
+            "CONN-2/redis-incr",
+            "Redis INCR outside a pipeline",
+            "Create the counter and its TTL atomically: `pipeline.incr(key).expire(key, ttl)` in one "
+            "transaction (or a registered Lua script). A bare INCR leaves a key without TTL if the process dies.",
+            "framework/memory/sleep_time.py:469",
+        ),
+        Rule(
+            "CONN-2/redis-eval",
+            "inline Redis EVAL",
+            "Register Lua once with `redis.register_script(SCRIPT)` at module level and call the returned "
+            "script object; it uses EVALSHA and reloads on NOSCRIPT.",
+            "framework/utils/rate_limit.py:16",
+        ),
+        Rule(
+            "CONN-2/redis-client",
+            "Redis client or pool built outside the factories",
+            "Get the client from framework.utils.redis_pool (bounded pool, socket timeouts). Only "
+            "framework/budget/ builds its own dedicated pools.",
+            "framework/utils/redis_pool.py:74",
+        ),
+        Rule(
+            "ASYNC-1/asyncio-run",
+            "asyncio.run outside a process entrypoint",
+            "Library code is called from a running loop: make the function async and await it. Only process "
+            "entrypoints (tenant_provisioning*.py, parser_worker.py) start an event loop.",
+            "framework/database/tenant_provisioning_jobs.py:187",
+        ),
+        Rule(
             "ERR-1/HTTPException",
             "new HTTPException (gate only; converting existing sites is deferred)",
             "Do not add HTTPException. Raise `ApiError(status_code, code, message, details)` from "
@@ -277,6 +326,66 @@ def _task_receiver_is_unowned(func: ast.Attribute) -> bool:
     return False
 
 
+# Single-site rules (roadmap A4): construction confined to the owning module.
+_STREAMING_RESPONSE_OWNER = "framework/streaming/response.py"
+_TABLE_OWNERS = frozenset({"framework/database/migration_models.py", "framework/database/sql_managed_schema.py"})
+_ERROR_FRAME_OWNER = "framework/streaming/event_json.py"
+_REDIS_CLIENT_OWNERS = ("framework/utils/redis_pool.py", "framework/budget/")
+_REDIS_CLIENT_CLASSES = frozenset({"Redis", "StrictRedis", "ConnectionPool", "BlockingConnectionPool"})
+_ASYNCIO_RUN_OWNERS = ("framework/database/tenant_provisioning", "framework/document_parsing/parser_worker.py")
+
+
+def _call_name(func: ast.expr) -> str:
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
+def _receiver(func: ast.expr) -> str:
+    return ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
+
+
+def _is_error_frame(node: ast.Dict) -> bool:
+    return any(
+        isinstance(key, ast.Constant)
+        and key.value == "type"
+        and isinstance(value, ast.Constant)
+        and value.value == "error"
+        for key, value in zip(node.keys, node.values, strict=True)
+    )
+
+
+def single_site_violations(relative: str, node: ast.AST, wanted: set[str], table_names: set[str]) -> list[Violation]:
+    found: list[Violation] = []
+    if isinstance(node, ast.Dict):
+        if "ERR-2/error-frame" in wanted and relative != _ERROR_FRAME_OWNER and _is_error_frame(node):
+            found.append(Violation("ERR-2/error-frame", relative, node.lineno, '{"type": "error", ...}'))
+        return found
+    if not isinstance(node, ast.Call):
+        return found
+    func, name, receiver = node.func, _call_name(node.func), _receiver(node.func)
+
+    def add(rule_id: str) -> None:
+        if rule_id in wanted:
+            found.append(Violation(rule_id, relative, node.lineno, f"{ast.unparse(func)}(...)"))
+
+    if name == "StreamingResponse" and relative != _STREAMING_RESPONSE_OWNER:
+        add("STRM-1/streaming-response")
+    is_sa_table = (name == "Table" and receiver in {"sa", "sqlalchemy"}) or (
+        isinstance(func, ast.Name) and func.id in table_names
+    )
+    if is_sa_table and relative not in _TABLE_OWNERS:
+        add("DATA-6/table")
+    if name in {"incr", "incrby"} and receiver and "pipe" not in receiver.lower():
+        add("CONN-2/redis-incr")
+    if name in {"eval", "evalsha"} and len(node.args) >= 2:  # (script, numkeys, ...): not model.eval()
+        add("CONN-2/redis-eval")
+    is_redis_client = name in _REDIS_CLIENT_CLASSES or (name == "from_url" and "redis" in receiver.lower())
+    if is_redis_client and not relative.startswith(_REDIS_CLIENT_OWNERS):
+        add("CONN-2/redis-client")
+    if name == "run" and receiver == "asyncio" and not relative.startswith(_ASYNCIO_RUN_OWNERS):
+        add("ASYNC-1/asyncio-run")
+    return found
+
+
 def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violation]:
     wanted = {rule.id for rule in rules}
     violations: list[Violation] = []
@@ -295,7 +404,16 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
             if isinstance(node, ast.ImportFrom) and node.module == "os":
                 os_imported_names.update(alias.asname or alias.name for alias in node.names if alias.name in _ENV_NAMES)
 
+    # `from sqlalchemy import Table [as T]` makes a bare `Table(...)` a schema declaration.
+    table_names = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sqlalchemy")
+        for alias in node.names
+        if alias.name == "Table"
+    }
     for node in ast.walk(tree):
+        violations.extend(single_site_violations(relative, node, wanted, table_names))
         if "ORG-1/function-length" in wanted and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             length = (node.end_lineno or node.lineno) - node.lineno + 1
             if length > MAX_FUNCTION_LINES:

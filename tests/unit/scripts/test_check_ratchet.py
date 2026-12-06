@@ -69,6 +69,63 @@ def test_unowned_tasks_and_http_exceptions_are_counted() -> None:
     ]
 
 
+def test_single_site_rules_flag_construction_outside_the_owner() -> None:
+    source = textwrap.dedent(
+        """
+        import asyncio
+        import sqlalchemy as sa
+        from sqlalchemy import Table as T
+        from docx.table import Table
+
+        response = StreamingResponse(gen())
+        a = sa.Table("a", meta)
+        b = T("b", meta)
+        c = Table(element, parent)
+        frame = {"type": "error", "content": "x"}
+        other = {"type": "end"}
+        await redis.incr(key)
+        pipeline.incr(key).expire(key, 60)
+        await redis.eval(SCRIPT, 1, key)
+        model.eval()
+        client = aioredis.from_url(url)
+        pool = BlockingConnectionPool(max_connections=2)
+        asyncio.run(main())
+        """
+    )
+    rules = _rules(
+        "STRM-1/streaming-response",
+        "DATA-6/table",
+        "ERR-2/error-frame",
+        "CONN-2/redis-incr",
+        "CONN-2/redis-eval",
+        "CONN-2/redis-client",
+        "ASYNC-1/asyncio-run",
+    )
+
+    found = sorted((v.rule, v.line) for v in check_ratchet.ast_violations("framework/x.py", source, rules))
+    assert found == [
+        ("ASYNC-1/asyncio-run", 19),
+        ("CONN-2/redis-client", 17),
+        ("CONN-2/redis-client", 18),
+        ("CONN-2/redis-eval", 15),
+        ("CONN-2/redis-incr", 13),
+        ("DATA-6/table", 8),
+        ("DATA-6/table", 9),
+        ("ERR-2/error-frame", 11),
+        ("STRM-1/streaming-response", 7),
+    ]
+
+    owners = {
+        "framework/streaming/response.py": "STRM-1/streaming-response",
+        "framework/database/migration_models.py": "DATA-6/table",
+        "framework/streaming/event_json.py": "ERR-2/error-frame",
+        "framework/budget/escrow.py": "CONN-2/redis-client",
+        "framework/database/tenant_provisioning_jobs.py": "ASYNC-1/asyncio-run",
+    }
+    for owner, rule_id in owners.items():
+        assert rule_id not in {v.rule for v in check_ratchet.ast_violations(owner, source, rules)}
+
+
 def test_function_length_and_module_size_limits() -> None:
     body = "\n".join(f"    x{i} = {i}" for i in range(check_ratchet.MAX_FUNCTION_LINES))
     long_function = f"def long():\n{body}\n"

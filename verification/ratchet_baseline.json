@@ -764,6 +764,41 @@
       "framework/tools/sandbox/worker_pool.py": 1,
       "framework/utils/encryption.py": 1
     },
+    "STRM-1/streaming-response": {
+      "app/endpoints/knowledge_bases/preview.py": 1
+    },
+    "DATA-6/table": {
+      "framework/tools/result_cache.py": 1
+    },
+    "ERR-2/error-frame": {
+      "app/endpoints/detached_stream.py": 1,
+      "framework/services/timeline_service.py": 1
+    },
+    "CONN-2/redis-incr": {
+      "framework/prompts/block_registry.py": 1,
+      "framework/services/artifact_view_service.py": 1
+    },
+    "CONN-2/redis-eval": {
+      "framework/budget/funder_first_use.py": 1,
+      "framework/budget/funder_rebuild.py": 1,
+      "framework/budget/user_redis.py": 3,
+      "framework/cancellation.py": 2,
+      "framework/execution/request_lock.py": 1,
+      "framework/execution/root_turn.py": 2,
+      "framework/execution/tool_concurrency.py": 4,
+      "framework/oauth/protocol.py": 1,
+      "framework/services/approval_redis_coordination.py": 2,
+      "framework/services/artifact_view_service.py": 1,
+      "framework/streaming/run_event_journal.py": 1,
+      "framework/utils/rate_limit.py": 2,
+      "framework/workers/mcp_projection_refresh_worker.py": 1
+    },
+    "CONN-2/redis-client": {},
+    "ASYNC-1/asyncio-run": {
+      "framework/teams/client.py": 1,
+      "framework/tools/sandbox/host_bridge.py": 1,
+      "framework/utils/redis_pool.py": 1
+    },
     "ERR-1/HTTPException": {
       "app/agent_catalog.py": 1,
       "app/agent_lab_response_writes.py": 8,
