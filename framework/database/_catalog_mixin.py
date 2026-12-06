@@ -72,6 +72,52 @@ def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[s
     return value
 
 
+# ``_upsert_catalog_row`` interpolates its table and column names, so only these tables and columns are accepted.
+_CATALOG_UPSERT_COLUMNS: dict[str, frozenset[str]] = {
+    "skills": frozenset(
+        {
+            "name",
+            "description",
+            "body",
+            "tags",
+            "required_tools",
+            "required_artifacts",
+            "required_skills",
+            "frontmatter",
+            "created_by_user_id",
+            "is_system_skill",
+            "owner_scope",
+            "available",
+            "is_active",
+        }
+    ),
+    "artifacts": frozenset(
+        {
+            "name",
+            "description",
+            "body",
+            "label",
+            "icon",
+            "default_status",
+            "in_progress_status",
+            "actions",
+            "requires_review",
+            "review_resolves_on",
+            "supports_streaming",
+            "display_mode",
+            "summarizer_name",
+            "mdx_source",
+            "example_data",
+            "created_by_user_id",
+            "available",
+            "owner_scope",
+            "is_active",
+            "revision",
+        }
+    ),
+}
+
+
 class _ContentCatalogMixin:
     @staticmethod
     async def _lock_catalog_resource_agents_in_session(
@@ -79,7 +125,7 @@ class _ContentCatalogMixin:
     ) -> list[str]:
         catalog_table = "skills" if resource_type == "skill" else "artifacts"
         result = await session.execute(
-            text(f"SELECT id, name FROM {catalog_table} WHERE id = CAST(:resource_id AS uuid) FOR UPDATE"),
+            text(f"SELECT id, name FROM {catalog_table} WHERE id = CAST(:resource_id AS uuid) FOR UPDATE"),  # noqa: S608  # QRY-5: catalog_table is one of two literals
             {"resource_id": resource_id},
         )
         row = result.first()
@@ -194,6 +240,9 @@ class _ContentCatalogMixin:
         jsonb_fields: frozenset[str] = frozenset(),
         update_fields: frozenset[str] | None = None,
     ) -> None:
+        allowed_columns = _CATALOG_UPSERT_COLUMNS.get(table)
+        if allowed_columns is None or not allowed_columns.issuperset(fields):
+            raise ValueError(f"Unknown catalog upsert table or columns: {table!r} {sorted(fields)}")
         update_columns = update_fields if update_fields is not None else frozenset(fields)
         columns = ["id", *fields.keys()]
         values = [
@@ -204,7 +253,7 @@ class _ContentCatalogMixin:
         updates.append("updated_at = CURRENT_TIMESTAMP")
         await session.execute(
             text(
-                f"INSERT INTO {table} ({', '.join(columns)}) "
+                f"INSERT INTO {table} ({', '.join(columns)}) "  # noqa: S608  # QRY-5: table and columns checked against _CATALOG_UPSERT_COLUMNS
                 f"VALUES ({', '.join(values)}) "
                 f"ON CONFLICT (id) DO UPDATE SET {', '.join(updates)}"
             ),
@@ -531,7 +580,7 @@ class _ContentCatalogMixin:
                     sets.append("updated_at = CURRENT_TIMESTAMP")
                     sets.append("revision = revision + 1")
                     await session.execute(
-                        text(f"UPDATE skills SET {', '.join(sets)} WHERE {' AND '.join(where_parts)}"),
+                        text(f"UPDATE skills SET {', '.join(sets)} WHERE {' AND '.join(where_parts)}"),  # noqa: S608  # QRY-5: literal SET/WHERE fragments built here; values are bind params
                         params,
                     )
                 if upsert_files:
@@ -555,7 +604,7 @@ class _ContentCatalogMixin:
                 if (upsert_files or delete_file_paths) and not sets:
                     await session.execute(
                         text(
-                            "UPDATE skills SET updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "
+                            "UPDATE skills SET updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "  # noqa: S608  # QRY-5: literal WHERE fragments built here; values are bind params
                             f"WHERE {' AND '.join(where_parts)}"
                         ),
                         params,
@@ -887,7 +936,7 @@ class _ContentCatalogMixin:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
                     text(
-                        f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails "
+                        f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails "  # noqa: S608  # QRY-5: _GUARDRAIL_COLUMNS constant and a literal lock clause
                         f"WHERE slug = :slug AND is_active = true{lock}"
                     ),
                     {"slug": slug},
@@ -903,7 +952,7 @@ class _ContentCatalogMixin:
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
-                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE is_active = true ORDER BY slug")
+                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE is_active = true ORDER BY slug")  # noqa: S608  # QRY-5: _GUARDRAIL_COLUMNS class constant
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -944,7 +993,7 @@ class _ContentCatalogMixin:
                     :created_by, :created_by, true
                 )
                 RETURNING {self._GUARDRAIL_COLUMNS}
-                """
+                """  # noqa: S608  # QRY-5: _GUARDRAIL_COLUMNS class constant
             ),
             {
                 "slug": slug,
@@ -1009,7 +1058,7 @@ class _ContentCatalogMixin:
                     updated_at = CURRENT_TIMESTAMP
                 WHERE slug = :slug AND is_active = true
                 RETURNING {self._GUARDRAIL_COLUMNS}
-                """
+                """  # noqa: S608  # QRY-5: _GUARDRAIL_COLUMNS class constant
             ),
             {
                 "policy": policy,
@@ -1069,7 +1118,7 @@ class _ContentCatalogMixin:
                 if id:
                     result = await session.execute(
                         text(
-                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
+                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "  # noqa: S608  # QRY-5: _DB_ARTIFACT_COLUMNS constant and literal filters
                             "WHERE id = CAST(:id AS uuid)" + active_filter + availability_filter
                         ),
                         {"id": id},
@@ -1077,7 +1126,7 @@ class _ContentCatalogMixin:
                 else:
                     result = await session.execute(
                         text(
-                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name"
+                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name"  # noqa: S608  # QRY-5: _DB_ARTIFACT_COLUMNS constant and literal filters
                             + active_filter
                             + availability_filter
                             + " ORDER BY is_active DESC, updated_at DESC LIMIT 1"
@@ -1171,7 +1220,7 @@ class _ContentCatalogMixin:
             (
                 await session.execute(
                     text(
-                        f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
+                        f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "  # noqa: S608  # QRY-5: _DB_ARTIFACT_COLUMNS module constant
                         "WHERE id=CAST(:id AS uuid) AND is_active=true FOR UPDATE"
                     ),
                     {"id": artifact_id},
@@ -1243,7 +1292,7 @@ class _ContentCatalogMixin:
 
         result = await session.execute(
             text(
-                f"UPDATE artifacts SET {', '.join(sets)} "
+                f"UPDATE artifacts SET {', '.join(sets)} "  # noqa: S608  # QRY-5: literal SET fragments built here; values are bind params
                 "WHERE id = CAST(:id AS uuid) AND is_active = true "
                 f"RETURNING {_DB_ARTIFACT_COLUMNS}"
             ),
@@ -1412,12 +1461,12 @@ class _ContentCatalogMixin:
             async with self.async_session_factory() as session:
                 if id:
                     result = await session.execute(
-                        text(f"SELECT {cols} FROM mention_types WHERE id = CAST(:id AS uuid) AND is_active = true"),
+                        text(f"SELECT {cols} FROM mention_types WHERE id = CAST(:id AS uuid) AND is_active = true"),  # noqa: S608  # QRY-5: cols is the fixed mention_types column string above
                         {"id": id},
                     )
                 else:
                     result = await session.execute(
-                        text(f"SELECT {cols} FROM mention_types WHERE key = :key AND is_active = true"),
+                        text(f"SELECT {cols} FROM mention_types WHERE key = :key AND is_active = true"),  # noqa: S608  # QRY-5: cols is the fixed mention_types column string above
                         {"key": key},
                     )
                 row = result.fetchone()
@@ -1435,7 +1484,7 @@ class _ContentCatalogMixin:
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
-                    text(f"SELECT {cols} FROM mention_types WHERE is_active = true ORDER BY key")
+                    text(f"SELECT {cols} FROM mention_types WHERE is_active = true ORDER BY key")  # noqa: S608  # QRY-5: cols is the fixed mention_types column string above
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -1489,7 +1538,7 @@ class _ContentCatalogMixin:
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
-                        f"UPDATE mention_types SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"
+                        f"UPDATE mention_types SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"  # noqa: S608  # QRY-5: SET columns come from literal tuples; values are bind params
                     ),
                     params,
                 )

@@ -71,6 +71,9 @@ ARCHIVAL_REEMBED_PAGE_SIZE = 32
 # callers without an agent bind ``None`` and the OR collapses to the user-scope arm only. Every recall query
 # f-string-embeds this so their scope semantics stay character-identical.
 def _recall_scope_filter(kind: Literal["core", "archival"] | None = None) -> str:
+    # ``kind`` is interpolated as a SQL literal, so only the two memory kinds are accepted.
+    if kind not in (None, "core", "archival"):
+        raise ValueError(f"Unknown memory kind {kind!r}")
     return f"""\
 owner_user_id = :user_id
   AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
@@ -126,7 +129,7 @@ ORDER BY
     updated_at DESC,
     id
 LIMIT :limit
-"""
+"""  # noqa: S608  # QRY-5: _ARCHIVAL_SCOPE_FILTER and FTS_QUERY_TSQUERY_SQL are module constants
 
 
 # Core memories have no embeddings, so they are matched by keyword only. Every active core row in the scope union
@@ -154,7 +157,7 @@ ORDER BY
     CASE WHEN scope = 'user' THEN 0 ELSE 1 END,
     updated_at DESC,
     id
-"""
+"""  # noqa: S608  # QRY-5: FTS_QUERY_TSQUERY_SQL constant and _recall_scope_filter('core') fixed SQL
 
 
 # Exact ranking within the authorized scope. The materialized boundary prevents
@@ -177,7 +180,7 @@ FROM scoped
 WHERE (1 - distance) >= CAST(:min_score AS double precision)
 ORDER BY distance, id
 LIMIT :limit
-"""
+"""  # noqa: S608  # QRY-5: _ARCHIVAL_SCOPE_FILTER is a module constant
 
 # Sleep-time consolidation candidate selection: the unexpired archival rows in exactly one scope (``agent_id`` is
 # NULL for user scope and matched exactly for agent scope) nearest the conversation slice's embedding.
@@ -1375,7 +1378,7 @@ class _MemoryMixin:
                     WHERE {_recall_scope_filter()}
                     ORDER BY updated_at DESC, id DESC
                     LIMIT :limit OFFSET :offset
-                """),
+                """),  # noqa: S608  # QRY-5: _recall_scope_filter() returns fixed SQL; values are bind params
                 parameters,
             )
             matches = [_recall_match(row) for row in result.mappings().all()]
@@ -1383,7 +1386,8 @@ class _MemoryMixin:
             if not matches and offset:
                 stored = (
                     await session.execute(
-                        text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_recall_scope_filter()})"), parameters
+                        text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_recall_scope_filter()})"),  # noqa: S608  # QRY-5: fixed SQL from _recall_scope_filter()
+                        parameters,
                     )
                 ).scalar_one()
         return MemoryListingPage(
@@ -1459,7 +1463,7 @@ class _MemoryMixin:
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
-                    text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_ARCHIVAL_NEEDS_EMBEDDING_SQL})"),
+                    text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_ARCHIVAL_NEEDS_EMBEDDING_SQL})"),  # noqa: S608  # QRY-5: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     {"embedding_model": embedding_model},
                 )
                 return result.scalar_one()
@@ -1482,7 +1486,7 @@ class _MemoryMixin:
                           AND (CAST(:after_id AS text) IS NULL OR id > CAST(:after_id AS uuid))
                         ORDER BY id
                         LIMIT :limit
-                        """
+                        """  # noqa: S608  # QRY-5: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     ),
                     {"embedding_model": embedding_model, "after_id": after_id, "limit": ARCHIVAL_REEMBED_PAGE_SIZE},
                 )
@@ -1534,7 +1538,7 @@ class _MemoryMixin:
                           AND memories.content = payload.embedded_content
                           AND {_ARCHIVAL_NEEDS_EMBEDDING_SQL}
                         RETURNING memories.id
-                        """
+                        """  # noqa: S608  # QRY-5: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     ),
                     {"payload": json.dumps(payload), "embedding_model": embedding_model},
                 )

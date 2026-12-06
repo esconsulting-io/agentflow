@@ -120,7 +120,7 @@ async def discover_provisioning_page(
     connection = await provisioner._connect_admin_database()
     try:
         cursor = await connection.execute(
-            CATALOG_QUERY
+            CATALOG_QUERY  # noqa: S608  # QRY-5: CATALOG_QUERY module constant; values are %s params
             + """
             AND d.datname>%s
               AND (EXISTS(SELECT 1 FROM unnest(s.setconfig) item WHERE item LIKE 'agentflow.provisioning=%%')

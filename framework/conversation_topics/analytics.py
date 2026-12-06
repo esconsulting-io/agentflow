@@ -78,7 +78,7 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
                 FROM assignments a JOIN conversation_topics t ON t.id = a.topic_id
                 LEFT JOIN feedback f ON f.conversation_id = a.conversation_id
                 GROUP BY t.id, t.name, t.color, t.active, a.week
-            """),
+            """),  # noqa: S608  # QRY-5: TOPIC_POPULATION_SQL module constant; values are bind params
                     params,
                 )
             )

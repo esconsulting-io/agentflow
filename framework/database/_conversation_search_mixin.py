@@ -387,7 +387,7 @@ class _ConversationSearchMixin:
                 ) top
                 JOIN conversation_parts p ON p.id = top.part_id
                 ORDER BY top.all_terms DESC, top.score DESC, top.anchor_seq ASC
-                """
+                """  # noqa: S608  # QRY-5: literal fragments chosen by conversation scope; values are bind params
             ),
             {
                 "query": query,

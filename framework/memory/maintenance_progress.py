@@ -404,7 +404,7 @@ async def claim_maintenance(
                   AND p.runtime_scope_snapshot IS NOT DISTINCT FROM CAST(:runtime_scope_snapshot AS jsonb)
                   AND {_CLAIMABLE_WORK}
                 RETURNING p.completed_seq, p.claimed_through_seq, p.claim_scope_partition_key
-            """),
+            """),  # noqa: S608  # QRY-5: _CLAIMABLE_WORK module constant
                 params,
             )
             row = result.mappings().one_or_none()
@@ -503,7 +503,7 @@ async def abandon_maintenance(claim: MaintenanceClaim, *, outcome: str) -> bool:
                 UPDATE conversation_maintenance_progress p
                 SET claim_token = NULL, claimed_through_seq = NULL, review_digest = NULL,
                     claim_scope_partition_key = NULL, application_outcome = NULL,
-                    last_outcome = :outcome, updated_at = now(),"""
+                    last_outcome = :outcome, updated_at = now(),"""  # noqa: S608  # QRY-5: _NO_PROGRESS_ACCOUNTING_SQL module constant
                 + _NO_PROGRESS_ACCOUNTING_SQL
                 + """
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
@@ -549,7 +549,7 @@ async def has_claimable_maintenance(conversation_id: str, user_id: str) -> bool:
                         WHERE p.conversation_id = :conversation AND c.owner_user_id = :user
                           AND {_CLAIMABLE_WORK}
                     )
-                """),
+                """),  # noqa: S608  # QRY-5: _CLAIMABLE_WORK module constant
                 {"conversation": conversation_id, "user": user_id, **_claimable_params()},
             )
         )
@@ -590,7 +590,7 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
                 SET completed_seq = COALESCE(:seq, p.completed_seq), claim_token = NULL,
                     claimed_through_seq = NULL, review_digest = NULL, application_outcome = NULL,
                     claim_scope_partition_key = NULL,
-                    last_outcome = :outcome, updated_at = now(),"""
+                    last_outcome = :outcome, updated_at = now(),"""  # noqa: S608  # QRY-5: _NO_PROGRESS_ACCOUNTING_SQL module constant
                 + _NO_PROGRESS_ACCOUNTING_SQL
                 + """
                 FROM conversations c
@@ -951,7 +951,7 @@ async def release_undispatched_claims(claims: list[ParkedClaim]) -> int:
                 UPDATE conversation_maintenance_progress p
                 SET claim_token = NULL, claimed_through_seq = NULL, review_digest = NULL,
                     claim_scope_partition_key = NULL, application_outcome = NULL,
-                    last_outcome = 'reconciled_undispatched', updated_at = now(),"""
+                    last_outcome = 'reconciled_undispatched', updated_at = now(),"""  # noqa: S608  # QRY-5: _NO_PROGRESS_ACCOUNTING_SQL module constant
                 + _NO_PROGRESS_ACCOUNTING_SQL
                 + """
                 FROM unnest(CAST(:conversations AS text[]), CAST(:operations AS text[]), CAST(:tokens AS uuid[]),
@@ -1184,7 +1184,7 @@ async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -
                 ) pending
                 ORDER BY attempted_at ASC, conversation_id ASC
                 LIMIT :limit
-            """),
+            """),  # noqa: S608  # QRY-5: _CLAIMABLE_WORK module constant
             {"delay": settle_delay_seconds, "limit": limit, **_claimable_params()},
         )
         rows = result.mappings().all()

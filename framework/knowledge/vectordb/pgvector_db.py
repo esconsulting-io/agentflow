@@ -163,13 +163,14 @@ class PGVectorDB:
             denied_param = f"${len(params)}::text[]"
             where_sql += " AND " + managed_file_read_predicate(denied_param)
         page_sql = (
-            f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key "
+            f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key "  # noqa: S608  # QRY-5: where_sql holds literal clauses, $N placeholders and the validated denied-id predicate
             f"FROM kb_documents WHERE {where_sql} "
             f"ORDER BY source_file, chunk_index, id LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
         )
         async with tenant_asyncpg_connection() as conn:
             total_count = cast(
-                int, await conn.fetchval(f"SELECT COUNT(*) FROM kb_documents WHERE {where_sql}", *params)
+                int,
+                await conn.fetchval(f"SELECT COUNT(*) FROM kb_documents WHERE {where_sql}", *params),  # noqa: S608  # QRY-5: where_sql holds literal clauses, $N placeholders and the validated denied-id predicate
             )
             rows = await conn.fetch(page_sql, *params, page_size, (page - 1) * page_size)
         return total_count, [Document(id=r["id"], content=r["content"], metadata=chunk_metadata(r)) for r in rows]
@@ -798,7 +799,7 @@ class PGVectorDB:
                   AND regexp_replace(source_file, '^.*/', '') <> ALL($3::text[])
                 GROUP BY document_id, source_file, s3_key, file_hash
                 ORDER BY {"MAX(updated_at) DESC, document_id" if limit is None else "document_id"}
-                """,
+                """,  # noqa: S608  # QRY-5: managed_file_read_predicate with a literal placeholder; literal ORDER BY
                 self.kb_id,
                 after_document_id,
                 [] if denied_resource_ids is None else denied_resource_ids,
@@ -882,7 +883,7 @@ async def fetch_neighbor_chunks_across_kbs(
         params.extend([kb_id, document_id, max(center - window, 0), center + window])
     async with tenant_asyncpg_connection() as conn:
         rows = await conn.fetch(
-            "SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key, kb_id "
+            "SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key, kb_id "  # noqa: S608  # QRY-5: $N placeholders only
             f"FROM kb_documents WHERE {' OR '.join(conditions)} "
             "ORDER BY kb_id, document_id, chunk_index ASC",
             *params,
@@ -912,6 +913,9 @@ class ChunkSearchTarget:
     field_alphas: dict[str, float]
     denied_resource_ids: tuple[str, ...]
     text_search_config: TextSearchConfiguration = "english"
+
+
+_VECTOR_COLUMNS = frozenset({"embedding", *(f"{field}_embedding" for field in KB_VECTOR_FIELDS)})
 
 
 def _vector_column_weights(target: ChunkSearchTarget) -> dict[str, float]:
@@ -1037,6 +1041,10 @@ async def search_chunks(
                     {column for kb_id in kb_ids for column, weight in weights[kb_id].items() if weight > 0.0}
                     - {"embedding"}
                 )
+                # Column names are interpolated into SQL, so only the fixed vector columns are accepted.
+                unknown_columns = sorted(set(space_columns) - _VECTOR_COLUMNS)
+                if unknown_columns:
+                    raise ValueError(f"Unknown vector columns {unknown_columns}")
                 probes = []
                 for column in space_columns:
                     probe_kb_ids = [
@@ -1047,12 +1055,12 @@ async def search_chunks(
                     ]
                     if probe_kb_ids:
                         probes.append(
-                            f"(SELECT id FROM kb_documents WHERE kb_id = ANY({bind(probe_kb_ids)}::uuid[]) "
+                            f"(SELECT id FROM kb_documents WHERE kb_id = ANY({bind(probe_kb_ids)}::uuid[]) "  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
                             f"AND {filters} AND {column} IS NOT NULL "
                             f"ORDER BY {column} <=> {vector_ph} LIMIT {bind_once('candidates', candidates)})"
                         )
                 space_weights = (
-                    f"SELECT w.* FROM unnest({bind(kb_ids)}::uuid[]"
+                    f"SELECT w.* FROM unnest({bind(kb_ids)}::uuid[]"  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
                     + "".join(
                         f", {bind([weights[kb_id].get(column, 0.0) for kb_id in kb_ids])}::float8[]"
                         for column in space_columns
@@ -1064,7 +1072,7 @@ async def search_chunks(
                 )
                 name = f"semantic_{index}_{space_index}"
                 ctes.append(
-                    f"{name} AS (SELECT t.id, ({similarity}) AS score FROM kb_documents AS t "
+                    f"{name} AS (SELECT t.id, ({similarity}) AS score FROM kb_documents AS t "  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
                     f"JOIN ({space_weights}) AS w ON w.kb_id = t.kb_id "
                     f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({' UNION '.join(probes)}) AS cand)) "
                     f"ORDER BY score DESC NULLS LAST, t.id ASC LIMIT {bind_once('candidates', candidates)})"
@@ -1083,13 +1091,13 @@ async def search_chunks(
                     "" if language == "english" else " AND text_search_config <> 'pg_catalog.english'::regconfig"
                 )
                 keyword_branches.append(
-                    f"(SELECT id, ts_rank_cd({vector}, {text_query}, 32) AS score FROM kb_documents "
+                    f"(SELECT id, ts_rank_cd({vector}, {text_query}, 32) AS score FROM kb_documents "  # noqa: S608  # QRY-5: literal SQL and $N binds; language is bound as regconfig
                     f"WHERE {vector} @@ {text_query} AND text_search_config={dictionary}{non_english} "
                     f"AND kb_id=ANY({bind(kb_ids)}::uuid[]) AND {filters} "
                     f"ORDER BY score DESC, id ASC LIMIT {bind_once('limit', limit)})"
                 )
             ctes.append(
-                f"keyword_{index} AS (SELECT * FROM ({' UNION ALL '.join(keyword_branches)}) AS language_matches "
+                f"keyword_{index} AS (SELECT * FROM ({' UNION ALL '.join(keyword_branches)}) AS language_matches "  # noqa: S608  # QRY-5: generated CTE names and $N binds
                 f"ORDER BY score DESC, id ASC LIMIT {bind_once('limit', limit)})"
             )
             lists.append(("keyword", f"keyword_{index}"))
@@ -1097,10 +1105,11 @@ async def search_chunks(
         return []
 
     ranked = " UNION ALL ".join(
-        f"SELECT {position} AS list_index, id, score FROM {name}" for position, (_, name) in enumerate(lists)
+        f"SELECT {position} AS list_index, id, score FROM {name}"  # noqa: S608  # QRY-5: generated CTE names and int positions
+        for position, (_, name) in enumerate(lists)
     )
     sql = (
-        f"WITH {', '.join(ctes)}, ranked AS ({ranked}) "
+        f"WITH {', '.join(ctes)}, ranked AS ({ranked}) "  # noqa: S608  # QRY-5: generated CTE names and $N binds
         "SELECT r.list_index, r.score, d.id, d.kb_id, d.content, d.chunk_metadata, d.document_id, d.chunk_index, "
         "d.source_file, d.s3_key FROM ranked AS r JOIN kb_documents AS d ON d.id = r.id"
     )
