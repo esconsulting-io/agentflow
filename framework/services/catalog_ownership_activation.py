@@ -134,10 +134,12 @@ async def guard_owned_catalog_write(session: AsyncSession, kind: CatalogKind, re
     state = await _locked_catalog_owner_write_state(session)
     owners = await catalog_owners(session, kind, [resource_id])
     if resource_id not in owners:
-        table = "skills" if kind == "skill" else "artifacts"
-        exists = (
-            await session.execute(text(f"SELECT 1 FROM {table} WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
-        ).first()
+        statement = (
+            "SELECT 1 FROM skills WHERE id=CAST(:id AS uuid)"
+            if kind == "skill"
+            else "SELECT 1 FROM artifacts WHERE id=CAST(:id AS uuid)"
+        )
+        exists = (await session.execute(text(statement), {"id": resource_id})).first()
         if exists is not None:
             raise CatalogOwnershipActivationUnavailable
         return
@@ -176,8 +178,9 @@ async def change_catalog_ownership_activation(
         (
             await session.execute(
                 text(
-                    "SELECT state,revision,receipt_sha256 FROM catalog_ownership_activation WHERE id=1"
-                    + (" FOR UPDATE" if apply else "")
+                    "SELECT state,revision,receipt_sha256 FROM catalog_ownership_activation WHERE id=1 FOR UPDATE"
+                    if apply
+                    else "SELECT state,revision,receipt_sha256 FROM catalog_ownership_activation WHERE id=1"
                 )
             )
         )
@@ -197,7 +200,7 @@ async def change_catalog_ownership_activation(
                 (
                     await session.execute(
                         text(
-                            f"SELECT id::text AS id, owner_scope IS NULL AS needs_backfill FROM {table}"
+                            f"SELECT id::text AS id, owner_scope IS NULL AS needs_backfill FROM {table}"  # noqa: S608  # QRY-5: table from the fixed literal pairs in this loop
                             + (" FOR UPDATE" if apply else "")
                         )
                     )
@@ -231,7 +234,7 @@ async def change_catalog_ownership_activation(
         if values:
             await session.execute(
                 text(
-                    f"UPDATE {table} SET owner_scope=CAST(:owner AS jsonb) "
+                    f"UPDATE {table} SET owner_scope=CAST(:owner AS jsonb) "  # noqa: S608  # QRY-5: table is a key of resolved, set only from the fixed literal pairs above
                     "WHERE id=CAST(:id AS uuid) AND owner_scope IS NULL"
                 ),
                 values,

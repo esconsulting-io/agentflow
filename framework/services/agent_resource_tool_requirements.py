@@ -23,6 +23,27 @@ from framework.utils.db_session import session_scope
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 
+# One complete statement per catalog kind, so no table or column name is interpolated at runtime.
+_CATALOG_RESOURCES_BY_ID_SQL: dict[Literal["skill", "artifact"], str] = {
+    "skill": (
+        "SELECT id::text, name, is_active, required_tools, required_artifacts, required_skills FROM skills "
+        "WHERE id = ANY(CAST(:ids AS uuid[])) AND is_active = true ORDER BY id FOR SHARE"
+    ),
+    "artifact": (
+        "SELECT id::text, name, is_active FROM artifacts "
+        "WHERE id = ANY(CAST(:ids AS uuid[])) AND is_active = true ORDER BY id FOR SHARE"
+    ),
+}
+_CATALOG_RESOURCES_BY_NAME_SQL: dict[Literal["skill", "artifact"], str] = {
+    "skill": (
+        "SELECT name, is_active, required_tools, required_artifacts, required_skills FROM skills "
+        "WHERE name = ANY(CAST(:names AS text[])) ORDER BY name FOR SHARE"
+    ),
+    "artifact": (
+        "SELECT name, is_active FROM artifacts WHERE name = ANY(CAST(:names AS text[])) ORDER BY name FOR SHARE"
+    ),
+}
+
 
 class InvalidToolAssignmentsError(ValueError):
     """Raised when a requested tool assignment is invalid."""
@@ -100,20 +121,11 @@ async def lock_catalog_resource_assignments(
             text("SELECT name FROM tools WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids}
         )
         roots.update(("tool", name) for name in result.scalars().all())
-    tables: dict[Literal["skill", "artifact"], str] = {"skill": "skills", "artifact": "artifacts"}
     selected: dict[Literal["skill", "artifact"], list[str] | None] = {"skill": skill_ids, "artifact": artifact_ids}
     for kind, ids in selected.items():
-        table = tables[kind]
         if not ids:
             continue
-        extra = ", required_tools, required_artifacts, required_skills" if kind == "skill" else ""
-        result = await session.execute(
-            text(
-                f"SELECT id::text, name, is_active{extra} FROM {table} "
-                "WHERE id = ANY(CAST(:ids AS uuid[])) AND is_active = true ORDER BY id FOR SHARE"
-            ),
-            {"ids": sorted(set(ids))},
-        )
+        result = await session.execute(text(_CATALOG_RESOURCES_BY_ID_SQL[kind]), {"ids": sorted(set(ids))})
         rows = result.mappings().all()
         missing = set(ids) - {row["id"] for row in rows}
         if missing:
@@ -125,18 +137,11 @@ async def lock_catalog_resource_assignments(
         pending = {ref for ref in required - examined if ref[0] != "tool"}
         if not pending:
             return
-        for kind, table in tables.items():
+        for kind, statement in _CATALOG_RESOURCES_BY_NAME_SQL.items():
             names = sorted(name for resource_kind, name in pending if resource_kind == kind)
             if not names:
                 continue
-            extra = ", required_tools, required_artifacts, required_skills" if kind == "skill" else ""
-            result = await session.execute(
-                text(
-                    f"SELECT name, is_active{extra} FROM {table} "
-                    "WHERE name = ANY(CAST(:names AS text[])) ORDER BY name FOR SHARE"
-                ),
-                {"names": names},
-            )
+            result = await session.execute(text(statement), {"names": names})
             include(kind, result.mappings().all())
             examined.update((kind, name) for name in names)
 

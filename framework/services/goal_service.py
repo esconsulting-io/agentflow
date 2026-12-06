@@ -343,7 +343,7 @@ class GoalService:
                         WHERE conversation_id = :conversation_id
                           AND {_OPEN_GOAL_WHERE_SQL}
                         LIMIT 1
-                        """
+                        """  # noqa: S608  # QRY-5: _OPEN_GOAL_WHERE_SQL is a module constant built from GOAL_OPEN_STATUS_VALUES
                     ),
                     {"conversation_id": payload.conversation_id},
                 )
@@ -483,7 +483,7 @@ class GoalService:
                       AND {_ACTIVE_GOAL_WHERE_SQL}
                     ORDER BY updated_at DESC, created_at DESC
                     LIMIT 1
-                    """
+                    """  # noqa: S608  # QRY-5: _ACTIVE_GOAL_WHERE_SQL is a module constant built from GOAL_ACTIVE_STATUS_VALUES
                 ),
                 {"conversation_id": conversation_id},
             )
@@ -1438,7 +1438,7 @@ class GoalService:
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.text(
-                    "SELECT EXISTS (SELECT FROM goal_continuations "
+                    "SELECT EXISTS (SELECT FROM goal_continuations "  # noqa: S608  # QRY-5: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
                     f"WHERE goal_id = :goal_id AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL})"
                 ),
                 {"goal_id": goal_id},
@@ -1593,7 +1593,7 @@ class GoalService:
                       AND (workflow_id IS NULL OR workflow_id = :workflow_id)
                       AND (workflow_run_id IS NULL OR workflow_run_id = :workflow_run_id)
                     RETURNING *
-                    """
+                    """  # noqa: S608  # QRY-5: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
                 ),
                 {
                     "continuation_id": continuation_id,
@@ -2268,7 +2268,7 @@ class GoalService:
                 WHERE goal_id = :goal_id
                   AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL}
                 ORDER BY created_at ASC, id ASC
-                """
+                """  # noqa: S608  # QRY-5: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
             ),
             {"goal_id": goal_id},
         )
@@ -2670,7 +2670,7 @@ class GoalService:
                 ORDER BY updated_at DESC, created_at DESC
                 LIMIT 1
                 FOR UPDATE
-                """
+                """  # noqa: S608  # QRY-5: _OPEN_GOAL_WHERE_SQL is a module constant built from GOAL_OPEN_STATUS_VALUES
             ),
             {"conversation_id": conversation_id},
         )
@@ -2755,7 +2755,7 @@ class GoalService:
                 WHERE id = :continuation_id
                   AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL}
                 RETURNING *
-                """
+                """  # noqa: S608  # QRY-5: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
             ),
             {"continuation_id": continuation_id, "updated_at": now},
         )
@@ -2820,7 +2820,7 @@ class GoalService:
                 WHERE id = :continuation_id
                   AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL}
                 RETURNING *
-                """
+                """  # noqa: S608  # QRY-5: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
             ),
             {
                 "continuation_id": continuation_id,
@@ -2854,7 +2854,7 @@ class GoalService:
                 WHERE goal_id = :goal_id
                   AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL}
                 RETURNING *
-                """
+                """  # noqa: S608  # QRY-5: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
             ),
             {
                 "goal_id": goal_id,
@@ -3315,7 +3315,7 @@ class GoalService:
                 ),
                 updated_at = :updated_at
                 WHERE id = :conversation_id
-                """
+                """  # noqa: S608  # QRY-5: only GOAL_METADATA_*_KEY constants from framework.goals.metadata; values bound
             )
         elif status in GOAL_OPEN_STATUSES:
             statement = sa.text(
@@ -3332,7 +3332,7 @@ class GoalService:
                 ),
                 updated_at = :updated_at
                 WHERE id = :conversation_id
-                """
+                """  # noqa: S608  # QRY-5: only GOAL_METADATA_*_KEY constants from framework.goals.metadata; values bound
             )
         else:
             statement = sa.text(
@@ -3358,7 +3358,7 @@ class GoalService:
                 ),
                 updated_at = :updated_at
                 WHERE id = :conversation_id
-                """
+                """  # noqa: S608  # QRY-5: only GOAL_METADATA_*_KEY constants from framework.goals.metadata; values bound
             )
         result = await session.execute(
             statement,

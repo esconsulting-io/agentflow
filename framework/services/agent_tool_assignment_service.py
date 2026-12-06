@@ -170,7 +170,7 @@ async def _load_active_agent_tool_rows(
                     (c.credential_scope = 'user' AND c.user_id = CAST(:mcp_user_id AS text)))
                 WHERE ({_EFFECTIVE_SERVER_ASSIGNMENT})
             ) END AS mcp_authorization_generation
-        """
+        """  # noqa: S608  # QRY-5: only the module constant _EFFECTIVE_SERVER_ASSIGNMENT is interpolated; values bound
     catalog_columns = (
         """
             , t.created_at AS tool_created_at, t.updated_at AS tool_updated_at,
@@ -213,7 +213,7 @@ async def _load_active_agent_tool_rows(
                     OR a.id = ANY(CAST(:agent_ids AS text[]))
                   )
                 ORDER BY a.id, t.name
-            """),
+            """),  # noqa: S608  # QRY-5: catalog_columns/authorization_column are fixed fragments built above
             parameters,
         )
         return list(result.fetchall())

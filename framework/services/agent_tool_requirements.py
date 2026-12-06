@@ -464,10 +464,13 @@ async def sync_agent_tool_requirements(
                                    - '_user_disabled_before_requirement' - '_required_by',
                 updated_at = CURRENT_TIMESTAMP
             WHERE {obsolete} AND at.config->>'_user_disabled_before_requirement' = 'true'
-        """),
+        """),  # noqa: S608  # QRY-5: obsolete is a fixed predicate literal defined above; values bound
         params,
     )
-    await session.execute(text(f"DELETE FROM agent_tools at WHERE {obsolete}"), params)
+    await session.execute(
+        text(f"DELETE FROM agent_tools at WHERE {obsolete}"),  # noqa: S608  # QRY-5: obsolete is a fixed predicate literal
+        params,
+    )
     await session.execute(
         text("""
             UPDATE agent_tools at SET config = at.config - '_required_by', updated_at = CURRENT_TIMESTAMP

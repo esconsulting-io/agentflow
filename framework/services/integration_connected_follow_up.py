@@ -48,7 +48,7 @@ async def _completion_prompt(*, conversation_id: str, request_id: str) -> str | 
             FROM integration_action_requests action
             LEFT JOIN conversation_parts connected ON connected.id = action.connected_part_id
             WHERE action.id = :id AND action.conversation_id = :conversation_id
-        """),
+        """),  # noqa: S608  # QRY-5: visible_root_message_sql() over the fixed alias "newer"
                 {"id": parse_action_request_id(request_id), "conversation_id": conversation_id},
             )
         ).first()

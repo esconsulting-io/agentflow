@@ -71,6 +71,16 @@ _JSONB_DEFAULTS: dict[str, Any] = {
     "design_tokens": {"radius_px": [], "spacing_px": [], "shadow_tokens": []},
 }
 _JSONB_FIELDS = set(_JSONB_DEFAULTS)
+# Column names are interpolated into UPDATE ... SET, so every clause is looked up from these
+# fixed per-column maps (keyed by BRAND_PROFILE_FIELDS); values always travel as bind params.
+_UPDATE_SET_CLAUSES = {
+    column: f"{column} = CAST(:v_{column} AS JSONB)" if column in _JSONB_FIELDS else f"{column} = :v_{column}"
+    for column in BRAND_PROFILE_FIELDS
+}
+_RESET_SET_CLAUSES = {
+    column: f"{column} = CAST(:v_{column} AS JSONB)" if column in _JSONB_FIELDS else f"{column} = NULL"
+    for column in BRAND_PROFILE_FIELDS
+}
 
 
 def _jsonb_default(field: str) -> Any:
@@ -224,12 +234,11 @@ async def update_brand_profile(
     set_clauses: list[str] = []
     params: dict[str, Any] = {"id": _SINGLETON_ID, "updated_by": updated_by}
     for column, value in fields.items():
+        set_clauses.append(_UPDATE_SET_CLAUSES[column])
         bind = f"v_{column}"
         if column in _JSONB_FIELDS:
-            set_clauses.append(f"{column} = CAST(:{bind} AS JSONB)")
             params[bind] = json.dumps(value if value is not None else _jsonb_default(column))
         else:
-            set_clauses.append(f"{column} = :{bind}")
             params[bind] = value
     set_clauses.append("updated_by_user_id = :updated_by")
     set_clauses.append("updated_at = NOW()")
@@ -237,7 +246,7 @@ async def update_brand_profile(
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),
+            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5: set_clauses holds only _UPDATE_SET_CLAUSES[column] entries for validated fields
             params,
         )
         await session.commit()
@@ -263,19 +272,16 @@ async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
     set_clauses: list[str] = []
     params: dict[str, Any] = {"id": _SINGLETON_ID, "updated_by": updated_by}
     for column in BRAND_PROFILE_FIELDS:
+        set_clauses.append(_RESET_SET_CLAUSES[column])
         if column in _JSONB_FIELDS:
-            bind = f"v_{column}"
-            set_clauses.append(f"{column} = CAST(:{bind} AS JSONB)")
-            params[bind] = json.dumps(_jsonb_default(column))
-        else:
-            set_clauses.append(f"{column} = NULL")
+            params[f"v_{column}"] = json.dumps(_jsonb_default(column))
     set_clauses.append("updated_by_user_id = :updated_by")
     set_clauses.append("updated_at = NOW()")
 
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),
+            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5: set_clauses holds only _RESET_SET_CLAUSES entries for BRAND_PROFILE_FIELDS
             params,
         )
         await session.commit()

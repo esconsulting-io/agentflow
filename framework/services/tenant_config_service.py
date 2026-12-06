@@ -170,6 +170,8 @@ async def get_tenant_web_search_provider() -> str | None:
 
 
 _BRAND_ASSET_FIELDS = ("website_url", "favicon_url", "logo_url", "icon_url")
+# Column names are interpolated into UPDATE ... SET, so each clause is looked up from this fixed map.
+_BRAND_ASSET_SET_CLAUSES = {column: f"{column} = :{column}" for column in _BRAND_ASSET_FIELDS}
 
 
 def apply_runtime_brand_assets(assets: dict[str, Any], principal: Any) -> dict[str, Any]:
@@ -277,7 +279,7 @@ async def update_brand_assets(
 
     previous = await get_persisted_brand_assets()
 
-    set_clauses = [f"{column} = :{column}" for column in validated]
+    set_clauses = [_BRAND_ASSET_SET_CLAUSES[column] for column in validated]
     set_clauses.append("updated_by_user_id = :updated_by")
     set_clauses.append("updated_at = NOW()")
 
@@ -285,7 +287,7 @@ async def update_brand_assets(
     async with db.async_session_factory() as session:
         await session.execute(
             # Columns are restricted to _BRAND_ASSET_FIELDS above; values stay bound.
-            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # nosec B608
+            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # nosec B608  # QRY-5: set_clauses holds only _BRAND_ASSET_SET_CLAUSES constants
             {**validated, "id": _SINGLETON_ID, "updated_by": updated_by},
         )
         await session.commit()

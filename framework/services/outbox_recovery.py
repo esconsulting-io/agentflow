@@ -44,7 +44,7 @@ async def list_parked_outbox(*, limit: int = 50, after: UUID | None = None) -> d
                 last_error LIKE 'retry_exhausted:%' AS exhausted
             FROM persistence_outbox WHERE next_retry_at='infinity'::timestamptz
                 {cursor_clause} ORDER BY id LIMIT :limit
-        """),
+        """),  # noqa: S608  # QRY-5: cursor_clause is a fixed clause literal; the cursor value is bound
                     {"after": after, "limit": limit},
                 )
             )

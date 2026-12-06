@@ -38,6 +38,15 @@ from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
+_LIST_TOOLS_SQL = (
+    "SELECT * FROM tools WHERE available = true AND archived_at IS NULL "
+    "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+)
+_LIST_NON_SYSTEM_TOOLS_SQL = (
+    "SELECT * FROM tools WHERE available = true AND archived_at IS NULL AND source <> 'system' "
+    "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+)
+
 # Sentinel for `update_tool` field arguments so callers can distinguish
 # "field not provided" (skip the SQL SET clause) from "field explicitly
 # set to None" (write `NULL` to the column to clear it). `None` alone
@@ -1032,7 +1041,11 @@ class ToolService:
         except ValueError:
             return None
         result = await session.execute(
-            sa.text("SELECT * FROM tools WHERE id = :tool_id" + (" FOR UPDATE" if for_update else "")),
+            sa.text(
+                "SELECT * FROM tools WHERE id = :tool_id FOR UPDATE"
+                if for_update
+                else "SELECT * FROM tools WHERE id = :tool_id"
+            ),
             {"tool_id": tool_id},
         )
         row = result.fetchone()
@@ -1063,9 +1076,12 @@ class ToolService:
         *,
         include_archived: bool = False,
     ) -> ToolData | None:
-        in_use_clause = "" if include_archived else " AND available = true AND archived_at IS NULL"
         result = await session.execute(
-            sa.text(f"SELECT * FROM tools WHERE name = :name{in_use_clause}"),
+            sa.text(
+                "SELECT * FROM tools WHERE name = :name"
+                if include_archived
+                else "SELECT * FROM tools WHERE name = :name AND available = true AND archived_at IS NULL"
+            ),
             {"name": name},
         )
         row = result.fetchone()
@@ -1087,15 +1103,9 @@ class ToolService:
         tools for a specific agent, query the ``agent_tools`` junction
         table.
         """
-        conditions = ["available = true", "archived_at IS NULL"]
-        if not include_system:
-            conditions.append("source <> 'system'")
         async with session_scope(await get_database(), session) as scoped_session:
             result = await scoped_session.execute(
-                sa.text(
-                    f"SELECT * FROM tools WHERE {' AND '.join(conditions)} "
-                    "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
-                ),
+                sa.text(_LIST_TOOLS_SQL if include_system else _LIST_NON_SYSTEM_TOOLS_SQL),
                 {"limit": limit, "offset": offset},
             )
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
@@ -1489,7 +1499,7 @@ class ToolService:
         async def execute_update(write_session: AsyncSession) -> None:
             await acquire_locks(write_session, [tool_lock_key(tool.name)])
             result = await write_session.execute(
-                sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),
+                sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),  # noqa: S608  # QRY-5: set_parts/where_parts hold only fixed clause literals with bind params
                 params,
             )
             if getattr(result, "rowcount", None) == 0:

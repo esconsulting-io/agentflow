@@ -252,7 +252,7 @@ async def _load_usage_events(conversation_id: str, *, call_ids: list[str] | None
                           AND parameters.conversation_id=event.conversation_id AND parameters.call_id=event.call_id
                           AND parameters.saved_agent_id=event.agent_id
                         ORDER BY event.created_at ASC, event.id ASC
-                        """
+                        """  # noqa: S608  # QRY-5: only _USAGE_COLUMNS (module constant) and a fixed call_ids clause
                     ),
                     {"conversation_id": conversation_id, "call_ids": call_ids},
                 )

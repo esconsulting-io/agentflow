@@ -159,7 +159,7 @@ async def list_audit_events(
                 {where_clause}
                 ORDER BY created_at DESC
                 LIMIT :limit OFFSET :offset
-                """
+                """  # noqa: S608  # QRY-5: where_clause comes from _audit_event_filter_clause (fixed clause literals, values bound)
             ),
             params,
         )
@@ -176,7 +176,7 @@ async def count_audit_events(
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(sa.text(f"SELECT COUNT(*) FROM admin_audit_events {where_clause}"), params)
+        result = await session.execute(sa.text(f"SELECT COUNT(*) FROM admin_audit_events {where_clause}"), params)  # noqa: S608  # QRY-5: where_clause comes from _audit_event_filter_clause (fixed clause literals, values bound)
         return int(result.scalar() or 0)
 
 

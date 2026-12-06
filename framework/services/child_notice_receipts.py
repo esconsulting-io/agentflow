@@ -152,7 +152,9 @@ async def _upgrade_pre_receipt_completion_seed(
         raise ValueError("Legacy completion seed disappeared during its receipt upgrade")
     if not answered:
         await session.execute(
-            sa.text("UPDATE conversations SET " + REGISTER_RECEIPT_SQL + " WHERE id=:conversation_id"),
+            sa.text(
+                "UPDATE conversations SET " + REGISTER_RECEIPT_SQL + " WHERE id=:conversation_id"  # noqa: S608  # QRY-5: REGISTER_RECEIPT_SQL is a module constant over UNCONSUMED_RECEIPT_SEQS_KEY; seq bound
+            ),
             {"conversation_id": conversation_id, "receipt_seq": current.seq},
         )
     return upgraded
@@ -390,7 +392,7 @@ async def consume_receipts_in_session(session: AsyncSession, *, conversation_id:
         return
     await session.execute(
         sa.text(
-            "UPDATE conversations SET extra_metadata = jsonb_set(extra_metadata, '{"
+            "UPDATE conversations SET extra_metadata = jsonb_set(extra_metadata, '{"  # noqa: S608  # QRY-5: only the module constant UNCONSUMED_RECEIPT_SEQS_KEY is interpolated
             + UNCONSUMED_RECEIPT_SEQS_KEY
             + "}', COALESCE((SELECT jsonb_agg(to_jsonb(seq) ORDER BY seq) FROM ("
             "SELECT CAST(value AS int) AS seq FROM jsonb_array_elements_text(extra_metadata->'"

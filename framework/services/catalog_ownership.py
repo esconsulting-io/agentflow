@@ -83,7 +83,10 @@ async def guard_owned_catalog_write(
     if resource_id not in owners:
         table = _TABLES[kind]
         exists = (
-            await session.execute(text(f"SELECT 1 FROM {table} WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
+            await session.execute(
+                text(f"SELECT 1 FROM {table} WHERE id=CAST(:id AS uuid)"),  # noqa: S608  # QRY-5: table = _TABLES[kind], the closed CatalogKind map
+                {"id": resource_id},
+            )
         ).first()
         if exists is not None:
             raise CatalogOwnershipUnavailable
@@ -120,7 +123,9 @@ async def catalog_owners(
              AND b.binding_document @> '{{"scoped_creation": true}}'::jsonb
             WHERE c.id IN (SELECT value::uuid FROM jsonb_array_elements_text(:ids))
             GROUP BY c.id, c.owner_scope
-        """).bindparams(bindparam("ids", type_=JSONB)),
+        """).bindparams(  # noqa: S608  # QRY-5: table is looked up from the closed _TABLES map; IDs bound
+            bindparam("ids", type_=JSONB)
+        ),
         {"kind": kind, "ids": resource_ids},
     )
     owners: dict[str, ScopeRef | None] = {}

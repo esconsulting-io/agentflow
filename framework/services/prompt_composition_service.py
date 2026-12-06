@@ -115,7 +115,11 @@ async def handle_prompt_composition(_tenant_id: str, _config: dict[str, Any]) ->
 
 
 def prompt_composition_query(scope_sql: str) -> sa.TextClause:
-    """One scalar-only aggregate; scope is the same extension-authorized predicate as spend."""
+    """One scalar-only aggregate; scope is the same extension-authorized predicate as spend.
+
+    ``scope_sql`` is SQL text: pass only a code-built predicate whose values are bind placeholders
+    (``reporting_scope_predicate``), never request-derived text.
+    """
     return sa.text(
         """WITH events AS (
             SELECT created_at, usage_event_key, input_tokens, attribution_subject_key, budget_reporting_lineage
@@ -127,7 +131,7 @@ def prompt_composition_query(scope_sql: str) -> sa.TextClause:
                     AND embedding.created_at<:until AND embedding.id=e.id
                     AND COALESCE(embedding.metadata->>'operation', '')='embedding'
               )
-        ), scoped AS (SELECT * FROM events WHERE TRUE """
+        ), scoped AS (SELECT * FROM events WHERE TRUE """  # noqa: S608  # QRY-5: scope_sql is a code-built predicate with bind placeholders only
         + scope_sql
         + """), measured AS (
             SELECT e.created_at, e.input_tokens, s.usage_event_key AS snapshot_key,

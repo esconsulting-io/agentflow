@@ -189,11 +189,11 @@ async def _run_fence(session: Any, run_id: str, *, exclusive: bool = False) -> t
         (
             await session.execute(
                 sa.text(
-                    """
-        SELECT id, conversation_id, root_call_id, root_turn_generation, user_id, status, extra_metadata
-        FROM conversation_runs WHERE id=:run_id
-    """
-                    + (" FOR UPDATE" if exclusive else " FOR SHARE")
+                    "SELECT id, conversation_id, root_call_id, root_turn_generation, user_id, status, extra_metadata "
+                    "FROM conversation_runs WHERE id=:run_id FOR UPDATE"
+                    if exclusive
+                    else "SELECT id, conversation_id, root_call_id, root_turn_generation, user_id, status, "
+                    "extra_metadata FROM conversation_runs WHERE id=:run_id FOR SHARE"
                 ),
                 {"run_id": run_id},
             )

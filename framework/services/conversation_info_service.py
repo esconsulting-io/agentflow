@@ -92,7 +92,7 @@ async def get_conversation_info(conversation_id: str) -> ConversationInfo | None
             WHERE part.conversation_id = conversation.id
         ) part_counts
         WHERE conversation.id = :conversation_id
-        """
+        """  # noqa: S608  # QRY-5: visible_message_predicate is visible_root_message_sql() over a fixed alias
     )
     db = await get_database()
     async with db.async_session_factory() as session:

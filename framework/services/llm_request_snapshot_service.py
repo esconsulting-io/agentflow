@@ -528,7 +528,7 @@ async def _get_request_snapshots(
                     LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
                     WHERE {predicate}
                     {order_by}
-                    """
+                    """  # noqa: S608  # QRY-5: fragments are fixed literals chosen by the closed lookup_column branch above
                     ),
                     {"identifiers": list(unique_identifiers)},
                 )

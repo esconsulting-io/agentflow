@@ -75,22 +75,19 @@ _PROJECTIONS = {
     "FROM prompt_blocks p WHERE p.is_active AND (p.owner_agent_id IN (SELECT id FROM reachable) "
     "OR (p.owner_agent_id IS NULL AND (p.agents='[]'::jsonb OR EXISTS "
     "(SELECT 1 FROM agents a JOIN reachable r ON r.id=a.id WHERE p.agents ? a.name))))",
+    "agent_skills": "SELECT jsonb_build_array(a.agent_id,a.skill_id) AS value FROM agent_skills a "
+    "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
+    "agent_artifacts": "SELECT jsonb_build_array(a.agent_id,a.artifact_id) AS value FROM agent_artifacts a "
+    "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
+    "agent_knowledge_bases": "SELECT jsonb_build_array(a.agent_id,a.knowledge_base_id) AS value "
+    "FROM agent_knowledge_bases a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
 }
-for _table, _column in (
-    ("agent_skills", "skill_id"),
-    ("agent_artifacts", "artifact_id"),
-    ("agent_knowledge_bases", "knowledge_base_id"),
-):
-    _PROJECTIONS[_table] = (
-        f"SELECT jsonb_build_array(a.agent_id,a.{_column}) AS value FROM {_table} a "
-        "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active"
-    )
 _CONFIGURATION_QUERY = text(
-    "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "
+    "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "  # noqa: S608  # QRY-5: joins only the literal _PROJECTIONS entries above
     "SELECT s.child_id FROM agent_subagents s JOIN reachable r ON r.id=s.parent_id "
     "JOIN agents a ON a.id=s.child_id AND a.is_active WHERE s.is_active) SELECT jsonb_build_object("
     + ",".join(
-        f"'{name}',(SELECT jsonb_agg(value ORDER BY value::text) FROM ({query}) rows)"
+        f"'{name}',(SELECT jsonb_agg(value ORDER BY value::text) FROM ({query}) rows)"  # noqa: S608  # QRY-5: name/query are the literal _PROJECTIONS entries
         for name, query in _PROJECTIONS.items()
     )
     + ")"
