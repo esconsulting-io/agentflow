@@ -959,6 +959,23 @@ operator client, never to customer admin clients.
 Local security conveniences require explicit `LOCAL_DEVELOPMENT=true`; setting `ENVIRONMENT=development`
 does not enable them. Invalid settings now prevent startup in every environment.
 
+### Production-safe Docker defaults
+
+`make start` (and the `agentflow` service in `docker-compose.yml`) is the production entrypoint and is safe by default:
+
+- `LOCAL_DEVELOPMENT` defaults to `false` and the generated `.env` sets `DEV_AUTH_BYPASS=false`.
+- `make start` refuses an `.env` with `DEV_AUTH_BYPASS=true` unless `LOCAL_DEVELOPMENT=true` is set in the shell or `.env`.
+- The API (8000), PostgreSQL and Redis publish on `127.0.0.1` only. Put a reverse proxy or load balancer in front to
+  expose the API.
+
+Local development opts in explicitly:
+
+- `make dev` / `make dev-db` run the `agentflow-dev` service, which sets `LOCAL_DEVELOPMENT=true`; a `.env` created by
+  `make dev` sets `DEV_AUTH_BYPASS=true`.
+- To run the production image locally with the bypass, opt in for that run: `LOCAL_DEVELOPMENT=true make start`.
+- `.env.sample` leaves `LOCAL_DEVELOPMENT` commented out. For a host-run server (`uvicorn main:app`), uncomment it in your
+  local `.env`.
+
 ### Sandbox authenticated HTTP migration
 
 `integration.client(id)` now delegates to host `integration.request`. The host enforces the tool's persisted

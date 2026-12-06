@@ -12,10 +12,12 @@ services:
       target: production
     container_name: agentflow-server
     ports:
-      - "8000:8000"
+      # Loopback only: expose it through the proxy profile (--with-proxy) or your own reverse proxy.
+      - "127.0.0.1:8000:8000"
     environment:
       - ENVIRONMENT=${ENVIRONMENT:-development}
-      - LOCAL_DEVELOPMENT=${LOCAL_DEVELOPMENT:-true}
+      # Production-safe default (SEC-1). Local conveniences need an explicit LOCAL_DEVELOPMENT=true.
+      - LOCAL_DEVELOPMENT=${LOCAL_DEVELOPMENT:-false}
       # Empty preserves the app's environment-aware contract: local defaults to both;
       # non-local environments fail startup until a role is explicitly selected.
       - WORKER_MODE=${WORKER_MODE:-}
@@ -170,7 +172,7 @@ services:
     image: redis:7-alpine
     container_name: agentflow-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"  # Loopback only: Redis has no auth.
     volumes:
       - redis_data:/data
     networks:
@@ -194,7 +196,7 @@ services:
       # Tenant databases to create on init (comma or whitespace separated)
       - TENANT_NAMES=${TENANT_NAMES:-}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"  # Loopback only: the default password is public.
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./sql:/docker-entrypoint-initdb.d:ro

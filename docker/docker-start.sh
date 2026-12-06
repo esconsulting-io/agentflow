@@ -78,6 +78,12 @@ check_prerequisites() {
 }
 
 create_env_file() {
+    # "start" writes production-safe auth; "dev" opts into the local auth bypass.
+    local mode="${1:-start}"
+    local dev_auth_bypass=false
+    if [[ "$mode" == "dev" ]]; then
+        dev_auth_bypass=true
+    fi
     if [[ ! -f "$ENV_FILE" ]]; then
         print_info "Creating environment file..."
 
@@ -120,7 +126,8 @@ REDIS_PORT=6379
 
 # Security Settings
 ENVIRONMENT=development
-DEV_AUTH_BYPASS=true
+# true lets requests without a bearer token act as DEV_USER_ID; it also needs LOCAL_DEVELOPMENT=true.
+DEV_AUTH_BYPASS=$dev_auth_bypass
 DEV_TENANT_NAME=agentflow
 DEV_USER_ID=local-dev
 # Master key for tenant secrets saved through the API (64 hex characters)
@@ -139,6 +146,26 @@ EOF
 }
 
 LLM_PROVIDER_KEY_NAMES=(OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY XAI_API_KEY OPENROUTER_API_KEY)
+
+# True when an uncommented line of the env file sets $1 to true/1/yes.
+env_file_enables() {
+    grep -Eiq "^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']?(true|1|yes)[\"']?[[:space:]]*$" "$ENV_FILE"
+}
+
+# `start` is the production entrypoint: refuse the local auth bypass unless the operator opted in.
+check_production_auth() {
+    if [[ ! -f "$ENV_FILE" ]] || ! env_file_enables DEV_AUTH_BYPASS; then
+        return 0
+    fi
+    if [[ "${LOCAL_DEVELOPMENT:-}" =~ ^(true|1|yes)$ ]] || env_file_enables LOCAL_DEVELOPMENT; then
+        print_warning "DEV_AUTH_BYPASS=true with LOCAL_DEVELOPMENT=true: unauthenticated requests act as DEV_USER_ID. Local use only."
+        return 0
+    fi
+    print_error "$ENV_FILE sets DEV_AUTH_BYPASS=true, which production mode refuses."
+    print_info "Set DEV_AUTH_BYPASS=false and configure authentication, use 'make dev' for local work,"
+    print_info "or opt in explicitly for a local stack: LOCAL_DEVELOPMENT=true make start"
+    exit 1
+}
 
 check_llm_provider_key() {
     if [[ -f "$ENV_FILE" ]]; then
@@ -349,13 +376,14 @@ main() {
     case "$COMMAND" in
         "start")
             check_prerequisites
-            create_env_file
+            create_env_file start
+            check_production_auth
             check_llm_provider_key
             start_production "$EXTRA_ARGS"
             ;;
         "dev"|"development")
             check_prerequisites
-            create_env_file
+            create_env_file dev
             check_llm_provider_key
             start_development "$EXTRA_ARGS"
             ;;
@@ -391,5 +419,7 @@ main() {
     esac
 }
 
-# Run main function
-main "$@"
+# Run main unless sourced (tests source this file to call its functions).
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
