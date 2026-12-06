@@ -2565,12 +2565,6 @@
     "message": "Cannot assign to attribute \"allowed_models\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"list[Any] | list[str]\" cannot be assigned to attribute \"allowed_models\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0Type \"list[Any] | list[str]\" is not assignable to type \"Column[Any]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"list[str]\" is not assignable to \"Column[Any]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 3
-  },
-  {
-    "message": "Cannot assign to attribute \"allowed_models\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"list[str]\" cannot be assigned to attribute \"allowed_models\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"list[str]\" is not assignable to \"Column[Any]\"",
-    "path": "framework/services/tenant_llm_service.py",
-    "rule": "reportAttributeAccessIssue",
     "count": 1
   },
   {
@@ -2817,7 +2811,7 @@
     "message": "Cannot assign to attribute \"encrypted_api_key\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"str\" cannot be assigned to attribute \"encrypted_api_key\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 3
+    "count": 1
   },
   {
     "message": "Cannot assign to attribute \"encrypted_bot_token\" for class \"SlackInstallation\"\n\u00a0\u00a0Expression of type \"str\" cannot be assigned to attribute \"encrypted_bot_token\" of class \"SlackInstallation\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",
@@ -3003,7 +2997,7 @@
     "message": "Cannot assign to attribute \"is_active\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"Literal[True]\" cannot be assigned to attribute \"is_active\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"Literal[True]\" is not assignable to \"Column[bool]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 3
+    "count": 1
   },
   {
     "message": "Cannot assign to attribute \"is_active\" for class \"PromptBlock\"\n\u00a0\u00a0Expression of type \"Literal[False]\" cannot be assigned to attribute \"is_active\" of class \"PromptBlock\"\n\u00a0\u00a0\u00a0\u00a0\"Literal[False]\" is not assignable to \"Column[bool]\"",
@@ -3051,7 +3045,7 @@
     "message": "Cannot assign to attribute \"key_fingerprint\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"str\" cannot be assigned to attribute \"key_fingerprint\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 3
+    "count": 1
   },
   {
     "message": "Cannot assign to attribute \"key_last_four\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"None\" cannot be assigned to attribute \"key_last_four\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"Column[str]\"",
@@ -3063,13 +3057,13 @@
     "message": "Cannot assign to attribute \"key_last_four\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"str\" cannot be assigned to attribute \"key_last_four\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 3
+    "count": 1
   },
   {
     "message": "Cannot assign to attribute \"key_source\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"Literal['tenant']\" cannot be assigned to attribute \"key_source\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"Literal['tenant']\" is not assignable to \"Column[str]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 3
+    "count": 1
   },
   {
     "message": "Cannot assign to attribute \"kind\" for class \"Memory\"\n\u00a0\u00a0Expression of type \"Literal['core', 'archival']\" cannot be assigned to attribute \"kind\" of class \"Memory\"\n\u00a0\u00a0\u00a0\u00a0Type \"Literal['core', 'archival']\" is not assignable to type \"Column[str]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"Literal['archival']\" is not assignable to \"Column[str]\"",
@@ -3106,12 +3100,6 @@
     "path": "framework/services/delegation_events.py",
     "rule": "reportAttributeAccessIssue",
     "count": 1
-  },
-  {
-    "message": "Cannot assign to attribute \"model_preferences\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"dict[Unknown, Unknown] | None\" cannot be assigned to attribute \"model_preferences\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0Type \"dict[Unknown, Unknown] | None\" is not assignable to type \"Column[Any]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"dict[Unknown, Unknown]\" is not assignable to \"Column[Any]\"",
-    "path": "framework/services/tenant_llm_service.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 3
   },
   {
     "message": "Cannot assign to attribute \"model_preferences\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"dict[Unknown, Unknown]\" cannot be assigned to attribute \"model_preferences\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"dict[Unknown, Unknown]\" is not assignable to \"Column[Any]\"",
@@ -3165,19 +3153,13 @@
     "message": "Cannot assign to attribute \"pricing_authorization\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"Literal['standard_list']\" cannot be assigned to attribute \"pricing_authorization\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"Literal['standard_list']\" is not assignable to \"Column[str]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 3
+    "count": 1
   },
   {
     "message": "Cannot assign to attribute \"provider\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"Literal['bedrock']\" cannot be assigned to attribute \"provider\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"Literal['bedrock']\" is not assignable to \"Column[str]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
     "count": 1
-  },
-  {
-    "message": "Cannot assign to attribute \"provider\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"str\" cannot be assigned to attribute \"provider\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",
-    "path": "framework/services/tenant_llm_service.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
   },
   {
     "message": "Cannot assign to attribute \"replay_version\" for class \"Conversation\"\n\u00a0\u00a0Expression of type \"ColumnElement[int]\" cannot be assigned to attribute \"replay_version\" of class \"Conversation\"\n\u00a0\u00a0\u00a0\u00a0\"ColumnElement[int]\" is not assignable to \"Column[int]\"",
@@ -3537,7 +3519,7 @@
     "message": "Cannot assign to attribute \"updated_by_user_id\" for class \"LLMConfigurationModel\"\n\u00a0\u00a0Expression of type \"str\" cannot be assigned to attribute \"updated_by_user_id\" of class \"LLMConfigurationModel\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",
     "path": "framework/services/tenant_llm_service.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 5
+    "count": 2
   },
   {
     "message": "Cannot assign to attribute \"updated_by_user_id\" for class \"SlackBot\"\n\u00a0\u00a0Expression of type \"str\" cannot be assigned to attribute \"updated_by_user_id\" of class \"SlackBot\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",

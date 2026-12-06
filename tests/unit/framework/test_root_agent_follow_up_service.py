@@ -784,3 +784,105 @@ async def test_seed_removal_reads_only_the_addressed_part(monkeypatch):
     )
     assert result == [history[0]]
     lookup.assert_awaited_once_with("msg_seed", conversation_id="conv_123")
+
+
+def _background_follow_up_stubs(monkeypatch: pytest.MonkeyPatch, *, existing_run, active_attempts=()):
+    """Stub storage around a background follow-up and capture the turn and settlement it reaches."""
+    service = root_agent_follow_up_service.ConversationService
+    monkeypatch.setattr(
+        service,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)),
+    )
+    monkeypatch.setattr(service, "has_active_foreground_run", AsyncMock(return_value=False))
+    monkeypatch.setattr(service, "get_run", AsyncMock(return_value=existing_run))
+    monkeypatch.setattr(service, "get_run_by_root_call_id", AsyncMock(return_value=existing_run))
+    monkeypatch.setattr(service, "list_runs", AsyncMock(return_value=list(active_attempts)))
+    monkeypatch.setattr(root_agent_follow_up_service, "build_call_id", lambda prefix: f"{prefix}_built")
+    turn = AsyncMock(
+        side_effect=lambda **kwargs: root_agent_follow_up_service.AgentFollowUpResult(
+            seed_part_id=kwargs["seed_part_id"], skipped=False, root_call_id=kwargs["run_call_id"]
+        )
+    )
+    monkeypatch.setattr(root_agent_follow_up_service, "_run_follow_up_turn", turn)
+    return turn
+
+
+async def _trigger_background(**kwargs):
+    return await trigger_agent_follow_up(
+        conversation_id="conv_bg",
+        prompt="Continue",
+        seed_part_id="msg_seed",
+        trigger_type="child_notice",
+        trigger_display="Child finished",
+        call_id_prefix="bg",
+        background=True,
+        **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_follow_up_adopts_its_open_run(monkeypatch: pytest.MonkeyPatch):
+    open_run = SimpleNamespace(id="run_open", conversation_id="conv_bg", root_call_id="root_open", status="running")
+    turn = _background_follow_up_stubs(monkeypatch, existing_run=open_run)
+
+    result = await _trigger_background(conversation_run_id="run_open")
+
+    assert result.root_call_id == "root_open"
+    assert turn.await_args.kwargs["run_call_id"] == "root_open"
+    assert turn.await_args.kwargs["conversation_run_id"] == "run_open"
+    root_agent_follow_up_service.ConversationService.create_run.assert_not_awaited()
+    root_agent_follow_up_service.settle_conversation_run.assert_awaited_once_with(
+        run_id="run_open", status="completed", error_info=None
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_follow_up_starts_a_new_attempt_after_a_terminal_run(monkeypatch: pytest.MonkeyPatch):
+    yielded = SimpleNamespace(id="run_old", conversation_id="conv_bg", root_call_id="root_old", status="cancelled")
+    turn = _background_follow_up_stubs(monkeypatch, existing_run=yielded)
+
+    await _trigger_background(root_call_id="root_old")
+
+    root_agent_follow_up_service.ConversationService.list_runs.assert_awaited_once()
+    create_run = root_agent_follow_up_service.ConversationService.create_run
+    create_run.assert_awaited_once()
+    assert create_run.await_args.kwargs["message_id"] == "msg_seed"
+    assert create_run.await_args.kwargs["root_call_id"] == "root_old_attempt_built"
+    assert create_run.await_args.kwargs["metadata"]["execution_kind"] == "background"
+    assert turn.await_args.kwargs["run_call_id"] == "root_old_attempt_built"
+    assert turn.await_args.kwargs["conversation_run_id"] == "run_fixture"
+    root_agent_follow_up_service.settle_conversation_run.assert_awaited_once_with(
+        run_id="run_fixture", status="completed", error_info=None
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_follow_up_defers_while_an_earlier_attempt_is_open(monkeypatch: pytest.MonkeyPatch):
+    yielded = SimpleNamespace(id="run_old", conversation_id="conv_bg", root_call_id="root_old", status="cancelled")
+    turn = _background_follow_up_stubs(monkeypatch, existing_run=yielded, active_attempts=[SimpleNamespace()])
+
+    with pytest.raises(root_agent_follow_up_service.BackgroundTurnDeferred):
+        await _trigger_background(conversation_run_id="run_old")
+
+    turn.assert_not_awaited()
+    root_agent_follow_up_service.settle_conversation_run.assert_awaited_once_with(
+        run_id="run_old", status="cancelled", error_info=None
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing_run", "message"),
+    [
+        (None, "no longer exists"),
+        (SimpleNamespace(id="run_x", conversation_id="other", root_call_id="r", status="running"), "another"),
+    ],
+)
+async def test_background_follow_up_rejects_a_foreign_or_missing_run(monkeypatch, existing_run, message):
+    turn = _background_follow_up_stubs(monkeypatch, existing_run=existing_run)
+
+    with pytest.raises(ValueError, match=message):
+        await _trigger_background(conversation_run_id="run_x")
+
+    turn.assert_not_awaited()

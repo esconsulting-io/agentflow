@@ -129,6 +129,7 @@ _KEY_CACHE_MAX = 1000
 _LOCAL_DEVELOPMENT_BEDROCK_REGION = "us-west-2"
 _BEDROCK_REGION_ENV_NAMES = ("AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
 _TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
+_POLICY_CAPABILITY_NAMES = ("vision", "tool calling", "JSON object responses", "strict JSON-schema responses")
 _RATE_CARD_OPERATION_BY_MODEL_CATEGORY = {
     "chat": "chat_completion",
     "embedding": "embedding",
@@ -1193,6 +1194,15 @@ class TenantLLMService:
     def _model_supports_policy_vision(model: str) -> bool:
         return supports_vision(model)
 
+    def _policy_capability_gap(self, model: str, required: tuple[bool, bool, bool, bool]) -> str | None:
+        """Return the first required capability (vision, tools, JSON object, JSON schema) ``model`` lacks."""
+        checks = (self._model_supports_policy_vision, supports_tools)
+        checks += (supports_json_object_response_format, supports_json_schema_response_format)
+        for needed, name, check in zip(required, _POLICY_CAPABILITY_NAMES, checks, strict=True):
+            if needed and not check(model):
+                return name
+        return None
+
     async def _lock_model_policy_state_in_session(self, session) -> _TenantModelPolicyState:
         """Lock and return the tenant policy state used by LLM config mutations.
 
@@ -2085,6 +2095,7 @@ class TenantLLMService:
         if model != model.strip():
             raise TenantModelPolicyError("Model id cannot include leading or trailing whitespace.")
         requested = model
+        required = (require_vision, require_tools, require_json_object, require_json_schema)
         if not tenant_id:
             from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 
@@ -2096,14 +2107,8 @@ class TenantLLMService:
                 raise TenantModelPolicyError(f"Model '{requested}' is excluded by the active runtime scope.")
             if requested in policy.disabled_models or not policy.is_provider_enabled(get_model_provider(requested)):
                 raise TenantModelPolicyError(f"Model '{requested}' is excluded by the active runtime scope.")
-            if require_vision and not self._model_supports_policy_vision(requested):
-                raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
-            if require_tools and not supports_tools(requested):
-                raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
-            if require_json_object and not supports_json_object_response_format(requested):
-                raise TenantModelPolicyError(f"Model '{requested}' does not support JSON object responses.")
-            if require_json_schema and not supports_json_schema_response_format(requested):
-                raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
+            if missing := self._policy_capability_gap(requested, required):
+                raise TenantModelPolicyError(f"Model '{requested}' does not support {missing}.")
             return ResolvedTenantModel(model=requested, policy=policy)
 
         policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)
@@ -2130,29 +2135,8 @@ class TenantLLMService:
             if requested_category == "embedding"
             else requested in policy.allowed_models
         )
-        requested_supports_vision = not require_vision or self._model_supports_policy_vision(requested)
-        requested_supports_tools = not require_tools or supports_tools(requested)
-        requested_supports_json_object = not require_json_object or supports_json_object_response_format(requested)
-        requested_supports_json_schema = not require_json_schema or supports_json_schema_response_format(requested)
-        if (
-            not policy.uses_byo
-            and requested_enabled
-            and requested_supports_vision
-            and requested_supports_tools
-            and requested_supports_json_object
-            and requested_supports_json_schema
-        ):
-            return ResolvedTenantModel(model=requested, policy=policy)
-
-        if (
-            policy.uses_byo
-            and requested_enabled
-            and requested_allowed
-            and requested_supports_vision
-            and requested_supports_tools
-            and requested_supports_json_object
-            and requested_supports_json_schema
-        ):
+        requested_missing = self._policy_capability_gap(requested, required)
+        if requested_enabled and requested_missing is None and (not policy.uses_byo or requested_allowed):
             return ResolvedTenantModel(model=requested, policy=policy)
 
         if not allow_fallback:
@@ -2160,14 +2144,8 @@ class TenantLLMService:
                 raise TenantModelPolicyError(
                     f"Model '{requested}' is disabled in tenant '{tenant_id}'. Choose an enabled model."
                 )
-            if not requested_supports_vision:
-                raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
-            if not requested_supports_tools:
-                raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
-            if not requested_supports_json_object:
-                raise TenantModelPolicyError(f"Model '{requested}' does not support JSON object responses.")
-            if not requested_supports_json_schema:
-                raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
+            if requested_missing is not None:
+                raise TenantModelPolicyError(f"Model '{requested}' does not support {requested_missing}.")
             raise TenantModelPolicyError(
                 f"Model '{requested}' is not allowed in tenant '{tenant_id}'. "
                 "Choose a model from the tenant BYO LLM policy."
@@ -2199,13 +2177,7 @@ class TenantLLMService:
         ]
 
         for candidate in candidates:
-            if (
-                policy.is_model_enabled(candidate)
-                and (not require_vision or self._model_supports_policy_vision(candidate))
-                and (not require_tools or supports_tools(candidate))
-                and (not require_json_object or supports_json_object_response_format(candidate))
-                and (not require_json_schema or supports_json_schema_response_format(candidate))
-            ):
+            if policy.is_model_enabled(candidate) and self._policy_capability_gap(candidate, required) is None:
                 logger.info(
                     f"Remapped tenant model for tenant={tenant_id} category={requested_category} "
                     f"requested={requested} effective={candidate}"
@@ -2213,14 +2185,7 @@ class TenantLLMService:
                 return ResolvedTenantModel(model=candidate, policy=policy, was_remapped=candidate != requested)
 
         required_capabilities = [
-            capability
-            for required, capability in (
-                (require_vision, "vision"),
-                (require_tools, "tool calling"),
-                (require_json_object, "JSON object responses"),
-                (require_json_schema, "strict JSON-schema responses"),
-            )
-            if required
+            name for needed, name in zip(required, _POLICY_CAPABILITY_NAMES, strict=True) if needed
         ]
         capability_hint = f" with {' and '.join(required_capabilities)} support" if required_capabilities else ""
         if not policy.uses_byo:
@@ -2702,6 +2667,73 @@ class TenantLLMService:
             }
         return await asyncio.to_thread(_platform_bedrock_default_chain_components, region)
 
+    @staticmethod
+    def _live_provider_config_query(provider: str) -> Any:
+        """Select the provider's undeleted configuration row (active or not)."""
+        return sa.select(LLMConfigurationModel).where(
+            sa.and_(
+                sa.func.lower(LLMConfigurationModel.provider) == provider, LLMConfigurationModel.deleted_at.is_(None)
+            )
+        )
+
+    def _tenant_key_allowed_models(
+        self, existing: Any, allowed_models: list[str] | None, provider: str, retained_model_ids: set[str]
+    ) -> list[str]:
+        """Keep an existing row's models when none are given; otherwise validate the requested list."""
+        if existing is not None and allowed_models is None:
+            return list(cast(Any, existing).allowed_models or [])
+        return self._validate_model_list(allowed_models, provider, retained_model_ids=retained_model_ids)
+
+    async def _validate_new_api_key_model_pricing(
+        self,
+        *,
+        tenant_id: str,
+        configuration_id: str,
+        provider: str,
+        api_key: str,
+        model_ids: list[str],
+        retained_model_ids: set[str],
+    ) -> None:
+        """Require rate cards for models an API-key BYO configuration newly allows."""
+        if not any(model_id not in retained_model_ids for model_id in model_ids):
+            return
+        billing_identity = byo_billing_identity(
+            tenant_id=tenant_id,
+            configuration_id=configuration_id,
+            provider=provider,
+            credential_components={"auth_mode": "api_key", "api_key": api_key},
+        )
+        await self._validate_new_byo_model_pricing_for_scope(
+            provider=provider,
+            billing_scope_id=billing_identity.billing_scope_id,
+            model_ids=model_ids,
+            retained_model_ids=retained_model_ids,
+        )
+
+    @staticmethod
+    def _apply_tenant_key(
+        config: Any,
+        *,
+        provider: str,
+        encrypted_key: Any,
+        key_last_four: Any,
+        key_fingerprint: Any,
+        model_preferences: dict | None,
+        allowed_models: list[str],
+        user_id: str,
+    ) -> None:
+        """Point an existing configuration row at a newly saved tenant API key."""
+        config.encrypted_api_key = encrypted_key
+        config.key_source = "tenant"
+        config.model_preferences = model_preferences
+        config.allowed_models = allowed_models
+        config.key_last_four = key_last_four
+        config.key_fingerprint = key_fingerprint
+        config.pricing_authorization = "standard_list"
+        config.updated_by_user_id = user_id
+        config.is_active = True
+        config.provider = provider
+
     async def save_tenant_key(
         self,
         tenant_id: str,
@@ -2735,60 +2767,38 @@ class TenantLLMService:
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
-            result = await session.execute(
-                sa.select(LLMConfigurationModel).where(
-                    sa.and_(
-                        sa.func.lower(LLMConfigurationModel.provider) == provider,
-                        LLMConfigurationModel.deleted_at.is_(None),
-                    )
-                )
-            )
+            result = await session.execute(self._live_provider_config_query(provider))
             existing = result.scalar_one_or_none()
             retained_model_ids = set(cast(Any, existing).allowed_models or []) if existing is not None else set()
             new_configuration_id = str(uuid.uuid4()) if existing is None else None
             configuration_id = (
                 str(cast(Any, existing).uuid) if existing is not None else cast(str, new_configuration_id)
             )
-            effective_pricing_authorization = "standard_list"
-            normalized_allowed = (
-                list(cast(Any, existing).allowed_models or [])
-                if existing is not None and allowed_models is None
-                else self._validate_model_list(
-                    allowed_models,
-                    provider,
-                    retained_model_ids=retained_model_ids,
-                )
+            normalized_allowed = self._tenant_key_allowed_models(existing, allowed_models, provider, retained_model_ids)
+            await self._validate_new_api_key_model_pricing(
+                tenant_id=tenant_id,
+                configuration_id=configuration_id,
+                provider=provider,
+                api_key=normalized_api_key,
+                model_ids=normalized_allowed,
+                retained_model_ids=retained_model_ids,
             )
-            if any(model_id not in retained_model_ids for model_id in normalized_allowed):
-                billing_identity = byo_billing_identity(
-                    tenant_id=tenant_id,
-                    configuration_id=configuration_id,
-                    provider=provider,
-                    credential_components={"auth_mode": "api_key", "api_key": normalized_api_key},
-                )
-                await self._validate_new_byo_model_pricing_for_scope(
-                    provider=provider,
-                    billing_scope_id=billing_identity.billing_scope_id,
-                    model_ids=normalized_allowed,
-                    retained_model_ids=retained_model_ids,
-                )
 
             if policy_state.mode == "byo":
                 await self._validate_model_access_references_in_session(
                     session, removed_models=frozenset(retained_model_ids) - frozenset(normalized_allowed)
                 )
             if existing:
-                # Update existing
-                existing.encrypted_api_key = encrypted_key
-                existing.key_source = "tenant"
-                existing.model_preferences = model_preferences
-                existing.allowed_models = normalized_allowed
-                existing.key_last_four = key_last_four
-                existing.key_fingerprint = key_fingerprint
-                existing.pricing_authorization = effective_pricing_authorization
-                existing.updated_by_user_id = user_id
-                existing.is_active = True
-                existing.provider = provider
+                self._apply_tenant_key(
+                    existing,
+                    provider=provider,
+                    encrypted_key=encrypted_key,
+                    key_last_four=key_last_four,
+                    key_fingerprint=key_fingerprint,
+                    model_preferences=model_preferences,
+                    allowed_models=normalized_allowed,
+                    user_id=user_id,
+                )
                 logger.info(f"Updated LLM config for {tenant_id}/{provider}")
             else:
                 # Create new
@@ -2802,7 +2812,7 @@ class TenantLLMService:
                     allowed_models=normalized_allowed,
                     key_last_four=key_last_four,
                     key_fingerprint=key_fingerprint,
-                    pricing_authorization=effective_pricing_authorization,
+                    pricing_authorization="standard_list",
                     is_active=True,
                     created_by_user_id=user_id,
                     updated_by_user_id=user_id,
@@ -2822,53 +2832,34 @@ class TenantLLMService:
             except IntegrityError:
                 await session.rollback()
                 policy_state = await self._lock_model_policy_state_in_session(session)
-                result = await session.execute(
-                    sa.select(LLMConfigurationModel).where(
-                        sa.and_(
-                            sa.func.lower(LLMConfigurationModel.provider) == provider,
-                            LLMConfigurationModel.deleted_at.is_(None),
-                        )
-                    )
-                )
+                result = await session.execute(self._live_provider_config_query(provider))
                 existing = result.scalar_one()
-                retry_pricing_authorization = "standard_list"
                 retry_retained_model_ids = set(cast(Any, existing).allowed_models or [])
-                normalized_allowed = (
-                    list(cast(Any, existing).allowed_models or [])
-                    if allowed_models is None
-                    else self._validate_model_list(
-                        allowed_models,
-                        provider,
-                        retained_model_ids=retry_retained_model_ids,
-                    )
+                normalized_allowed = self._tenant_key_allowed_models(
+                    existing, allowed_models, provider, retry_retained_model_ids
                 )
                 if policy_state.mode == "byo":
                     await self._validate_model_access_references_in_session(
                         session, removed_models=frozenset(retry_retained_model_ids) - frozenset(normalized_allowed)
                     )
-                if any(model_id not in retry_retained_model_ids for model_id in normalized_allowed):
-                    retry_billing_identity = byo_billing_identity(
-                        tenant_id=tenant_id,
-                        configuration_id=str(cast(Any, existing).uuid),
-                        provider=provider,
-                        credential_components={"auth_mode": "api_key", "api_key": normalized_api_key},
-                    )
-                    await self._validate_new_byo_model_pricing_for_scope(
-                        provider=provider,
-                        billing_scope_id=retry_billing_identity.billing_scope_id,
-                        model_ids=normalized_allowed,
-                        retained_model_ids=retry_retained_model_ids,
-                    )
-                existing.encrypted_api_key = encrypted_key
-                existing.key_source = "tenant"
-                existing.model_preferences = model_preferences
-                existing.allowed_models = normalized_allowed
-                existing.key_last_four = key_last_four
-                existing.key_fingerprint = key_fingerprint
-                existing.pricing_authorization = retry_pricing_authorization
-                existing.updated_by_user_id = user_id
-                existing.is_active = True
-                existing.provider = provider
+                await self._validate_new_api_key_model_pricing(
+                    tenant_id=tenant_id,
+                    configuration_id=str(cast(Any, existing).uuid),
+                    provider=provider,
+                    api_key=normalized_api_key,
+                    model_ids=normalized_allowed,
+                    retained_model_ids=retry_retained_model_ids,
+                )
+                self._apply_tenant_key(
+                    existing,
+                    provider=provider,
+                    encrypted_key=encrypted_key,
+                    key_last_four=key_last_four,
+                    key_fingerprint=key_fingerprint,
+                    model_preferences=model_preferences,
+                    allowed_models=normalized_allowed,
+                    user_id=user_id,
+                )
                 await self._validate_active_byo_policy_in_session(
                     session,
                     policy_state=policy_state,
@@ -3045,6 +3036,48 @@ class TenantLLMService:
             )
             return list(result.scalars().all())
 
+    @staticmethod
+    async def _require_active_provider_config(session: Any, provider: str, requested_provider: str) -> Any:
+        result = await session.execute(
+            sa.select(LLMConfigurationModel).where(
+                sa.and_(
+                    sa.func.lower(LLMConfigurationModel.provider) == provider,
+                    LLMConfigurationModel.is_active,
+                    LLMConfigurationModel.deleted_at.is_(None),
+                )
+            )
+        )
+        config = result.scalar_one_or_none()
+        if config is None:
+            raise ValueError(f"LLM configuration not found for provider {requested_provider!r}")
+        return config
+
+    @staticmethod
+    def _updated_bedrock_preferences(
+        config: Any,
+        model_preferences: dict | None,
+        discovered_models: list[BedrockDiscoveredModel] | None,
+        discovered_with_encrypted_key: str | None,
+    ) -> dict:
+        """Merge a Bedrock preference update over the stored ones, checked against the discovery's credentials."""
+        if discovered_models is None:
+            raise RuntimeError("Bedrock model discovery did not complete.")
+        if getattr(config, "encrypted_api_key", None) != discovered_with_encrypted_key:
+            raise RuntimeError("Bedrock credentials changed during model discovery; retry the update.")
+        auth_mode = bedrock_auth_mode_from_preferences(getattr(config, "model_preferences", None))
+        aws_region = bedrock_region_from_preferences(getattr(config, "model_preferences", None))
+        raw_existing_preferences = getattr(config, "model_preferences", None)
+        if not isinstance(raw_existing_preferences, dict):
+            raise ValueError("Stored Bedrock configuration is missing model_preferences.")
+        existing_preferences = dict(raw_existing_preferences)
+        if model_preferences is not None:
+            if not isinstance(model_preferences, dict):
+                raise ValueError("Bedrock model_preferences must be an object.")
+            existing_preferences.update(model_preferences)
+        return bedrock_model_preferences(
+            existing_preferences, auth_mode=auth_mode, aws_region=aws_region, discovered_models=discovered_models
+        )
+
     async def update_model_preferences(
         self,
         tenant_id: str,
@@ -3055,24 +3088,12 @@ class TenantLLMService:
     ) -> LLMConfigurationModel:
         """Update model preferences for an existing tenant LLM configuration."""
         normalized_provider = self._normalize_provider(provider)
-        normalized_allowed: list[str] | None = None
+        is_bedrock = normalized_provider == BEDROCK_PROVIDER_ID
         discovered_models: list[BedrockDiscoveredModel] | None = None
         discovered_with_encrypted_key: str | None = None
-        retained_model_ids: set[str] = set()
-        if normalized_provider == BEDROCK_PROVIDER_ID:
+        if is_bedrock:
             async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-                result = await session.execute(
-                    sa.select(LLMConfigurationModel).where(
-                        sa.and_(
-                            sa.func.lower(LLMConfigurationModel.provider) == normalized_provider,
-                            LLMConfigurationModel.is_active,
-                            LLMConfigurationModel.deleted_at.is_(None),
-                        )
-                    )
-                )
-                config = result.scalar_one_or_none()
-                if config is None:
-                    raise ValueError(f"LLM configuration not found for provider {provider!r}")
+                config = await self._require_active_provider_config(session, normalized_provider, provider)
                 encrypted_api_key = getattr(config, "encrypted_api_key", None)
                 discovered_with_encrypted_key = encrypted_api_key if isinstance(encrypted_api_key, str) else None
                 retained_model_ids = set(cast(Any, config).allowed_models or [])
@@ -3086,80 +3107,38 @@ class TenantLLMService:
                 raise ValueError("Stored Bedrock credentials are required for model discovery.")
             discovered_models = await self._bedrock_discovery.discover_cached(tenant_id, credentials, refresh=True)
             discovered_model_ids = bedrock_discovered_model_id_set(discovered_models)
-            normalized_allowed = (
+            if allowed_models is not None:
                 self._validate_model_list(
                     allowed_models,
                     normalized_provider,
                     additional_supported_model_ids=discovered_model_ids,
                     retained_model_ids=retained_model_ids,
                 )
-                if allowed_models is not None
-                else None
-            )
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
-            result = await session.execute(
-                sa.select(LLMConfigurationModel).where(
-                    sa.and_(
-                        sa.func.lower(LLMConfigurationModel.provider) == normalized_provider,
-                        LLMConfigurationModel.is_active,
-                        LLMConfigurationModel.deleted_at.is_(None),
-                    )
+            config = await self._require_active_provider_config(session, normalized_provider, provider)
+            if is_bedrock:
+                model_preferences = self._updated_bedrock_preferences(
+                    config, model_preferences, discovered_models, discovered_with_encrypted_key
                 )
-            )
-            config = result.scalar_one_or_none()
-            if config is None:
-                raise ValueError(f"LLM configuration not found for provider {provider!r}")
+            current_retained_model_ids: set[str] = set()
+            normalized_allowed: list[str] | None = None
+            if allowed_models is not None:
+                current_retained_model_ids = set(cast(Any, config).allowed_models or [])
+                normalized_allowed = self._validate_model_list(
+                    allowed_models,
+                    normalized_provider,
+                    additional_supported_model_ids=(
+                        bedrock_discovered_model_id_set(cast(Any, discovered_models)) if is_bedrock else None
+                    ),
+                    retained_model_ids=current_retained_model_ids,
+                )
 
-            if normalized_provider == BEDROCK_PROVIDER_ID:
-                if discovered_models is None:
-                    raise RuntimeError("Bedrock model discovery did not complete.")
-                if getattr(config, "encrypted_api_key", None) != discovered_with_encrypted_key:
-                    raise RuntimeError("Bedrock credentials changed during model discovery; retry the update.")
-                auth_mode = bedrock_auth_mode_from_preferences(getattr(config, "model_preferences", None))
-                aws_region = bedrock_region_from_preferences(getattr(config, "model_preferences", None))
-                raw_existing_preferences = getattr(config, "model_preferences", None)
-                if not isinstance(raw_existing_preferences, dict):
-                    raise ValueError("Stored Bedrock configuration is missing model_preferences.")
-                existing_preferences = dict(raw_existing_preferences)
-                if model_preferences is not None:
-                    if not isinstance(model_preferences, dict):
-                        raise ValueError("Bedrock model_preferences must be an object.")
-                    existing_preferences.update(model_preferences)
-                model_preferences = bedrock_model_preferences(
-                    existing_preferences,
-                    auth_mode=auth_mode,
-                    aws_region=aws_region,
-                    discovered_models=discovered_models,
-                )
-                current_retained_model_ids: set[str] = set()
-                if allowed_models is not None:
-                    current_retained_model_ids = set(cast(Any, config).allowed_models or [])
-                    normalized_allowed = self._validate_model_list(
-                        allowed_models,
-                        normalized_provider,
-                        additional_supported_model_ids=bedrock_discovered_model_id_set(discovered_models),
-                        retained_model_ids=current_retained_model_ids,
-                    )
+            if normalized_allowed is not None:
+                if is_bedrock:
+                    billing_components = self._bedrock_credential_components(credentials)
                 else:
-                    normalized_allowed = None
-                billing_components = (
-                    self._bedrock_credential_components(credentials) if normalized_allowed is not None else None
-                )
-            else:
-                current_retained_model_ids = set()
-                if allowed_models is not None:
-                    current_retained_model_ids = set(cast(Any, config).allowed_models or [])
-                    normalized_allowed = self._validate_model_list(
-                        allowed_models,
-                        normalized_provider,
-                        retained_model_ids=current_retained_model_ids,
-                    )
-                else:
-                    normalized_allowed = None
-                billing_components = None
-                if normalized_allowed is not None:
                     encrypted_api_key = getattr(config, "encrypted_api_key", None)
                     api_key = (
                         self._decrypt_tenant_api_key(tenant_id, normalized_provider, encrypted_api_key)
@@ -3169,9 +3148,6 @@ class TenantLLMService:
                     if not api_key:
                         raise ValueError(f"Stored credentials are unavailable for provider {provider!r}")
                     billing_components = {"auth_mode": "api_key", "api_key": api_key}
-
-            if normalized_allowed is not None:
-                assert billing_components is not None
                 billing_identity = byo_billing_identity(
                     tenant_id=tenant_id,
                     configuration_id=str(cast(Any, config).uuid),

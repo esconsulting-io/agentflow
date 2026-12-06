@@ -166,6 +166,131 @@ async def _create_conversation_part(
         raise
 
 
+def _validate_trace_phase_identity(
+    *,
+    status: str,
+    conversation_id: str,
+    call_id: str,
+    parent_call_id: str | None,
+    root_call_id: str | None,
+    phase_name: str,
+    label: str,
+) -> None:
+    validate_execution_status(status)
+    if not is_terminal_status(status):
+        raise ValueError(f"Trace phase persistence requires a terminal status, got {status!r}")
+    if not isinstance(conversation_id, str) or not conversation_id:
+        raise ValueError("conversation_id must be a non-empty string")
+    if not isinstance(call_id, str) or not call_id:
+        raise ValueError("call_id must be a non-empty string")
+    if parent_call_id is not None and (not isinstance(parent_call_id, str) or not parent_call_id):
+        raise ValueError("parent_call_id must be a non-empty string when provided")
+    if root_call_id is not None and (not isinstance(root_call_id, str) or not root_call_id):
+        raise ValueError("root_call_id must be a non-empty string when provided")
+    if not isinstance(phase_name, str) or not phase_name:
+        raise ValueError("phase_name must be a non-empty string")
+    if not isinstance(label, str) or not label:
+        raise ValueError("label must be a non-empty string")
+
+
+def _trace_phase_seqs(seq: int, response_seq: int | None) -> tuple[int, int]:
+    """Return the requested (request, response) seqs; the response defaults to the next seq."""
+    request_seq = _optional_seq_arg(seq)
+    if request_seq is None:
+        raise ValueError("seq is required")
+    response_seq_value = _optional_seq_arg(response_seq)
+    if response_seq_value is None:
+        response_seq_value = request_seq + 1
+    if response_seq_value <= request_seq:
+        raise ValueError("response_seq must be greater than seq")
+    return request_seq, response_seq_value
+
+
+def _trace_phase_metadata(
+    phase_name: str,
+    label: str,
+    extra_metadata: dict[str, Any] | None,
+    display_metadata: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the (extra, display) metadata that keeps a trace phase out of the timeline and panel."""
+    phase_extra_metadata = json_object_arg(extra_metadata, "extra_metadata")
+    phase_display_metadata = json_object_arg(display_metadata, "display_metadata")
+    metadata = {
+        **phase_extra_metadata,
+        "content_type": "json",
+        "show_in_timeline": False,
+        "show_in_panel": False,
+        "trace_phase": True,
+        "phase_name": phase_name,
+    }
+    display = {
+        **phase_display_metadata,
+        "label": label,
+        "display_name": label,
+        "content_type": "json",
+        "show_in_timeline": False,
+        "show_in_panel": False,
+    }
+    return metadata, display
+
+
+async def _upsert_trace_phase_response(
+    db: Any,
+    session: Any,
+    *,
+    response_part_id: str,
+    response_seq: int,
+    conversation_id: str,
+    call_id: str,
+    parent_call_id: str | None,
+    root_call_id: str | None,
+    phase_name: str,
+    status: str,
+    completed: datetime,
+    duration_ms: int,
+    metadata: dict[str, Any],
+) -> ConversationPartData:
+    """Update the trace phase's response row in ``session``, creating it when absent."""
+    existing_response = await db.update_conversation_part(
+        response_part_id,
+        {
+            "seq": response_seq,
+            "output_data": None,
+            "error_info": None,
+            "status": status,
+            "completed_at": completed,
+            "duration_ms": duration_ms,
+            "extra_metadata": metadata,
+        },
+        bump_conversation_activity=True,
+        bump_replay_version=True,
+        session=session,
+    )
+    if existing_response is not None:
+        return existing_response
+    return await _create_conversation_part(
+        ConversationPartData(
+            id=response_part_id,
+            conversation_id=conversation_id,
+            part_type=TRACE_PHASE_RESPONSE_PART_TYPE,
+            seq=response_seq,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            tool_name=phase_name,
+            output_data=None,
+            error_info=None,
+            status=status,
+            started_at=completed,
+            completed_at=completed,
+            duration_ms=duration_ms,
+            extra_metadata=metadata,
+        ),
+        operation="ExecutionService.record_trace_phase.response",
+        session=session,
+    )
+
+
 class ExecutionService:
     """Service for managing tool/sub-agent executions and metrics.
 
@@ -656,66 +781,33 @@ class ExecutionService:
         extra_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
         """Persist a completed diagnostic phase as trace-only request/response rows."""
-        validate_execution_status(status)
-        if not is_terminal_status(status):
-            raise ValueError(f"Trace phase persistence requires a terminal status, got {status!r}")
-        if not isinstance(conversation_id, str) or not conversation_id:
-            raise ValueError("conversation_id must be a non-empty string")
-        if not isinstance(call_id, str) or not call_id:
-            raise ValueError("call_id must be a non-empty string")
-        if parent_call_id is not None and (not isinstance(parent_call_id, str) or not parent_call_id):
-            raise ValueError("parent_call_id must be a non-empty string when provided")
-        if root_call_id is not None and (not isinstance(root_call_id, str) or not root_call_id):
-            raise ValueError("root_call_id must be a non-empty string when provided")
-        if not isinstance(phase_name, str) or not phase_name:
-            raise ValueError("phase_name must be a non-empty string")
-        if not isinstance(label, str) or not label:
-            raise ValueError("label must be a non-empty string")
-
-        request_seq = _optional_seq_arg(seq)
-        if request_seq is None:
-            raise ValueError("seq is required")
-        response_seq_value = _optional_seq_arg(response_seq)
-        if response_seq_value is None:
-            response_seq_value = request_seq + 1
-        if response_seq_value <= request_seq:
-            raise ValueError("response_seq must be greater than seq")
+        _validate_trace_phase_identity(
+            status=status,
+            conversation_id=conversation_id,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            phase_name=phase_name,
+            label=label,
+        )
+        request_seq, response_seq_value = _trace_phase_seqs(seq, response_seq)
         started = _database_datetime(started_at, "started_at") or utc_now_naive()
         completed = _database_datetime(completed_at, "completed_at") or utc_now_naive()
         request_input = json_object_arg(input_data, "input_data")
         response_output = json_object_arg(output_data, "output_data")
         response_error = json_object_arg(error_info, "error_info") if error_info is not None else None
-        phase_extra_metadata = json_object_arg(extra_metadata, "extra_metadata")
-        phase_display_metadata = json_object_arg(display_metadata, "display_metadata")
+        metadata, display = _trace_phase_metadata(phase_name, label, extra_metadata, display_metadata)
         duration_ms = max(0, int((completed - started).total_seconds() * 1000))
-        metadata = {
-            **phase_extra_metadata,
-            "content_type": "json",
-            "show_in_timeline": False,
-            "show_in_panel": False,
-            "trace_phase": True,
-            "phase_name": phase_name,
-        }
-        display = {
-            **phase_display_metadata,
-            "label": label,
-            "display_name": label,
-            "content_type": "json",
-            "show_in_timeline": False,
-            "show_in_panel": False,
-        }
 
         request_part_id = build_execution_part_id(conversation_id, call_id)
         response_part_id = build_execution_response_part_id(request_part_id)
         db = await get_database()
+        # ``agent_lab_trace_phase_payloads.created_at`` is a timestamptz
+        # column; ``started``/``completed`` stay naive for the
+        # ``conversation_parts`` (naive) columns and the duration below.
         trace_payloads = [
             TracePhasePayloadWrite(
-                part_id=request_part_id,
-                payload={"input_data": request_input},
-                # ``agent_lab_trace_phase_payloads.created_at`` is a timestamptz
-                # column; ``started``/``completed`` stay naive for the
-                # ``conversation_parts`` (naive) columns and the duration below.
-                created_at=as_utc_aware(started),
+                part_id=request_part_id, payload={"input_data": request_input}, created_at=as_utc_aware(started)
             ),
             TracePhasePayloadWrite(
                 part_id=response_part_id,
@@ -776,47 +868,21 @@ class ExecutionService:
                 else:
                     persisted_request_seq = existing_request.seq
 
-                if response_seq_value <= persisted_request_seq:
-                    response_seq_value = persisted_request_seq + 1
-                existing_response = await db.update_conversation_part(
-                    response_part_id,
-                    {
-                        "seq": response_seq_value,
-                        "output_data": None,
-                        "error_info": None,
-                        "status": status,
-                        "completed_at": completed,
-                        "duration_ms": duration_ms,
-                        "extra_metadata": metadata,
-                    },
-                    bump_conversation_activity=True,
-                    bump_replay_version=True,
-                    session=session,
+                response_result = await _upsert_trace_phase_response(
+                    db,
+                    session,
+                    response_part_id=response_part_id,
+                    response_seq=max(response_seq_value, persisted_request_seq + 1),
+                    conversation_id=conversation_id,
+                    call_id=call_id,
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    phase_name=phase_name,
+                    status=status,
+                    completed=completed,
+                    duration_ms=duration_ms,
+                    metadata=metadata,
                 )
-                if existing_response is not None:
-                    response_result = existing_response
-                else:
-                    response_result = await _create_conversation_part(
-                        ConversationPartData(
-                            id=response_part_id,
-                            conversation_id=conversation_id,
-                            part_type=TRACE_PHASE_RESPONSE_PART_TYPE,
-                            seq=response_seq_value,
-                            call_id=call_id,
-                            parent_call_id=parent_call_id,
-                            root_call_id=root_call_id,
-                            tool_name=phase_name,
-                            output_data=None,
-                            error_info=None,
-                            status=status,
-                            started_at=completed,
-                            completed_at=completed,
-                            duration_ms=duration_ms,
-                            extra_metadata=metadata,
-                        ),
-                        operation="ExecutionService.record_trace_phase.response",
-                        session=session,
-                    )
                 await db.upsert_trace_phase_payloads(trace_payloads, session=session)
                 await session.commit()
             except Exception:
