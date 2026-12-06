@@ -16,3 +16,12 @@ uv run --locked ruff check . && uv run --locked ruff format --check .
 If `ruff check` reports errors, fix them. If `ruff format --check` reports files that need reformatting, run `ruff format .` and include the formatting changes in the same commit.
 
 Do not commit until both commands exit cleanly.
+
+## Code-quality ratchet
+
+`python scripts/check_ratchet.py` (CI lint, pre-commit, and a Claude Code PostToolUse hook) keeps per-file counts for
+SQL interpolation (QRY-5), complexity over 25 / functions over 150 lines / modules over 2,000 lines (ORG-1),
+function-level imports (LAYER-1), blocking calls in async code (ASYNC-1), unowned tasks (ASYNC-3), env reads outside
+`config/` (CFG-1) and new `HTTPException` (ERR-1). A file may only shrink. Each message names the fix and a good
+example. Measure an area with `--report --paths <dir>`; lower the baseline after fixes with `--update`. Never raise
+`verification/ratchet_baseline.json` by hand.

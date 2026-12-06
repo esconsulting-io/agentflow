@@ -92,6 +92,14 @@ repos:
         pass_filenames: false
         types: [python]
 
+      - id: check-code-quality-ratchet
+        name: Code-quality ratchet (violation counts only shrink)
+        entry: python scripts/check_ratchet.py
+        language: python
+        additional_dependencies: [ruff==0.16.3]
+        pass_filenames: false
+        files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools)/.*\.py|main\.py|scripts/check_ratchet\.py|verification/ratchet_baseline\.json)$
+
       - id: check-database-test-boundaries
         name: Keep database test doubles in their consumers
         entry: python scripts/check_database_test_boundaries.py
