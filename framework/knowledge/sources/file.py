@@ -207,17 +207,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         """Load and chunk files, yielding Documents with batch enrichment."""
         self._reset_source_documents()
         self.extraction_errors.clear()
-        operational_errors: tuple[type[Exception], ...] = ()
-        if self.image_text is not None:
-            from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
-            from framework.llm.litellm_service import LLMRateLimitExceeded
-
-            operational_errors = (
-                BudgetEnforcementUnavailable,
-                BudgetLimitReached,
-                LLMRateLimitExceeded,
-                RunBudgetReached,
-            )
+        operational_errors = self._operational_errors()
         expanded_files = await self._extract_zip_files(self.paths)
 
         files_to_process = []
@@ -226,130 +216,40 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             file_path = source_file.local_path
             if not await asyncio.to_thread(os.path.isfile, file_path):
                 if self.file_sources is not None:
-                    self.extraction_errors[source_file.source_file] = (
-                        "The source file is unavailable. Retry processing."
-                    )
-                    if self.fail_on_extraction_error:
-                        raise IndexingError(
-                            f"Failed to extract '{source_file.source_file}': "
-                            f"{self.extraction_errors[source_file.source_file]}",
-                            document_path=file_path,
-                        )
+                    self._record_extraction_error(source_file, "The source file is unavailable. Retry processing.")
                 continue
 
             try:
-                image_text_cache = None
-                if (
-                    self.image_text is not None
-                    and self.file_sources is not None
-                    and self.image_text_kb_id is not None
-                    and Path(file_path).suffix.lower() == ".pdf"
-                ):
-                    from framework.knowledge.source_files import verify_local_source_file
-                    from framework.knowledge.sources.image_text_cache import ImageTextCache
-
-                    if self.tenant_id is None:
-                        raise ValueError("Image transcription cache requires an explicit tenant")
-                    original = self.file_sources[file_path]
-                    verify_local_source_file(file_path, original)
-                    image_text_cache = ImageTextCache(
-                        tenant_id=self.tenant_id,
-                        kb_id=self.image_text_kb_id,
-                        source=original,
-                        config=self.image_text,
-                        expected_kb_created_at=self.kb_created_at,
-                    )
-                content, extraction_metadata, document_type = await extract_file_document(
-                    file_path,
-                    full_source=True,
-                    image_text=self.image_text,
-                    tenant_id=self.tenant_id,
-                    image_text_cache=image_text_cache,
-                )
-                if Path(file_path).suffix.lower() == ".pptx" and self.file_sources is not None:
-                    from framework.knowledge.source_files import verify_local_source_file
-                    from framework.knowledge.sources.slide_deck import ASSET_VERSION, prepare_slide_deck
-
-                    if self.tenant_id is None:
-                        raise ValueError("Slide preparation requires an explicit tenant")
-                    original = self.file_sources[file_path]
-                    original_hash = verify_local_source_file(file_path, original)
-                    deck = await prepare_slide_deck(
-                        self.tenant_id, original.object_key, original_hash, file_path=file_path
-                    )
-                    content = deck.text
-                    offset = 0
-                    spans = []
-                    for slide in deck.manifest.slides:
-                        length = len(slide.text())
-                        spans.append((slide.number, offset, offset + length))
-                        offset += length + 2
-                    extraction_metadata["slide_spans"] = spans
-                    extraction_metadata["slide_assets_version"] = ASSET_VERSION
+                content, extraction_metadata, document_type = await self._extract(file_path)
             except operational_errors:
                 raise
             except Exception as e:
-                if self.file_sources is not None:
-                    self.extraction_errors[source_file.source_file] = (
-                        str(e)
-                        if isinstance(e, (ImageTextExtractionError, SlidePreparationError))
-                        else "The file could not be read. Upload a valid copy."
-                    )
-                    logger.warning(
-                        "Knowledge-base source extraction failed",
-                        data={
-                            "source_file": source_file.source_file,
-                            "error_type": type(e).__name__,
-                            "error_message": self.extraction_errors[source_file.source_file],
-                        },
-                    )
-                    if self.fail_on_extraction_error:
-                        raise IndexingError(
-                            f"Failed to extract '{source_file.source_file}': "
-                            f"{self.extraction_errors[source_file.source_file]}",
-                            document_path=file_path,
-                        ) from e
-                    continue
-                raise IndexingError(
-                    f"Failed to extract '{source_file.source_file}': {e}", document_path=file_path
-                ) from e
+                if self.file_sources is None:
+                    raise IndexingError(
+                        f"Failed to extract '{source_file.source_file}': {e}", document_path=file_path
+                    ) from e
+                message = (
+                    str(e)
+                    if isinstance(e, (ImageTextExtractionError, SlidePreparationError))
+                    else "The file could not be read. Upload a valid copy."
+                )
+                logger.warning(
+                    "Knowledge-base source extraction failed",
+                    data={
+                        "source_file": source_file.source_file,
+                        "error_type": type(e).__name__,
+                        "error_message": message,
+                    },
+                )
+                self._record_extraction_error(source_file, message, cause=e)
+                continue
 
             if not content.strip():
                 logger.warning(f"No text content extracted from {source_file.source_file}. Skipping.")
                 continue
 
-            page_spans = extraction_metadata.pop("image_text_page_spans", None)
-            slide_spans = extraction_metadata.pop("slide_spans", None)
-            if slide_spans is not None:
-                page_spans = slide_spans
-            metadata = {
-                "source_type": document_type,
-                "file_name": Path(source_file.source_file).name,
-                "file_size": await asyncio.to_thread(os.path.getsize, file_path),
-                "file_extension": Path(file_path).suffix.lower(),
-                **extraction_metadata,
-                **self.kb_metadata,
-                "source_file": source_file.source_file,
-            }
-            if self.file_sources is not None:
-                original = self.file_sources[file_path]
-                metadata["file_name"] = original.original_filename
-                if original.original_filename is not None:
-                    metadata["original_filename"] = original.original_filename
-                if original.size_bytes is not None:
-                    metadata["metadata_file_size"] = original.size_bytes
-                if original.media_type is not None:
-                    metadata["media_type"] = original.media_type
-
             files_to_process.append(
-                {
-                    "path": file_path,
-                    "source_file": source_file.source_file,
-                    "content": content,
-                    "metadata": metadata,
-                    "document_type": document_type,
-                    "page_spans": page_spans,
-                }
+                await self._file_to_process(source_file, content, extraction_metadata, document_type)
             )
 
         try:
@@ -372,6 +272,125 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 continue
             for document in documents:
                 yield document
+
+    def _operational_errors(self) -> tuple[type[Exception], ...]:
+        """Image-transcription budget and rate-limit errors stop the whole load instead of failing one file."""
+        if self.image_text is None:
+            return ()
+        from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+        from framework.llm.litellm_service import LLMRateLimitExceeded
+
+        return (
+            BudgetEnforcementUnavailable,
+            BudgetLimitReached,
+            LLMRateLimitExceeded,
+            RunBudgetReached,
+        )
+
+    def _record_extraction_error(
+        self, source_file: _SourceFile, message: str, *, cause: Exception | None = None
+    ) -> None:
+        """Record a managed file's extraction error; a strict load stops on it instead."""
+        self.extraction_errors[source_file.source_file] = message
+        if self.fail_on_extraction_error:
+            raise IndexingError(
+                f"Failed to extract '{source_file.source_file}': {message}",
+                document_path=source_file.local_path,
+            ) from cause
+
+    async def _extract(self, file_path: str) -> tuple[str, dict[str, Any], str]:
+        """Extract one file's text, metadata and document type; managed slide decks use their prepared text."""
+        content, extraction_metadata, document_type = await extract_file_document(
+            file_path,
+            full_source=True,
+            image_text=self.image_text,
+            tenant_id=self.tenant_id,
+            image_text_cache=self._image_text_cache(file_path),
+        )
+        if Path(file_path).suffix.lower() == ".pptx" and self.file_sources is not None:
+            content = await self._prepared_slide_text(file_path, self.file_sources[file_path], extraction_metadata)
+        return content, extraction_metadata, document_type
+
+    def _image_text_cache(self, file_path: str) -> ImageTextCache | None:
+        """The image transcription cache for a managed PDF, when image text is enabled for this KB."""
+        if (
+            self.image_text is None
+            or self.file_sources is None
+            or self.image_text_kb_id is None
+            or Path(file_path).suffix.lower() != ".pdf"
+        ):
+            return None
+        from framework.knowledge.source_files import verify_local_source_file
+        from framework.knowledge.sources.image_text_cache import ImageTextCache
+
+        if self.tenant_id is None:
+            raise ValueError("Image transcription cache requires an explicit tenant")
+        original = self.file_sources[file_path]
+        verify_local_source_file(file_path, original)
+        return ImageTextCache(
+            tenant_id=self.tenant_id,
+            kb_id=self.image_text_kb_id,
+            source=original,
+            config=self.image_text,
+            expected_kb_created_at=self.kb_created_at,
+        )
+
+    async def _prepared_slide_text(
+        self, file_path: str, original: SourceFileInput, extraction_metadata: dict[str, Any]
+    ) -> str:
+        """Return a managed deck's prepared slide text, recording each slide's span in ``extraction_metadata``."""
+        from framework.knowledge.source_files import verify_local_source_file
+        from framework.knowledge.sources.slide_deck import ASSET_VERSION, prepare_slide_deck
+
+        if self.tenant_id is None:
+            raise ValueError("Slide preparation requires an explicit tenant")
+        original_hash = verify_local_source_file(file_path, original)
+        deck = await prepare_slide_deck(self.tenant_id, original.object_key, original_hash, file_path=file_path)
+        offset = 0
+        spans = []
+        for slide in deck.manifest.slides:
+            length = len(slide.text())
+            spans.append((slide.number, offset, offset + length))
+            offset += length + 2
+        extraction_metadata["slide_spans"] = spans
+        extraction_metadata["slide_assets_version"] = ASSET_VERSION
+        return deck.text
+
+    async def _file_to_process(
+        self, source_file: _SourceFile, content: str, extraction_metadata: dict[str, Any], document_type: str
+    ) -> dict[str, Any]:
+        """Build the enrichment/chunking record for one extracted file."""
+        file_path = source_file.local_path
+        page_spans = extraction_metadata.pop("image_text_page_spans", None)
+        slide_spans = extraction_metadata.pop("slide_spans", None)
+        if slide_spans is not None:
+            page_spans = slide_spans
+        metadata = {
+            "source_type": document_type,
+            "file_name": Path(source_file.source_file).name,
+            "file_size": await asyncio.to_thread(os.path.getsize, file_path),
+            "file_extension": Path(file_path).suffix.lower(),
+            **extraction_metadata,
+            **self.kb_metadata,
+            "source_file": source_file.source_file,
+        }
+        if self.file_sources is not None:
+            original = self.file_sources[file_path]
+            metadata["file_name"] = original.original_filename
+            if original.original_filename is not None:
+                metadata["original_filename"] = original.original_filename
+            if original.size_bytes is not None:
+                metadata["metadata_file_size"] = original.size_bytes
+            if original.media_type is not None:
+                metadata["media_type"] = original.media_type
+        return {
+            "path": file_path,
+            "source_file": source_file.source_file,
+            "content": content,
+            "metadata": metadata,
+            "document_type": document_type,
+            "page_spans": page_spans,
+        }
 
     def _fail_document(self, source_file: str, message: str, cause: Exception) -> None:
         """Fail one document: managed sources record a retryable source error; unmanaged builds stop."""

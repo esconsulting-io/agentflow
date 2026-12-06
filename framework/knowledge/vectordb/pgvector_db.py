@@ -954,6 +954,142 @@ def _storage_query_embedding(kb_id: str, query_embedding: list[float]) -> list[f
         ) from exc
 
 
+class _SqlBinds:
+    """Positional ``$N`` parameters of one statement, in the order its parts bind them."""
+
+    def __init__(self) -> None:
+        self.params: list[Any] = []
+        self._bound: dict[str, str] = {}
+
+    def bind(self, value: Any) -> str:
+        self.params.append(value)
+        return f"${len(self.params)}"
+
+    def bind_once(self, name: str, value: Any) -> str:
+        """Bind ``value`` the first time a statement part uses it; an unreferenced parameter has no type."""
+        if name not in self._bound:
+            self._bound[name] = self.bind(value)
+        return self._bound[name]
+
+
+def _chunk_access_filter(targets: list[ChunkSearchTarget], metadata_filters: dict | None, binds: _SqlBinds) -> str:
+    """The WHERE predicate every probe shares: each target's KB and access denials, then the metadata filters."""
+    targets_by_denial: dict[tuple[str, ...], list[str]] = {}
+    for target in targets:
+        targets_by_denial.setdefault(tuple(sorted(set(target.denied_resource_ids))), []).append(target.kb_id)
+    access_terms = []
+    for denied, kb_ids in targets_by_denial.items():
+        term = f"kb_id = ANY({binds.bind(kb_ids)}::uuid[])"
+        if denied:
+            term += " AND " + managed_file_read_predicate(f"{binds.bind(list(denied))}::text[]")
+        access_terms.append(f"({term})")
+    filters = f"({' OR '.join(access_terms)})"
+    meta_where, meta_params = compile_metadata_filters(metadata_filters, start_param=len(binds.params) + 1)
+    if meta_where:
+        binds.params.extend(meta_params)
+        filters += f" AND {meta_where}"
+    return filters
+
+
+def _semantic_chunk_cte(
+    name: str,
+    space_targets: list[ChunkSearchTarget],
+    query_index: int,
+    *,
+    weights: dict[str, dict[str, float]],
+    filters: str,
+    candidates: int,
+    binds: _SqlBinds,
+) -> str:
+    """One embedding space's CTE: ANN probes per weighted vector column, re-ranked by blended similarity."""
+    kb_ids = [target.kb_id for target in space_targets]
+    vector = _vec_to_literal(
+        _storage_query_embedding(space_targets[0].kb_id, space_targets[0].query_embeddings[query_index])
+    )
+    vector_ph = f"{binds.bind(vector)}::vector"
+    space_columns = ["embedding"] + sorted(
+        {column for kb_id in kb_ids for column, weight in weights[kb_id].items() if weight > 0.0} - {"embedding"}
+    )
+    # Column names are interpolated into SQL, so only the fixed vector columns are accepted.
+    unknown_columns = sorted(set(space_columns) - _VECTOR_COLUMNS)
+    if unknown_columns:
+        raise ValueError(f"Unknown vector columns {unknown_columns}")
+    probes = []
+    for column in space_columns:
+        probe_kb_ids = [
+            kb_id
+            for kb_id in kb_ids
+            if column == "embedding" or weights[kb_id].get(column, 0.0) >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT
+        ]
+        if probe_kb_ids:
+            probes.append(
+                f"(SELECT id FROM kb_documents WHERE kb_id = ANY({binds.bind(probe_kb_ids)}::uuid[]) "  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
+                f"AND {filters} AND {column} IS NOT NULL "
+                f"ORDER BY {column} <=> {vector_ph} LIMIT {binds.bind_once('candidates', candidates)})"
+            )
+    space_weights = (
+        f"SELECT w.* FROM unnest({binds.bind(kb_ids)}::uuid[]"  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
+        + "".join(
+            f", {binds.bind([weights[kb_id].get(column, 0.0) for kb_id in kb_ids])}::float8[]"
+            for column in space_columns
+        )
+        + f") AS w(kb_id, {', '.join(f'w_{column}' for column in space_columns)})"
+    )
+    similarity = " + ".join(f"w.w_{column} * COALESCE(1 - (t.{column} <=> {vector_ph}), 0)" for column in space_columns)
+    return (
+        f"{name} AS (SELECT t.id, ({similarity}) AS score FROM kb_documents AS t "  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
+        f"JOIN ({space_weights}) AS w ON w.kb_id = t.kb_id "
+        f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({' UNION '.join(probes)}) AS cand)) "
+        f"ORDER BY score DESC NULLS LAST, t.id ASC LIMIT {binds.bind_once('candidates', candidates)})"
+    )
+
+
+def _keyword_chunk_cte(
+    name: str, query: str, targets: list[ChunkSearchTarget], *, filters: str, limit: int, binds: _SqlBinds
+) -> str:
+    """One query's full-text CTE: a ``ts_rank_cd`` branch per text-search language, merged by score."""
+    languages: dict[str, list[str]] = {}
+    for target in targets:
+        languages.setdefault(target.text_search_config, []).append(target.kb_id)
+    keyword_branches = []
+    for language, kb_ids in sorted(languages.items()):
+        dictionary = f"{binds.bind('pg_catalog.' + language)}::regconfig"
+        text_query = f"websearch_to_tsquery({dictionary}, {binds.bind(query.strip())})"
+        vector = "content_tsvector" if language == "english" else "to_tsvector(text_search_config, content)"
+        non_english = "" if language == "english" else " AND text_search_config <> 'pg_catalog.english'::regconfig"
+        keyword_branches.append(
+            f"(SELECT id, ts_rank_cd({vector}, {text_query}, 32) AS score FROM kb_documents "  # noqa: S608  # QRY-5: literal SQL and $N binds; language is bound as regconfig
+            f"WHERE {vector} @@ {text_query} AND text_search_config={dictionary}{non_english} "
+            f"AND kb_id=ANY({binds.bind(kb_ids)}::uuid[]) AND {filters} "
+            f"ORDER BY score DESC, id ASC LIMIT {binds.bind_once('limit', limit)})"
+        )
+    return (
+        f"{name} AS (SELECT * FROM ({' UNION ALL '.join(keyword_branches)}) AS language_matches "  # noqa: S608  # QRY-5: generated CTE names and $N binds
+        f"ORDER BY score DESC, id ASC LIMIT {binds.bind_once('limit', limit)})"
+    )
+
+
+def _ranked_chunk_lists(
+    rows: list[Any], lists: list[tuple[Literal["semantic", "keyword"], str]], threshold: float
+) -> list[tuple[Literal["semantic", "keyword"], list[tuple[Document, float]]]]:
+    """Split result rows into their ranked lists, dropping semantic scores under ``threshold``."""
+    results: list[list[tuple[Document, float]]] = [[] for _ in lists]
+    for row in rows:
+        branch = lists[row["list_index"]][0]
+        score = float(row["score"]) if row["score"] is not None else 0.0
+        if branch == "semantic":
+            if threshold > 0.0 and score < threshold:
+                continue
+            scores = {"source": "semantic", "semantic_score": score}
+        else:
+            scores = {"source": "keyword", "search_source": "keyword", "ts_rank_score": score, "fts_rank": score}
+        metadata = chunk_metadata(row) | {"kb_id": str(row["kb_id"])} | scores
+        results[row["list_index"]].append((Document(id=row["id"], content=row["content"], metadata=metadata), score))
+    for ranked_list in results:
+        ranked_list.sort(key=lambda item: (-item[1], item[0].id))
+    return [(branch, ranked_list) for (branch, _), ranked_list in zip(lists, results, strict=True)]
+
+
 async def search_chunks(
     targets: list[ChunkSearchTarget],
     *,
@@ -988,38 +1124,12 @@ async def search_chunks(
     if run_semantic and any(len(target.query_embeddings) != len(queries) for target in targets):
         raise ValueError("Every target needs one query embedding per query for a semantic search")
 
-    params: list[Any] = []
-
-    def bind(value: Any) -> str:
-        params.append(value)
-        return f"${len(params)}"
-
-    targets_by_denial: dict[tuple[str, ...], list[str]] = {}
-    for target in targets:
-        targets_by_denial.setdefault(tuple(sorted(set(target.denied_resource_ids))), []).append(target.kb_id)
-    access_terms = []
-    for denied, kb_ids in targets_by_denial.items():
-        term = f"kb_id = ANY({bind(kb_ids)}::uuid[])"
-        if denied:
-            term += " AND " + managed_file_read_predicate(f"{bind(list(denied))}::text[]")
-        access_terms.append(f"({term})")
-    filters = f"({' OR '.join(access_terms)})"
-    meta_where, meta_params = compile_metadata_filters(metadata_filters, start_param=len(params) + 1)
-    if meta_where:
-        params.extend(meta_params)
-        filters += f" AND {meta_where}"
+    binds = _SqlBinds()
+    filters = _chunk_access_filter(targets, metadata_filters, binds)
 
     candidates = max(limit * settings.PGVECTOR_SEMANTIC_OVERFETCH, settings.PGVECTOR_SEMANTIC_CANDIDATE_FLOOR)
     effective_ef = min(max(settings.PGVECTOR_HNSW_EF_SEARCH, candidates), settings.PGVECTOR_HNSW_EF_SEARCH_MAX)
     candidates = min(candidates, effective_ef)
-    bound: dict[str, str] = {}
-
-    def bind_once(name: str, value: Any) -> str:
-        """Bind ``value`` the first time a statement part uses it; an unreferenced parameter has no type."""
-        if name not in bound:
-            bound[name] = bind(value)
-        return bound[name]
-
     weights = {target.kb_id: _vector_column_weights(target) for target in targets}
 
     ctes: list[str] = []
@@ -1032,75 +1142,23 @@ async def search_chunks(
             # Cosine scores of different embedding models are not comparable, so each model's KBs form their own
             # ranked list; fusion merges the lists by rank.
             for space_index, space_targets in enumerate(targets_by_space.values()):
-                kb_ids = [target.kb_id for target in space_targets]
-                vector = _vec_to_literal(
-                    _storage_query_embedding(space_targets[0].kb_id, space_targets[0].query_embeddings[index])
-                )
-                vector_ph = f"{bind(vector)}::vector"
-                space_columns = ["embedding"] + sorted(
-                    {column for kb_id in kb_ids for column, weight in weights[kb_id].items() if weight > 0.0}
-                    - {"embedding"}
-                )
-                # Column names are interpolated into SQL, so only the fixed vector columns are accepted.
-                unknown_columns = sorted(set(space_columns) - _VECTOR_COLUMNS)
-                if unknown_columns:
-                    raise ValueError(f"Unknown vector columns {unknown_columns}")
-                probes = []
-                for column in space_columns:
-                    probe_kb_ids = [
-                        kb_id
-                        for kb_id in kb_ids
-                        if column == "embedding"
-                        or weights[kb_id].get(column, 0.0) >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT
-                    ]
-                    if probe_kb_ids:
-                        probes.append(
-                            f"(SELECT id FROM kb_documents WHERE kb_id = ANY({bind(probe_kb_ids)}::uuid[]) "  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
-                            f"AND {filters} AND {column} IS NOT NULL "
-                            f"ORDER BY {column} <=> {vector_ph} LIMIT {bind_once('candidates', candidates)})"
-                        )
-                space_weights = (
-                    f"SELECT w.* FROM unnest({bind(kb_ids)}::uuid[]"  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
-                    + "".join(
-                        f", {bind([weights[kb_id].get(column, 0.0) for kb_id in kb_ids])}::float8[]"
-                        for column in space_columns
-                    )
-                    + f") AS w(kb_id, {', '.join(f'w_{column}' for column in space_columns)})"
-                )
-                similarity = " + ".join(
-                    f"w.w_{column} * COALESCE(1 - (t.{column} <=> {vector_ph}), 0)" for column in space_columns
-                )
                 name = f"semantic_{index}_{space_index}"
                 ctes.append(
-                    f"{name} AS (SELECT t.id, ({similarity}) AS score FROM kb_documents AS t "  # noqa: S608  # QRY-5: columns checked against _VECTOR_COLUMNS; values are $N binds
-                    f"JOIN ({space_weights}) AS w ON w.kb_id = t.kb_id "
-                    f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({' UNION '.join(probes)}) AS cand)) "
-                    f"ORDER BY score DESC NULLS LAST, t.id ASC LIMIT {bind_once('candidates', candidates)})"
+                    _semantic_chunk_cte(
+                        name,
+                        space_targets,
+                        index,
+                        weights=weights,
+                        filters=filters,
+                        candidates=candidates,
+                        binds=binds,
+                    )
                 )
                 lists.append(("semantic", name))
         if run_keyword and query.strip():
-            languages: dict[str, list[str]] = {}
-            for target in targets:
-                languages.setdefault(target.text_search_config, []).append(target.kb_id)
-            keyword_branches = []
-            for language, kb_ids in sorted(languages.items()):
-                dictionary = f"{bind('pg_catalog.' + language)}::regconfig"
-                text_query = f"websearch_to_tsquery({dictionary}, {bind(query.strip())})"
-                vector = "content_tsvector" if language == "english" else "to_tsvector(text_search_config, content)"
-                non_english = (
-                    "" if language == "english" else " AND text_search_config <> 'pg_catalog.english'::regconfig"
-                )
-                keyword_branches.append(
-                    f"(SELECT id, ts_rank_cd({vector}, {text_query}, 32) AS score FROM kb_documents "  # noqa: S608  # QRY-5: literal SQL and $N binds; language is bound as regconfig
-                    f"WHERE {vector} @@ {text_query} AND text_search_config={dictionary}{non_english} "
-                    f"AND kb_id=ANY({bind(kb_ids)}::uuid[]) AND {filters} "
-                    f"ORDER BY score DESC, id ASC LIMIT {bind_once('limit', limit)})"
-                )
-            ctes.append(
-                f"keyword_{index} AS (SELECT * FROM ({' UNION ALL '.join(keyword_branches)}) AS language_matches "  # noqa: S608  # QRY-5: generated CTE names and $N binds
-                f"ORDER BY score DESC, id ASC LIMIT {bind_once('limit', limit)})"
-            )
-            lists.append(("keyword", f"keyword_{index}"))
+            name = f"keyword_{index}"
+            ctes.append(_keyword_chunk_cte(name, query, targets, filters=filters, limit=limit, binds=binds))
+            lists.append(("keyword", name))
     if not lists:
         return []
 
@@ -1122,23 +1180,9 @@ async def search_chunks(
                 "SET LOCAL hnsw.iterative_scan = relaxed_order; "
                 f"SET LOCAL hnsw.max_scan_tuples = {settings.PGVECTOR_HNSW_MAX_SCAN_TUPLES}"
             )
-        rows = await conn.fetch(sql, *params)
+        rows = await conn.fetch(sql, *binds.params)
 
-    results: list[list[tuple[Document, float]]] = [[] for _ in lists]
-    for row in rows:
-        branch = lists[row["list_index"]][0]
-        score = float(row["score"]) if row["score"] is not None else 0.0
-        if branch == "semantic":
-            if threshold > 0.0 and score < threshold:
-                continue
-            scores = {"source": "semantic", "semantic_score": score}
-        else:
-            scores = {"source": "keyword", "search_source": "keyword", "ts_rank_score": score, "fts_rank": score}
-        metadata = chunk_metadata(row) | {"kb_id": str(row["kb_id"])} | scores
-        results[row["list_index"]].append((Document(id=row["id"], content=row["content"], metadata=metadata), score))
-    for ranked_list in results:
-        ranked_list.sort(key=lambda item: (-item[1], item[0].id))
-    return [(branch, ranked_list) for (branch, _), ranked_list in zip(lists, results, strict=True)]
+    return _ranked_chunk_lists(rows, lists, threshold)
 
 
 async def fetch_chunk_embeddings(ids: list[str]) -> dict[str, list[float]]:

@@ -675,21 +675,7 @@ class KnowledgeBase:
             source_records: dict[str, SourceFileRecord] = {}
             source_hashes: dict[str, str] = {}
             if managed_sources is not None:
-                if not managed_sources or self.source_type in {"url", "website"}:
-                    raise ValueError("Managed file processing requires a non-empty file source snapshot")
-                fingerprint = build_kb_cache_fingerprint(self)
-                for local_path, record in managed_sources.items():
-                    if (
-                        str(record.kb_id) != self.id
-                        or record.state != "processing"
-                        or record.processing_fingerprint != fingerprint
-                        or record.source_file in source_records
-                    ):
-                        raise SourceGenerationConflict(
-                            "Managed files must be uniquely claimed for these processing settings"
-                        )
-                    source_records[record.source_file] = record
-                    source_hashes[record.source_file] = verify_local_source_file(local_path, record)
+                source_records, source_hashes = self._claim_managed_sources(managed_sources)
             if (
                 managed_sources is None
                 and not force_rebuild
@@ -698,23 +684,12 @@ class KnowledgeBase:
             ):
                 return set()
 
-            indexed_document_ids: set[str] = set()
-            docs_to_embed: list[Document] = []
-            self._source = (
-                FileKnowledgeSource(
-                    paths=list(managed_sources),
-                    file_sources=managed_sources,
-                    chunking_overrides=self._chunking_overrides(),
-                    # A strict reindex rejects any unreadable file; an initial build keeps the readable ones.
-                    fail_on_extraction_error=job_ownership is not None and not initial_build,
-                    **self._file_extraction_kwargs(),
-                    **self._enrichment_source_kwargs(),
-                )
-                if managed_sources is not None
-                else self._create_source()
+            self._source = self._build_source(
+                managed_sources, strict_extraction=job_ownership is not None and not initial_build
             )
             self._vector_db = self._create_vector_db()
 
+            docs_to_embed: list[Document] = []
             source_loader = self.source.load()
             async for doc in source_loader:  # pyright: ignore[reportGeneralTypeIssues]
                 docs_to_embed.append(doc)
@@ -728,166 +703,20 @@ class KnowledgeBase:
 
             crawl_errors = getattr(self._source, "crawl_errors", [])
             crawl_error_count = len(crawl_errors)
-            if self.source_type == "website" and crawl_error_count and not allow_partial_website_crawl:
-                logger.warning(
-                    f"Website-source rebuild for KB '{self.name}' aborted after crawl errors; "
-                    "preserving the existing index",
-                    data={"kb_id": self.id, "crawl_errors": crawl_error_count},
-                )
+            if not await self._accept_website_crawl(crawl_error_count, allow_partial_website_crawl):
                 return set()
 
-            if self.source_type == "website" and crawl_error_count and allow_partial_website_crawl:
-                fingerprints = await self.vector_db.cache_fingerprints()
-                if fingerprints and fingerprints != {build_kb_cache_fingerprint(self)}:
-                    raise ValueError(
-                        "Partial website crawl cannot replace changed indexing settings; existing index preserved"
-                    )
-
+            document_batches: list[DocumentChunkBatch] = []
             if docs_to_embed:
-                if not self._db_backed:
-                    raise RuntimeError(
-                        f"KnowledgeBase '{self.id}' must be persisted before source documents can be indexed"
-                    )
-                source = self.source
-                vectors = await self._embed_chunks(
-                    docs_to_embed, lambda source_file: source.get_source_document(source_file).content
+                document_batches = await self._index_documents(
+                    docs_to_embed,
+                    source_records=source_records,
+                    source_hashes=source_hashes,
+                    force_rebuild=force_rebuild,
+                    managed=managed_sources is not None,
+                    crawl_error_count=crawl_error_count,
                 )
-                final_docs = vectors.chunks
-
-                doc_groups = defaultdict(list)
-                for i, doc in enumerate(final_docs):
-                    src_file = (
-                        doc.metadata.get("source_file")
-                        or doc.metadata.get("filename")
-                        or (doc.id.rsplit("_", 1)[0] if "_" in doc.id else "unknown")
-                    )
-                    doc_groups[src_file].append((i, doc))
-
-                document_batches: list[DocumentChunkBatch] = []
-                for source_file, doc_indices in doc_groups.items():
-                    doc_chunks = [doc for _, doc in doc_indices]
-                    doc_embeddings = [vectors.embeddings[i] for i, _ in doc_indices]
-                    doc_title_embeddings = None
-                    if vectors.title_embeddings is not None:
-                        doc_title_embeddings = [vectors.title_embeddings[i] for i, _ in doc_indices]
-
-                    doc_additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
-                    if vectors.field_embeddings:
-                        doc_additional_field_embeddings = {}
-                        for field, embs in vectors.field_embeddings.items():
-                            doc_additional_field_embeddings[field] = [embs[i] for i, _ in doc_indices]
-
-                    effective_source_file = doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
-                    source_path = self._local_source_path_for(effective_source_file)
-
-                    file_hash = None
-                    extracted_source_content: str | None = None
-                    if self.source_type in {"url", "website"}:
-                        extracted_source_content = self.source.get_source_document(effective_source_file).content
-                        file_hash = hashlib.sha256(extracted_source_content.encode()).hexdigest()
-                    elif source_path is None:
-                        try:
-                            source_document = self.source.get_source_document(effective_source_file)
-                        except SourceDocumentUnavailableError:
-                            pass
-                        else:
-                            source_path = source_document.local_path
-
-                    source_record = source_records.get(effective_source_file)
-                    if source_record is not None:
-                        file_hash = source_hashes[effective_source_file]
-                    elif source_path is not None:
-                        with contextlib.suppress(OSError):
-                            file_hash = await asyncio.to_thread(file_sha256, str(source_path))
-
-                    if not file_hash:
-                        raise SourceDocumentUnavailableError(
-                            f"knowledge source did not publish an exact source document for '{effective_source_file}'"
-                        )
-
-                    document_id = (
-                        source_record.document_id
-                        if source_record is not None
-                        else document_id_for_source_identity(effective_source_file)
-                    )
-                    indexed_document_ids.add(document_id)
-
-                    s3_key: str | None = None
-                    if source_record is not None:
-                        s3_key = source_record.object_key
-                    elif self.source_type in {"url", "website"}:
-                        if extracted_source_content is None:
-                            raise SourceDocumentUnavailableError(
-                                f"knowledge source did not publish an extracted document for '{effective_source_file}'"
-                            )
-                        s3_key = await self._upload_source_bytes(
-                            extracted_source_content,
-                            filename=f"{document_id}.txt",
-                            content_type="text/plain",
-                        )
-                    else:
-                        if source_path is not None:
-                            s3_key = await self._upload_local_source_object(source_path)
-
-                    if not s3_key:
-                        raise RuntimeError(
-                            f"KnowledgeBase '{self.id}' could not persist source object for '{effective_source_file}'"
-                        )
-
-                    self._stamp_cache_fingerprint(doc_chunks)
-                    await self._persist_extracted_source_text(
-                        self.source,
-                        doc_chunks,
-                        source_file=effective_source_file,
-                        document_id=document_id,
-                        original_key=s3_key,
-                        file_hash=file_hash,
-                    )
-
-                    document_batches.append(
-                        DocumentChunkBatch(
-                            document_id=document_id,
-                            chunks=doc_chunks,
-                            embeddings=doc_embeddings,
-                            file_hash=file_hash,
-                            s3_key=s3_key,
-                            source_file=effective_source_file,
-                            title_embeddings=doc_title_embeddings,
-                            additional_field_embeddings=doc_additional_field_embeddings,
-                            source_version=(
-                                SourceVersion(document_id=document_id, generation=source_record.generation)
-                                if source_record is not None
-                                else None
-                            ),
-                        )
-                    )
-
-                if self.source_type == "website" and force_rebuild:
-                    # An incomplete crawl cannot establish that an unseen page was removed.
-                    # Publish successful pages together while retaining all unseen evidence.
-                    publish = (
-                        self.vector_db.add_document_chunk_batches
-                        if crawl_error_count
-                        else self.vector_db.replace_all_document_chunks
-                    )
-                    await publish(document_batches)
-                elif managed_sources is None:
-                    for batch in document_batches:
-                        await self.vector_db.add_document_chunks(
-                            document_id=batch.document_id,
-                            chunks=batch.chunks,
-                            embeddings=batch.embeddings,
-                            file_hash=batch.file_hash,
-                            s3_key=batch.s3_key,
-                            source_file=batch.source_file,
-                            title_embeddings=batch.title_embeddings,
-                            additional_field_embeddings=batch.additional_field_embeddings,
-                        )
-                self._last_build_chunk_count = (
-                    await self.vector_db.document_count()
-                    if self.source_type == "website" and crawl_error_count
-                    else len(final_docs)
-                )
+            indexed_document_ids = {batch.document_id for batch in document_batches}
 
             built_source_files = {
                 source_file
@@ -895,79 +724,25 @@ class KnowledgeBase:
                 if isinstance(doc.metadata, dict) and (source_file := doc.metadata.get("source_file"))
             }
             if managed_sources is not None:
-                for local_path, record in managed_sources.items():
-                    if verify_local_source_file(local_path, record) != source_hashes[record.source_file]:
-                        raise SourceGenerationConflict("Retained source changed while its chunks were processed")
-                extraction_errors = cast(FileKnowledgeSource, self._source).extraction_errors
-                if not docs_to_embed:
-                    document_batches = []
-                    self._last_build_chunk_count = 0
-                document_batches.extend(
-                    DocumentChunkBatch(
-                        document_id=record.document_id,
-                        chunks=[],
-                        embeddings=[],
-                        file_hash=source_hashes[record.source_file],
-                        s3_key=record.object_key,
-                        source_file=record.source_file,
-                        source_version=SourceVersion(document_id=record.document_id, generation=record.generation),
-                    )
-                    for record in source_records.values()
-                    if record.source_file not in built_source_files and record.source_file not in extraction_errors
-                )
-                if document_batches:
-                    if job_ownership is not None and not initial_build:
-                        await self.vector_db.replace_all_document_chunks(
-                            document_batches,
-                            job_ownership=job_ownership,
-                            publish_index_state=partial(
-                                publish_rebuilt_index_state,
-                                kb_id=self.id,
-                                source_files=[batch.source_file for batch in document_batches],
-                                chunkless_source_files=[
-                                    batch.source_file for batch in document_batches if not batch.chunks
-                                ],
-                                built_cache_fingerprint=self.persisted_cache_fingerprint,
-                            ),
-                        )
-                    else:
-                        await self.vector_db.add_document_chunk_batches(document_batches, job_ownership=job_ownership)
-                await fail_source_processing(
-                    kb_id=uuid.UUID(self.id),
+                await self._publish_managed_sources(
+                    managed_sources,
+                    source_records=source_records,
+                    source_hashes=source_hashes,
+                    document_batches=document_batches,
+                    built_source_files=built_source_files,
                     job_ownership=job_ownership,
-                    failures=[
-                        SourceProcessingFailure(
-                            document_id=source_records[source_file].document_id,
-                            generation=source_records[source_file].generation,
-                            error_message=message,
-                        )
-                        for source_file, message in extraction_errors.items()
-                    ],
+                    initial_build=initial_build,
+                    loaded=bool(docs_to_embed),
                 )
             else:
                 self._chunkless_source_paths = {
                     path for path in self.source_paths if not _source_path_is_represented(path, built_source_files)
                 }
-            if docs_to_embed and self.enrichment_schema is not None:
-                self.enrichment_completed_at = datetime.now(timezone.utc)
-                if self._db_backed:
-                    try:
-                        await mark_enrichment_completed(self._id, self.enrichment_completed_at)
-                    except (SQLAlchemyError, RuntimeError) as e:
-                        logger.warning(f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}")
-            self._force_rebuild_after_failure = False
-            self._index_stale = False
-            if self.source_type == "website" and indexed_document_ids:
-                self.source_config["website_crawl"] = {
-                    "warning_count": crawl_error_count,
-                    "warnings": redact_value(crawl_errors[:20], max_items=20, max_string=1024),
-                }
-                if crawl_error_count:
-                    logger.warning(
-                        f"Website build for KB '{self.name}' accepted a partial crawl",
-                        event="knowledge.website.partial_crawl_accepted",
-                        data={"kb_id": self.id, "crawl_errors": crawl_error_count},
-                    )
+            await self._finish_build(
+                enriched=bool(docs_to_embed),
+                indexed_document_ids=indexed_document_ids,
+                crawl_errors=crawl_errors,
+            )
             return indexed_document_ids
         except Exception:
             # A partial build leaves ``_vector_db`` referencing a half-populated
@@ -978,6 +753,328 @@ class KnowledgeBase:
             self._vector_db = None
             self._force_rebuild_after_failure = True
             raise
+
+    def _claim_managed_sources(
+        self, managed_sources: dict[str, SourceFileRecord]
+    ) -> tuple[dict[str, SourceFileRecord], dict[str, str]]:
+        """Check that each managed file is claimed for these settings; return its record and verified hash by name."""
+        if not managed_sources or self.source_type in {"url", "website"}:
+            raise ValueError("Managed file processing requires a non-empty file source snapshot")
+        fingerprint = build_kb_cache_fingerprint(self)
+        source_records: dict[str, SourceFileRecord] = {}
+        source_hashes: dict[str, str] = {}
+        for local_path, record in managed_sources.items():
+            if (
+                str(record.kb_id) != self.id
+                or record.state != "processing"
+                or record.processing_fingerprint != fingerprint
+                or record.source_file in source_records
+            ):
+                raise SourceGenerationConflict("Managed files must be uniquely claimed for these processing settings")
+            source_records[record.source_file] = record
+            source_hashes[record.source_file] = verify_local_source_file(local_path, record)
+        return source_records, source_hashes
+
+    def _build_source(
+        self, managed_sources: dict[str, SourceFileRecord] | None, *, strict_extraction: bool
+    ) -> BaseKnowledgeSource:
+        """Return the source to load: the managed file snapshot, or the configured source."""
+        if managed_sources is None:
+            return self._create_source()
+        return FileKnowledgeSource(
+            paths=list(managed_sources),
+            file_sources=managed_sources,
+            chunking_overrides=self._chunking_overrides(),
+            # A strict reindex rejects any unreadable file; an initial build keeps the readable ones.
+            fail_on_extraction_error=strict_extraction,
+            **self._file_extraction_kwargs(),
+            **self._enrichment_source_kwargs(),
+        )
+
+    async def _accept_website_crawl(self, crawl_error_count: int, allow_partial_website_crawl: bool) -> bool:
+        """Whether a website crawl with errors may still be indexed; refuse a partial crawl over changed settings."""
+        if self.source_type != "website" or not crawl_error_count:
+            return True
+        if not allow_partial_website_crawl:
+            logger.warning(
+                f"Website-source rebuild for KB '{self.name}' aborted after crawl errors; "
+                "preserving the existing index",
+                data={"kb_id": self.id, "crawl_errors": crawl_error_count},
+            )
+            return False
+        fingerprints = await self.vector_db.cache_fingerprints()
+        if fingerprints and fingerprints != {build_kb_cache_fingerprint(self)}:
+            raise ValueError("Partial website crawl cannot replace changed indexing settings; existing index preserved")
+        return True
+
+    async def _index_documents(
+        self,
+        docs_to_embed: list[Document],
+        *,
+        source_records: dict[str, SourceFileRecord],
+        source_hashes: dict[str, str],
+        force_rebuild: bool,
+        managed: bool,
+        crawl_error_count: int,
+    ) -> list[DocumentChunkBatch]:
+        """Embed loaded documents, build one batch per source document and publish the unmanaged ones."""
+        if not self._db_backed:
+            raise RuntimeError(f"KnowledgeBase '{self.id}' must be persisted before source documents can be indexed")
+        source = self.source
+        vectors = await self._embed_chunks(
+            docs_to_embed, lambda source_file: source.get_source_document(source_file).content
+        )
+        final_docs = vectors.chunks
+
+        doc_groups = defaultdict(list)
+        for i, doc in enumerate(final_docs):
+            src_file = (
+                doc.metadata.get("source_file")
+                or doc.metadata.get("filename")
+                or (doc.id.rsplit("_", 1)[0] if "_" in doc.id else "unknown")
+            )
+            doc_groups[src_file].append((i, doc))
+
+        document_batches = [
+            await self._document_batch(
+                source_file, doc_indices, vectors, source_records=source_records, source_hashes=source_hashes
+            )
+            for source_file, doc_indices in doc_groups.items()
+        ]
+
+        if self.source_type == "website" and force_rebuild:
+            # An incomplete crawl cannot establish that an unseen page was removed.
+            # Publish successful pages together while retaining all unseen evidence.
+            publish = (
+                self.vector_db.add_document_chunk_batches
+                if crawl_error_count
+                else self.vector_db.replace_all_document_chunks
+            )
+            await publish(document_batches)
+        elif not managed:
+            for batch in document_batches:
+                await self.vector_db.add_document_chunks(
+                    document_id=batch.document_id,
+                    chunks=batch.chunks,
+                    embeddings=batch.embeddings,
+                    file_hash=batch.file_hash,
+                    s3_key=batch.s3_key,
+                    source_file=batch.source_file,
+                    title_embeddings=batch.title_embeddings,
+                    additional_field_embeddings=batch.additional_field_embeddings,
+                )
+        self._last_build_chunk_count = (
+            await self.vector_db.document_count()
+            if self.source_type == "website" and crawl_error_count
+            else len(final_docs)
+        )
+        return document_batches
+
+    async def _document_batch(
+        self,
+        source_file: str,
+        doc_indices: list[tuple[int, Document]],
+        vectors: _ChunkVectors,
+        *,
+        source_records: dict[str, SourceFileRecord],
+        source_hashes: dict[str, str],
+    ) -> DocumentChunkBatch:
+        """Resolve one source document's hash and stored object, persist its text and return its chunk batch."""
+        doc_chunks = [doc for _, doc in doc_indices]
+        doc_embeddings = [vectors.embeddings[i] for i, _ in doc_indices]
+        doc_title_embeddings = None
+        if vectors.title_embeddings is not None:
+            doc_title_embeddings = [vectors.title_embeddings[i] for i, _ in doc_indices]
+
+        doc_additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
+        if vectors.field_embeddings:
+            doc_additional_field_embeddings = {}
+            for field, embs in vectors.field_embeddings.items():
+                doc_additional_field_embeddings[field] = [embs[i] for i, _ in doc_indices]
+
+        effective_source_file = cast(str, doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file)
+        source_path = self._local_source_path_for(effective_source_file)
+
+        file_hash = None
+        extracted_source_content: str | None = None
+        if self.source_type in {"url", "website"}:
+            extracted_source_content = self.source.get_source_document(effective_source_file).content
+            file_hash = hashlib.sha256(extracted_source_content.encode()).hexdigest()
+        elif source_path is None:
+            try:
+                source_document = self.source.get_source_document(effective_source_file)
+            except SourceDocumentUnavailableError:
+                pass
+            else:
+                source_path = source_document.local_path
+
+        source_record = source_records.get(effective_source_file)
+        if source_record is not None:
+            file_hash = source_hashes[effective_source_file]
+        elif source_path is not None:
+            with contextlib.suppress(OSError):
+                file_hash = await asyncio.to_thread(file_sha256, str(source_path))
+
+        if not file_hash:
+            raise SourceDocumentUnavailableError(
+                f"knowledge source did not publish an exact source document for '{effective_source_file}'"
+            )
+
+        document_id = (
+            source_record.document_id
+            if source_record is not None
+            else document_id_for_source_identity(effective_source_file)
+        )
+        s3_key = await self._source_object_key(
+            effective_source_file,
+            document_id=document_id,
+            source_record=source_record,
+            source_path=source_path,
+            extracted_source_content=extracted_source_content,
+        )
+
+        self._stamp_cache_fingerprint(doc_chunks)
+        await self._persist_extracted_source_text(
+            self.source,
+            doc_chunks,
+            source_file=effective_source_file,
+            document_id=document_id,
+            original_key=s3_key,
+            file_hash=file_hash,
+        )
+
+        return DocumentChunkBatch(
+            document_id=document_id,
+            chunks=doc_chunks,
+            embeddings=doc_embeddings,
+            file_hash=file_hash,
+            s3_key=s3_key,
+            source_file=effective_source_file,
+            title_embeddings=doc_title_embeddings,
+            additional_field_embeddings=doc_additional_field_embeddings,
+            source_version=(
+                SourceVersion(document_id=document_id, generation=source_record.generation)
+                if source_record is not None
+                else None
+            ),
+        )
+
+    async def _source_object_key(
+        self,
+        source_file: str,
+        *,
+        document_id: str,
+        source_record: SourceFileRecord | None,
+        source_path: Path | None,
+        extracted_source_content: str | None,
+    ) -> str:
+        """Return the stored object key for a source document, uploading it when no managed record holds one."""
+        s3_key: str | None = None
+        if source_record is not None:
+            s3_key = source_record.object_key
+        elif self.source_type in {"url", "website"}:
+            if extracted_source_content is None:
+                raise SourceDocumentUnavailableError(
+                    f"knowledge source did not publish an extracted document for '{source_file}'"
+                )
+            s3_key = await self._upload_source_bytes(
+                extracted_source_content,
+                filename=f"{document_id}.txt",
+                content_type="text/plain",
+            )
+        elif source_path is not None:
+            s3_key = await self._upload_local_source_object(source_path)
+
+        if not s3_key:
+            raise RuntimeError(f"KnowledgeBase '{self.id}' could not persist source object for '{source_file}'")
+        return s3_key
+
+    async def _publish_managed_sources(
+        self,
+        managed_sources: dict[str, SourceFileRecord],
+        *,
+        source_records: dict[str, SourceFileRecord],
+        source_hashes: dict[str, str],
+        document_batches: list[DocumentChunkBatch],
+        built_source_files: set[str],
+        job_ownership: BatchJobOwnership | None,
+        initial_build: bool,
+        loaded: bool,
+    ) -> None:
+        """Publish a managed snapshot: built batches, chunkless files and the files that could not be read."""
+        for local_path, record in managed_sources.items():
+            if verify_local_source_file(local_path, record) != source_hashes[record.source_file]:
+                raise SourceGenerationConflict("Retained source changed while its chunks were processed")
+        extraction_errors = cast(FileKnowledgeSource, self._source).extraction_errors
+        if not loaded:
+            self._last_build_chunk_count = 0
+        document_batches = [
+            *document_batches,
+            *(
+                DocumentChunkBatch(
+                    document_id=record.document_id,
+                    chunks=[],
+                    embeddings=[],
+                    file_hash=source_hashes[record.source_file],
+                    s3_key=record.object_key,
+                    source_file=record.source_file,
+                    source_version=SourceVersion(document_id=record.document_id, generation=record.generation),
+                )
+                for record in source_records.values()
+                if record.source_file not in built_source_files and record.source_file not in extraction_errors
+            ),
+        ]
+        if document_batches:
+            if job_ownership is not None and not initial_build:
+                await self.vector_db.replace_all_document_chunks(
+                    document_batches,
+                    job_ownership=job_ownership,
+                    publish_index_state=partial(
+                        publish_rebuilt_index_state,
+                        kb_id=self.id,
+                        source_files=[batch.source_file for batch in document_batches],
+                        chunkless_source_files=[batch.source_file for batch in document_batches if not batch.chunks],
+                        built_cache_fingerprint=self.persisted_cache_fingerprint,
+                    ),
+                )
+            else:
+                await self.vector_db.add_document_chunk_batches(document_batches, job_ownership=job_ownership)
+        await fail_source_processing(
+            kb_id=uuid.UUID(self.id),
+            job_ownership=job_ownership,
+            failures=[
+                SourceProcessingFailure(
+                    document_id=source_records[source_file].document_id,
+                    generation=source_records[source_file].generation,
+                    error_message=message,
+                )
+                for source_file, message in extraction_errors.items()
+            ],
+        )
+
+    async def _finish_build(self, *, enriched: bool, indexed_document_ids: set[str], crawl_errors: list[Any]) -> None:
+        """Record enrichment completion, clear the rebuild flags and keep website crawl warnings."""
+        if enriched and self.enrichment_schema is not None:
+            self.enrichment_completed_at = datetime.now(timezone.utc)
+            if self._db_backed:
+                try:
+                    await mark_enrichment_completed(self._id, self.enrichment_completed_at)
+                except (SQLAlchemyError, RuntimeError) as e:
+                    logger.warning(f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}")
+        self._force_rebuild_after_failure = False
+        self._index_stale = False
+        crawl_error_count = len(crawl_errors)
+        if self.source_type == "website" and indexed_document_ids:
+            self.source_config["website_crawl"] = {
+                "warning_count": crawl_error_count,
+                "warnings": redact_value(crawl_errors[:20], max_items=20, max_string=1024),
+            }
+            if crawl_error_count:
+                logger.warning(
+                    f"Website build for KB '{self.name}' accepted a partial crawl",
+                    event="knowledge.website.partial_crawl_accepted",
+                    data={"kb_id": self.id, "crawl_errors": crawl_error_count},
+                )
 
     async def replace_files(self, replacement_paths: list[str]) -> None:
         await self._rebuild_with_source_paths(list(replacement_paths or []))
