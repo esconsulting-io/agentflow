@@ -388,6 +388,57 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
+  schema-drift:
+    # MIG-1: the migrated schema must equal migration_models metadata, modulo the registered ownership contract.
+    name: schema drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+          POSTGRES_DB: schema_drift
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/schema_drift
+      TENANT: schema_drift
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Migrate an empty database to head
+        run: uv run alembic upgrade head
+
+      - name: Compare the migrated schema to migration metadata
+        run: uv run python scripts/check_alembic_autogenerate.py
+
   test:
     needs: [test-unit, test-serial]
     if: always()

@@ -2144,6 +2144,7 @@ class ConversationPart(Base):
         Index("idx_cp_status", "status"),
         Index("idx_cp_started_at", "started_at"),
         Index("idx_cp_conversation_tool_type", "conversation_id", "tool_name", "part_type"),
+        Index("idx_cp_unexecuted_response", "id", postgresql_where=sa.text("output_data->>'executed' = 'false'")),
         Index(
             "idx_cp_active_sub_agent_history",
             "conversation_id",
@@ -5266,6 +5267,36 @@ class LLMUsageEvent(Base):
 
     __table_args__ = (
         Index(
+            "idx_llm_usage_reporting",
+            "tenant_name",
+            "created_at",
+            postgresql_include=[
+                "id",
+                "user_id",
+                "principal_type",
+                "agent_id",
+                "agent_name",
+                "provider",
+                "model_name",
+                "input_tokens",
+                "output_tokens",
+                "cached_tokens",
+                "cache_write_tokens",
+                "reasoning_tokens",
+                "duration_ms",
+                "success",
+                "accounting_contract_version",
+                "total_cost_usd",
+            ],
+        ),
+        Index(
+            "idx_llm_usage_embedding_events",
+            "tenant_name",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("COALESCE(metadata ->> 'operation', '') = 'embedding'"),
+        ),
+        Index(
             "llm_usage_events_model_cursor_idx",
             "model_name",
             sa.column("created_at").desc(),
@@ -5996,7 +6027,7 @@ class AgentMcpRun(Base):
     result = Column(JSONB, nullable=True)
     lease_owner_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
     lease_expires_at = Column(
-        DateTime(timezone=True), nullable=True, server_default=sa.text("now() + interval '30 minutes'")
+        DateTime(timezone=True), nullable=True, server_default=sa.text("(now() + '00:30:00'::interval)")
     )
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

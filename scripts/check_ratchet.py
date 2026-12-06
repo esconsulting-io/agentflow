@@ -52,6 +52,10 @@ MAX_MODULE_LINES = 2000
 # CFG-1: the only places allowed to read process environment.
 _ENV_ACCESS_ALLOWED = ("config/", "framework/tenant_discovery.py")
 
+# ORG-1/module-size: the ORM schema mirror grows with every table, column and index the migrations add, and the
+# schema-drift gate requires it to declare them all, so its size is not a design smell to ratchet.
+_MODULE_SIZE_EXEMPT = frozenset({"framework/database/migration_models.py"})
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -277,7 +281,7 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
     wanted = {rule.id for rule in rules}
     violations: list[Violation] = []
     lines = source.count("\n") + (0 if source.endswith("\n") or not source else 1)
-    if "ORG-1/module-size" in wanted and lines > MAX_MODULE_LINES:
+    if "ORG-1/module-size" in wanted and lines > MAX_MODULE_LINES and relative not in _MODULE_SIZE_EXEMPT:
         violations.append(Violation("ORG-1/module-size", relative, 1, f"module has {lines} lines"))
     try:
         tree = ast.parse(source, filename=relative)

@@ -242,9 +242,13 @@ def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
         for constraint in LLMUsageEvent.__table__.foreign_key_constraints
     )
     tenant_leading = {name for name, columns in usage_indexes.items() if columns and columns[0] == "tenant_name"}
-    # Legacy admission still filters by tenant and month; only its covering
-    # lookup index needs a tenant-leading key in the tenant-local store.
-    assert tenant_leading == {"llm_usage_events_legacy_month_idx"}
+    # Legacy admission still filters by tenant and month, and 0450's reporting
+    # indexes cover tenant/date-range reads; no other index leads with tenant.
+    assert tenant_leading == {
+        "llm_usage_events_legacy_month_idx",
+        "idx_llm_usage_reporting",
+        "idx_llm_usage_embedding_events",
+    }
     assert usage_indexes["llm_usage_events_attempt_idx"] == ("provider_attempt_id",)
 
     outbox_indexes = {

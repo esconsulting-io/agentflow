@@ -84,6 +84,7 @@ def test_function_length_and_module_size_limits() -> None:
     [violation] = check_ratchet.ast_violations("framework/big.py", big, rules)
     assert violation.rule == "ORG-1/module-size"
     assert check_ratchet.measure([violation]) == {"ORG-1/module-size": {"framework/big.py": 2005}}
+    assert check_ratchet.ast_violations("framework/database/migration_models.py", big, rules) == []
 
 
 def test_only_production_paths_are_in_scope() -> None:
