@@ -10,6 +10,7 @@ from framework.batch import provider_batch_recovery
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batch_recovery import (
     ProviderBatchRecoveryConflictError,
+    _recoverable_metadata,
     verify_provider_batch_attachment,
 )
 
@@ -227,3 +228,42 @@ async def test_recovery_polls_with_the_admitted_credential_and_refuses_a_rotated
             provider_batch_id="batch-1",
         )
     poll.assert_not_awaited()
+
+
+def _job(status: str, *, reason: str | None = None, attached: str | None = None) -> dict:
+    metadata: dict = {"config": {}}
+    if attached is not None:
+        metadata["provider_batch"] = {"provider_batch_id": attached}
+    return {"status": status, "abandonment_reason": reason, "metadata": metadata}
+
+
+@pytest.mark.parametrize("status", ["submission_unknown", "failed"])
+def test_ambiguous_submission_jobs_are_recoverable(status: str) -> None:
+    row = _job(status, reason="provider_submission_outcome_unknown")
+    assert _recoverable_metadata(row, "batch-1") == {"config": {}}
+
+
+def test_attaching_the_same_batch_again_is_idempotent_and_a_different_one_conflicts() -> None:
+    row = _job("submitted", attached="batch-1")
+    assert _recoverable_metadata(row, "batch-1") is None
+    with pytest.raises(ProviderBatchRecoveryConflictError, match="different ID"):
+        _recoverable_metadata(row, "batch-2")
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _job("failed", reason="provider_rejected"),
+        _job("running", reason="provider_submission_outcome_unknown"),
+        _job("submitted"),
+    ],
+)
+def test_jobs_not_awaiting_ambiguous_submission_recovery_conflict(row: dict) -> None:
+    with pytest.raises(ProviderBatchRecoveryConflictError, match="not awaiting"):
+        _recoverable_metadata(row, "batch-1")
+
+
+def test_only_the_verified_attach_read_locks_the_job_row() -> None:
+    assert "FOR UPDATE" not in provider_batch_recovery._JOB_ROW_SQL
+    assert provider_batch_recovery._LOCKED_JOB_ROW_SQL.rstrip().endswith("FOR UPDATE")
+    assert provider_batch_recovery._LOCKED_JOB_ROW_SQL.startswith(provider_batch_recovery._JOB_ROW_SQL)

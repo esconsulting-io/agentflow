@@ -611,18 +611,8 @@ class CustomApiIntegrationService:
             await session.commit()
         return True
 
-    async def _replace_operations(
-        self,
-        *,
-        session: AsyncSession,
-        integration_id: str,
-        slug: str,
-        operations: list[dict[str, Any]],
-        agent_ids: list[str],
-        user_id: str,
-    ) -> None:
-        if len(operations) > 100:
-            raise ValueError("A custom API integration supports at most 100 operations")
+    @staticmethod
+    async def _require_active_agents(session: AsyncSession, agent_ids: list[str]) -> None:
         if len(set(agent_ids)) != len(agent_ids):
             raise ValueError("agent_ids must not contain duplicates")
         if agent_ids:
@@ -638,6 +628,10 @@ class CustomApiIntegrationService:
             if missing:
                 raise ValueError(f"Unknown or inactive agent ids: {missing}")
 
+    def _prepare_operations(
+        self, *, integration_id: str, slug: str, operations: list[dict[str, Any]]
+    ) -> dict[str, tuple[str, str, dict[str, Any], dict[str, Any]]]:
+        """Validate each operation and build its tool name, description, configuration and input schema."""
         prepared: dict[str, tuple[str, str, dict[str, Any], dict[str, Any]]] = {}
         for operation in operations:
             key = operation["key"]
@@ -656,6 +650,22 @@ class CustomApiIntegrationService:
             reject_reserved_tool_parameters(name, input_schema)
             description = self._required_text(operation["description"], f"operation {key!r} description")
             prepared[key] = (name, description, config, input_schema)
+        return prepared
+
+    async def _replace_operations(
+        self,
+        *,
+        session: AsyncSession,
+        integration_id: str,
+        slug: str,
+        operations: list[dict[str, Any]],
+        agent_ids: list[str],
+        user_id: str,
+    ) -> None:
+        if len(operations) > 100:
+            raise ValueError("A custom API integration supports at most 100 operations")
+        await self._require_active_agents(session, agent_ids)
+        prepared = self._prepare_operations(integration_id=integration_id, slug=slug, operations=operations)
 
         existing_rows = (
             await session.execute(

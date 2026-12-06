@@ -491,6 +491,148 @@ async def _artifact_image_parts(images: list[ArtifactImage], conversation_id: st
     return parts
 
 
+async def _automatic_slide_parts(
+    automatic: AutomaticSlideContext,
+    remaining: int,
+    *,
+    files: dict[str, ViewedFile],
+    selections: list[ViewSelection],
+) -> list[dict[str, Any]]:
+    """Select relevant slides for each automatic source, recording them in ``files`` and ``selections``."""
+    parts: list[dict[str, Any]] = []
+    sources = automatic.sources[:remaining]
+    for index, source in enumerate(sources):
+        try:
+            if source in files:
+                viewed = files[source]
+            else:
+                resolved = await require_view_source(source)
+                if resolved.kind != "slides":
+                    raise ValueError("Automatic slide sources must be PowerPoint decks")
+                viewed = await load_view(resolved, prepare=True)
+            if viewed is None or viewed.deck is None:
+                raise ValueError("Automatic slide sources must have prepared slide assets")
+        except Exception:  # noqa: BLE001 - optional source enrichment fails visibly without breaking native reads
+            get_logger().exception("Automatic slide evidence unavailable", event="slides.automatic.failed")
+            parts.append(
+                {
+                    "type": "text",
+                    "text": (
+                        f"Slide images for source {source} are unavailable. Do not guess its visual facts. "
+                        "Explain the limitation. If view_file is available, retry with this exact source."
+                    ),
+                }
+            )
+            continue
+        numbers = relevant_slides(
+            automatic.query, viewed.deck.manifest.slides, limit=remaining // (len(sources) - index)
+        )
+        selections.append(ViewSelection(source=source, kind="slides", pages=numbers, asset_sha256=viewed.checksum))
+        files[source] = viewed
+        remaining -= len(numbers)
+    parts.append(
+        {
+            "type": "text",
+            "text": (
+                "Relevant slides were selected automatically from the question and native/OCR evidence. "
+                "The selection may omit needed slides. If view_file is available, use it to inspect other "
+                "positions or zoom. Otherwise ask the user for the needed portion; "
+                "do not infer unshown visual details."
+                + (
+                    f" {automatic.omitted_sources} additional decks were outside the automatic selection budget."
+                    if automatic.omitted_sources
+                    else ""
+                )
+            ),
+        }
+    )
+    return parts
+
+
+async def _selected_view_parts(
+    selections: list[ViewSelection], files: Mapping[str, ViewedFile]
+) -> list[dict[str, Any]]:
+    """Render each selected image, page, slide or zoom once, newest selection first."""
+    parts: list[dict[str, Any]] = []
+    supplied: set[tuple[str, int, SlideCrop | None]] = set()
+    for selection in reversed(selections):
+        viewed = files[selection.source]
+        if viewed.image_url is not None:
+            if (selection.source, 1, None) not in supplied:
+                supplied.add((selection.source, 1, None))
+                parts.append({"type": "text", "text": f"Source: {selection.source}; image"})
+                parts.append({"type": "image_url", "image_url": {"url": viewed.image_url, "detail": "high"}})
+            continue
+        if viewed.pdf is None or selection.pages is None:
+            raise ValueError("A page selection requires a rendered PDF")
+        unit = "physical slide" if viewed.kind == "slides" else "page"
+        for crop in (None, selection.crop) if selection.crop is not None else (None,):
+            numbers = [number for number in selection.pages if (selection.source, number, crop) not in supplied]
+            if not numbers:
+                continue
+            images = await _pdf_render_pages(viewed.pdf, numbers, crop=crop)
+            for number, image in zip(numbers, images, strict=True):
+                supplied.add((selection.source, number, crop))
+                region = (
+                    f"full {'slide' if viewed.kind == 'slides' else 'page'}"
+                    if crop is None
+                    else f"zoom {crop.model_dump()} (top-left origin, normalized coordinates)"
+                )
+                parts.append({"type": "text", "text": f"Source: {selection.source}; {unit} {number}; {region}"})
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "data:image/png;base64," + base64.b64encode(image).decode("ascii"),
+                            "detail": "high",
+                        },
+                    }
+                )
+    return parts
+
+
+async def _mcp_parts(
+    mcp_images: list[dict[str, Any]],
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    parts: list[dict[str, Any]],
+    max_images: int,
+) -> list[dict[str, Any]]:
+    """Fit MCP tool images into the provider's remaining encoded-image budget."""
+    provider = get_model_provider(model)
+    budget = (
+        PROVIDER_IMAGE_BUDGETS[provider]
+        if provider is not None and provider in PROVIDER_IMAGE_BUDGETS
+        else ProviderImageBudget(4, 8_000_000)
+    )
+    used_bytes = sum(
+        len(part["image_url"]["url"].partition(",")[2])
+        for content in [message.get("content") for message in messages] + [parts]
+        if isinstance(content, list)
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "image_url" and part["image_url"]["url"].startswith("data:")
+    )
+    image_parts, supplied_mcp = await mcp_image_parts(
+        mcp_images, max_images=max_images, max_encoded_bytes=max(0, budget.max_encoded_bytes - used_bytes)
+    )
+    new_parts = list(image_parts)
+    if supplied_mcp < len(mcp_images):
+        new_parts.append(
+            {
+                "type": "text",
+                "text": (
+                    f"{len(mcp_images) - supplied_mcp} MCP images were not supplied "
+                    "because of image limits or invalid data. "
+                    "Their raw data remains available through get_cached_result "
+                    "at the tool result's retrieval paths. "
+                    "Do not claim to have viewed these images."
+                ),
+            }
+        )
+    return new_parts
+
+
 async def append_view_images(
     messages: list[dict[str, Any]],
     *,
@@ -588,117 +730,8 @@ async def append_view_images(
         files[selection.source] = await require_selected_view(selection)
     remaining = min(MAX_AUTOMATIC_SLIDES, MAX_TURN_IMAGES - explicit_count)
     if automatic is not None and remaining:
-        sources = automatic.sources[:remaining]
-        for index, source in enumerate(sources):
-            try:
-                if source in files:
-                    viewed = files[source]
-                else:
-                    resolved = await require_view_source(source)
-                    if resolved.kind != "slides":
-                        raise ValueError("Automatic slide sources must be PowerPoint decks")
-                    viewed = await load_view(resolved, prepare=True)
-                if viewed is None or viewed.deck is None:
-                    raise ValueError("Automatic slide sources must have prepared slide assets")
-            except Exception:  # noqa: BLE001 - optional source enrichment fails visibly without breaking native reads
-                get_logger().exception("Automatic slide evidence unavailable", event="slides.automatic.failed")
-                parts.append(
-                    {
-                        "type": "text",
-                        "text": (
-                            f"Slide images for source {source} are unavailable. Do not guess its visual facts. "
-                            "Explain the limitation. If view_file is available, retry with this exact source."
-                        ),
-                    }
-                )
-                continue
-            numbers = relevant_slides(
-                automatic.query, viewed.deck.manifest.slides, limit=remaining // (len(sources) - index)
-            )
-            selections.append(ViewSelection(source=source, kind="slides", pages=numbers, asset_sha256=viewed.checksum))
-            files[source] = viewed
-            remaining -= len(numbers)
-        parts.append(
-            {
-                "type": "text",
-                "text": (
-                    "Relevant slides were selected automatically from the question and native/OCR evidence. "
-                    "The selection may omit needed slides. If view_file is available, use it to inspect other "
-                    "positions or zoom. Otherwise ask the user for the needed portion; "
-                    "do not infer unshown visual details."
-                    + (
-                        f" {automatic.omitted_sources} additional decks were outside the automatic selection budget."
-                        if automatic.omitted_sources
-                        else ""
-                    )
-                ),
-            }
-        )
-    supplied: set[tuple[str, int, SlideCrop | None]] = set()
-    for selection in reversed(selections):
-        viewed = files[selection.source]
-        if viewed.image_url is not None:
-            if (selection.source, 1, None) not in supplied:
-                supplied.add((selection.source, 1, None))
-                parts.append({"type": "text", "text": f"Source: {selection.source}; image"})
-                parts.append({"type": "image_url", "image_url": {"url": viewed.image_url, "detail": "high"}})
-            continue
-        if viewed.pdf is None or selection.pages is None:
-            raise ValueError("A page selection requires a rendered PDF")
-        unit = "physical slide" if viewed.kind == "slides" else "page"
-        for crop in (None, selection.crop) if selection.crop is not None else (None,):
-            numbers = [number for number in selection.pages if (selection.source, number, crop) not in supplied]
-            if not numbers:
-                continue
-            images = await _pdf_render_pages(viewed.pdf, numbers, crop=crop)
-            for number, image in zip(numbers, images, strict=True):
-                supplied.add((selection.source, number, crop))
-                region = (
-                    f"full {'slide' if viewed.kind == 'slides' else 'page'}"
-                    if crop is None
-                    else f"zoom {crop.model_dump()} (top-left origin, normalized coordinates)"
-                )
-                parts.append({"type": "text", "text": f"Source: {selection.source}; {unit} {number}; {region}"})
-                parts.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": "data:image/png;base64," + base64.b64encode(image).decode("ascii"),
-                            "detail": "high",
-                        },
-                    }
-                )
+        parts.extend(await _automatic_slide_parts(automatic, remaining, files=files, selections=selections))
+    parts.extend(await _selected_view_parts(selections, files))
     if mcp_images:
-        provider = get_model_provider(model)
-        budget = (
-            PROVIDER_IMAGE_BUDGETS[provider]
-            if provider is not None and provider in PROVIDER_IMAGE_BUDGETS
-            else ProviderImageBudget(4, 8_000_000)
-        )
-        used_bytes = sum(
-            len(part["image_url"]["url"].partition(",")[2])
-            for content in [message.get("content") for message in messages] + [parts]
-            if isinstance(content, list)
-            for part in content
-            if isinstance(part, dict)
-            and part.get("type") == "image_url"
-            and part["image_url"]["url"].startswith("data:")
-        )
-        image_parts, supplied_mcp = await mcp_image_parts(
-            mcp_images, max_images=mcp_budget, max_encoded_bytes=max(0, budget.max_encoded_bytes - used_bytes)
-        )
-        parts.extend(image_parts)
-        if supplied_mcp < len(mcp_images):
-            parts.append(
-                {
-                    "type": "text",
-                    "text": (
-                        f"{len(mcp_images) - supplied_mcp} MCP images were not supplied "
-                        "because of image limits or invalid data. "
-                        "Their raw data remains available through get_cached_result "
-                        "at the tool result's retrieval paths. "
-                        "Do not claim to have viewed these images."
-                    ),
-                }
-            )
+        parts.extend(await _mcp_parts(mcp_images, model=model, messages=messages, parts=parts, max_images=mcp_budget))
     return [*messages, {"role": "user", "content": parts}]

@@ -7,7 +7,9 @@ import json
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy import RowMapping
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
@@ -187,6 +189,44 @@ async def list_ambiguous_provider_batch_submissions(
     ], int(total or 0)
 
 
+_JOB_ROW_SQL = """
+    SELECT status, abandonment_reason, metadata
+    FROM batch_jobs
+    WHERE id = :job_id AND metadata->>'tenant_id' = :tenant_id
+"""
+_LOCKED_JOB_ROW_SQL = _JOB_ROW_SQL + "    FOR UPDATE\n"
+
+
+async def _job_row(session: AsyncSession, *, tenant_id: str, job_id: str, lock: bool) -> RowMapping:
+    row = (
+        (
+            await session.execute(
+                sa.text(_LOCKED_JOB_ROW_SQL if lock else _JOB_ROW_SQL), {"job_id": job_id, "tenant_id": tenant_id}
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        raise ProviderBatchRecoveryNotFoundError(job_id)
+    return row
+
+
+def _recoverable_metadata(row: RowMapping, provider_batch_id: str) -> dict[str, Any] | None:
+    """Return the job metadata when it awaits recovery; ``None`` when this batch ID is already attached."""
+    metadata = dict(row["metadata"] or {})
+    existing = metadata.get("provider_batch")
+    if row["status"] == "submitted" and isinstance(existing, dict):
+        if existing.get("provider_batch_id") == provider_batch_id:
+            return None
+        raise ProviderBatchRecoveryConflictError("Provider batch is already attached with a different ID")
+    if row["status"] not in {"submission_unknown", "failed"} or (
+        row["abandonment_reason"] != "provider_submission_outcome_unknown"
+    ):
+        raise ProviderBatchRecoveryConflictError("Batch job is not awaiting ambiguous-submission recovery")
+    return metadata
+
+
 async def attach_provider_batch_submission(
     *,
     tenant_id: str,
@@ -204,34 +244,11 @@ async def attach_provider_batch_submission(
     db = await get_database()
 
     async with db.async_session_factory() as session:
-        candidate = (
-            (
-                await session.execute(
-                    sa.text(
-                        """
-                    SELECT status, abandonment_reason, metadata
-                    FROM batch_jobs
-                    WHERE id = :job_id AND metadata->>'tenant_id' = :tenant_id
-                    """
-                    ),
-                    {"job_id": job_id, "tenant_id": tenant_id},
-                )
-            )
-            .mappings()
-            .one_or_none()
+        candidate_metadata = _recoverable_metadata(
+            await _job_row(session, tenant_id=tenant_id, job_id=job_id, lock=False), provider_batch_id
         )
-        if candidate is None:
-            raise ProviderBatchRecoveryNotFoundError(job_id)
-        candidate_metadata = dict(candidate["metadata"] or {})
-        existing = candidate_metadata.get("provider_batch")
-        if candidate["status"] == "submitted" and isinstance(existing, dict):
-            if existing.get("provider_batch_id") == provider_batch_id:
-                return {"job_id": job_id, "status": "submitted"}
-            raise ProviderBatchRecoveryConflictError("Provider batch is already attached with a different ID")
-        if candidate["status"] not in {"submission_unknown", "failed"} or (
-            candidate["abandonment_reason"] != "provider_submission_outcome_unknown"
-        ):
-            raise ProviderBatchRecoveryConflictError("Batch job is not awaiting ambiguous-submission recovery")
+        if candidate_metadata is None:
+            return {"job_id": job_id, "status": "submitted"}
         submission = candidate_metadata.get("provider_batch_submission")
         if not isinstance(submission, dict) or submission.get("schema_version") != 2:
             raise ProviderBatchRecoveryConflictError("Batch job has no valid provider-submission checkpoint")
@@ -258,36 +275,10 @@ async def attach_provider_batch_submission(
     )
 
     async with db.async_session_factory() as session:
-        row = (
-            (
-                await session.execute(
-                    sa.text(
-                        """
-                    SELECT status, abandonment_reason, metadata
-                    FROM batch_jobs
-                    WHERE id = :job_id AND metadata->>'tenant_id' = :tenant_id
-                    FOR UPDATE
-                    """
-                    ),
-                    {"job_id": job_id, "tenant_id": tenant_id},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None:
-            raise ProviderBatchRecoveryNotFoundError(job_id)
-
-        metadata = dict(row["metadata"] or {})
-        existing = metadata.get("provider_batch")
-        if row["status"] == "submitted" and isinstance(existing, dict):
-            if existing.get("provider_batch_id") == provider_batch_id:
-                return {"job_id": job_id, "status": "submitted"}
-            raise ProviderBatchRecoveryConflictError("Provider batch is already attached with a different ID")
-        if row["status"] not in {"submission_unknown", "failed"} or (
-            row["abandonment_reason"] != "provider_submission_outcome_unknown"
-        ):
-            raise ProviderBatchRecoveryConflictError("Batch job is not awaiting ambiguous-submission recovery")
+        row = await _job_row(session, tenant_id=tenant_id, job_id=job_id, lock=True)
+        metadata = _recoverable_metadata(row, provider_batch_id)
+        if metadata is None:
+            return {"job_id": job_id, "status": "submitted"}
 
         locked_submission = metadata.get("provider_batch_submission")
         if locked_submission != submission:
