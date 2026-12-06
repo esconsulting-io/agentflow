@@ -102,7 +102,7 @@ async def read_catalog_rows(
                        OR NOT (regexp_replace(d.source_file, '^.*/', '') = ANY(CAST(:denied_files AS text[]))))
             ) indexed ON true
             ORDER BY k.created_at DESC, k.id DESC
-            """
+            """  # noqa: S608  # QRY-5: where_clause is fixed SQL built at authorized call sites; values are bound
         ),
         params,
     )

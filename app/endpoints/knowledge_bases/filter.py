@@ -53,7 +53,7 @@ async def get_multiple_kb_metadata_schema(
             SELECT k.id::text AS kb_id FROM knowledge_bases k
             WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
               AND k.is_active = true AND k.available = true {access.sql}
-        """),
+        """),  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
             {**access.params, "kb_ids": kb_ids},
         )
         readable = set(result.scalars())

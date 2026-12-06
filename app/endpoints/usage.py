@@ -216,8 +216,8 @@ def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> 
         since = ":earliest" if name == "comparison" else (":month_since" if name.startswith("monthly_") else ":since")
         scoped = f"""WITH usage_rows AS (
             SELECT * FROM reporting_rows WHERE dimension = '{dimension}' AND created_at >= {since}
-        ) {query}"""
-        sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")
+        ) {query}"""  # noqa: S608  # QRY-5: dimension/since come from fixed in-function maps
+        sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")  # noqa: S608  # QRY-5: section name is a fixed key from the queries map
     return sa.text(windows + "SELECT " + ", ".join(sections))
 
 
@@ -374,7 +374,7 @@ def _usage_entity_query(
         FROM entity_rollup
         LEFT JOIN entity_history USING ({keys})
         ORDER BY {order}
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
 
 
@@ -927,7 +927,7 @@ def _successful_execution_flag_expr(
                  WHERE unexecuted_response.id = {resp}id
                    AND unexecuted_response.output_data->>'executed' = 'false'
              )
-            THEN 1 ELSE 0 END"""
+            THEN 1 ELSE 0 END"""  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
 
 
 def _part_duration_ms_expr(alias: str = "") -> str:
@@ -967,7 +967,7 @@ def _tool_call_rows_cte(*, bounded: bool = False) -> str:
             WHERE req.part_type = 'tool_request'
               AND req.started_at >= :history_since
               {until}
-        )"""
+        )"""  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
 
 
 def _sub_agent_calls_cte(*, bounded: bool = False) -> str:
@@ -991,7 +991,7 @@ def _sub_agent_calls_cte(*, bounded: bool = False) -> str:
             WHERE cp.part_type = 'sub_agent_request'
               AND cp.started_at >= :history_since
               {until}
-        )"""
+        )"""  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
 
 
 def _sub_agent_tool_counts_cte() -> str:
@@ -1040,7 +1040,7 @@ def _sub_agent_step_breakdown_ctes() -> str:
             FROM sub_agent_calls sa
             LEFT JOIN sub_agent_child_durations sacd ON sacd.sub_agent_part_id = sa.id
             GROUP BY sa.id
-        )"""
+        )"""  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
 
 
 def _month_start(now: datetime) -> datetime:
@@ -1382,7 +1382,7 @@ async def _query_usage_events(
         FROM page_events event
         LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
         ORDER BY event.created_at DESC, event.id DESC
-        """
+        """  # noqa: S608  # QRY-5: where_sql is fixed clauses from _event_filters; values are bound
     )
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -2175,7 +2175,7 @@ def _usage_comparison_queries() -> dict[str, sa.TextClause]:
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_request_duration_ms
         FROM usage_rows
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
     return {"usage_totals": usage_totals_sql, **_usage_operational_total_queries(bounded=True)}
 
@@ -2204,7 +2204,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
             FROM conversations
             WHERE created_at >= :history_since {conversation_until}
         ) activity_rows
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
     tool_totals_sql = sa.text(
         f"""
@@ -2219,7 +2219,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_tool_duration_ms
         FROM tool_call_rows
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
     latency_totals_sql = sa.text(
         f"""
@@ -2355,7 +2355,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
         CROSS JOIN main_agent_run_totals
         CROSS JOIN main_agent_step_totals
         CROSS JOIN sub_agent_step_totals
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
     return {
         "conversation_activity": conversation_activity_sql,
@@ -2536,7 +2536,7 @@ async def get_skill_usage(
         FROM counts
         ORDER BY calls DESC, skill_name ASC NULLS LAST, file_path ASC NULLS LAST
         LIMIT :limit OFFSET :offset
-    """)
+    """)  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     params: dict[str, object] = {
         "tenant": tenant,
         "history_since": _history_since(since),
@@ -2630,7 +2630,7 @@ async def get_usage_metrics(
             AND request_groups.model IS NOT DISTINCT FROM model_history.model
         ORDER BY is_total DESC, requests DESC, request_groups.model ASC, request_groups.provider ASC
         LIMIT (:top_limit + 1)
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
     feedback_totals_sql = sa.text(
         """
@@ -2726,7 +2726,7 @@ async def get_usage_metrics(
           AND started_at >= :history_since
         GROUP BY 1
         ORDER BY 1 ASC
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
     sub_agents_by_day_sql = sa.text(
         f"""
@@ -2742,7 +2742,7 @@ async def get_usage_metrics(
         LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
         GROUP BY 1
         ORDER BY 1 ASC
-        """
+        """  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
     )
     by_tool_sql = _usage_entity_query(
         f"WITH {_tool_call_rows_cte()}",
@@ -2795,7 +2795,7 @@ async def get_usage_metrics(
         LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
         LEFT JOIN sub_agent_step_breakdown ssb ON ssb.sub_agent_part_id = sa.id
         GROUP BY 1
-        """,
+        """,  # noqa: S608  # QRY-5: interpolates only code-built SQL fragments; runtime values are bound
         source="conversation_parts",
         history_filter="src.part_type = 'sub_agent_request' AND src.started_at >= :history_since",
         timestamp="src.started_at",

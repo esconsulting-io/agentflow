@@ -187,7 +187,7 @@ async def search_multiple_knowledge_bases(
             WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
               AND k.is_active = true {access.search_availability_sql} {access.sql}
             ORDER BY k.id
-            """)
+            """)  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
         )
         records = list((await session.execute(statement, {**access.params, "kb_ids": kb_ids})).scalars())
     if len(records) != len(kb_ids):
