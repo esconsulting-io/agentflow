@@ -188,7 +188,7 @@ async def offer_integrations(
             SELECT max(part.seq) FROM conversation_parts AS part
             WHERE part.conversation_id = :conversation_id AND part.part_type = 'user'
               AND {visible_root_message_sql("part")}
-        """),
+        """),  # noqa: S608  # QRY-5: visible_root_message_sql('part') returns a fixed predicate for a literal alias
                 {"conversation_id": conversation_id},
             )
         ).scalar_one()

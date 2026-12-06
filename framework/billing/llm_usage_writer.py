@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.logging.enhanced_logger import get_logger
 from framework.services.outbox_service import TerminalOutboxError
+from framework.utils.sql_identifiers import require_sql_identifiers
 
 logger = get_logger()
 
@@ -30,7 +31,7 @@ async def insert_llm_usage_event_in_session(
     """Insert one immutable event, returning false for an identical retry."""
 
     params = usage_event.sql_bind_projection()
-    columns = list(params)
+    columns = require_sql_identifiers(params)
     json_columns = {
         "metadata",
         "pricing_basis",
@@ -44,7 +45,7 @@ async def insert_llm_usage_event_in_session(
     )
     inserted = await session.execute(
         sa.text(
-            f"INSERT INTO llm_usage_events ({', '.join(columns)}) VALUES ({values_sql}) "
+            f"INSERT INTO llm_usage_events ({', '.join(columns)}) VALUES ({values_sql}) "  # noqa: S608  # QRY-5: `columns` passed require_sql_identifiers; `values_sql` holds only :column placeholders
             "ON CONFLICT (usage_event_key) WHERE usage_event_key IS NOT NULL "
             "DO NOTHING RETURNING usage_event_key"
         ),

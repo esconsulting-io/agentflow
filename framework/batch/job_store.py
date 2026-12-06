@@ -758,7 +758,7 @@ async def create_job_in_session(
                        lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE id = :job_id
-                """
+                """  # noqa: S608  # QRY-5: only the literal ` FOR UPDATE` is appended, chosen by the `retry_failed` bool
                 + (" FOR UPDATE" if retry_failed else "")
             ),
             {"job_id": job_id},
@@ -1067,7 +1067,7 @@ async def get_pending_items(
                   {after_clause}
                 ORDER BY item_index
                 {limit_clause}
-                """
+                """  # noqa: S608  # QRY-5: `after_clause`/`limit_clause` are literals picked by None checks; values bind as :after_index/:limit
             ),
             params,
         )
@@ -1095,7 +1095,7 @@ async def get_failed_items(job_id: str, limit: int | None = None) -> list[Pendin
                   AND status = 'failed'
                 ORDER BY item_index
                 {limit_clause}
-                """
+                """  # noqa: S608  # QRY-5: `limit_clause` is a literal picked by a None check; the value binds as :limit
             ),
             params,
         )
@@ -1281,7 +1281,7 @@ async def claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership |
                 claim_started_at = statement_timestamp(),
                 claim_owner_id = :claim_owner_id,
                 lease_expires_at = statement_timestamp() + CASE
-                    WHEN metadata->>'operation' IN """
+                    WHEN metadata->>'operation' IN """  # noqa: S608  # QRY-5: operation lists come from `_sql_string_set` over the fixed `_INTERNAL_WAKE_OPERATIONS`/`_ASYNC_JOB_OPERATIONS` sets
             + _sql_string_set(_INTERNAL_WAKE_OPERATIONS)
             + """ THEN INTERVAL '90 seconds'
                     WHEN metadata->>'operation' IN """
@@ -2778,7 +2778,7 @@ async def get_pending_jobs(
                 WHERE {where_clause}
                 ORDER BY {ordering}
                 LIMIT :limit
-                """
+                """  # noqa: S608  # QRY-5: `where_clause` joins literal predicates (tenant binds as :tenant_id); `ordering` is `_INTERACTIVE_QUEUE_ORDER` or a literal
             ),
             params,
         )
@@ -2814,7 +2814,7 @@ async def get_batch_queue_depth(tenant_id: str | None = None) -> dict[str, Any]:
                        MIN(created_at) AS oldest_pending_at
                 FROM batch_jobs
                 WHERE {where_clause}
-                """
+                """  # noqa: S608  # QRY-5: `where_clause` joins literal predicates; the tenant binds as :tenant_id
             ),
             params,
         )
@@ -2878,7 +2878,7 @@ async def claim_submitted_provider_jobs(
                           job.lease_expires_at, job.completed_at, job.error, job.metadata,
                           job.provider_poll_token, job.provider_poll_generation,
                           job.provider_poll_owner_id, job.provider_poll_lease_expires_at
-                """
+                """  # noqa: S608  # QRY-5: `where_clause` joins literal predicates; filters bind as params
             ),
             params,
         )
@@ -2928,7 +2928,7 @@ async def list_jobs(
     db = await get_database()
     async with db.async_session_factory() as session:
         total_result = await session.execute(
-            sa.text(f"SELECT COUNT(*) FROM batch_jobs WHERE {where_clause}"),
+            sa.text(f"SELECT COUNT(*) FROM batch_jobs WHERE {where_clause}"),  # noqa: S608  # QRY-5: `where_clause` joins literal status/tenant predicates; values bind as params
             params,
         )
         total = int(total_result.scalar() or 0)
@@ -2943,7 +2943,7 @@ async def list_jobs(
                 WHERE {where_clause}
                 ORDER BY created_at DESC
                 LIMIT :limit OFFSET :offset
-                """
+                """  # noqa: S608  # QRY-5: `where_clause` joins literal status/tenant predicates; values bind as params
             ),
             params,
         )
@@ -3058,7 +3058,7 @@ async def recover_stale_batch_jobs(
                 ORDER BY lease_expires_at, id
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED
-                """
+                """  # noqa: S608  # QRY-5: `_ASYNC_RECOVERY_OPERATIONS_SQL` is built from a fixed operation set; `tenant_clause` is a literal, tenant binds
             ),
             {
                 "limit": limit,
@@ -3258,7 +3258,7 @@ async def recover_stale_async_jobs(
                     ORDER BY started_at ASC, id ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
-                    """
+                    """  # noqa: S608  # QRY-5: `invalid_metadata_sql`/`tenant_clause` are literals; `_ASYNC_RECOVERY_OPERATIONS_SQL` is a fixed operation set
                 ),
                 {
                     "limit": limit,

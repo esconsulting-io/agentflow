@@ -49,7 +49,7 @@ async def list_user_connections(principal: AuthenticatedPrincipal) -> list[McpUs
                     AND ({_EFFECTIVE_SERVER_ASSIGNMENT})
                   )))
                 ORDER BY s.display_name, s.id
-            """),
+            """),  # noqa: S608  # QRY-5: `_EFFECTIVE_SERVER_ASSIGNMENT` is a module-level CTE
             {"user_id": principal.user_id, "excluded_agents": excluded_agents},
         )
         return [McpUserConnection(**dict(row._mapping)) for row in rows]
@@ -64,7 +64,7 @@ async def member_can_connect_server(server_id: str, principal: AuthenticatedPrin
                     sa.text(f"""
             SELECT a.name FROM agents a JOIN mcp_servers s ON s.id = CAST(:server_id AS uuid)
             WHERE a.available AND a.is_active AND s.available AND ({_EFFECTIVE_SERVER_ASSIGNMENT})
-        """),
+        """),  # noqa: S608  # QRY-5: `_EFFECTIVE_SERVER_ASSIGNMENT` is a module-level CTE
                     {"server_id": server_id},
                 )
             )

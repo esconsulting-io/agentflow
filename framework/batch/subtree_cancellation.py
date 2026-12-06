@@ -634,7 +634,7 @@ _STOPPED_SINCE = """
 """
 
 _FENCE_SQL = (
-    _SUBTREE_SQL
+    _SUBTREE_SQL  # noqa: S608  # QRY-5: `_SUBTREE_SQL` and `_STOPPED_SINCE` are module-level recursive-CTE fragments
     + """, cancelled AS (
         UPDATE batch_jobs SET status = 'cancelled', error = :reason,
             completed_at = CURRENT_TIMESTAMP, processed_items = total_items,
@@ -666,7 +666,7 @@ _FENCE_SQL = (
 )
 
 _SURVIVORS_SQL = (
-    _SUBTREE_SQL
+    _SUBTREE_SQL  # noqa: S608  # QRY-5: `_SUBTREE_SQL` is the module-level recursive subtree CTE
     + """
     SELECT EXISTS (SELECT 1 FROM descendants WHERE status IN ('queued', 'processing'))
         OR EXISTS (SELECT 1 FROM deliveries WHERE status IN ('queued', 'processing'))
@@ -686,7 +686,7 @@ async def has_unfinished_background_descendants(
     return bool(
         await session.scalar(
             sa.text(
-                _SUBTREE_SQL
+                _SUBTREE_SQL  # noqa: S608  # QRY-5: `_SUBTREE_SQL` is the module-level recursive subtree CTE
                 + """
                 SELECT EXISTS (SELECT 1 FROM descendants WHERE status IN ('queued', 'processing'))
                     OR EXISTS (SELECT 1 FROM deliveries WHERE status IN ('queued', 'processing'))

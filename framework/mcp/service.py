@@ -974,7 +974,7 @@ class McpService:
         async def fetch(read_session: AsyncSession) -> list[McpServerSummaryRecord]:
             result = await read_session.execute(
                 sa.text(
-                    "SELECT id::text AS id, name, display_name, description, endpoint_url, available, auth_type, "
+                    "SELECT id::text AS id, name, display_name, description, endpoint_url, available, auth_type, "  # noqa: S608  # QRY-5: `where` joins literal id/name/available predicates; values bind as :server_id/:name
                     "trust_read_only_hints, "
                     "tenant_context_header, icon, "
                     "oauth_issuer, oauth_client_id, oauth_scopes, oauth_resource, catalog_id, directory_topic, "
@@ -1616,7 +1616,7 @@ class McpService:
                         OR (credential_scope = 'user' AND user_id = CAST(:user_id AS text))
                       )
                     ORDER BY server_id ASC, credential_scope ASC, created_at DESC
-                """),
+                """),  # noqa: S608  # QRY-5: `status_projection` is one of two literal projections chosen by `derive_expired_status`
                 params,
             )
             summaries = {server_id: [] for server_id in server_uuids}
@@ -1921,7 +1921,7 @@ class McpService:
                     ORDER BY credential.tool_projection_refreshed_at ASC NULLS FIRST,
                              credential.updated_at ASC
                     LIMIT :limit
-                    """
+                    """  # noqa: S608  # QRY-5: `predicates` is a fixed list of literal credential filters; the threshold binds as :threshold
                 ),
                 params,
             )
@@ -2197,7 +2197,7 @@ class McpService:
         async def update(write_session: AsyncSession) -> None:
             current = await write_session.execute(
                 sa.text(
-                    f"SELECT last_catalog, {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "
+                    f"SELECT last_catalog, {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "  # noqa: S608  # QRY-5: `_DISCOVERY_CONFIGURATION_COLUMNS` is a module-level column tuple
                     "FROM mcp_servers WHERE id = :server_id FOR UPDATE"
                 ),
                 {"server_id": server_uuid},
@@ -2256,7 +2256,7 @@ class McpService:
         async def merge(write_session: AsyncSession) -> None:
             current_result = await write_session.execute(
                 sa.text(
-                    f"SELECT last_catalog, {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "
+                    f"SELECT last_catalog, {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "  # noqa: S608  # QRY-5: `_DISCOVERY_CONFIGURATION_COLUMNS` is a module-level column tuple
                     "FROM mcp_servers WHERE id = :server_id FOR UPDATE"
                 ),
                 {"server_id": server_uuid},

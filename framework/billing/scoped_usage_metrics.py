@@ -101,7 +101,7 @@ def scope_usage_metrics_queries(
             SELECT * FROM conversation_runs
             WHERE conversation_id IN (SELECT id FROM conversations)
         )
-    """
+    """  # noqa: S608  # QRY-5: `predicate` comes from reporting_scope_predicate (literal filters; keys bind via scope_params)
     scoped = []
     for name, statement, params, mode in specs:
         sql = str(statement).lstrip()

@@ -71,7 +71,7 @@ async def retire_funder_generation(
                     AND c.epoch=a.epoch
                 WHERE r.run_id=:run AND a.tenant_name=:tenant AND a.subject_key=:subject
                   AND a.period_start=:period AND
-            """
+            """  # noqa: S608  # QRY-5: `_RETIRABLE` is a module-level predicate constant
                         + _RETIRABLE
                     ),
                     {"run": run_id, "tenant": tenant, "subject": fence.subject_key, "period": fence.period_start},
@@ -247,7 +247,7 @@ async def retire_due_funder_generations(
                 JOIN funder_rebuild_runs c ON c.run_id=a.lease_token AND c.generation=a.generation
                     AND c.epoch=a.epoch
                 WHERE a.tenant_name=:tenant AND r.retired_at IS NULL AND
-            """
+            """  # noqa: S608  # QRY-5: `_RETIRABLE` is a module-level predicate constant
                             + _RETIRABLE
                             + """
                 ORDER BY r.started_at,r.run_id LIMIT 1

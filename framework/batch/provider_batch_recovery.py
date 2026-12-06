@@ -161,7 +161,7 @@ async def list_ambiguous_provider_batch_submissions(
                     WHERE {where}
                     ORDER BY created_at ASC, id ASC
                     LIMIT :limit OFFSET :offset
-                    """
+                    """  # noqa: S608  # QRY-5: `where` is a literal predicate string defined just above; the tenant binds as :tenant_id
                     ),
                     {"tenant_id": tenant_id, "limit": limit, "offset": offset},
                 )
@@ -170,7 +170,7 @@ async def list_ambiguous_provider_batch_submissions(
             .all()
         )
         total = await session.scalar(
-            sa.text(f"SELECT count(*) FROM batch_jobs WHERE {where}"),
+            sa.text(f"SELECT count(*) FROM batch_jobs WHERE {where}"),  # noqa: S608  # QRY-5: `where` is a literal predicate string defined just above; the tenant binds as :tenant_id
             {"tenant_id": tenant_id},
         )
     return [

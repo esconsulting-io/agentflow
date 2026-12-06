@@ -86,7 +86,7 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
         SELECT GREATEST(:today, CAST(:hour AS timestamptz) - INTERVAL '1 hour',
             COALESCE((SELECT covered_before FROM usage_summary_hour_state
             WHERE tenant_name = :tenant), :hour)) AS tail
-    )"""
+    )"""  # noqa: S608  # QRY-5: `scope_sql`/`read_scope` are caller literal predicates; DAILY_* and the projection version are module constants
         + source
         + f"""
     , coverage AS MATERIALIZED (
@@ -130,7 +130,7 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
         SELECT daily_rows.*, usage_day::timestamp AT TIME ZONE 'UTC' AS created_at
         FROM daily_rows WHERE (SELECT ready FROM coverage) {scope_sql}
     )
-    """
+    """  # noqa: S608  # QRY-5: `scope_sql`/`read_scope` are caller literal predicates; DAILY_* and the projection version are module constants
     )
 
 
@@ -180,11 +180,11 @@ async def refresh_usage_summary_day(
         )
         day = min(covered, dirty) if dirty is not None else covered
         obsolete = await session.scalar(
-            sa.text(f"""
+            sa.text("""
             SELECT MIN(usage_day) FROM usage_summary_daily
-            WHERE tenant_name = :tenant AND projection_version <> {USAGE_SUMMARY_PROJECTION_VERSION}
+            WHERE tenant_name = :tenant AND projection_version <> :projection_version
         """),
-            params,
+            {**params, "projection_version": USAGE_SUMMARY_PROJECTION_VERSION},
         )
         if obsolete is not None:
             day = min(day, obsolete)
@@ -197,11 +197,11 @@ async def refresh_usage_summary_day(
     )
     await session.execute(
         sa.text(
-            reporting_source_cte(bounded=True)
+            reporting_source_cte(bounded=True)  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
             + f"""
             INSERT INTO usage_summary_daily(tenant_name, {DAILY_COLUMNS}, projection_version)
             SELECT :tenant, day_rows.*, {USAGE_SUMMARY_PROJECTION_VERSION} FROM ({DAILY_AGGREGATE_SELECT}) day_rows
-        """
+        """  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
         ),
         values,
     )
@@ -281,10 +281,10 @@ async def refresh_usage_summary_hour(
     )
     target = min(covered, dirty) if dirty is not None else covered
     obsolete = await session.scalar(
-        sa.text(f"""SELECT MIN(usage_hour) FROM usage_summary_hourly
+        sa.text("""SELECT MIN(usage_hour) FROM usage_summary_hourly
         WHERE tenant_name = :tenant AND usage_hour >= :today AND usage_hour < :hour
-          AND projection_version <> {USAGE_SUMMARY_PROJECTION_VERSION}"""),
-        params,
+          AND projection_version <> :projection_version"""),
+        {**params, "projection_version": USAGE_SUMMARY_PROJECTION_VERSION},
     )
     if obsolete is not None:
         target = min(target, obsolete)
@@ -296,11 +296,11 @@ async def refresh_usage_summary_hour(
     )
     await session.execute(
         sa.text(
-            reporting_source_cte(bounded=True)
+            reporting_source_cte(bounded=True)  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
             + f"""
         INSERT INTO usage_summary_hourly(tenant_name, {DAILY_COLUMNS}, usage_hour, projection_version)
         SELECT :tenant, hourly.*, :since, {USAGE_SUMMARY_PROJECTION_VERSION} FROM ({DAILY_AGGREGATE_SELECT}) hourly
-    """
+    """  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
         ),
         values,
     )

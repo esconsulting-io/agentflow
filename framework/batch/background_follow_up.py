@@ -240,7 +240,7 @@ async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, jo
                       AND parent.metadata->'config'->>'conversation_id'
                           = batch_jobs.metadata->'config'->>'conversation_id'
                       AND parent.metadata->'config'->>'tool_call_id' = batch_jobs.metadata->'config'->>'parent_call_id'
-                )"""),
+                )"""),  # noqa: S608  # QRY-5: `_PARENT_JOB_ID_SQL` is a module-level JSON path expression
                 text("""NOT EXISTS (
                     SELECT 1 FROM conversation_runs root
                     WHERE root.conversation_id = batch_jobs.metadata->'config'->>'conversation_id'

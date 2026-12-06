@@ -93,7 +93,7 @@ async def reconcile_users(
             SELECT user_id,attempt_id,evidence_digest,ceiling_usd,sequence,charge,reserved,retired_journal FROM bound
             UNION ALL
             SELECT user_id,NULL,NULL,0,0,charge,0,false FROM opening
-        """
+        """  # noqa: S608  # QRY-5: `_RETIRED_JOURNAL_SQL`/`_MEMBER_AUTHORITY_JOINS_SQL` are module-level SQL fragments
                     ),
                     {"tenant": tenant_id, "period": period_start, "bot_patterns": BOT_PRINCIPAL_SQL_PATTERNS},
                 )
@@ -176,7 +176,7 @@ async def reconcile_runs(
             {_MEMBER_AUTHORITY_JOINS_SQL}
             WHERE p.tenant_name=:tenant
                 AND (p.evidence #>> '{{dispatch_evidence,funding,run_budget,run_id}}') IS NOT NULL
-        """
+        """  # noqa: S608  # QRY-5: `_RETIRED_JOURNAL_SQL`/`_MEMBER_AUTHORITY_JOINS_SQL` are module-level SQL fragments
                     ),
                     {"tenant": tenant_id},
                 )

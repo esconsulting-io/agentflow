@@ -13,12 +13,14 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks
 from framework.skills.defaults import SkillDefault
+from framework.utils.sql_identifiers import require_sql_identifiers
 
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLDatabase
 
 logger = get_logger()
 _BATCH_SIZE = 256
+_DEFAULT_TABLES = frozenset({"skills", "artifacts"})
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,8 @@ async def _upsert_defaults(
 ) -> set[str]:
     if not rows:
         return set()
-    columns = tuple(rows[0])
+    require_sql_identifiers((table,), allowed=_DEFAULT_TABLES)
+    columns = require_sql_identifiers(rows[0])
     updated = tuple(column for column in columns if column not in preserved | {"id"})
     assignments = ", ".join(f"{column} = EXCLUDED.{column}" for column in updated)
     current = ", ".join(f"{table}.{column}" for column in updated)
@@ -50,11 +53,11 @@ async def _upsert_defaults(
                     WHERE existing.name = desired.name AND existing.id != desired.id)
                 ON CONFLICT (id) DO UPDATE SET {assignments}, updated_at = CURRENT_TIMESTAMP
                 WHERE ({current}) IS DISTINCT FROM ({proposed})
-            """),
+            """),  # noqa: S608  # QRY-5: `table` is checked against `_DEFAULT_TABLES`; `columns` and `updated` passed require_sql_identifiers
             {"rows": json.dumps(rows[offset : offset + _BATCH_SIZE])},
         )
     result = await session.execute(
-        text(f"SELECT id::text, name FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        text(f"SELECT id::text, name FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),  # noqa: S608  # QRY-5: `table` is checked against `_DEFAULT_TABLES` by require_sql_identifiers
         {"ids": [row["id"] for row in rows]},
     )
     actual = {row.id: row.name for row in result}

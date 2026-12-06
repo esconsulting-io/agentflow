@@ -86,7 +86,7 @@ _COUNTER_SUMS = ", ".join(f"COALESCE(SUM({field}), 0) AS {field}" for field in _
 
 def _cache_report_query(scope_sql: str) -> sa.TextClause:
     return sa.text(
-        reporting_windows_cte(scope_sql=scope_sql)
+        reporting_windows_cte(scope_sql=scope_sql)  # noqa: S608  # QRY-5: `scope_sql` is the reporting_scope_predicate literal; `_COUNTERS`/`_COUNTER_SUMS` are model field names
         + f"""
         , model_rows AS MATERIALIZED (
             SELECT created_at, usage_day, provider, model_name, total_cost_usd, {", ".join(_COUNTERS)}
@@ -102,7 +102,7 @@ def _cache_report_query(scope_sql: str) -> sa.TextClause:
                       FROM current_rows), '[]') AS rows,
             (SELECT COALESCE(SUM(input_tokens), 0) FROM model_rows WHERE created_at < :since) AS prior_input,
             (SELECT COALESCE(SUM(cached_tokens), 0) FROM model_rows WHERE created_at < :since) AS prior_cached
-        """
+        """  # noqa: S608  # QRY-5: `_COUNTERS`/`_COUNTER_SUMS` come from the CacheReportCounts model field names
     )
 
 
