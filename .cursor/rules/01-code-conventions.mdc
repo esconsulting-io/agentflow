@@ -9,8 +9,7 @@ alwaysApply: true
 - Create a new branch before starting any work (`git checkout -b <prefix>/<description>`)
 - All Core PRs branch from and target `main` in `esconsulting-io/agentflow`.
 - Never choose a version or push a tag: releases come only from the Release cut workflow, and experiments use
-  Preview build (see "Releases and delivery" in `AGENTS.md`). Consumer pin merges that automatically deploy are
-  rollout actions.
+  Preview build (see "Releases" in `AGENTS.md`).
 
 ## Pre-Launch Codebase Policy
 **No backward compatibility code.** This codebase is pre-launch.
@@ -136,7 +135,7 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
 
 ## Security Notes
 - **litellm exact-pinned in `pyproject.toml`** — versions 1.82.7 and 1.82.8 were compromised in a supply chain attack (2026-03-24); skip those when bumping. Verify the target release on PyPI / GitHub advisories before upgrading.
-- `.secrets.baseline` exists for `detect-secrets` scanning (run manually, not in pre-commit)
+- gitleaks (`.gitleaks.toml`) is the CI secret scanner; mark intentional test fixtures with `pragma: allowlist secret`
 - `bandit` runs in pre-commit for security linting
 - `detect-private-key` hook in pre-commit catches committed private keys
 - Externally visible tool/log diagnostics should use `framework/security/redaction.py`; its key matching intentionally

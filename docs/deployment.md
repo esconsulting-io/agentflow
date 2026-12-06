@@ -6,7 +6,7 @@ the Make targets and scripts below.
 
 ## Shared Core alpha delivery
 
-Syncly and Honeycomb share the Core alpha published from `main` by the Release cut workflow. An extensions pin selects the package for each deployment. The release instructions cover lineage checks, compatibility evidence, publication and adoption. [Releases and delivery](../AGENTS.md#releases-and-delivery)
+Syncly and Honeycomb share the Core alpha published from `main` by the Release cut workflow. An extensions pin selects the package for each deployment. The release instructions cover lineage checks, compatibility evidence, publication and adoption. [Releases](../AGENTS.md#releases)
 
 ## Local Full Stack
 
@@ -257,8 +257,7 @@ At revision 0212 these rows represent unresolved post-dispatch outcomes. Before
 the 0388 cutover, reconcile any outstanding historical reservations. In the
 current funder ledger the worker settles unknown outcomes after 24 hours at
 the reserved ceiling, marks the charge as estimated, and preserves the original
-evidence. A later authoritative receipt produces a linked adjustment. See the
-[funder recovery runbook](operations/funder-recovery.md).
+evidence. A later authoritative receipt produces a linked adjustment.
 
 `publish-image.yml` can hand the exact image tag it pushed to a separate
 deployment workflow. It dispatches that workflow with `WORKFLOW_DISPATCH_TOKEN`

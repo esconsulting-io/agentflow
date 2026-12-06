@@ -3,37 +3,19 @@
 ## Project
 Production AI agent framework: FastAPI backend, modular agents with tool-sharing, knowledge base (RAG), real-time streaming. No frontend in this repo.
 
-## Companion Repo Context
-- **AgentFlow Core**: canonical `esconsulting-io/agentflow`. All Core work, for Honeycomb, Syncly and everyone
-  else, branches from and targets `main` (the former `alpha/shared`; the old `main` is archived as
-  `archive/main-2026-11`). Customer content belongs in `AgentFlowExtension` packages.
-- Client applications (a web UI and the application API that owns records and mentions) live in their own
+## Repository Context
+- This repository is AgentFlow Core. All work branches from and targets `main`. Product and customer content belongs
+  in `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not in Core.
+- Client applications (a web UI and an application API that owns records and mentions) live in their own
   repositories. Cross-repo agent-chat work usually spans client mention UI, application data providers, and AgentFlow
   runtime hydration/enrichment.
 
-## Releases and delivery
-
-`docs/releasing.md` is the release process. In short:
-
-- **Releases are cut by a workflow, never by hand.** Dispatch **Release cut** (`.github/workflows/release-cut.yml`)
-  on `main`. It picks the next number, refuses a commit that is already released, builds and smoke-tests the exact
-  commit, and has the release App create the tag; the tag publishes the immutable release with generated notes.
-  Never choose a version number, push a `v*` tag, move a tag or replace release assets.
-- **Experiments use previews, not alphas.** Dispatch **Preview build** (`.github/workflows/preview-build.yml`) on
-  any branch. A preview (`X.Y.Z.devN+g<sha>`) may go anywhere except production. If its summary lists migrations
-  that are not on `main`, never run it against a shared database. Previews expire and are not rollback targets.
-- **Migrations**: preserve historical migration bytes; prove upgrades on a disposable database before merging a
-  migration. Do not reset or stamp tenants.
-- **Consumers**: Syncly and Honeycomb pin an exact version (without `v`) in `agentflow-package.lock`. Prepare a
-  separate adoption PR per requested consumer against the same release, and verify it against the published
-  artifacts. Do not change an unrequested consumer's pin.
-
-A merge that automatically deploys is a rollout action. Syncly extensions `main` merges start qualification,
-immutable image publication and the monitored dev-next rollout; a Core merge or release alone deploys nothing.
-Never dispatch infrastructure directly. Report the Core PR, release, each consumer pin, image publication, rollout
-and live verification separately, with exact SHAs, versions and run URLs. Preparing a release does not authorize a
-merge or deployment, and production promotion requires explicit authorization. `CLAUDE.md` links here; maintain
-canonical instructions rather than duplicating them.
+## Releases
+- Releases are cut by the **Release cut** workflow (`.github/workflows/release-cut.yml`), never by hand; see
+  `docs/releasing.md`. Never choose a version number, push a `v*` tag, move a tag or replace release assets.
+- For experiments, dispatch **Preview build** (`.github/workflows/preview-build.yml`) on any branch.
+- **Migrations**: preserve historical migration bytes and prove upgrades on a disposable database before merging a
+  migration.
 
 Keep local investigation notes and generated evidence in an ignored `.scratch/` directory or outside the checkout.
 

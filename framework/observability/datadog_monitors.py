@@ -11,7 +11,9 @@ ALERT_ROUTE_ENV_VAR = "DATADOG_AGENTFLOW_BACKGROUND_ALERT_ROUTE"
 GUARDRAIL_ROUTE_ENV_VAR = "DATADOG_AGENTFLOW_GUARDRAIL_ALERT_ROUTE"
 ALERT_ROUTE_TOKEN = "@@DATADOG_AGENTFLOW_BACKGROUND_ALERT_ROUTE@@"
 MANAGED_TAG = "managed_by:agentflow-core"
-RUNBOOK_URL = "https://github.com/esconsulting-io/agentflow/blob/main/docs/runbooks/background-maintenance.md"
+RUNBOOK_URL = (
+    "https://github.com/esconsulting-io/agentflow-internal/blob/main/core/docs/runbooks/background-maintenance.md"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,7 +285,7 @@ def guardrail_monitors(target: MonitorTarget, *, alert_route: str) -> tuple[Moni
                 "AgentFlow could not evaluate the {{stage.name}} guardrail for {{tenant.name}}. "
                 "The outcome {{outcome.name}} identifies whether the affected turn continued or was blocked. "
                 "Inspect the conversation review, provider availability and budget admission. "
-                "https://github.com/esconsulting-io/agentflow/blob/main/docs/operations/"
+                "https://github.com/esconsulting-io/agentflow-internal/blob/main/core/docs/operations/"
                 "guardrail-provider-deadlines.md "
                 f"{route}"
             ),

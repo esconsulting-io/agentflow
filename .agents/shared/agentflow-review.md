@@ -1,6 +1,6 @@
-# AgentFlow Greenlight Review
+# AgentFlow review
 
-Review the current changes and provide comprehensive Greenlight code review feedback for AgentFlow.
+Review the current changes and provide comprehensive code review feedback for AgentFlow.
 
 Run `git diff` to see the current changes. If there are no unstaged changes, run `git diff --cached` to see staged changes. If neither has changes, review the branch against its base. The base is the remote default branch (`origin/HEAD`), or local `main` when no remote is configured. Run `git diff $(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD main)..HEAD` and review that diff. Otherwise, fall back to `git diff HEAD~1` to review the most recent commit.
 
@@ -72,17 +72,17 @@ Identifier accuracy: when referring to specific functions, classes, methods, too
 
 Be thorough, but do not inflate severity just because you did not find higher-priority issues. Keep severity aligned to user impact, production risk, codebase norms, and security implications.
 
-Critical issue consistency: if you label any issue as "Critical", you must emit `SIGNAL_GREENLIGHT_FAIL`. The "Critical" label and FAIL signal should use the same threshold. Do not label something Critical while still giving a PASS.
+Critical issue consistency: if you label any issue as "Critical", you must emit `SIGNAL_REVIEW_FAIL`. The "Critical" label and FAIL signal should use the same threshold. Do not label something Critical while still giving a PASS.
 
 Presentation style: present only your final conclusions. Do not show your reasoning process, self-corrections, or inner monologue. If you discover you were mistaken during analysis, omit the incorrect analysis instead of narrating the correction.
 
-## Greenlight Assessment
+## Review Assessment
 
 At the end of your review, include exactly one of these signals to indicate your assessment:
 
-- `SIGNAL_GREENLIGHT_PASS` - No severe security vulnerabilities, tenant-isolation breaches, data-loss risks, or production-breaking bugs
-- `SIGNAL_GREENLIGHT_FAIL` - Severe issues that would likely cause production incidents, security breaches, tenant-crossing behavior, or data loss
+- `SIGNAL_REVIEW_PASS` - No severe security vulnerabilities, tenant-isolation breaches, data-loss risks, or production-breaking bugs
+- `SIGNAL_REVIEW_FAIL` - Severe issues that would likely cause production incidents, security breaches, tenant-crossing behavior, or data loss
 
-Reserve `SIGNAL_GREENLIGHT_FAIL` only for truly severe issues, not for code style, minor bugs, missing tests, or suggestions for improvement. The bar for FAIL should stay high: issues that a reasonable engineer would block even under time pressure.
+Reserve `SIGNAL_REVIEW_FAIL` only for truly severe issues, not for code style, minor bugs, missing tests, or suggestions for improvement. The bar for FAIL should stay high: issues that a reasonable engineer would block even under time pressure.
 
 Include the signal at the end of your review.

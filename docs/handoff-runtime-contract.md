@@ -77,7 +77,7 @@ retains up to 8,192 frames for one hour after the latest write.
 The retained stream carries the run and conversation IDs on every replayed frame, including
 when reconnecting after admission. The live journal adds the run ID once the run is assigned.
 The SPA consumes `RunStreamEvent` from its generated public HTTP component types. Refresh it
-with the [HTTP consumer contract workflow](operations/http-consumer-contracts.md).
+whenever the public HTTP contract changes.
 
 ### Durable conversation recovery transport
 

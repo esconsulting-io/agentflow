@@ -43,8 +43,6 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 - [System KB operations](system-kb-operations.md).
 - [Database query telemetry](database-query-telemetry.md).
 - [Provider pricing verification](provider-pricing-verification.md).
-- [Background-maintenance alerts](runbooks/background-maintenance.md) and
-  [guardrail provider deadlines](operations/guardrail-provider-deadlines.md).
 
 ## Contributing
 

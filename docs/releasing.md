@@ -490,7 +490,7 @@ repository is private, a consumer needs read access to its contents/releases thr
 fine-grained token. Keep that token in CI secrets or the developer's credential store. Nothing in a running container needs it.
 
 The release source is the current head of `main` in `esconsulting-io/agentflow`, cut by the Release cut workflow
-(see [Releases and delivery](../AGENTS.md#releases-and-delivery)). The workflow checks the current `main` head when it
+(see [Releases](../AGENTS.md#releases)). The workflow checks the current `main` head when it
 builds and again at publication. The prerelease contains the installed-runtime
 wheel, `core-requirements.txt` and `core-release.json`, including source
 provenance and asset hashes. Published assets and the tag
