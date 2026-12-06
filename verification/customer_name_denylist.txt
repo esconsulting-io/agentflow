@@ -1,0 +1,7 @@
+# Customer-name denylist for scripts/check_customer_names.py (rulebook NEUT-1).
+# One line per name: <sha256 of the lowercase name> <name length>. Add one with:
+#   python scripts/check_customer_names.py --hash NAME
+a17cf0f103a5a90e5381eec3621195724dbfbe60223e20ce9715eff24ba71db3 6
+157564302aa56972ef1d86075f1bb7f0077a06a0be3f615128fb8c2e1aaf37d8 5
+dd0cf4ed95b64c54deaf78a11f36e9ad990380df730f1ae34aa7a38afc9ce383 9
+becdf2547e31765830088e563d0af33163415d111ab8daaa22c43dbda586b66f 9

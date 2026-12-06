@@ -28,3 +28,24 @@ def test_google_service_account_key_is_not_tracked() -> None:
     )
 
     assert result.stdout == ""
+
+
+def test_no_archives_ship_with_migrations() -> None:
+    """NEUT-1: review archives and other bundles stay out of the packaged migrations tree."""
+    result = subprocess.run(
+        [
+            "git",
+            "ls-files",
+            "--",
+            "migrations/*.zip",
+            "migrations/**/*.zip",
+            "migrations/*.tar*",
+            "migrations/**/*.tar*",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+
+    assert result.stdout == ""

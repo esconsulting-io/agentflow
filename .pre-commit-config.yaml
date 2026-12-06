@@ -107,6 +107,13 @@ repos:
         pass_filenames: true
         files: ^migrations/versions/.*\.py$
 
+      - id: check-customer-names
+        name: Keep hosted-customer names out of Core (NEUT-1)
+        entry: python scripts/check_customer_names.py
+        language: python
+        pass_filenames: false
+        always_run: true
+
       - id: check-database-test-boundaries
         name: Keep database test doubles in their consumers
         entry: python scripts/check_database_test_boundaries.py

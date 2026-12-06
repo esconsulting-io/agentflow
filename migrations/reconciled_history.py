@@ -163,7 +163,7 @@ def reconciled_steps(
                 assert experiment is not None and combined is not None
                 _verify(experiment)
                 _verify(combined)
-                # Do not temporarily exclude existing Honeycomb experiment conversations.
+                # Do not temporarily exclude existing experiment conversations from the legacy line.
                 step.migration_fn = combined.module.upgrade
             elif revision_id in frozen_upgrades:
                 step.migration_fn = frozen_upgrades[revision_id]

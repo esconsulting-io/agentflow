@@ -29,3 +29,10 @@ function-level imports (LAYER-1), blocking calls in async code (ASYNC-1), unowne
 entrypoints (ASYNC-1). A file may only shrink. Each message names the fix and a good
 example. Measure an area with `--report --paths <dir>`; lower the baseline after fixes with `--update`. Never raise
 `verification/ratchet_baseline.json` by hand.
+
+## Customer-name gate
+
+`python scripts/check_customer_names.py` (CI lint and pre-commit, rulebook NEUT-1) fails when a hosted customer's
+name appears in Core outside the audited exceptions in `verification/customer_name_allowlist.json`. Customer-specific
+code, defaults and fixtures belong in that customer's AgentFlowExtension. The denylist
+(`verification/customer_name_denylist.txt`) stores name hashes; add a name with `--hash NAME`. `--report` lists hits.

@@ -103,6 +103,8 @@ jobs:
         run: python scripts/check_runtime_ddl.py
       - name: Lint migrations above the frozen watermark
         run: python scripts/check_migrations.py
+      - name: Keep hosted-customer names out of Core (NEUT-1)
+        run: python scripts/check_customer_names.py
       - name: Keep database test doubles in their consumers
         run: python scripts/check_database_test_boundaries.py
       - name: Code-quality ratchet (violation counts only shrink)

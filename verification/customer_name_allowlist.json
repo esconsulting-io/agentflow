@@ -1,0 +1,33 @@
+{
+  "_comment": "Audited NEUT-1 exceptions for scripts/check_customer_names.py. A file may only lose hits; never add an entry or raise a count without a Core owner's review.",
+  "files": {
+    ".github/workflows/auto-promote.yml": {
+      "count": 5,
+      "reason": "Release machinery: stable promotion reads the reference deployment's soak evidence. Neutralise with a configurable reference deployment (out of scope for the code-quality campaign: release files are frozen)."
+    },
+    ".github/workflows/release-cut.yml": {
+      "count": 17,
+      "reason": "Release machinery: stable promotion reads the reference deployment's soak evidence. Neutralise with a configurable reference deployment (out of scope for the code-quality campaign: release files are frozen)."
+    },
+    "framework/evals/demo_simulation.py": {
+      "count": 1,
+      "reason": "Wire key of the legacy_demo_v1 eval simulation. Not fixable in Core alone: the customer's extension artifact model validates this exact field on the simulation's output, so renaming it breaks those evals. Fix: move the simulation into that extension and default interaction_mode to generic_v1 (cross-repo follow-up)."
+    },
+    "scripts/release/auto_promote.py": {
+      "count": 18,
+      "reason": "Release machinery: stable promotion reads the reference deployment's soak evidence. Neutralise with a configurable reference deployment (out of scope for the code-quality campaign: release files are frozen)."
+    },
+    "scripts/release/evidence.py": {
+      "count": 3,
+      "reason": "Release machinery: stable promotion reads the reference deployment's soak evidence. Neutralise with a configurable reference deployment (out of scope for the code-quality campaign: release files are frozen)."
+    },
+    "tests/release/test_auto_promote.py": {
+      "count": 2,
+      "reason": "Fixture for the release machinery above; moves with it."
+    },
+    "tests/release/test_evidence.py": {
+      "count": 1,
+      "reason": "Fixture for the release machinery above; moves with it."
+    }
+  }
+}

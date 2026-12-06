@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "honeycomb_source": "bd802835cfdb5dfa7b870efee5aff44fa163330a",
-  "syncly_source": "4be57a8d6a0da39072390c65c44abfbe76ef8b3c",
+  "legacy_line_source": "bd802835cfdb5dfa7b870efee5aff44fa163330a",
+  "main_line_source": "4be57a8d6a0da39072390c65c44abfbe76ef8b3c",
   "legacy_revisions": [
     "0271_financial_projection_queue",
     "0272_budget_cap_intent",
