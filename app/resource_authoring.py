@@ -10,7 +10,12 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from app.api_errors import ApiError
 from app.endpoints import agents, artifact_types, guardrails, prompt_blocks, skills, tools
 from app.endpoints.knowledge_bases import delete as kb_delete, list_get as kb_read, update as kb_update
-from app.knowledge_base_authoring import KnowledgeBaseCreateDefinition, create_knowledge_base_definition
+from app.endpoints.knowledge_bases.refresh import refresh_knowledge_base, reindex_knowledge_base
+from app.knowledge_base_authoring import (
+    KnowledgeBaseCreateDefinition,
+    KnowledgeBaseUpdateDefinition,
+    create_knowledge_base_definition,
+)
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import redact_text
@@ -23,7 +28,7 @@ _MODELS: dict[ResourceType, tuple[type[BaseModel], type[BaseModel]]] = {
     "guardrail": (guardrails.GuardrailCreateRequest, guardrails.GuardrailUpdateRequest),
     "artifact_type": (artifact_types.ArtifactTypeCreateRequest, artifact_types.ArtifactTypeUpdateRequest),
     "prompt_block": (prompt_blocks.PromptBlockCreateRequest, prompt_blocks.PromptBlockUpdateRequest),
-    "knowledge_base": (KnowledgeBaseCreateDefinition, kb_update.UpdateKnowledgeBaseRequest),
+    "knowledge_base": (KnowledgeBaseCreateDefinition, KnowledgeBaseUpdateDefinition),
 }
 
 
@@ -144,8 +149,18 @@ async def _mutate(
                     resource_id, cast(prompt_blocks.PromptBlockUpdateRequest, model), principal
                 )
             case "knowledge_base":
+                document = cast(KnowledgeBaseUpdateDefinition, model)
+                if document.index_operation == "refresh":
+                    return await refresh_knowledge_base(_request(), UUID(resource_id), principal)
+                if document.index_operation == "reindex":
+                    return await reindex_knowledge_base(_request(), UUID(resource_id), principal)
                 return await kb_update.update_knowledge_base(
-                    _request(), UUID(resource_id), cast(kb_update.UpdateKnowledgeBaseRequest, model), principal
+                    _request(),
+                    UUID(resource_id),
+                    kb_update.UpdateKnowledgeBaseRequest.model_validate(
+                        document.model_dump(exclude={"index_operation"}, exclude_unset=True)
+                    ),
+                    principal,
                 )
     if definition and kind != "prompt_block":
         raise ValueError("expected_revision is only supported for prompt-block deletion.")
@@ -199,7 +214,7 @@ async def execute_resource_operation(
             "operation": operation,
             "resource_type": resource_type,
             "resource_id": resource_id
-            if payload is None
+            if resource_id is not None or payload is None
             else payload["knowledge_base_id" if resource_type == "knowledge_base" and operation == "create" else "id"],
             "result": payload,
         }

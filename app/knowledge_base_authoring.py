@@ -1,14 +1,17 @@
 """Adapt reviewed source definitions to the existing knowledge-base ingestion routes."""
 
 from io import BytesIO
+from typing import Literal, Self
 
 from fastapi import Request, UploadFile
+from pydantic import Field, model_validator
 
 from app.api_errors import ApiError
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.knowledge_bases.create_from_files import create_kb_from_files
 from app.endpoints.knowledge_bases.create_from_url import create_kb_from_url
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
+from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.resource_draft_context import request_with_resource_draft
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.attachments import fetch_attachment_bytes
@@ -16,6 +19,23 @@ from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition, WebsiteSource
 from framework.services.resource_drafts import ResourceDraftCreation
+
+
+class KnowledgeBaseUpdateDefinition(UpdateKnowledgeBaseRequest):
+    index_operation: Literal["refresh", "reindex"] | None = Field(
+        default=None,
+        description="After saving definition changes, submit refresh for a website or reindex for stored files. "
+        "Send this field alone. Returns a durable job receipt; read the KB to verify index readiness.",
+    )
+
+    @model_validator(mode="after")
+    def _index_operation_is_separate(self) -> Self:
+        if "index_operation" in self.model_fields_set:
+            if self.index_operation is None:
+                raise ValueError("index_operation must be refresh or reindex")
+            if self.model_fields_set != {"index_operation"}:
+                raise ValueError("Save definition changes before submitting an index operation separately.")
+        return self
 
 
 async def create_knowledge_base_definition(

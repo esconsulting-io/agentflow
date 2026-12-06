@@ -136,3 +136,42 @@ async def test_non_admin_cannot_read_or_mutate_catalog(processing_tenant):
         with pytest.raises(ToolError, match="administrator permission") as failure:
             await execute_resource_operation(operation, "skill", definition={})
         assert failure.value.error_type == "FORBIDDEN"
+
+
+@pytest.mark.parametrize("operation,source_type", [("refresh", "website"), ("reindex", "file")])
+async def test_knowledge_base_edit_and_index_job(author, source_kb, operation, source_type):
+    """Chat authoring must enqueue a real index job, not leave edited content permanently stale."""
+    from framework.batch.job_store import get_status, parse_job_metadata
+    from tests.fixtures.knowledge_base_rows import write_kb_row
+
+    kb, _ = source_kb
+    kb.source_type = source_type
+    kb.source_paths = ["https://example.com/"] if source_type == "website" else []
+    await write_kb_row(kb, processing_status="ready")
+    if source_type == "file":
+        from tests.integration.test_kb_source_ingestion import _failed_sources, _source
+
+        await _failed_sources(kb, [_source(kb.id, "evidence", b"Saved source evidence")])
+    edited = await execute_resource_operation("update", "knowledge_base", kb.id, {"description": "Edited evidence"})
+    assert edited["result"]["description"] == "Edited evidence"
+
+    for invalid in ({"index_operation": None}, {"index_operation": operation, "description": "Must not save"}):
+        with pytest.raises(ToolError) as rejected:
+            await execute_resource_operation("update", "knowledge_base", kb.id, invalid)
+        assert rejected.value.error_type == "VALIDATION_ERROR"
+    saved = (await execute_resource_operation("read", "knowledge_base", kb.id))["resource"]
+    assert saved["description"] == "Edited evidence"
+
+    receipt = await execute_resource_operation("update", "knowledge_base", kb.id, {"index_operation": operation})
+    assert receipt["resource_id"] == kb.id
+    result = receipt["result"]
+    assert result["kb_id"] == kb.id
+    assert result["status"] == "queued"
+    job = await get_status(result["job_id"])
+    assert job["created_by_user_id"] == author.user_id
+    metadata = parse_job_metadata(job)
+    assert metadata["operation"] == f"kb_{operation}"
+    assert metadata["tenant_id"] == author.tenant_name
+    assert metadata["config"]["kb_id"] == kb.id
+    repeated = await execute_resource_operation("update", "knowledge_base", kb.id, {"index_operation": operation})
+    assert repeated["result"]["job_id"] == result["job_id"]

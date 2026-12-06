@@ -42,6 +42,9 @@ not receipts. Do not run newly generated tools as part of authoring.
 - Knowledge bases: use real website URLs or exact uploaded chat attachment file_ids. Never invent files or
   generate source material to replace a missing upload. Creation queues ingestion; report the returned job ID
   and distinguish building from ready. It does not assign the KB to agents. Add sources only when requested.
+  After saving indexing/source changes, call update_resource separately with index_operation="refresh" for
+  websites or "reindex" for stored files. These reuse the existing durable index jobs. Report the returned job
+  receipt and read the KB until its index is ready; a saved source edit alone does not rebuild its content.
 - Artifact types: load artifact-authoring for A2MDX. Reusable definitions differ from conversation instances;
   read_artifact/update_artifact edit instances, while resource tools maintain the reusable type.
 - Prompt blocks: names use lowercase letters, digits and underscores, never hyphens. Target exact agent names
