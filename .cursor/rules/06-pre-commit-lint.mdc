@@ -26,7 +26,9 @@ function-level imports (LAYER-1), blocking calls in async code (ASYNC-1), unowne
 `StreamingResponse` to `framework/streaming/response.py` (STRM-1), `sa.Table` to the model files (DATA-6),
 `{"type": "error"}` frames to `framework/streaming/event_json.py` (ERR-2), Redis clients to `redis_pool.py` and
 `framework/budget/`, `INCR` to pipelines and Lua to `register_script` (CONN-2), and `asyncio.run` to process
-entrypoints (ASYNC-1). A file may only shrink. Each message names the fix and a good
+entrypoints (ASYNC-1). A file may only shrink. A `# noqa` for S608, C901, PLC0415 or ASYNC must carry
+the rule-ID reason (`# noqa: S608  # QRY-5: <why this site is safe>`; `ORG-1`, `LAYER-1`, `ASYNC-1`); without it the
+line counts as a violation. Reasoned waivers have their own count (`<rule>-waived`), which may rise only by the base rule's drop in the same file, so converting a counted violation into a reasoned waiver passes and a new waiver on new code fails; `--update` records both. Each message names the fix and a good
 example. Measure an area with `--report --paths <dir>`; lower the baseline after fixes with `--update`. Never raise
 `verification/ratchet_baseline.json` by hand.
 

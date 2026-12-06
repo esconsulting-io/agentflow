@@ -4,12 +4,13 @@ Each rule counts violations per file in production code. ``verification/ratchet_
 records today's counts. A file may stay at or below its count; a file without an entry may have
 none. Fixing violations never fails the check; ``--update`` then lowers the baseline to lock the
 gain in. Nothing but ``--regenerate`` (owner-only, run just before merging a baseline change) can
-raise a count.
+raise a count, with one exception: a ``<rule>-waived`` count may rise by as much as its base rule fell in the
+same file, so turning a counted violation into a reasoned waiver passes and ``--update`` records it.
 
     python scripts/check_ratchet.py                      # check the whole tree (CI, pre-commit)
     python scripts/check_ratchet.py --report             # current counts per rule and directory
     python scripts/check_ratchet.py --rule QRY-5/S608 --paths framework/services
-    python scripts/check_ratchet.py --update             # lower counts after fixes (never raises)
+    python scripts/check_ratchet.py --update             # lower counts after fixes
     python scripts/check_ratchet.py --hook               # Claude Code PostToolUse hook (stdin JSON)
 """
 
@@ -135,6 +136,22 @@ RULES: dict[str, Rule] = {
             "time). Data-chosen names use `envvars.read_env(name)`; whole-environment forwarding uses "
             "`envvars.process_environment()`. Tenant scope goes through framework.tenant_discovery.resolve_tenants().",
             "config/environment.py:25",
+        ),
+        *(
+            Rule(
+                f"{rule_id}-waived",
+                f"reasoned `# noqa: {code}` waiver",
+                f"A waiver is not a fix. Prefer the real fix for {rule_id}. A -waived count grows only by converting "
+                f"a counted {rule_id} violation in the same file. Each "
+                f"waiver names the site's own reason: `# noqa: {code}  # {tag}: <why this site is safe>`.",
+                "app/endpoints/usage.py:1",
+            )
+            for rule_id, code, tag in (
+                ("QRY-5/S608", "S608", "QRY-5"),
+                ("ORG-1/C901", "C901", "ORG-1"),
+                ("LAYER-1/PLC0415", "PLC0415", "LAYER-1"),
+                ("ASYNC-1/ASYNC", "ASYNC", "ASYNC-1"),
+            )
         ),
         Rule(
             "STRM-1/streaming-response",
@@ -388,6 +405,32 @@ def single_site_violations(relative: str, node: ast.AST, wanted: set[str], table
     return found
 
 
+# Waivers: a noqa comment for a ratcheted ruff code silences ruff, so the ratchet counts it here instead. Without the
+# rule-ID reason it counts as a violation of the rule itself; with it, as that rule's shrink-only waiver count.
+_WAIVED_CODES = (("S608", "QRY-5/S608", "QRY-5"), ("C901", "ORG-1/C901", "ORG-1"))
+_WAIVED_CODES += (("PLC0415", "LAYER-1/PLC0415", "LAYER-1"), ("ASYNC", "ASYNC-1/ASYNC", "ASYNC-1"))
+_NOQA = re.compile(r"#\s*noqa:\s*(?P<codes>[A-Z]+[0-9]*(?:\s*,\s*[A-Z]+[0-9]*)*)(?P<rest>.*)$")
+
+
+def waiver_violations(relative: str, source: str, wanted: set[str]) -> list[Violation]:
+    found: list[Violation] = []
+    for number, line in enumerate(source.splitlines(), start=1):
+        match = _NOQA.search(line)
+        if match is None:
+            continue
+        codes = [code.strip() for code in match.group("codes").split(",")]
+        for prefix, rule_id, tag in _WAIVED_CODES:
+            waived = [code for code in codes if code.startswith(prefix)]
+            if not waived:
+                continue
+            reasoned = re.search(rf"#\s*{re.escape(tag)}:\s*\S", match.group("rest")) is not None
+            target = f"{rule_id}-waived" if reasoned else rule_id
+            if target in wanted:
+                note = "waived with reason" if reasoned else f"noqa {', '.join(waived)} without a `{tag}:` reason"
+                found.append(Violation(target, relative, number, note))
+    return found
+
+
 def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violation]:
     wanted = {rule.id for rule in rules}
     violations: list[Violation] = []
@@ -433,16 +476,12 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
                 if name == "HTTPException":
                     violations.append(Violation("ERR-1/HTTPException", relative, node.lineno, "HTTPException(...)"))
-            if (
-                "ASYNC-3/create-task" in wanted
-                and isinstance(func, ast.Attribute)
-                and func.attr in _TASK_FACTORIES
-                and _task_receiver_is_unowned(func)
-            ):
+        # ASYNC-3 counts only a discarded task: an expression statement. An assigned task already has an owner.
+        if "ASYNC-3/create-task" in wanted and isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            if isinstance(func, ast.Attribute) and func.attr in _TASK_FACTORIES and _task_receiver_is_unowned(func):
                 violations.append(
-                    Violation(
-                        "ASYNC-3/create-task", relative, node.lineno, f"{ast.unparse(func)}(...) without an owner"
-                    )
+                    Violation("ASYNC-3/create-task", relative, node.lineno, f"{ast.unparse(func)}(...) discarded")
                 )
     return violations
 
@@ -450,12 +489,18 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
 def collect(files: list[str], rules: list[Rule]) -> list[Violation]:
     violations = ruff_violations(files, rules)
     ast_rules = [rule for rule in rules if not rule.ruff_select]
-    if ast_rules:
+    waiver_ids = {rule.id for rule in rules} & {
+        rule_id + suffix for _, rule_id, _ in _WAIVED_CODES for suffix in ("", "-waived")
+    }
+    if ast_rules or waiver_ids:
         # File opens dominate on slow volumes, so overlap them; parsing stays on this thread.
         with ThreadPoolExecutor(max_workers=16) as pool:
             sources = pool.map(lambda relative: (_ROOT / relative).read_text(encoding="utf-8"), files)
             for relative, source in zip(files, sources, strict=True):
-                violations.extend(ast_violations(relative, source, ast_rules))
+                if ast_rules:
+                    violations.extend(ast_violations(relative, source, ast_rules))
+                if waiver_ids:
+                    violations.extend(waiver_violations(relative, source, waiver_ids))
     return violations
 
 
@@ -498,11 +543,30 @@ def write_baseline(rules: dict[str, dict[str, int]]) -> None:
     BASELINE_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def allowed(rule: Rule, baseline: dict[str, dict[str, int]], path: str) -> int:
+WAIVED_SUFFIX = "-waived"
+
+
+def waiver_credit(
+    rule_id: str, baseline: dict[str, dict[str, int]], current: dict[str, dict[str, int]], path: str
+) -> int:
+    """How far the base rule dropped below its baseline in ``path``: the room a ``-waived`` count gains.
+
+    Turning an existing violation into a reasoned waiver keeps (base + waived) constant and passes; a new waiver on
+    new code raises the sum and fails.
+    """
+    if not rule_id.endswith(WAIVED_SUFFIX):
+        return 0
+    base_id = rule_id.removesuffix(WAIVED_SUFFIX)
+    return max(0, baseline.get(base_id, {}).get(path, 0) - current.get(base_id, {}).get(path, 0))
+
+
+def allowed(
+    rule: Rule, baseline: dict[str, dict[str, int]], path: str, current: dict[str, dict[str, int]] | None = None
+) -> int:
     value = baseline.get(rule.id, {}).get(path, 0)
     if rule.metric:
         return max(value, MAX_MODULE_LINES)
-    return value
+    return value + waiver_credit(rule.id, baseline, current or {}, path)
 
 
 # ------------------------------------------------------------------------------------------- git aid
@@ -550,7 +614,7 @@ def _regressions(
     for rule in rules:
         for path in files:
             value = current.get(rule.id, {}).get(path, 0)
-            limit = allowed(rule, baseline, path)
+            limit = allowed(rule, baseline, path, current)
             if value > limit:
                 found.append((rule, path, value, limit))
     return found
@@ -615,14 +679,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paths", nargs="*", help="limit the check to these files or directories")
     parser.add_argument("--rule", action="append", choices=sorted(RULES), help="limit to one or more rules")
     parser.add_argument("--report", action="store_true", help="print current counts and exit 0")
-    parser.add_argument("--update", action="store_true", help="lower baseline counts to current (never raises)")
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="lower baseline counts to current; a -waived count rises only by its base rule's drop",
+    )
     parser.add_argument("--regenerate", action="store_true", help="rewrite the baseline from scratch (owner only)")
     parser.add_argument(
         "--hook", action="store_true", help="Claude Code PostToolUse hook: read the edited file from stdin"
     )
     args = parser.parse_args(argv)
 
-    rules = [RULES[rule_id] for rule_id in (args.rule or RULES)]
+    selected = list(args.rule or RULES)
+    # A -waived count is judged against its base rule's drop, so measure the base rule too.
+    selected += [
+        rule_id.removesuffix(WAIVED_SUFFIX)
+        for rule_id in selected
+        if rule_id.endswith(WAIVED_SUFFIX) and rule_id.removesuffix(WAIVED_SUFFIX) not in selected
+    ]
+    rules = [RULES[rule_id] for rule_id in selected]
     if args.hook:
         files = scoped_files(_hook_files())
         if not files:
@@ -668,8 +743,18 @@ def main(argv: list[str] | None = None) -> int:
                 lowered += value != kept
                 if kept:
                     updated[rule_id][path] = kept
+        # A -waived count may rise only by its base rule's drop in the same file (violations turned into waivers).
+        for rule_id in RULES:
+            if not rule_id.endswith(WAIVED_SUFFIX):
+                continue
+            for path, now in current.get(rule_id, {}).items():
+                old = baseline.get(rule_id, {}).get(path, 0)
+                kept = min(now, old + waiver_credit(rule_id, baseline, current, path))
+                if kept > old:
+                    updated.setdefault(rule_id, {})[path] = kept
+                    lowered += 1
         write_baseline(updated)
-        print(f"Lowered {lowered} baseline entries.")
+        print(f"Updated {lowered} baseline entries.")
         if regressions:
             print("Not raised (fix these instead):", file=sys.stderr)
             print(_render(regressions, violations, github=False), file=sys.stderr)

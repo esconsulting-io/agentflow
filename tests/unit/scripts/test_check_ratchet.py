@@ -57,6 +57,8 @@ def test_unowned_tasks_and_http_exceptions_are_counted() -> None:
             asyncio.create_task(work())
             asyncio.get_running_loop().create_task(work())
             tg.create_task(work())
+            owned = asyncio.create_task(work())
+            await owned
             raise HTTPException(status_code=404, detail="missing")
         """
     )
@@ -65,7 +67,40 @@ def test_unowned_tasks_and_http_exceptions_are_counted() -> None:
     assert sorted((v.rule, v.line) for v in violations) == [
         ("ASYNC-3/create-task", 6),
         ("ASYNC-3/create-task", 7),
-        ("ERR-1/HTTPException", 9),
+        ("ERR-1/HTTPException", 11),
+    ]
+
+
+def test_noqa_without_rule_reason_counts_as_a_violation_and_reasoned_waivers_are_counted() -> None:
+    source = textwrap.dedent(
+        """
+        q = f"SELECT {cols}"  # noqa: S608
+        r = f"SELECT {cols}"  # noqa: S608  # QRY-5: cols come from the fixed COLUMNS tuple
+        import heavy  # noqa: PLC0415  # LAYER-1: optional dependency loaded on demand
+        import other  # noqa: PLC0415, S608  # LAYER-1: lazy
+        def big():  # noqa: C901
+            pass
+        while not ready():  # noqa: ASYNC110  # ASYNC-1: polls shared Redis state
+            pass
+        x = 1  # noqa: E501
+        """
+    )
+    ids = {
+        rule_id + suffix
+        for rule_id in ("QRY-5/S608", "ORG-1/C901", "LAYER-1/PLC0415", "ASYNC-1/ASYNC")
+        for suffix in ("", "-waived")
+    }
+
+    found = sorted((v.rule, v.line) for v in check_ratchet.waiver_violations("framework/x.py", source, ids))
+
+    assert found == [
+        ("ASYNC-1/ASYNC-waived", 8),
+        ("LAYER-1/PLC0415-waived", 4),
+        ("LAYER-1/PLC0415-waived", 5),
+        ("ORG-1/C901", 6),
+        ("QRY-5/S608", 2),
+        ("QRY-5/S608", 5),
+        ("QRY-5/S608-waived", 3),
     ]
 
 
@@ -229,3 +264,39 @@ def test_checked_in_baseline_names_every_rule() -> None:
         "max_function_lines": check_ratchet.MAX_FUNCTION_LINES,
         "max_module_lines": check_ratchet.MAX_MODULE_LINES,
     }
+
+
+def test_waived_count_may_rise_only_by_the_base_rules_drop_in_the_same_file() -> None:
+    rule = check_ratchet.RULES["QRY-5/S608-waived"]
+    baseline = {"QRY-5/S608": {"framework/x.py": 3}, "QRY-5/S608-waived": {"framework/x.py": 1}}
+
+    # Two violations turned into reasoned waivers: base 3 -> 1, waived 1 -> 3, sum unchanged.
+    converted = {"QRY-5/S608": {"framework/x.py": 1}, "QRY-5/S608-waived": {"framework/x.py": 3}}
+    assert not check_ratchet._regressions(converted, baseline, [rule], ["framework/x.py"])
+
+    # A new waiver on new code raises the sum and fails.
+    added = {"QRY-5/S608": {"framework/x.py": 3}, "QRY-5/S608-waived": {"framework/x.py": 2}}
+    assert check_ratchet._regressions(added, baseline, [rule], ["framework/x.py"]) == [(rule, "framework/x.py", 2, 1)]
+
+    # A file without a base baseline gains no credit.
+    fresh = {"QRY-5/S608-waived": {"framework/y.py": 1}}
+    assert check_ratchet._regressions(fresh, baseline, [rule], ["framework/y.py"]) == [(rule, "framework/y.py", 1, 0)]
+
+
+def test_multi_code_noqa_with_the_rule_reason_is_a_reasoned_waiver() -> None:
+    source = textwrap.dedent(
+        """
+        import heavy  # noqa: I001, PLC0415  # LAYER-1: optional dependency loaded on demand
+        import other  # noqa:I001,PLC0415 # LAYER-1: lazy
+        import bare  # noqa: I001, PLC0415
+        """
+    )
+
+    found = sorted(
+        (v.rule, v.line)
+        for v in check_ratchet.waiver_violations(
+            "framework/x.py", source, {"LAYER-1/PLC0415", "LAYER-1/PLC0415-waived"}
+        )
+    )
+
+    assert found == [("LAYER-1/PLC0415", 4), ("LAYER-1/PLC0415-waived", 2), ("LAYER-1/PLC0415-waived", 3)]
