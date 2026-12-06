@@ -33,6 +33,16 @@ import time
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from framework.content_sources import ContentSource
+from framework.context.tool_context import (
+    get_agent_id,
+    get_conversation_metadata,
+    get_personalization,
+    get_tenant_id,
+    get_tools,
+    get_user_id,
+)
+from framework.database.connection import resolved_tenant_name
+from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.agent_targets import (
@@ -47,6 +57,8 @@ from framework.prompts.metadata_overrides import (
     prompt_block_registrations_with_overrides,
     prompt_block_ttl,
 )
+from framework.utils import redis_pool
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.prompt_read_budget import prompt_database_reads
 from framework.utils.validation import validate_unique_string_list
 
@@ -105,13 +117,6 @@ class PromptContext:
 
     @classmethod
     def current(cls, *, agent_name: str, user_timezone: str | None = None) -> PromptContext:
-        from framework.context.tool_context import (
-            get_agent_id,
-            get_personalization,
-            get_tenant_id,
-            get_tools,
-            get_user_id,
-        )
 
         return cls(
             agent_name=agent_name,
@@ -576,7 +581,9 @@ class PromptBlockRegistry:
         # Agent implementation imports register the built-in ``*_role`` static
         # blocks, so register them first: the snapshot below is then complete
         # and ``self._blocks`` is not mutated mid-iteration. Idempotent.
-        from framework.agents.agent_factory import AgentFactory
+        from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
+            AgentFactory,
+        )
 
         AgentFactory.ensure_implementations_registered()
         results = []
@@ -612,7 +619,6 @@ class PromptBlockRegistry:
         return value
 
     def invalidate_user_cache(self, *, tenant_id: str | None = None, user_id: str | None = None) -> None:
-        from framework.context.tool_context import get_tenant_id, get_user_id
 
         resolved_user_id = self._validate_cache_context_value(
             user_id if user_id is not None else get_user_id(),
@@ -709,9 +715,7 @@ class PromptBlockRegistry:
     def _schedule_distributed_invalidation(key: str) -> asyncio.Task[None] | None:
         async def _bump() -> None:
             try:
-                from framework.utils.redis_pool import get_shared_redis
-
-                redis = await get_shared_redis()
+                redis = await redis_pool.get_shared_redis()
                 if redis is None:
                     _warn_local_only_cache(reason="redis_unavailable", operation="invalidate", detail=key)
                     return
@@ -722,8 +726,6 @@ class PromptBlockRegistry:
                 _warn_local_only_cache(reason="redis_error", operation="invalidate", detail=f"{key}: {exc}")
 
         try:
-            from framework.utils.async_tasks import fire_and_forget
-
             coro = _bump()
             try:
                 return fire_and_forget(coro, description="prompt block distributed cache invalidation")
@@ -764,9 +766,7 @@ class PromptBlockRegistry:
                 _add_redis_key(redis_key)
 
         try:
-            from framework.utils.redis_pool import get_shared_redis
-
-            redis = await get_shared_redis()
+            redis = await redis_pool.get_shared_redis()
             if redis is None:
                 _warn_local_only_cache(reason="redis_unavailable", operation="lookup", detail=", ".join(cache_keys))
                 return dict(cache_keys)
@@ -838,9 +838,6 @@ class PromptBlockRegistry:
         agent_name: str,
         user_timezone: str | None,
     ) -> PromptBlockCacheKey | None:
-        from framework.context.tool_context import get_user_id
-        from framework.database.connection import resolved_tenant_name
-        from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 
         user_id = PromptBlockRegistry._validate_cache_context_value(get_user_id(), "user_id")
         if reg.cache_scope == "tenant":
@@ -945,7 +942,6 @@ class PromptBlockRegistry:
         ``message`` restricts the build to blocks placed in that message.
         """
         overrides = metadata_overrides or {}
-        from framework.evals.context import evaluation_prompt_active
 
         candidates = self.list(
             None if overrides else agent_name,
@@ -987,8 +983,6 @@ class PromptBlockRegistry:
         cache_keys: dict[str, PromptBlockCacheKey | None] = {}
         to_build: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]] = []
         local_cache_keys: dict[str, PromptBlockCacheKey] = {}
-
-        from framework.context.tool_context import get_conversation_metadata
 
         conversation_metadata = (
             get_conversation_metadata() if any(reg.snapshot for reg, _ in candidate_overrides) else {}

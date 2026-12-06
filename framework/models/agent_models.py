@@ -142,7 +142,9 @@ class AgentConfig(BaseAgentInfo):
     @field_validator("exclude_prompt_block_ids", mode="before")
     @classmethod
     def validate_exclude_prompt_block_ids(cls, value: Any) -> tuple[str, ...]:
-        from framework.prompts.configuration import validate_prompt_block_ids
+        from framework.prompts.configuration import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.configuration
+            validate_prompt_block_ids,
+        )
 
         if isinstance(value, tuple):
             value = list(value)

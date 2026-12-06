@@ -17,6 +17,7 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.integrations.attention import record_unattended_integration_attention
 from framework.integrations.states import resolve_integration_states
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.execution_guard import acquire_locks
@@ -64,8 +65,6 @@ async def offer_integrations(
         and conversation_id is not None
         and agent_id is not None
     ):
-        from framework.integrations.attention import record_unattended_integration_attention
-
         await record_unattended_integration_attention(
             principal=principal,
             runtime=runtime,

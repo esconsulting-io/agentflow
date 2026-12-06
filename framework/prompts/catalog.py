@@ -288,7 +288,10 @@ def build_agent_prompt_block_catalog(
     role: Any = None,
 ) -> list[PromptBlockCatalogItem]:
     """Project shared rows plus one agent's owned snapshots into its catalog."""
-    from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+    from framework.prompts.db_blocks import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.db_blocks
+        filter_db_prompt_blocks_for_agent,
+        registered_prompt_block_overrides,
+    )
 
     targeted_shared_rows = filter_db_prompt_blocks_for_agent(
         db_prompt_blocks,
@@ -448,7 +451,9 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
             )
         default_ids.insert(insert_at, item.id)
 
-    from framework.agents.agent_factory import AgentFactory
+    from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
+        AgentFactory,
+    )
 
     AgentFactory.ensure_implementations_registered()
     implementation = AgentFactory.list_implementations().get(agent_name)

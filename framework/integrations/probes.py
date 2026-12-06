@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from framework.integrations import manifests
 from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
 from framework.integrations.manifests import IntegrationProbeBinding, get_integration_manifest
 from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
@@ -436,11 +437,10 @@ def register_integration_probe(probe_id: str, probe: ProbeFn) -> None:
 
 def validate_integration_probe_bindings() -> None:
     """Fail startup when a manifest references a probe that was not registered."""
-    from framework.integrations.manifests import INTEGRATION_MANIFESTS
 
     missing = {
         manifest.provider_id: manifest.probe.probe_id
-        for manifest in INTEGRATION_MANIFESTS.values()
+        for manifest in manifests.INTEGRATION_MANIFESTS.values()
         if manifest.probe is not None and manifest.probe.probe_id not in INTEGRATION_PROBES
     }
     if missing:

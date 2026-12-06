@@ -7,6 +7,13 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
+from framework.context import tool_context
+from framework.database import connection
+from framework.database.connection import get_async_session
+from framework.database.migration_models import visible_root_message_sql
+from framework.integrations.action_completion import integration_follow_up_call_id
+from framework.integrations.action_requests import parse_action_request_id
+
 if TYPE_CHECKING:
     from framework.mcp.credentials import McpCredentialRecord
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -45,14 +52,9 @@ async def _mint_oauth_continuation_authority(
     *, request_id: str, conversation_id: str, root_call_id: str
 ) -> _OAuthContinuationAuthority | None:
     """Revalidate durable human consent once per worker turn; never accept wire authority."""
-    from framework.context.tool_context import get_auth_principal
-    from framework.database.connection import get_async_session, get_current_tenant
-    from framework.database.migration_models import visible_root_message_sql
-    from framework.integrations.action_completion import integration_follow_up_call_id
-    from framework.integrations.action_requests import parse_action_request_id
 
-    principal = get_auth_principal()
-    tenant_id = get_current_tenant()
+    principal = tool_context.get_auth_principal()
+    tenant_id = connection.get_current_tenant()
     if (
         principal is None
         or principal.token_use != "internal_proxy"

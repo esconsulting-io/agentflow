@@ -11,9 +11,11 @@ from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.connections.workspace_keys import IntegrationStatus, integration_statuses, list_integration_statuses
 from framework.context.tool_context import ensure_request_cache, get_auth_principal, get_effective_user_subject
 from framework.database.connection import get_current_tenant, get_database, tenant_context
+from framework.evals import dispatcher
 from framework.evals.context import active_eval_attempt, active_eval_tool_catalog
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.integrations import custom_api_service
 from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
 from framework.integrations.tool_dependencies import (
@@ -223,11 +225,10 @@ async def _custom_api_record(integration_id: str, tenant_id: str | None) -> Cust
     """The tenant's custom API definition for ``integration_id`` (id or slug), read once per request."""
     if not tenant_id:
         return None
-    from framework.integrations.custom_api_service import get_custom_api_integration_service
 
     return await resolve_request_cached_integration_availability(
         ("custom_api_record", tenant_id, integration_id),
-        lambda: get_custom_api_integration_service().get_integration(tenant_id, integration_id),
+        lambda: custom_api_service.get_custom_api_integration_service().get_integration(tenant_id, integration_id),
     )
 
 
@@ -284,7 +285,9 @@ async def _get_managed_oauth_integration_availability(
 async def _get_slack_availability_snapshot(
     tenant_id: str | None,
 ) -> SlackIntegrationAvailabilitySnapshot:
-    from framework.services.slack_integration_service import resolve_slack_availability_snapshot
+    from framework.services.slack_integration_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.slack_integration_service
+        resolve_slack_availability_snapshot,
+    )
 
     user_subject = get_effective_user_subject()
     return await resolve_request_cached_integration_availability(
@@ -300,13 +303,10 @@ async def filter_required_integration_tools(
 ) -> list[_NamedToolT]:
     """Drop tools whose required integration credentials do not resolve."""
     eval_environment = active_eval_tool_catalog()
-    if eval_environment is not None:
-        from framework.evals.dispatcher import eval_environment_includes_tool
-
     mocked_tool_ids: set[int] = set()
     required_by_tool: dict[int, tuple[ToolIntegrationDependency, ...]] = {}
     for tool in tools:
-        if eval_environment is not None and eval_environment_includes_tool(eval_environment, tool.name):
+        if eval_environment is not None and dispatcher.eval_environment_includes_tool(eval_environment, tool.name):
             mocked_tool_ids.add(id(tool))
             continue
         required_by_tool[id(tool)] = _required_integration_dependencies_for_tool(tool)

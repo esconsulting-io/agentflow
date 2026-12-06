@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 
 from framework.billing.canonical_json import canonical_json_digest, validate_canonical_json_keys
 from framework.billing.execution_charges import canonical_decimal, require_exact_string
+from framework.budget.funder_delivery import append_funder_adjustment_in_session
 from framework.database._sqlstate import constraint_name
 
 USAGE_ADJUSTMENT_SCHEMA = "agentflow.llm_usage_adjustment.v1"
@@ -212,8 +213,6 @@ async def insert_llm_usage_adjustment_in_session(session: Any, adjustment: LlmUs
             ) from exc
         raise
     if inserted.scalar_one_or_none() is not None:
-        from framework.budget.funder_delivery import append_funder_adjustment_in_session
-
         await append_funder_adjustment_in_session(session, adjustment)
         return True
     existing_digest = await session.scalar(

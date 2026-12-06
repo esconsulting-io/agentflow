@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
+from framework.context.tool_context import current_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
 
 
@@ -88,8 +89,6 @@ def runtime_model_policy_overlay_scope(
     if overlay is None:
         yield
         return
-
-    from framework.context.tool_context import current_auth_principal
 
     active_principal = principal if principal is not None else current_auth_principal.get()
     if active_principal is None:

@@ -20,6 +20,7 @@ from typing import Any
 
 from framework.context.tool_context import get_agent_id, get_auth_principal, get_tools
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
@@ -72,7 +73,9 @@ def make_scope_key(
     """
 
     def _key() -> str:
-        from framework.agents.access import can_access_admin_agents
+        from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
+            can_access_admin_agents,
+        )
 
         agent_token = get_agent_id() or "_"
         scope = scope_getter()
@@ -108,7 +111,6 @@ def _runtime_policy_token() -> str:
 
 def filter_runtime_resource_catalog(catalog: Sequence[Any], *, resource_type: str) -> list[Any]:
     """Remove signed-policy denials before catalog content enters the model prompt."""
-    from framework.execution.scoped_runtime import runtime_resource_is_enabled
 
     principal = get_auth_principal()
     return [

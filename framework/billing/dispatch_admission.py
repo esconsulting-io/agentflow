@@ -17,12 +17,19 @@ from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_rate_cards import ProviderRateCardPricingError
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
+from framework.billing.request_price_ceiling import (
+    estimate_provider_batch_reservation,
+    image_request_estimate,
+    price_request_reservation,
+    request_output_limit,
+)
 from framework.billing.usage_recording import (
     _resolve_usage_agent_id,
     _resolve_usage_agent_name,
     _resolve_usage_conversation_id,
     require_provider_execution_accounting,
 )
+from framework.budget import funder_admission, funder_runtime
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.errors import (
     BudgetEnforcementUnavailable,
@@ -30,8 +37,14 @@ from framework.budget.errors import (
     RunBudgetReached,
     UserBudgetLimitReached,
 )
+from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from framework.budget.run_budget import RunReservationDenied
+from framework.budget.user_redis import UserReservationDenied
 from framework.context.tool_context import get_auth_principal
+from framework.database import connection
+from framework.database.connection import get_async_session
+from framework.evals.attempt import verify_eval_attempt
+from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
 from framework.llm.model_registry import get_canonical_model_id, get_model_context_window
 from framework.llm.provider_request import provider_request_digest
 from framework.llm.usage_helpers import count_local_tokens
@@ -60,8 +73,6 @@ async def arm_provider_dispatch_accounting(
     resolved_model_name: str | None = None,
     context: Any | None = None,
 ) -> ProviderDispatchAttempt:
-    from framework.evals.attempt import verify_eval_attempt
-    from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
 
     await verify_eval_attempt(EvalEnvironmentAttemptPhase.PROVIDER)
     # Capture before admission awaits: settlement/recovery must not consult a later ambient agent.
@@ -91,12 +102,9 @@ async def arm_provider_dispatch_accounting(
         event="chat_budget_admission_started",
         data=budget_log_data,
     )
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_runtime import runtime_authority
-    from framework.database.connection import get_async_session, tenant_context
 
     try:
-        admission_authority = runtime_authority()
+        admission_authority = funder_runtime.runtime_authority()
         if funding.context is None:
             raise AuthorityUnavailable("Redis admission requires a trusted funding context")
     except AuthorityUnavailable as exc:
@@ -194,13 +202,6 @@ async def arm_provider_dispatch_accounting(
     reservation_estimate = None
     if price_snapshot is None:
         raise LLMUsageAccountingError("Provider dispatch requires captured reservation prices")
-    from framework.billing.request_price_ceiling import (
-        estimate_provider_batch_reservation,
-        image_request_estimate,
-        price_request_reservation,
-        request_output_limit,
-    )
-    from framework.budget.funder_authority import AuthorityUnavailable
 
     try:
         params = request_params if request_params is not None else {}
@@ -296,13 +297,10 @@ async def arm_provider_dispatch_accounting(
             provider_request_digest, request_params or {"model": canonical_model}
         ),
     }
-    from framework.budget.funder_admission import prepare_and_admit_provider_attempt
-    from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-    from framework.budget.user_redis import UserReservationDenied
 
     try:
-        async with tenant_context(tenant_id):
-            attempt = await prepare_and_admit_provider_attempt(
+        async with connection.tenant_context(tenant_id):
+            attempt = await funder_admission.prepare_and_admit_provider_attempt(
                 get_async_session,
                 admission_authority,
                 tenant_id=tenant_id,

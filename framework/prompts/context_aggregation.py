@@ -312,7 +312,7 @@ def render_attached_document(
     def fits_context_limit(tag: str) -> bool:
         try:
             # LiteLLM's default tokenizer: the attachment is sized before any model is chosen.
-            from litellm import token_counter
+            from litellm import token_counter  # noqa: PLC0415  # LAYER-1: litellm loads only to size attachments
 
             return token_counter(text=tag) <= MAX_ATTACHMENT_CONTEXT_TOKENS
         except Exception:  # noqa: BLE001 - byte bound is a safe upper bound when tokenizer lookup fails

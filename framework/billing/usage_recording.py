@@ -21,7 +21,10 @@ from framework.billing.provider_dispatch_attempt import (
     prepare_provider_dispatch_finalization_in_session,
     record_provider_dispatch_unknown,
 )
+from framework.budget.funder_runtime import deliver_committed_outcome
 from framework.context.tool_context import get_agent_id, get_agent_name, get_conversation_id
+from framework.database import connection
+from framework.database.connection import get_async_session, validate_tenant_name
 from framework.llm.model_registry import get_canonical_model_id, get_model_provider
 from framework.llm.provider_ids import BEDROCK_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
@@ -59,9 +62,8 @@ def require_provider_execution_accounting(*, enabled: bool, tenant_id: str | Non
         raise LLMUsageAccountingError("Provider execution spend accounting cannot be disabled")
     if not isinstance(tenant_id, str) or not tenant_id:
         raise LLMUsageAccountingError("Paid provider execution requires a tenant_id")
-    from framework.database.connection import get_current_tenant, validate_tenant_name
 
-    if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() not in (None, tenant_id):
+    if validate_tenant_name(tenant_id) != tenant_id or connection.get_current_tenant() not in (None, tenant_id):
         raise LLMUsageAccountingError("Provider accounting tenant differs from the active tenant context")
 
 
@@ -365,18 +367,15 @@ async def _enqueue_llm_usage_event_payload(
     if provider_dispatch_attempt is None and payload.get("charge_digest") is not None:
         raise LLMUsageAccountingError("Billable usage requires an enrolled provider dispatch attempt")
     try:
-        from framework.budget.funder_runtime import deliver_committed_outcome
-        from framework.database.connection import get_async_session, get_current_tenant, get_database, tenant_context
-
-        if get_current_tenant() not in (None, tenant_id):
+        if connection.get_current_tenant() not in (None, tenant_id):
             raise ValueError("Usage tenant differs from the active tenant context")
         if provider_dispatch_attempt is not None and provider_dispatch_attempt.tenant_id != tenant_id:
             raise ValueError("Provider dispatch attempt tenant does not match the usage event tenant")
-        async with _accounting_db_semaphore(tenant_id), tenant_context(tenant_id):
+        async with _accounting_db_semaphore(tenant_id), connection.tenant_context(tenant_id):
             if provider_dispatch_attempt is None:
                 await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
             else:
-                database = await get_database()
+                database = await connection.get_database()
                 async with database.async_session_factory() as session:
                     changed = await prepare_provider_dispatch_finalization_in_session(
                         session,

@@ -10,18 +10,19 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from framework.budget.context import BudgetContext
 from framework.database.base import PromptBlockDefinition
+from framework.evals.tool_behavior import EvaluationToolMock
 from framework.execution.mcp_runtime_cache import McpRuntimeCache
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
 from framework.models.memory_policy import MemoryPolicy
+from framework.models.skill_preview import SkillPreviewDefinition
 from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
 from framework.vision.slide_context import AutomaticSlideContext
 
 if TYPE_CHECKING:
     from framework.integrations.oauth_continuation import _OAuthContinuationAuthority
-    from framework.models.skill_preview import SkillPreviewDefinition
 
 
 class AgentInvocationMode(StrEnum):
@@ -188,11 +189,8 @@ class RuntimeContext:
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
         self.knowledge_base_scope = _optional_knowledge_base_scope(self.knowledge_base_scope)
         self.skills = _optional_exact_string_list(self.skills, "skills")
-        if self.skill_preview is not None:
-            from framework.models.skill_preview import SkillPreviewDefinition
-
-            if not isinstance(self.skill_preview, SkillPreviewDefinition):
-                raise ValueError("Skill preview requires a trusted accepted definition")
+        if self.skill_preview is not None and not isinstance(self.skill_preview, SkillPreviewDefinition):
+            raise ValueError("Skill preview requires a trusted accepted definition")
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.owner_pre_authorized_tools = _optional_exact_string_list(
@@ -207,7 +205,6 @@ class RuntimeContext:
         self.eval_environment = _optional_string(self.eval_environment, "eval_environment")
         if self.tool_effects_mode not in {"live", "isolated"}:
             raise ValueError("Invalid tool effects mode")
-        from framework.evals.tool_behavior import EvaluationToolMock
 
         self.eval_tool_mocks = [
             EvaluationToolMock.model_validate(item).model_dump(mode="json") for item in self.eval_tool_mocks

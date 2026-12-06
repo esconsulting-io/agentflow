@@ -15,14 +15,17 @@ from framework.artifacts.attachment_formats import (
     exportable_artifact_types,
 )
 from framework.artifacts.defaults import get_artifact_default
+from framework.artifacts.html_charts import html_canvas_export_source
 from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
 from framework.attachments import get_attachment_metadata, ingest_bytes
 from framework.attachments.saved_file import SavedFileResult
 from framework.context.tool_context import get_agent_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.services import docx_export
 from framework.services.artifact_service import ArtifactService
-from framework.spreadsheets.export import escape_spreadsheet_formula
+from framework.services.pdf_export import markdown_to_pdf
+from framework.spreadsheets.export import escape_spreadsheet_formula, workbook_csv, workbook_xlsx
 
 logger = get_logger()
 _TOOL_NAME = "save_as_file"
@@ -225,8 +228,6 @@ async def _build_from_artifact(
         else:
             bytes_, name, ctype = await _build_report_docx(content, tenant=tenant, conversation_id=conversation_id)
     elif artifact_type == "spreadsheet":
-        from framework.spreadsheets.export import workbook_csv, workbook_xlsx
-
         try:
             bytes_ = workbook_csv(content, sheet_name=sheet_name) if fmt == "csv" else workbook_xlsx(content)
         except ValueError as exc:
@@ -236,8 +237,6 @@ async def _build_from_artifact(
         ctype = _CSV_CONTENT_TYPE if fmt == "csv" else _XLSX_CONTENT_TYPE
     elif fmt == "html":
         if artifact_type == "html_canvas":
-            from framework.artifacts.html_charts import html_canvas_export_source
-
             try:
                 html = await html_canvas_export_source(
                     content.get("html", ""), artifact.state, conversation_id=conversation_id, tenant=tenant
@@ -268,10 +267,11 @@ async def _build_report_docx(
     tenant: str,
     conversation_id: str | None = None,
 ) -> tuple[bytes, str, str]:
-    from framework.services.docx_export import markdown_to_docx
 
     title, markdown_text = _report_content(content)
-    docx_bytes = await markdown_to_docx(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)
+    docx_bytes = await docx_export.markdown_to_docx(
+        markdown_text, title=title, tenant=tenant, conversation_id=conversation_id
+    )
     return docx_bytes, f"{_slugify(title)}.docx", _DOCX_CONTENT_TYPE
 
 
@@ -281,7 +281,6 @@ async def _build_report_pdf(
     tenant: str,
     conversation_id: str | None = None,
 ) -> tuple[bytes, str, str]:
-    from framework.services.pdf_export import markdown_to_pdf
 
     title, markdown_text = _report_content(content)
     pdf_bytes = await markdown_to_pdf(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)
@@ -359,7 +358,7 @@ def render_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
         return buf.getvalue().encode("utf-8"), f"{title_slug}.csv", _CSV_CONTENT_TYPE
 
     if fmt == "xlsx":
-        from openpyxl import Workbook
+        from openpyxl import Workbook  # noqa: PLC0415  # LAYER-1: openpyxl loads only when an xlsx export runs
 
         wb = Workbook()
         ws = wb.active

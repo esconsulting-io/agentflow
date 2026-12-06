@@ -11,15 +11,28 @@ from xml.sax.saxutils import escape
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework import cancellation
+from framework.context import tool_context
+from framework.database import connection
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
-from framework.database.migration_models import visible_root_message_sql
+from framework.database.migration_models import (
+    BatchJob,
+    ConversationPart,
+    ConversationRun,
+    PersistenceOutbox,
+    visible_root_message_sql,
+)
+from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_requests import action_request_id, parse_action_request_id
 from framework.integrations.directory import get_integration_directory
 from framework.integrations.states import UnknownIntegrationEntry, resolve_integration_states
+from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import start_conversation_run
+from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session
 from framework.services.system_events import SystemEventKind, write_system_event_in_session
@@ -105,7 +118,6 @@ def integration_follow_up_pending_clause(
     outbox_active=None,
 ):
     """One predicate for completion responses and bulk history hydration, including queued/outbox-only roots."""
-    from framework.database.migration_models import BatchJob, ConversationPart, ConversationRun, PersistenceOutbox
 
     newer = ConversationPart.__table__.alias("integration_newer")
     run = ConversationRun.__table__.alias("integration_run")
@@ -383,15 +395,11 @@ async def complete_bound_oauth_action_in_session(
         ),
         {"id": row.id, "connection_id": connection_id, "grant_id": credential_grant_id},
     )
-    from framework.context.tool_context import build_internal_proxy_principal
-    from framework.database.connection import get_current_tenant
-    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 
-    tenant = get_current_tenant()
+    tenant = connection.get_current_tenant()
     if not tenant:
         raise IntegrationActionConflict("Integration completion requires tenant context")
-    principal = build_internal_proxy_principal(
+    principal = tool_context.build_internal_proxy_principal(
         tenant_id=tenant,
         user_id=row.user_id,
         runtime_budget_context=require_runtime_budget_context(row.action_context, owner="integration OAuth completion"),
@@ -418,9 +426,6 @@ async def complete_bound_oauth_action_in_session(
 
 
 async def stop_integration_action(*, request_id: str, principal: AuthenticatedPrincipal) -> None:
-    from framework.cancellation import deliver_call_cancellation
-    from framework.services.agent_chat_runtime import settle_conversation_run
-    from framework.services.conversation_service import ConversationService
 
     async with (await get_database()).async_session_factory() as session, session.begin():
         row = await _owned_request(session, request_id, principal)
@@ -428,14 +433,18 @@ async def stop_integration_action(*, request_id: str, principal: AuthenticatedPr
             sa.text("UPDATE integration_action_requests SET dismissed_at = :now WHERE id = :id"),
             {"id": row.id, "now": utc_now_aware()},
         )
-    from framework.services.integration_connected_follow_up import stop_local_integration_follow_up
+    from framework.services.integration_connected_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.integration_connected_follow_up
+        stop_local_integration_follow_up,
+    )
 
     stop_local_integration_follow_up(request_id)
     root_id = integration_follow_up_call_id(request_id)
     run = await ConversationService.get_run_by_root_call_id(root_id)
-    if (run is None or run.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES) and not await deliver_call_cancellation(
+    if (
+        run is None or run.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
+    ) and not await cancellation.deliver_call_cancellation(
         root_id, tenant=principal.tenant_name, user_id=principal.user_id
     ):
         raise IntegrationActionConflict("Stop is recorded but cancellation delivery is temporarily unavailable")
     if run is not None and run.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES:
-        await settle_conversation_run(run_id=run.id, status="cancelled")
+        await agent_chat_runtime.settle_conversation_run(run_id=run.id, status="cancelled")

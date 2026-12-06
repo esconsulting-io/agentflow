@@ -10,6 +10,7 @@ from framework.database.base import MemoryData
 from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
+from framework.memory.core_budget import core_memories_within_budget
 from framework.prompts.block_registry import PromptBlockEmpty
 
 USER_MEMORY_OVERFLOW_NOTICE = (
@@ -49,7 +50,9 @@ def _eval_environment_core_memories(eval_environment: str, user_id: str) -> list
 
 
 async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryData]]:
-    from framework.memory.memory_service import list_prompt_core_memories
+    from framework.memory.memory_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.memory.memory_service
+        list_prompt_core_memories,
+    )
 
     user_id = get_user_id()
     if not user_id:
@@ -85,8 +88,9 @@ def _render_memory_sections(
     user_memories: list[MemoryData],
     agent_memories: list[MemoryData],
 ) -> list[str]:
-    from framework.memory.core_budget import core_memories_within_budget
-    from framework.prompts.system_context import escape_context_body
+    from framework.prompts.system_context import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.system_context
+        escape_context_body,
+    )
 
     sections: list[str] = []
     for tag, memories, notice, provenance in (

@@ -12,6 +12,7 @@ import aiohttp
 from framework.cancellation import await_with_cancellation
 from framework.evals.context import guard_business_egress
 from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.integrations import custom_api_service
 from framework.integrations.custom_api_connection import custom_api_auth, resolve_custom_api_key
 from framework.integrations.custom_api_models import (
     CustomApiToolConfiguration,
@@ -142,9 +143,8 @@ class CustomApiTool(Tool):
         )
 
     async def _call_api(self, arguments: dict[str, Any], *, tenant_id: str, timeout: float) -> dict[str, Any]:  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
-        from framework.integrations.custom_api_service import get_custom_api_integration_service
 
-        integration = await get_custom_api_integration_service().get_runtime_definition(
+        integration = await custom_api_service.get_custom_api_integration_service().get_runtime_definition(
             tenant_id, self.api_config.integration_id
         )
         if integration is None or not integration.is_active:

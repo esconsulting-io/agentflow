@@ -47,7 +47,9 @@ async def _list_readable_knowledge_bases(
     agent_id: str,
     scope: list[str] | None,
 ) -> list[KnowledgeBaseCatalogEntry]:
-    from framework.knowledge.run_access import readable_run_knowledge_bases
+    from framework.knowledge.run_access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.knowledge.run_access
+        readable_run_knowledge_bases,
+    )
 
     records = await readable_run_knowledge_bases(scope, agent_id=agent_id)
     return sorted(

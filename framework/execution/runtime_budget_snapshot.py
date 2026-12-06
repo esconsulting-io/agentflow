@@ -6,13 +6,13 @@ from collections.abc import Mapping
 from typing import Any
 
 from framework.budget.context import BudgetContext
+from framework.context import tool_context
 
 
 def capture_current_runtime_budget_context_payload() -> dict[str, Any]:
     """Return the authenticated request's funding context for durable work."""
-    from framework.context.tool_context import get_auth_principal
 
-    principal = get_auth_principal()
+    principal = tool_context.get_auth_principal()
     context = getattr(principal, "runtime_budget_context", None)
     if not isinstance(context, BudgetContext):
         raise ValueError("Queued runtime work requires the caller's trusted budget context")

@@ -46,8 +46,10 @@ from framework.attachments.policy import (
     MAX_ATTACHMENT_FILE_SIZE_BYTES,
 )
 from framework.context.tool_context import get_tenant_id
+from framework.database import connection
 from framework.database.base import AttachmentData
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.knowledge.sources.slide_deck import asset_key, load_slide_deck
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
@@ -118,9 +120,7 @@ def build_attachment_excerpt(text: str) -> tuple[str, bool]:
 async def _optional_tenant_context(tenant: str | None):
     """Temporarily pin DB tenant context when a helper receives an explicit tenant."""
     if tenant:
-        from framework.database.connection import tenant_context
-
-        async with tenant_context(tenant):
+        async with connection.tenant_context(tenant):
             yield
     else:
         yield
@@ -497,7 +497,9 @@ async def ingest_file(
         )
 
     if file_type == FileType.PPTX and metadata.get("processing_status") == ATTACHMENT_STATUS_READY:
-        from framework.services.slide_deck_jobs import enqueue_slide_deck
+        from framework.services.slide_deck_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.slide_deck_jobs
+            enqueue_slide_deck,
+        )
 
         try:
             await enqueue_slide_deck(file_id, tenant=normalized_tenant, user_id=uploaded_by_user_id)
@@ -509,10 +511,9 @@ async def ingest_file(
 
 async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None = None) -> None:
     """Save metadata for a single attachment to database."""
-    from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
 
         uploaded_at = metadata.get("uploaded_at")
         if isinstance(uploaded_at, str):
@@ -562,10 +563,9 @@ def _attachment_extra_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
 
 async def update_attachment_metadata(metadata: dict[str, Any], tenant: str | None = None) -> None:
     """Persist processing results without replacing the original attachment row."""
-    from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
         updated = await db.update_attachment_metadata(metadata["file_id"], _attachment_extra_metadata(metadata))
         if not updated:
             raise RuntimeError(f"Attachment metadata row not found: {metadata['file_id']}")
@@ -592,10 +592,9 @@ async def find_existing_attachment_by_hash(
     duplicate detection is not dependent on how many attachments the
     conversation already contains.
     """
-    from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
         rows = await db.search_attachments(
             conversation_id=conversation_id,
             source=source,
@@ -772,11 +771,10 @@ async def ingest_bytes(
 
 async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
     """Get metadata for a specific attachment from database."""
-    from framework.database.connection import get_database
 
     file_id = _require_attachment_file_id(file_id)
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
         attachment = await db.get_attachment(file_id)
 
         if not attachment:
@@ -815,12 +813,11 @@ def _attachment_metadata(attachment: AttachmentData) -> dict[str, Any]:
 
 async def get_attachment_metadata_by_ids(file_ids: list[str], *, session: AsyncSession) -> dict[str, dict[str, Any]]:
     """Read one validated chat attachment batch on the caller-owned lease."""
-    from framework.database.connection import get_database
 
     if len(file_ids) > MAX_ATTACHMENT_FILE_COUNT:
         raise ValueError(f"Cannot read more than {MAX_ATTACHMENT_FILE_COUNT} chat attachments")
     validated_ids = [_require_attachment_file_id(file_id) for file_id in file_ids]
-    db = await get_database()
+    db = await connection.get_database()
     attachments = await db.get_attachments_by_ids(validated_ids, session=session)
     return {attachment.id: _attachment_metadata(attachment) for attachment in attachments}
 
@@ -882,8 +879,6 @@ async def get_attachment_content(
 
         try:
             if resolved_metadata.get("file_type") == ".pptx":
-                from framework.knowledge.sources.slide_deck import load_slide_deck
-
                 deck = await load_slide_deck(normalized_tenant, s3_key, resolved_metadata["content_hash"])
                 if deck is not None:
                     text = deck.text
@@ -1011,9 +1006,8 @@ async def record_attachment_content_hash(file_id: str, content_hash: str) -> Non
 
 async def _merge_attachment_metadata(file_id: str, patch: dict[str, Any]) -> None:
     """Set the given metadata keys on an attachment row, leaving its other keys as they are."""
-    from framework.database.connection import get_database
 
-    db = await get_database()
+    db = await connection.get_database()
     if not await db.merge_attachment_metadata(file_id, patch):
         raise RuntimeError(f"Attachment metadata row not found or has no metadata: {file_id}")
 
@@ -1078,10 +1072,9 @@ async def search_attachment_files(
     Returns:
         List of matching attachment metadata
     """
-    from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
         attachments = await db.search_attachments(
             query=query,
             file_type=file_type if file_type else None,
@@ -1111,10 +1104,9 @@ async def search_attachment_page(
     tenant: str,
 ) -> tuple[list[dict[str, Any]], int]:
     """One page of matching attachments' metadata and the total match count, in a single database round trip."""
-    from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
         attachments, total = await db.search_attachments_page(
             query=query,
             file_type=file_type or None,
@@ -1167,10 +1159,9 @@ async def count_attachment_files(
     session: AsyncSession | None = None,
 ) -> int:
     """Count attachments using the same search and visibility filters."""
-    from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
         return await db.count_attachments(
             query=query,
             file_type=file_type if file_type else None,
@@ -1195,8 +1186,6 @@ async def _delete_attachment_data(
     content_hash = metadata.get("content_hash")
     derived_keys: list[str] = []
     if s3_key and s3_key.lower().endswith(".pptx"):
-        from framework.knowledge.sources.slide_deck import asset_key
-
         if not isinstance(content_hash, str):
             raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
         derived_keys.append(asset_key(s3_key, content_hash))
@@ -1228,7 +1217,6 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
     Returns:
         True if deleted successfully, False if not found
     """
-    from framework.database.connection import get_database
 
     normalized_file_id = _require_attachment_file_id(file_id)
     normalized_tenant = _require_tenant(tenant, action=f"delete attachment {normalized_file_id}")
@@ -1238,7 +1226,7 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
         if not metadata:
             return False
 
-        db = await get_database()
+        db = await connection.get_database()
         await _delete_attachment_data(
             normalized_file_id,
             metadata,
@@ -1262,8 +1250,7 @@ async def link_attachment_to_part(
     Also backfills conversation_id on the attachment when it was uploaded
     without one (universal uploads).
     """
-    from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
-        db = await get_database()
+        db = await connection.get_database()
         return await db.update_attachment_part(file_id, part_id, conversation_id)

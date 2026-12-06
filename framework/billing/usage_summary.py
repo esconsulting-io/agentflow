@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.billing.usage_rows import USAGE_ROWS_CTE
+from framework.database.connection import get_async_session
 
 USAGE_SUMMARY_PROJECTION_VERSION = 3
 
@@ -226,7 +227,6 @@ async def refresh_usage_summary_day(
 
 async def handle_usage_summary_daily(tenant_id: str, _config: dict) -> dict:
     """Existing tenant scheduler performs one bounded transaction per invocation."""
-    from framework.database.connection import get_async_session
 
     # Live-hour work runs first so a large historical backfill cannot starve it.
     async with get_async_session() as session:

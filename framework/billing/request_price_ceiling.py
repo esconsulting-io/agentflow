@@ -14,6 +14,9 @@ from typing import Any
 
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.budget.funder_authority import AuthorityUnavailable, usd_units
+from framework.llm import model_registry
+from framework.llm.image_generation import ImageGenerationOptions
+from framework.llm.model_registry import validate_image_generation_model_id
 from framework.llm.providers.operation_bounds import operation_quantity_bound
 
 
@@ -108,11 +111,7 @@ def estimate_image_reservation(snapshot: AttemptPriceSnapshot, quantities: Mappi
 
 
 def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
-    from framework.llm.image_generation import ImageGenerationOptions
-    from framework.llm.model_registry import (
-        get_model_spec,
-        validate_image_generation_model_id,
-    )
+    get_model_spec = model_registry.get_model_spec  # call-time lookup, so tests can patch it at its source
 
     model = request_params.get("model")
     if not isinstance(model, str):

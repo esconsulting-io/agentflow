@@ -30,7 +30,7 @@ def __getattr__(name: str):
         "ToolRequest",
         "ToolResponse",
     }:
-        from framework.models import core_models
+        from framework.models import core_models  # noqa: PLC0415  # LAYER-1: cycle via framework.models.core_models
 
         return getattr(core_models, name)
 
@@ -44,17 +44,17 @@ def __getattr__(name: str):
         "RetryStrategy",
         "VisualTreatment",
     }:
-        from framework.models import enums
+        from framework.models import enums  # noqa: PLC0415  # LAYER-1: cycle via framework.models.enums
 
         return getattr(enums, name)
 
     if name in {"Event", "EventType", "Executable", "ExecutionContext"}:
-        from framework.models import executable
+        from framework.models import executable  # noqa: PLC0415  # LAYER-1: cycle via framework.models.executable
 
         return getattr(executable, name)
 
     if name == "AgentConfig":
-        from framework.models import agent_models
+        from framework.models import agent_models  # noqa: PLC0415  # LAYER-1: cycle via framework.models.agent_models
 
         return getattr(agent_models, name)
 

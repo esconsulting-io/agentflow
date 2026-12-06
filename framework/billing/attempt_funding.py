@@ -8,7 +8,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.context import BudgetContext
 from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
+from framework.budget.principals import is_chat_bot_principal
 from framework.budget.run_budget import RunBudget
+from framework.identity.principal import parse_canonical_principal_id
 
 
 class AttemptFundingEvidence(BaseModel):
@@ -39,8 +41,6 @@ class AttemptFundingEvidence(BaseModel):
     def _validate_charged_principal(self) -> "AttemptFundingEvidence":
         if self.context is None or self.context.charged_principal_id is None:
             return self
-        from framework.budget.principals import is_chat_bot_principal
-        from framework.identity.principal import parse_canonical_principal_id
 
         charged = parse_canonical_principal_id(self.context.charged_principal_id)
         if (

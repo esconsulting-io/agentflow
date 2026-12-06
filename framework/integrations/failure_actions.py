@@ -11,6 +11,7 @@ from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.integrations.action_requests import offer_integrations
+from framework.integrations.attention import record_unattended_integration_attention
 from framework.integrations.directory import get_integration_directory
 from framework.integrations.failure_ledger import record_integration_failure
 from framework.logging.enhanced_logger import get_logger
@@ -92,8 +93,6 @@ async def integration_action_for_failure(error: ToolError, *, runtime: ToolRunti
             return None
         entries = entries[:3]
         if error.error_type == "MCP_INTERACTIVE_AUTH_REQUIRED":
-            from framework.integrations.attention import record_unattended_integration_attention
-
             await record_unattended_integration_attention(
                 principal=principal, runtime=runtime, entry_ids=[entry.entry_id for entry in entries]
             )

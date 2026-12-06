@@ -11,6 +11,7 @@ import sqlalchemy as sa
 
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.budget.funder_delivery import append_funder_outcome_in_session
 from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
 from framework.database.connection import get_current_tenant
 
@@ -198,7 +199,6 @@ async def transition_attempt_in_session(
         ),
         {"id": params["id"], "phase": phase, "payload": json.dumps(payload, allow_nan=False)},
     )
-    from framework.budget.funder_delivery import append_funder_outcome_in_session
 
     await append_funder_outcome_in_session(session, attempt_id=params["id"], phase=phase, payload=payload)
     return True

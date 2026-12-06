@@ -31,7 +31,9 @@ from config.settings import (
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
 )
+from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
+from framework.conversation_topics.runner import run as run_conversation_topics
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.connection import get_async_session, get_database
 from framework.extensions.contributions import (
@@ -39,8 +41,16 @@ from framework.extensions.contributions import (
     ExtensionScheduledJobContribution,
     extension_contribution_registry,
 )
+from framework.knowledge import system_kb_reindex_job
 from framework.logging.enhanced_logger import get_logger
+from framework.memory import maintenance_progress, sleep_time
+from framework.memory.maintenance_progress import MaintenanceReconciliation
+from framework.memory.sleep_time import sleep_time_enabled
+from framework.services import goal_continuation_reconciliation
+from framework.services.goal_service import GoalService
+from framework.services.prompt_composition_service import handle_prompt_composition
 from framework.services.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
+from framework.workers.funder_recovery_worker import register_funder_handlers
 from framework.workers.provider_cost_reconciliation import (
     JOB_TYPE as PROVIDER_COST_JOB_TYPE,
     configured_scopes,
@@ -275,9 +285,7 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
     if not isinstance(force_rebuild, bool):
         raise ValueError(f"force_rebuild must be a boolean, got {force_rebuild!r}")
 
-    from framework.knowledge.system_kb_reindex_job import enqueue_system_kb_reindex
-
-    submission = await enqueue_system_kb_reindex(tenant_id=tenant_id, force_rebuild=force_rebuild)
+    submission = await system_kb_reindex_job.enqueue_system_kb_reindex(tenant_id=tenant_id, force_rebuild=force_rebuild)
     logger.info(
         "System KB scheduled reindex queued",
         event="system_kb_reindex.queued",
@@ -304,15 +312,15 @@ async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, An
     scan slot, and a claimed operation is left to reconciliation rather than stolen. One statement per tick, capped
     at ``scan_limit`` rows regardless of tenant size.
     """
-    from framework.memory.maintenance_progress import select_pending_maintenance
-    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_maintenance_recovery, sleep_time_enabled
 
     if not config_settings.AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
         return {"scheduled": 0}
 
     scan_limit = _positive_int_config(config, "scan_limit", SLEEP_TIME_RECOVERY_SCAN_LIMIT)
-    pending = await select_pending_maintenance(settle_delay_seconds=CREATION_DELAY_SECONDS, limit=scan_limit)
-    schedule_maintenance_recovery(tenant_id, pending)
+    pending = await maintenance_progress.select_pending_maintenance(
+        settle_delay_seconds=sleep_time.CREATION_DELAY_SECONDS, limit=scan_limit
+    )
+    sleep_time.schedule_maintenance_recovery(tenant_id, pending)
     logger.info(
         f"sleep_time_memory_recovery scheduled {len(pending)} pending conversation(s) for tenant {tenant_id}",
         event="sleep_time.recovery_scan",
@@ -328,11 +336,10 @@ async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: d
     never to have dispatched, and it can only complete an interval whose provider call is shown to have settled.
     Gated by ``AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED``, which defaults to false.
     """
-    from framework.memory.maintenance_progress import MaintenanceReconciliation, reconcile_maintenance_claims
 
     if not config_settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED:
         return MaintenanceReconciliation().to_result()
-    report = await reconcile_maintenance_claims(
+    report = await maintenance_progress.reconcile_maintenance_claims(
         tenant_id,
         batch_limit=_positive_int_config(config, "batch_limit", MAINTENANCE_RECONCILIATION_BATCH_LIMIT),
         completion_limit=_positive_int_config(config, "completion_limit", MAINTENANCE_RECONCILIATION_COMPLETION_LIMIT),
@@ -347,11 +354,9 @@ async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: d
 
 async def handle_goal_reconciliation(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     """Run one bounded sweep under the scheduler's tenant-scoped occurrence claim."""
-    from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
-    from framework.services.goal_service import GoalService
 
     repaired = await GoalService.repair_legacy_goal_transition_events()
-    result = await reconcile_stale_goal_continuations()
+    result = await goal_continuation_reconciliation.reconcile_stale_goal_continuations()
     return {
         "scanned": result.scanned,
         "closed": result.closed,
@@ -364,10 +369,6 @@ async def handle_goal_reconciliation(_tenant_id: str, _config: dict[str, Any]) -
 
 def register_all_handlers() -> None:
     """Register the built-in, funder and extension scheduled job handlers with the scheduled job worker."""
-    from framework.billing.usage_summary import handle_usage_summary_daily
-    from framework.conversation_topics.runner import run as run_conversation_topics
-    from framework.services.prompt_composition_service import handle_prompt_composition
-    from framework.workers.funder_recovery_worker import register_funder_handlers
 
     extension_jobs = _extension_scheduled_jobs()
     register_job_handler(CONVERSATION_TOPICS_JOB_TYPE, run_conversation_topics)

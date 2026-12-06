@@ -55,7 +55,9 @@ async def resolve_web_search_provider(selected: str | None, *, tenant_id: str | 
     """
     # Imported here: tenant_config_service imports this module for validation, and availability's import graph
     # reaches tenant_config_service.
-    from framework.integrations.availability import get_integration_availability
+    from framework.integrations.availability import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.availability
+        get_integration_availability,
+    )
 
     if selected is not None:
         if not (await get_integration_availability(selected, tenant_id=tenant_id)).configured:

@@ -320,7 +320,9 @@ async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None
 
 async def _warn_catalog_drift(tenant_id: str) -> None:
     """Emit one WARN + counter when catalog job types are missing or inactive."""
-    from framework.services.scheduled_job_service import find_catalog_drift
+    from framework.services.scheduled_job_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.scheduled_job_service
+        find_catalog_drift,
+    )
 
     try:
         drift = await find_catalog_drift(tenant_id)

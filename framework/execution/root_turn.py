@@ -34,6 +34,7 @@ from framework.services.conversation_root_turn_service import (
     release_root_turn,
     renew_root_turn,
 )
+from framework.services.conversation_service import ConversationService
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()
@@ -226,8 +227,6 @@ async def hold_root_turn(
     heartbeat = asyncio.create_task(_renew_lease(lease, legacy_key), name=f"root_turn_renew_{conversation_id}")
     try:
         if grant.replaced_expired_owner:
-            from framework.services.conversation_service import ConversationService
-
             await ConversationService.reap_orphaned_runs(conversation_id)
         lease.check()
         yield lease

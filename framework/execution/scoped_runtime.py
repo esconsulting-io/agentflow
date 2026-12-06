@@ -11,10 +11,12 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
+from framework.context import tool_context
 from framework.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     combine_runtime_model_policy_overlays,
 )
+from framework.extensions import contributions
 from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.registry import is_builtin_provider
@@ -133,7 +135,10 @@ def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: Any) -> Mem
 
 def validate_runtime_effective_config(effective_config: dict[str, Any]) -> dict[str, Any]:
     """Validate settings embedded in a signed runtime effective config."""
-    from framework.services.settings_service import SETTINGS_SECTION_MODELS, SettingsPatch
+    from framework.services.settings_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.settings_service
+        SETTINGS_SECTION_MODELS,
+        SettingsPatch,
+    )
 
     normalized_config = _migrate_legacy_scoped_show_reasoning(effective_config)
     misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & normalized_config.keys())
@@ -200,16 +205,14 @@ def capture_runtime_model_policy_overlay(
 
 def capture_current_runtime_model_policy_overlay() -> RuntimeModelPolicyOverlay | None:
     """Capture the authenticated request policy plus any inherited queued-job policy."""
-    from framework.context.tool_context import get_auth_principal
 
-    return capture_runtime_model_policy_overlay(get_auth_principal())
+    return capture_runtime_model_policy_overlay(tool_context.get_auth_principal())
 
 
 def runtime_model_policy_overlay(principal: Any) -> RuntimeModelPolicyOverlay | None:
     """Snapshot request-scoped model availability without retaining principal credentials."""
-    from framework.context.tool_context import get_auth_principal
 
-    active_principal = get_auth_principal()
+    active_principal = tool_context.get_auth_principal()
     if principal is None:
         principal = active_principal
     projection = combine_runtime_model_policy_overlays(
@@ -482,11 +485,12 @@ def runtime_resource_is_enabled(
     explicit deny-all projection. Direct-ID consumers cannot rely only on
     sparse decisions because a valid empty projection has no per-resource row.
     """
-    from framework.agents.access import can_access_admin_agents
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
+        can_access_admin_agents,
+    )
 
     normalized_type = _normalize_resource_type(resource_type)
-    policy = extension_contribution_registry.resource_policy(normalized_type, resource_name)
+    policy = contributions.extension_contribution_registry.resource_policy(normalized_type, resource_name)
     if policy is not None and policy.admin_only and not can_access_admin_agents(principal):
         return False
     decisions = runtime_resource_decisions(principal)
@@ -601,12 +605,13 @@ def executable_is_enabled_by_runtime_decisions(
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
     if role_value in {"agent", "sub_agent"}:
-        from framework.agents.access import agent_is_accessible
-        from framework.context.tool_context import get_auth_principal
+        from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
+            agent_is_accessible,
+        )
 
         if not executable.config.available:
             return False
-        if not agent_is_accessible(resource_name, get_auth_principal()):
+        if not agent_is_accessible(resource_name, tool_context.get_auth_principal()):
             return False
     resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(

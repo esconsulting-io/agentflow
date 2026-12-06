@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 
 CHILD_NOTICE_RESULT_KEY = "_child_notice_result"
 
@@ -34,7 +35,6 @@ class ChildNoticeResult(BaseModel):
         return message
 
     def render(self, prompt: str) -> str:
-        from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 
         return (
             prompt

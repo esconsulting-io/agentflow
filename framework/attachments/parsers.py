@@ -31,6 +31,7 @@ from framework.document_parsing.text_readers import (
     _parse_text_file as _parse_text_file,
     _read_bounded_preview_chunk as _read_bounded_preview_chunk,
 )
+from framework.knowledge.sources import docx as docx_source, pptx as pptx_source, xlsx as xlsx_source
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.vision.analyzer import VisionAnalysisError, VisionAnalyzer
@@ -151,9 +152,7 @@ class DocxParser:
 
     async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
         try:
-            from framework.knowledge.sources.docx import read_docx
-
-            raw_text, _ = await read_docx(file_path)
+            raw_text, _ = await docx_source.read_docx(file_path)
             return preview_full_document({"text": raw_text, "structured": None, "summary": "DOCX document"}, max_length)
         except (OSError, ValueError) as e:
             raise AttachmentParseError(f"Could not read DOCX file: {e}") from e
@@ -169,9 +168,8 @@ class PowerPointParser:
     """Use the KB reader so chat previews and full source reads agree."""
 
     async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
-        from framework.knowledge.sources.pptx import read_powerpoint
 
-        text, metadata = await read_powerpoint(file_path)
+        text, metadata = await pptx_source.read_powerpoint(file_path)
         slide_count = metadata["slide_count"]
         return preview_full_document(
             {
@@ -195,9 +193,7 @@ class ExcelParser:
     async def _parse(self, file_path: str, *, full: bool) -> dict[str, Any]:
         try:
             if full:
-                from framework.knowledge.sources.xlsx import read_excel
-
-                text, metadata = await read_excel(file_path, max_rows=None)
+                text, metadata = await xlsx_source.read_excel(file_path, max_rows=None)
                 return {
                     "text": text,
                     "structured": {"sheets": metadata["sheet_names"]},

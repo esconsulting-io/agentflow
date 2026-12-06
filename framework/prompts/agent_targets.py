@@ -60,7 +60,9 @@ def prompt_block_targets_runtime_agent(
     if getattr(reg, "block_type", None) == "dynamic":
         if not getattr(reg, "configurable", False):
             return False
-        from framework.agents.agent_factory import AgentFactory
+        from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
+            AgentFactory,
+        )
 
         AgentFactory.ensure_implementations_registered()
         return not AgentFactory.is_registered(agent_name)

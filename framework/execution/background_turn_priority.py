@@ -39,7 +39,9 @@ async def yield_to_foreground(*, call_id: str) -> None:
     turn = _background_turn.get()
     if turn is None or turn.root_call_id != call_id:
         return
-    from framework.services.conversation_service import ConversationService
+    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
+        ConversationService,
+    )
 
     if await ConversationService.has_active_foreground_run(turn.conversation_id):
         raise BackgroundTurnDeferred("Background turn deferred for an admitted foreground run")

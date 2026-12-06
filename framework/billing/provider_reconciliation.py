@@ -149,7 +149,7 @@ async def compare_day(
         raise ValueError("Supply a completed UTC billing day")
     readers = {"openai": openai_project_cost, "anthropic": anthropic_workspace_cost}
     if provider == "bedrock":
-        import boto3
+        import boto3  # noqa: PLC0415  # LAYER-1: boto3 loads only for AWS cost reconciliation
 
         def read_cost():
             with closing(boto3.client("ce", region_name="us-east-1")) as cost_client:

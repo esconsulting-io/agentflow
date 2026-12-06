@@ -19,6 +19,8 @@ import uuid
 
 from config import environment as envvars
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
+from framework.agents.display_name import resolve_tool_display_name
+from framework.artifacts.child_drafts import current_artifact_authoring_scope
 from framework.billing.execution_charges import canonical_decimal
 from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
@@ -28,16 +30,22 @@ from framework.exceptions import FrameworkError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
+from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.saved_agent_definition import SavedAgentDefinition
+from framework.observability import llmobs, tracing
+from framework.observability.llmobs import build_llmobs_context_tags, mark_llmobs_span_error
+from framework.observability.metrics import MetricsClient
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text, redact_value
+from framework.services import outbox_service
 from framework.services.agent_chat_error_classifier import (
     STRUCTURED_ERROR_INFO_KEYS,
     classify_agent_chat_error,
     error_part_extra_metadata,
 )
+from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 from framework.services.execution_contract import (
     TERMINAL_DETAIL_KEYS,
     build_terminal_agent_text_part_id,
@@ -425,7 +433,9 @@ async def reserve_owned_seq_block(conversation_id: str) -> tuple[int, int]:
     Returns ``(start, end)``; the run passes ``initial_seq`` inside the block
     and ``seq_block_end=end`` so every seq it emits is one it owns.
     """
-    from framework.services.conversation_service import ConversationService
+    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
+        ConversationService,
+    )
 
     block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
     start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
@@ -444,7 +454,9 @@ async def adopt_owned_seq_block(context: ExecutionContext, *, child_block_size: 
     reserve a later block; a context already writing from a later block keeps
     it, because moving back would order its next rows before rows it wrote.
     """
-    from framework.services.conversation_service import ConversationService
+    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
+        ConversationService,
+    )
 
     if not context.conversation_id:
         raise ValueError("adopt_owned_seq_block requires a conversation_id")
@@ -471,7 +483,9 @@ async def ensure_owned_seq_capacity(context: ExecutionContext) -> None:
     """
     if context.conversation_id is None or context.seq_block_end is None:
         return
-    from framework.services.conversation_service import ConversationService
+    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
+        ConversationService,
+    )
 
     reserve = max(1, ConversationService.DEFAULT_SEQ_BLOCK_SIZE // 2)
     if context.seq_block_end - context.seq_counter >= reserve:
@@ -538,7 +552,6 @@ class ExecutionMetrics:
 
 
 def _delegated_artifact_scope() -> bool:
-    from framework.artifacts.child_drafts import current_artifact_authoring_scope
 
     scope = current_artifact_authoring_scope()
     return scope is not None and scope.delegated
@@ -739,7 +752,6 @@ class Executable(ABC):
         if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
             # The agents package imports Executable, so load its resolver only
             # after module initialization to avoid an import cycle.
-            from framework.agents.display_name import resolve_tool_display_name
 
             return resolve_tool_display_name(name=self.name, decorator_label=label)
         return label or self.name
@@ -910,7 +922,9 @@ class Executable(ABC):
         ):
             context.metadata = context.metadata.with_content_type("markdown")
         context.metadata = self._metadata_with_contract_fields(context.metadata)
-        from framework.agents.trace_phases import queue_trace_phase_persistence
+        from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
+            queue_trace_phase_persistence,
+        )
 
         execution_setup_phase = None
         execution_start_event = None
@@ -938,7 +952,9 @@ class Executable(ABC):
         if parent_call_id is not None and (
             self.role == ExecutionType.SUB_AGENT or (self.role == ExecutionType.TOOL and context.persist_trace_phases)
         ):
-            from framework.agents.trace_phases import TracePhase
+            from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
+                TracePhase,
+            )
 
             execution_setup_phase = TracePhase.start(context, "prepare_execution", "Prepare execution")
             if execution_started_at is not None:
@@ -1007,15 +1023,6 @@ class Executable(ABC):
         finalization_start_seq: int | None = None
 
         # Function-local imports keep the executable module lightweight during startup.
-        from framework.execution.runtime_context import RuntimeContext
-        from framework.observability.llmobs import (
-            annotate_llmobs_span,
-            build_llmobs_context_tags,
-            mark_llmobs_span_error,
-            start_llmobs_span,
-        )
-        from framework.observability.metrics import MetricsClient
-        from framework.observability.tracing import start_span
 
         trace_span: Any | None = None
 
@@ -1049,7 +1056,7 @@ class Executable(ABC):
                 request_context=request_context,
             )
 
-            trace_context = start_span(
+            trace_context = tracing.start_span(
                 f"{self.role.value}.execute",
                 resource=self.name,
                 tags={
@@ -1064,7 +1071,7 @@ class Executable(ABC):
 
             if context.parent_call_id is None:
                 llmobs_kind = "workflow" if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) else "tool"
-                llmobs_handle = start_llmobs_span(
+                llmobs_handle = llmobs.start_llmobs_span(
                     llmobs_kind,
                     name=self.name,
                     ml_app=envvars.DD_LLMOBS_ML_APP.get() or envvars.DD_SERVICE.get() or self.name,
@@ -1359,7 +1366,9 @@ class Executable(ABC):
 
         except asyncio.CancelledError:
             # Preserve cooperative cancellation semantics end-to-end.
-            from framework.services.foreground_continuations import preserve_interrupted_foreground_join
+            from framework.services.foreground_continuations import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.foreground_continuations
+                preserve_interrupted_foreground_join,
+            )
 
             if await preserve_interrupted_foreground_join(context):
                 success = False
@@ -1559,7 +1568,7 @@ class Executable(ABC):
                         error_message=terminal_error_message,
                     )
                 with contextlib.suppress(Exception):
-                    annotate_llmobs_span(
+                    llmobs.annotate_llmobs_span(
                         span=llmobs_handle.span,
                         output_data=llmobs_output,
                         metrics={"duration_ms": duration * 1000},
@@ -1631,7 +1640,9 @@ class Executable(ABC):
                 # execution_metrics row. Keep this fallback here, where the
                 # terminal outcome is known, and only use it when the body did
                 # not publish a finalizer so normal runs cannot double-write.
-                from framework.services.execution_service import ExecutionService
+                from framework.services.execution_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.execution_service
+                    ExecutionService,
+                )
 
                 llm_metrics = context.get_llm_metrics()
                 custom_metrics = dict(context.get_custom_metrics() or {})
@@ -1709,7 +1720,7 @@ class Executable(ABC):
                 and finalization_completed_at is not None
                 and (self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) or context.persist_trace_phases)
             ):
-                from framework.agents.trace_phases import (
+                from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
                     TracePhase,
                     completed_phase_events,
                     persist_trace_phase_completion,
@@ -1798,15 +1809,15 @@ class Executable(ABC):
             or _has_durable_assistant_message_state(context)
         ):
             return
-        from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
-        from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-        from framework.services.outbox_service import enqueue_outbox
+        from framework.services.outbox_handlers import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.outbox_handlers
+            HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+        )
 
         # Stable across an uncertain commit/replay; ordinary response parts remain untouched.
         part_id = build_terminal_agent_text_part_id(context.conversation_id, context.call_id, status)
         try:
             await ensure_owned_seq_capacity(context)
-            await enqueue_outbox(
+            await outbox_service.enqueue_outbox(
                 HANDLER_RECORD_AGENT_TEXT_SEGMENT,
                 {
                     "conversation_id": context.conversation_id,

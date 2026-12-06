@@ -50,7 +50,9 @@ def effective_memory_policy(
     The request override replaces the agent's policy; the result is bounded by the principal's scoped maximum.
     With memory off for the run, nothing is recalled or injected.
     """
-    from framework.execution.scoped_runtime import constrain_runtime_memory_policy
+    from framework.execution.scoped_runtime import (  # noqa: PLC0415  # LAYER-1: cycle via framework.execution.scoped_runtime
+        constrain_runtime_memory_policy,
+    )
 
     if not memory_enabled:
         return _MEMORY_OFF_POLICY

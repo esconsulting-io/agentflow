@@ -24,7 +24,9 @@ class RuntimeScopeSnapshot:
         if principal is None:
             return None
         provider = principal.runtime_provider
-        from framework.execution.runtime_partition import verified_scope_path
+        from framework.execution.runtime_partition import (  # noqa: PLC0415  # LAYER-1: cycle via framework.execution.runtime_partition
+            verified_scope_path,
+        )
 
         selected_path = verified_scope_path(principal)
         scope_path = tuple(
@@ -107,6 +109,8 @@ def require_runtime_scope_snapshot(payload: Mapping[str, Any], *, owner: str) ->
 
 def capture_current_runtime_scope_snapshot() -> RuntimeScopeSnapshot | None:
     """Capture the authenticated request or inherited worker scope for a new queued job."""
-    from framework.context.tool_context import get_auth_principal
+    from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: cycle via framework.context.tool_context
+        get_auth_principal,
+    )
 
     return RuntimeScopeSnapshot.capture(get_auth_principal())

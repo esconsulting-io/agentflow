@@ -38,12 +38,30 @@ from framework.batch.processor import (
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
 from framework.database.errors import DatabaseBusyError
+from framework.decisions.jobs import process_decision_job
 from framework.evals.run_job import evaluation_run_job_processor
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
+from framework.knowledge import system_kb_reindex_job
+from framework.knowledge.kb_object_purge import process_kb_object_purge_job
+from framework.knowledge.kb_purge import process_kb_purge_job
+from framework.knowledge.legacy_extraction_backfill import process_legacy_extraction_job
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.reembed_job import process_memory_reembed_job
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
+from framework.services import agent_lab_recommendation_jobs, approval_dispatch_waits
+from framework.services.agent_lab_dispatch_jobs import lab_lane_job_processor
+from framework.services.evaluation_run_service import EvaluationRunService
+from framework.services.foreground_approvals import (
+    foreground_approval_processor,
+    reconcile_foreground_approval_lifecycle,
+)
+from framework.services.foreground_continuations import foreground_continuation_processor
+from framework.services.goal_wait_setup import process_goal_wait_setup_job
 from framework.services.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
+from framework.services.slide_deck_jobs import process_slide_deck_job
+from framework.slack.jobs import process_slack_turn_job
+from framework.teams.jobs import process_teams_turn_job
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
@@ -360,13 +378,9 @@ class BatchJobWorker:
                 settings.AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED
                 or settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED
             ):
-                from framework.services.approval_dispatch_waits import queue_resolved_dispatch_waits
-
-                await queue_resolved_dispatch_waits()
+                await approval_dispatch_waits.queue_resolved_dispatch_waits()
 
             if settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED:
-                from framework.services.foreground_approvals import reconcile_foreground_approval_lifecycle
-
                 await reconcile_foreground_approval_lifecycle()
 
             submitted_claims = await claim_submitted_provider_jobs(tenant_id=self.tenant)
@@ -418,7 +432,6 @@ class BatchJobWorker:
             raise ValueError("An evaluation_run job requires config.run_id")
 
         async def fail_evaluation_run(error: str) -> bool:
-            from framework.services.evaluation_run_service import EvaluationRunService
 
             return await EvaluationRunService.fail_run(
                 run_id=run_id,
@@ -440,20 +453,14 @@ class BatchJobWorker:
         job_id: str = job["id"]
         user_id: str | None = job["created_by_user_id"]
         if operation == "kb_legacy_extraction":
-            from framework.knowledge.legacy_extraction_backfill import process_legacy_extraction_job
-
             return lambda: process_legacy_extraction_job(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant
             )
         if operation == "kb_object_purge":
-            from framework.knowledge.kb_object_purge import process_kb_object_purge_job
-
             return lambda: process_kb_object_purge_job(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant
             )
         if operation == "kb_purge":
-            from framework.knowledge.kb_purge import process_kb_purge_job
-
             return lambda: process_kb_purge_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
         if operation == "kb_ingest":
             return lambda: process_kb_ingest_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
@@ -465,51 +472,35 @@ class BatchJobWorker:
                 operation=operation,
             )
         if operation == "system_kb_reindex":
-            from framework.knowledge.system_kb_reindex_job import process_system_kb_reindex_job
-
-            return lambda: process_system_kb_reindex_job(
+            return lambda: system_kb_reindex_job.process_system_kb_reindex_job(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant
             )
         if operation == "memory_reembed":
-            from framework.memory.reembed_job import process_memory_reembed_job
-
             return lambda: process_memory_reembed_job(job_id=job_id, tenant_id=self.tenant)
         if operation == "slide_deck_prepare":
-            from framework.services.slide_deck_jobs import process_slide_deck_job
-
             return lambda: process_slide_deck_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
         if operation == "agent_lab_lane":
-            from framework.services.agent_lab_dispatch_jobs import lab_lane_job_processor
-
             process_agent_lab_lane_job = lab_lane_job_processor()
 
             return lambda: process_agent_lab_lane_job(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
             )
         if operation == "goal_wait_setup":
-            from framework.services.goal_wait_setup import process_goal_wait_setup_job
-
             return lambda: process_goal_wait_setup_job(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
             )
         if operation == "foreground_approval":
-            from framework.services.foreground_approvals import foreground_approval_processor
-
             processor = foreground_approval_processor()
             return lambda: processor(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
             )
         if operation == "foreground_continuation":
-            from framework.services.foreground_continuations import foreground_continuation_processor
-
             processor = foreground_continuation_processor()
             return lambda: processor(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
             )
         if operation == "agent_lab_recommendation":
-            from framework.services.agent_lab_recommendation_jobs import process_agent_lab_recommendation_job
-
-            return lambda: process_agent_lab_recommendation_job(
+            return lambda: agent_lab_recommendation_jobs.process_agent_lab_recommendation_job(
                 job_id=job_id,
                 request_payload=request_payload,
                 tenant_id=self.tenant,
@@ -525,18 +516,12 @@ class BatchJobWorker:
                 user_id=user_id,
             )
         if operation == "decision":
-            from framework.decisions.jobs import process_decision_job
-
             return lambda: process_decision_job(job_id, request_payload, self.tenant, user_id)
         if operation == "teams_turn":
-            from framework.teams.jobs import process_teams_turn_job
-
             teams_payload = dict(request_payload)
             teams_payload.pop("runtime_scope_snapshot", None)
             return lambda: process_teams_turn_job(job_id=job_id, tenant_id=self.tenant, request_payload=teams_payload)
         if operation == "slack_turn":
-            from framework.slack.jobs import process_slack_turn_job
-
             slack_request_payload = dict(request_payload)
             slack_request_payload.pop("runtime_scope_snapshot", None)
             return lambda: process_slack_turn_job(

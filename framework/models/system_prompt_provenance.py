@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.extensions import registry
+
 
 class PromptComponentProvenance(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -52,7 +54,6 @@ def system_prompt_provenance(
     memory_access_sha256: str | None = None,
     response_preferences_sha256: str | None = None,
 ) -> SystemPromptProvenance:
-    from framework.extensions.registry import extension_registry
 
     try:
         core_version = version("agentflow-backend")
@@ -64,5 +65,5 @@ def system_prompt_provenance(
         response_preferences_sha256=response_preferences_sha256,
         components=tuple(components),
         core_version=core_version,
-        extensions={loaded.descriptor.id: loaded.descriptor.version for loaded in extension_registry.list()},
+        extensions={loaded.descriptor.id: loaded.descriptor.version for loaded in registry.extension_registry.list()},
     )
