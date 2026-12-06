@@ -17,7 +17,7 @@ def oauth_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_ISSUER", AUTH0_ISSUER)
     monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_CLIENT_ID", "auth0-client")
     monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_CLIENT_SECRET", "auth0-secret")
-    monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_AUDIENCE", "https://api.syncly.test")
+    monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_AUDIENCE", "https://api.example.test")
     monkeypatch.setattr(settings, "AGENT_MCP_ALLOWED_REDIRECT_URIS", CLAUDE_CALLBACK)
     monkeypatch.setattr(settings, "AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS", 900)
     monkeypatch.setattr(settings, "AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS", 3600)

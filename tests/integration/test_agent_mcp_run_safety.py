@@ -250,7 +250,7 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
         "AGENT_MCP_AUTH0_ISSUER": auth0_issuer,
         "AGENT_MCP_AUTH0_CLIENT_ID": "auth0-client",
         "AGENT_MCP_AUTH0_CLIENT_SECRET": "auth0-secret",
-        "AGENT_MCP_AUTH0_AUDIENCE": "https://api.syncly.test",
+        "AGENT_MCP_AUTH0_AUDIENCE": "https://api.example.test",
     }.items():
         monkeypatch.setattr(settings, name, value)
     code, refresh_token = new_opaque_token(grant.tenant), new_opaque_token(grant.tenant)

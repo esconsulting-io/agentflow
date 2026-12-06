@@ -167,7 +167,7 @@ def test_wire_grants_accept_only_typed_reasons_consistent_with_availability() ->
     def payload(capability: dict[str, object]) -> dict[str, object]:
         return {
             "grants": [
-                {"providerId": "slack", "scope": "user", "ownerPlatform": "syncly", "capabilities": [capability]}
+                {"providerId": "slack", "scope": "user", "ownerPlatform": "host-app", "capabilities": [capability]}
             ]
         }
 

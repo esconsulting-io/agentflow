@@ -1337,15 +1337,15 @@ async def test_usage_metrics_excludes_cancelled_calls_from_failure_and_success_r
 async def test_usage_metrics_by_agent_preserves_explicit_request_agent_and_conversation_ownership(authed_client):
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     main_agent_id = "usage_metrics_agent_main"
-    snowflake_agent_id = "usage_metrics_agent_snowflake"
-    conversation_id = "usage_metrics_conv_snowflake"
+    warehouse_agent_id = "usage_metrics_agent_warehouse"
+    conversation_id = "usage_metrics_conv_warehouse"
 
     await _insert_agent(agent_id=main_agent_id, agent_name="Usage Metrics MainAgent")
-    await _insert_agent(agent_id=snowflake_agent_id, agent_name="Usage Metrics SnowflakeAgent")
+    await _insert_agent(agent_id=warehouse_agent_id, agent_name="Usage Metrics WarehouseAgent")
     await _insert_conversation(
         conversation_id=conversation_id,
         user_id=canonical_test_user_id("auth0|alice"),
-        agent_id=snowflake_agent_id,
+        agent_id=warehouse_agent_id,
         created_at=now,
     )
     await _insert_event(
@@ -1373,12 +1373,12 @@ async def test_usage_metrics_by_agent_preserves_explicit_request_agent_and_conve
 
     assert resp.status_code == 200, resp.text
     by_agent = {row["agent_id"]: row for row in resp.json()["by_agent"]}
-    assert snowflake_agent_id in by_agent
+    assert warehouse_agent_id in by_agent
     assert main_agent_id in by_agent
-    assert by_agent[snowflake_agent_id]["agent_name"] == "Usage Metrics SnowflakeAgent"
-    assert by_agent[snowflake_agent_id]["requests"] == 0
-    assert by_agent[snowflake_agent_id]["conversations"] == 1
-    assert by_agent[snowflake_agent_id]["tool_calls"] == 1
+    assert by_agent[warehouse_agent_id]["agent_name"] == "Usage Metrics WarehouseAgent"
+    assert by_agent[warehouse_agent_id]["requests"] == 0
+    assert by_agent[warehouse_agent_id]["conversations"] == 1
+    assert by_agent[warehouse_agent_id]["tool_calls"] == 1
     assert by_agent[main_agent_id]["requests"] == 1
     assert by_agent[main_agent_id]["conversations"] == 0
     assert by_agent[main_agent_id]["tool_calls"] == 0

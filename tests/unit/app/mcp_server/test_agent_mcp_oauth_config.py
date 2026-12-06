@@ -16,9 +16,9 @@ def test_unscoped_installation_loads() -> None:
     ("name", "value"),
     [
         ("RUNTIME_SCOPE_PARTITIONING_ENABLED", True),
-        ("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "xplor"),
-        ("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "xplor"),
-        ("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor"),
+        ("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "provider-a"),
+        ("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "provider-a"),
+        ("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "provider-a"),
     ],
 )
 def test_scoped_installations_fail_closed_at_startup(monkeypatch: pytest.MonkeyPatch, name: str, value: object) -> None:

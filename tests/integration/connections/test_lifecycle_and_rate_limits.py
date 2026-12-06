@@ -38,7 +38,7 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.environ["TENANT"]
 EMPTY_ATTENTION = {"count": 0, "items": [], "integration_items": [], "integration_has_more": False}
 
 

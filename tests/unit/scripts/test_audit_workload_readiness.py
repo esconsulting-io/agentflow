@@ -32,7 +32,7 @@ def test_require_empty_fails_on_each_replayable_workload_class() -> None:
     failures = audit.audit_failures(
         [report],
         require_openrouter=True,
-        native_integration_id="snowflake",
+        native_integration_id="provider-a",
         backlog_policy="require-empty",
     )
 
@@ -47,7 +47,7 @@ def test_reviewed_backlog_is_reported_without_blocking(policy: audit.BacklogPoli
         audit.audit_failures(
             [report],
             require_openrouter=True,
-            native_integration_id="snowflake",
+            native_integration_id="provider-a",
             backlog_policy=policy,
         )
         == []
@@ -58,13 +58,13 @@ def test_missing_openrouter_and_failed_configured_native_integration_block() -> 
     failures = audit.audit_failures(
         [_report(openrouter_configured=False, native_integration_ok=False)],
         require_openrouter=True,
-        native_integration_id="snowflake",
+        native_integration_id="provider-a",
         backlog_policy="report-only",
     )
 
     assert failures == [
         "tenant-a: no approved OpenRouter credential is resolvable",
-        "tenant-a: configured snowflake authentication failed",
+        "tenant-a: configured provider-a authentication failed",
     ]
 
 
@@ -75,7 +75,7 @@ def test_unconfigured_native_integration_is_not_treated_as_broken() -> None:
         audit.audit_failures(
             [report],
             require_openrouter=False,
-            native_integration_id="snowflake",
+            native_integration_id="provider-a",
             backlog_policy="report-only",
         )
         == []
@@ -107,7 +107,7 @@ async def test_audit_tenant_uses_one_backlog_query_and_tests_only_configured_int
     report = await audit.audit_tenant(
         "tenant-a",
         require_openrouter=True,
-        native_integration_id="snowflake",
+        native_integration_id="provider-a",
     )
 
     llm_service.get_api_key.assert_awaited_once_with("tenant-a", "openrouter")
@@ -142,7 +142,7 @@ async def test_audit_tenant_skips_native_connection_test_when_not_configured(mon
         ),
     )
 
-    await audit.audit_tenant("tenant-a", require_openrouter=False, native_integration_id="snowflake")
+    await audit.audit_tenant("tenant-a", require_openrouter=False, native_integration_id="provider-a")
 
     provisioner.test_connection.assert_not_awaited()
 
@@ -157,11 +157,11 @@ async def test_audit_workloads_disposes_database_pools_after_every_tenant_attemp
         await audit.audit_workloads(
             tenants=["tenant-a", "tenant-b"],
             require_openrouter=True,
-            native_integration_id="snowflake",
+            native_integration_id="provider-a",
         )
 
     assert audit_tenant.await_args_list == [
-        call("tenant-a", require_openrouter=True, native_integration_id="snowflake"),
-        call("tenant-b", require_openrouter=True, native_integration_id="snowflake"),
+        call("tenant-a", require_openrouter=True, native_integration_id="provider-a"),
+        call("tenant-b", require_openrouter=True, native_integration_id="provider-a"),
     ]
     assert close_database.await_count == 2

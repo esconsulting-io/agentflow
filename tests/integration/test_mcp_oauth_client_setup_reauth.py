@@ -35,7 +35,7 @@ from framework.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.environ["TENANT"]
 ISSUER = "https://auth.client-setup.example.com"
 CREDENTIAL_STATUSES = ("active", "pending_projection", "needs_reauth", "disabled")
 

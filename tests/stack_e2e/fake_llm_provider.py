@@ -3,8 +3,7 @@
 The stack started by ``scripts/stack_e2e.sh`` points the core API and worker at
 this server instead of OpenAI (Responses and Chat Completions APIs) and
 Anthropic (Messages API), so
-nothing leaves the host and nothing is billed. Adapted from Syncly's
-``snc-spa`` ``e2e/evals/fake_llm_provider.py``.
+nothing leaves the host and nothing is billed.
 
 Replies are deterministic:
 

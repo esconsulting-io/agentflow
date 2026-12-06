@@ -48,7 +48,7 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.environ["TENANT"]
 
 
 @pytest.fixture(autouse=True)

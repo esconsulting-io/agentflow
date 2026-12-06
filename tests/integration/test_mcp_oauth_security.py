@@ -36,7 +36,7 @@ from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.environ["TENANT"]
 ORIGIN = "https://provider.oauth-security.example.com"
 ENDPOINT = ORIGIN + "/mcp"
 CALLBACK = "https://agentflow.oauth-security.example.com/api/v1/mcp/oauth/callback"

@@ -119,7 +119,7 @@ async def test_managed_pdf_budget_failure_records_and_logs_the_safe_reason(regio
         file_sources={str(path): SourceFileInput(document_id="guide", object_key="guide.pdf", source_file="guide.pdf")},
         chunking_overrides=ChunkingOverrides(chunk_size=4000, overlap=0.15),
         image_text=PdfRegionImageTextConfig(model="openai/gpt-5.4-mini", max_regions=2),
-        tenant_id="syncly",
+        tenant_id="tenant-a",
     )
     target = file_source.logger.logger
     target.addHandler(caplog.handler)

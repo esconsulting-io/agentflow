@@ -46,7 +46,7 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.environ["TENANT"]
 PROVIDER_IDS = ("google_drive", "github", "notion")
 PROVIDER_SETTINGS = {
     "CONNECTIONS_GOOGLE_DRIVE_CLIENT_ID": "drive-client.apps.googleusercontent.com",

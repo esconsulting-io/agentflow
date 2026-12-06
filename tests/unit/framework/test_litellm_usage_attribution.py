@@ -128,9 +128,9 @@ def test_falls_back_to_contextvar_when_context_silent():
     ``agent_name`` attribute. The contextvar set by ``Agent.run`` is the
     only signal available — without this fallback every sub-agent LLM call
     is mis-attributed as ``Unattributed`` on the cost dashboard."""
-    set_agent_name("SnowflakeAgent")
+    set_agent_name("WarehouseAgent")
     resolved = _resolve_usage_agent_name(_Ctx())
-    assert resolved == "SnowflakeAgent"
+    assert resolved == "WarehouseAgent"
 
 
 def test_returns_none_when_nothing_is_set():
@@ -191,14 +191,14 @@ def test_main_agent_attribution_resolves_to_main_agent_and_resets():
     agent id) for every LLM call in the block, then restores the prior
     contextvars on exit so the binding never leaks past the entry point."""
     set_agent_id("inherited-id")
-    set_agent_name("SnowflakeAgent")
+    set_agent_name("WarehouseAgent")
     with main_agent_usage_attribution():
         # context-arg-less call, the common ExecutionContext path
         assert _resolve_usage_agent_name(_Ctx()) == MAIN_AGENT_NAME
         # id is cleared so a name-only row merges into MainAgent via the rollup
         assert _resolve_usage_agent_id(_Ctx()) is None
     assert get_agent_id() == "inherited-id"
-    assert get_agent_name() == "SnowflakeAgent"
+    assert get_agent_name() == "WarehouseAgent"
 
 
 def test_system_attribution_resolves_to_system_bucket_and_resets():

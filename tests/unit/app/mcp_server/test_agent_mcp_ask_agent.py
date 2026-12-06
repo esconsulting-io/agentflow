@@ -80,7 +80,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert (grant_id, user_id, tenant) == (GRANT_ID, USER_ID, TENANT)
         if state.delegation_error is not None:
             raise state.delegation_error
-        return delegation.DelegatedUser(principal=SimpleNamespace(user_id="delegated"), access_token="syncly-token")
+        return delegation.DelegatedUser(principal=SimpleNamespace(user_id="delegated"), access_token="host-token")
 
     async def chat(*, request: BaseAgentRequest, id: str, current_user: Any, credentials: Any) -> dict[str, Any]:
         state.chat_calls.append(
@@ -131,8 +131,8 @@ async def test_ask_agent_runs_one_turn_as_the_signed_in_user(world: _World) -> N
     result = await tools.TOOL_HANDLERS["ask_agent"](_context(), {"message": "Create Acme", "conversation_id": "c-0"})
 
     (call,) = world.chat_calls
-    # The user's own Syncly token, never the MCP token; the run id is the chat message_id, so core dedupes retries.
-    assert call["bearer"] == "syncly-token" and call["user"] == "delegated"
+    # The user's own host token, never the MCP token; the run id is the chat message_id, so core dedupes retries.
+    assert call["bearer"] == "host-token" and call["user"] == "delegated"
     assert call["message_id"] == result["run_id"] and call["conversation_id"] == "c-0"
     # A normal conversation (no special origin), but approval prompts are declined: the client cannot answer them.
     assert call["non_interactive"] is True and call["origin_type"] is None
@@ -194,7 +194,7 @@ async def test_another_grants_live_local_run_is_unknown(world: _World, monkeypat
     assert (await tools.TOOL_HANDLERS["get_agent_run"](owner, {"run_id": run_id}))["answer"] == "Created the account."
 
 
-async def test_no_usable_syncly_session_fails_the_run_and_asks_to_reconnect(world: _World) -> None:
+async def test_no_usable_host_session_fails_the_run_and_asks_to_reconnect(world: _World) -> None:
     world.delegation_error = UpstreamDelegationError(delegation.RECONNECT_MESSAGE, reconnect=True)
 
     result = await tools.TOOL_HANDLERS["ask_agent"](_context(), {"message": "Create Acme"})
@@ -210,7 +210,7 @@ def test_no_api_request_can_make_a_turn_non_interactive() -> None:
     assert BaseAgentRequest(message="hi", message_id="m")._non_interactive_client is False
 
 
-# --- delegation: the user's own Syncly token from the stored Auth0 session -----------------------------------------
+# --- delegation: the user's own host token from the stored Auth0 session -------------------------------------------
 
 
 @pytest.fixture
@@ -227,10 +227,10 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     def auth0(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == f"{AUTH0_ISSUER}oauth/token"
         state["auth0"].append(request.content.decode())
-        return state.get("response") or httpx.Response(200, json={"access_token": "syncly-at", "refresh_token": "rt-2"})
+        return state.get("response") or httpx.Response(200, json={"access_token": "host-at", "refresh_token": "rt-2"})
 
     async def resolve(_config: Any, tokens: Any) -> UpstreamUser:
-        assert tokens.access_token == "syncly-at"
+        assert tokens.access_token == "host-at"
         return UpstreamUser(
             principal=SimpleNamespace(user_id="p"),
             subject=state.get("subject", USER_ID),
@@ -259,7 +259,7 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_delegation_mints_the_users_token_and_persists_auth0_rotation(stored: dict[str, Any]) -> None:
     user = await delegation.delegated_user(grant_id=GRANT_ID, user_id=USER_ID, tenant=TENANT)
 
-    assert user.access_token == "syncly-at"
+    assert user.access_token == "host-at"
     assert "grant_type=refresh_token" in stored["auth0"][0] and "refresh_token=rt-1" in stored["auth0"][0]
     assert stored["swaps"] == ["rt-2"]
 

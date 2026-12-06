@@ -34,7 +34,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.environ["TENANT"]
 ISSUER = "https://auth.binding.example.com"
 CALLBACK_URL = "https://agentflow.binding.example.com/api/v1/mcp/oauth/callback"
 COMPLETION_URL = "https://app.binding.example.com/mcp/oauth/complete"

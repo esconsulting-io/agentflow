@@ -255,11 +255,11 @@ def test_manifest_dataclasses_reject_malformed_manifest_definitions() -> None:
         )
 
     with pytest.raises(ValueError, match="tool_name"):
-        IntegrationToolBinding(tool_name="ListSchemas", agent_name="SnowflakeAgent")
+        IntegrationToolBinding(tool_name="ListSchemas", agent_name="WarehouseAgent")
 
     with pytest.raises(ValueError, match="binding_type"):
         IntegrationAgentBinding(
-            agent_name="SnowflakeAgent",
+            agent_name="WarehouseAgent",
             binding_type=cast(Any, "tool"),
         )
 
@@ -303,7 +303,7 @@ def test_manifest_agent_binding_validation_rejects_unknown_agent_references() ->
 
     with pytest.raises(ValueError, match="unknown agent_name 'MissingAgent'"):
         validate_integration_manifest_agent_bindings(
-            {"MainAgent", "SnowflakeAgent"},
+            {"MainAgent", "WarehouseAgent"},
             manifests={"example": manifest},
         )
 
@@ -331,7 +331,7 @@ def test_manifest_tool_binding_validation_rejects_unknown_agent_references() -> 
 
     with pytest.raises(ValueError, match="unknown tool_bindings.agent_name 'MissingAgent'"):
         validate_integration_manifest_agent_bindings(
-            {"MainAgent", "SnowflakeAgent"},
+            {"MainAgent", "WarehouseAgent"},
             manifests={"example": manifest},
         )
 

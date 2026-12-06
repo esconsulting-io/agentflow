@@ -6,9 +6,9 @@ Core commits the continuation, all local timer branches, waiting checkpoint and 
 
 A worker lost after remote acceptance replays only the qualifying request. If the continuation is already closed, it cancels by that same request, including when no handle was recorded. Exhausted or unsupported setup is retained as unknown and surfaces a blocked goal where still applicable; it does not replay through an older provider. Unknown acceptance can require operator reconciliation. A failed journal cannot be revived merely by repeating the original tool request.
 
-## Syncly version 1
+## Example: a versioned host provider
 
-The paired Syncly provider sends `durableSetupVersion: 1` to the internal-only request and cancellation mutations. The API scopes deterministic journey and instance identities to the database tenant, goal, continuation, original idempotency key and actor. A stored request hash rejects changed input. The server-generated goal marker is validated before enabling terminal deduplication; ordinary MANUAL entry and older generated journeys keep their existing behavior.
+A host application's provider can meet these semantics with a versioned protocol. In one such provider, the extension sends `durableSetupVersion: 1` to the host API's internal-only request and cancellation mutations. The API scopes deterministic journey and instance identities to the database tenant, goal, continuation, original idempotency key and actor. A stored request hash rejects changed input. The server-generated goal marker is validated before enabling terminal deduplication; ordinary MANUAL entry and older generated journeys keep their existing behavior.
 
 The existing unique instance UUID is the concurrency fence. A canceled instance can serve as a pre-entry receipt; a delayed start returns that same terminal identity without enqueuing a start node. Existing active instances are canceled using the normal instance manager. General workflow execution, node idempotency and callback delivery retain their independent contracts.
 
@@ -23,6 +23,6 @@ Historical unlinked continuations without a setup journal cannot be inferred saf
 
 ## Local qualification
 
-`tests/integration/test_goal_durable_wait_setup.py` uses disposable PostgreSQL/Redis and the actual Syncly extension, GraphQL SDL/resolvers, generated workflow compiler/publication and MySQL models/migrations in an isolated API checkout. Explicit `AGENTFLOW_GOAL_API_WORKTREE`, `AGENTFLOW_GOAL_EXTENSION_WORKTREE`, `AGENTFLOW_GOAL_MYSQL_PORT`, `AGENTFLOW_GOAL_MYSQL_CONTAINER` and `AGENTFLOW_GOAL_NODE_BINARY` select that local composition. The API fixture owns its database and cleans it up. Its queue and callbacks are inert sinks; these checks do not qualify downstream node execution, Auth0 or a hosted installation.
+`tests/integration/test_goal_external_wait_setup.py` qualifies Core's side against disposable PostgreSQL/Redis. A qualifying provider's own repository should compose its real extension and host API with Core, with a disposable database it owns and inert queue and callback sinks, and cover the cases below; that composition test belongs with the provider, not in Core.
 
 Named cases protect lost acceptance across worker/Redis/API restart, delayed duplicates after Stop, timer-versus-arming races, all-or-nothing local setup and refusal to replay unknown acceptance after provider downgrade. The request path creates one setup job per accepted wait and one timer job per configured timed branch. Successful setup makes one remote start call; a cancellation race can add one request-based cancellation. Replays use the same identities, not additional workflow instances. No SQL transaction spans either RPC.

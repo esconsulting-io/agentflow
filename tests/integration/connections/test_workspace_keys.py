@@ -37,7 +37,7 @@ from tests.fixtures.workspace_keys import converge_platform_keys, delete_workspa
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.environ["TENANT"]
 _ADMIN = canonical_test_user_id("workspace-keys-admin")
 
 
