@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Mapping
 import contextlib
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -38,6 +39,18 @@ from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
+)
+from framework.batch.async_job_payloads import (
+    BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
+    _delegated_started_at_from_payload,
+    _normalize_async_job_raw_args,
+    _normalize_background_timeout_seconds,
+    _nullable_bool_from_payload,
+    _optional_bool_from_payload,
+    _require_async_job_internal_auth,
+    _require_async_job_internal_auth_marker,
+    _require_async_tool_policy,
+    _runtime_context_payload,
 )
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
@@ -155,7 +168,6 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
-from framework.extensions.registry import extension_registry
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.knowledge import refresh
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
@@ -235,7 +247,6 @@ from framework.services.question_answer_follow_up import (
 )
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.tools.auth import require_connected_tool_account, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
@@ -251,7 +262,6 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 _GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
-BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
 BACKGROUND_JOB_DEFER_SECONDS = 2.0
 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
@@ -1931,90 +1941,115 @@ def _validate_provider_item_results(
     )
 
 
-def _normalize_background_timeout_seconds(value: Any) -> float:
-    if value is None:
-        return BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError("timeout_seconds must be a positive number when provided")
-    timeout_seconds = float(value)
-    if timeout_seconds <= 0:
-        raise ValueError("timeout_seconds must be greater than zero")
-    return timeout_seconds
-
-
-def _optional_bool_from_payload(value: Any, field_name: str) -> bool:
-    if value is None:
-        return False
-    if type(value) is not bool:
-        raise ValueError(f"{field_name} must be a boolean")
-    return value
-
-
-def _nullable_bool_from_payload(value: Any, field_name: str) -> bool | None:
-    if value is not None and type(value) is not bool:
-        raise ValueError(f"{field_name} must be a boolean when provided")
-    return value
-
-
-def _delegated_started_at_from_payload(value: Any) -> datetime | None:
-    """Decode the delegating dispatcher's delegated-query instant.
-
-    The dispatcher persisted the delegated-query row with this exact instant, so
-    the background child must stamp its live turn from it rather than reading
-    its own clock -- otherwise the child's first request and its scoped rebuild
-    would render different ``<sent_at/>`` anchors and break its prompt-cache
-    prefix on the very next turn.
-    """
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("user_turn_started_at must be an ISO-8601 string when provided")
-    return datetime.fromisoformat(value)
-
-
-def _runtime_context_payload(value: Any) -> dict[str, Any] | None:
-    if value is None:
-        return None
-    if not isinstance(value, dict):
-        raise ValueError("request_context must be an object when provided")
-    return value
-
-
-def _require_async_job_internal_auth_marker(request_payload: dict[str, Any]) -> None:
-    auth_mode = request_payload.get("background_auth_mode")
-    if auth_mode != "internal_proxy":
-        raise ValueError("Async jobs must declare background_auth_mode='internal_proxy'")
-
-
-def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
-    _require_async_job_internal_auth_marker(request_payload)
-    if not extension_registry.internal_proxy_available():
-        raise ValueError("Internal proxy authentication is unavailable for async tool/sub-agent jobs")
-
-
-def _normalize_async_job_raw_args(value: Any, *, operation: str) -> str:
-    if operation == "tool_async" and value == "":
-        return "{}"
-    return require_non_empty_str(value, "raw_args")
-
-
-def _require_async_tool_policy(*, request_payload: dict[str, Any], tool_obj: Any, tool_name: str) -> None:
-    if request_payload.get("tool_supports_async") is not True:
-        raise ValueError(f"Async tool job for '{tool_name}' must declare tool_supports_async=True")
-    current_supports_async = tool_obj.supports_async
-    current_auth = validate_tool_execution_policy(
-        tool_name=tool_name,
-        auth=tool_obj.auth,
-        supports_async=current_supports_async,
-    )
-    if not current_supports_async:
-        raise ValueError(f"Tool '{tool_name}' no longer supports async execution")
-    expected_auth = request_payload.get("tool_auth")
-    if expected_auth != current_auth:
-        raise ValueError(
-            f"Async tool job for '{tool_name}' auth policy drifted: queued={expected_auth!r}, current={current_auth!r}"
+async def _dispatch_internal_async_operation(
+    operation: str, *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str
+) -> bool:
+    """Run an internal goal, message-wake or subtree-cancellation job; ``False`` for tool and sub-agent jobs."""
+    if operation == "goal_check_now":
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal check-now job")
+        goal_payload = GoalVersionPayload.from_request(request_payload)
+        with runtime_model_policy_overlay_scope(overlay):
+            await process_goal_check_now_job(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                job_id=job_id,
+                goal_id=goal_payload.goal_id,
+                expected_goal_version=goal_payload.goal_version,
+            )
+        return True
+    if operation == "agent_message_wake":
+        from framework.services.agent_message_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.agent_message_service
+            AgentMessageDelivery,
+            process_agent_message_job,
         )
-    require_connected_tool_account(tool_name, current_auth)
+
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="agent message job")
+        request = AgentMessageDelivery.model_validate(
+            {
+                key: value
+                for key, value in request_payload.items()
+                if key not in {"operation", "model_policy_overlay", "runtime_scope_snapshot", "budget_context"}
+            }
+        )
+        with runtime_model_policy_overlay_scope(overlay):
+            await process_agent_message_job(job_id=job_id, request=request, tenant_id=tenant_id, user_id=user_id)
+        return True
+    if operation == CHILD_MESSAGE_WAKE_OPERATION:
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="child-message wake job")
+        with runtime_model_policy_overlay_scope(overlay):
+            await process_child_message_wake_job(
+                job_id=job_id,
+                request_payload=request_payload,
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
+        return True
+    if operation == SUBTREE_CANCELLATION_OPERATION:
+        await process_subtree_cancellation_job(
+            job_id=job_id,
+            request_payload=request_payload,
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
+        return True
+    if operation == "goal_continuation_follow_up":
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal continuation job")
+        with runtime_model_policy_overlay_scope(overlay):
+            await process_goal_continuation_follow_up_job(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
+                idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
+                user_id=user_id,
+            )
+        return True
+    if operation == GOAL_PROGRESS_FOLLOW_UP_OPERATION:
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal progress job")
+        progress_payload = GoalProgressPayload.from_request(request_payload)
+        with runtime_model_policy_overlay_scope(overlay):
+            await process_goal_progress_follow_up_job(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                goal_id=progress_payload.goal_id,
+                goal_version=progress_payload.goal_version,
+                reason_key=progress_payload.reason_key,
+                user_id=user_id,
+                eval_environment=progress_payload.eval_environment,
+                wake_reason=progress_payload.wake_reason,
+                wake_payload=progress_payload.wake_payload,
+            )
+        return True
+    if operation == "goal_start_follow_up":
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal start job")
+        with runtime_model_policy_overlay_scope(overlay):
+            await process_goal_start_follow_up_job(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                conversation_run_id=require_non_empty_str(
+                    request_payload.get("conversation_run_id"),
+                    "conversation_run_id",
+                ),
+                root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
+                user_id=user_id,
+            )
+        return True
+    if operation == "goal_timer":
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal timer job")
+        wake_payload = request_payload.get("wake_payload")
+        if not isinstance(wake_payload, dict):
+            raise ValueError("wake_payload must be a JSON object")
+        with runtime_model_policy_overlay_scope(overlay):
+            await process_goal_timer_job(
+                job_id=job_id,
+                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
+                branch_id=require_non_empty_str(request_payload.get("branch_id"), "branch_id"),
+                wake_reason=require_non_empty_str(request_payload.get("wake_reason"), "wake_reason"),
+                wake_payload=wake_payload,
+            )
+        return True
+    return False
 
 
 async def process_async_job(
@@ -2113,111 +2148,13 @@ async def process_async_job(
             partition_binding.enter_context(
                 bound_scope_partition(conversation.scope_partition_key, creation_scope=conversation.creation_scope)
             )
-        if operation == "goal_check_now":
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal check-now job")
-            goal_payload = GoalVersionPayload.from_request(request_payload)
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_goal_check_now_job(
-                    tenant_id=resolved_tenant_id,
-                    user_id=resolved_user_id,
-                    job_id=job_id,
-                    goal_id=goal_payload.goal_id,
-                    expected_goal_version=goal_payload.goal_version,
-                )
-            return
-        if operation == "agent_message_wake":
-            from framework.services.agent_message_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.agent_message_service
-                AgentMessageDelivery,
-                process_agent_message_job,
-            )
-
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="agent message job")
-            request = AgentMessageDelivery.model_validate(
-                {
-                    key: value
-                    for key, value in request_payload.items()
-                    if key not in {"operation", "model_policy_overlay", "runtime_scope_snapshot", "budget_context"}
-                }
-            )
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_agent_message_job(
-                    job_id=job_id, request=request, tenant_id=resolved_tenant_id, user_id=resolved_user_id
-                )
-            return
-        if operation == CHILD_MESSAGE_WAKE_OPERATION:
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="child-message wake job")
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_child_message_wake_job(
-                    job_id=job_id,
-                    request_payload=request_payload,
-                    tenant_id=resolved_tenant_id,
-                    user_id=resolved_user_id,
-                )
-            return
-        if operation == SUBTREE_CANCELLATION_OPERATION:
-            await process_subtree_cancellation_job(
-                job_id=job_id,
-                request_payload=request_payload,
-                tenant_id=resolved_tenant_id,
-                user_id=resolved_user_id,
-            )
-            return
-        if operation == "goal_continuation_follow_up":
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal continuation job")
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_goal_continuation_follow_up_job(
-                    tenant_id=resolved_tenant_id,
-                    job_id=job_id,
-                    continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
-                    idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
-                    user_id=resolved_user_id,
-                )
-            return
-        if operation == GOAL_PROGRESS_FOLLOW_UP_OPERATION:
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal progress job")
-            progress_payload = GoalProgressPayload.from_request(request_payload)
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_goal_progress_follow_up_job(
-                    tenant_id=resolved_tenant_id,
-                    job_id=job_id,
-                    goal_id=progress_payload.goal_id,
-                    goal_version=progress_payload.goal_version,
-                    reason_key=progress_payload.reason_key,
-                    user_id=resolved_user_id,
-                    eval_environment=progress_payload.eval_environment,
-                    wake_reason=progress_payload.wake_reason,
-                    wake_payload=progress_payload.wake_payload,
-                )
-            return
-        if operation == "goal_start_follow_up":
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal start job")
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_goal_start_follow_up_job(
-                    tenant_id=resolved_tenant_id,
-                    job_id=job_id,
-                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                    conversation_run_id=require_non_empty_str(
-                        request_payload.get("conversation_run_id"),
-                        "conversation_run_id",
-                    ),
-                    root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
-                    user_id=resolved_user_id,
-                )
-            return
-        if operation == "goal_timer":
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal timer job")
-            wake_payload = request_payload.get("wake_payload")
-            if not isinstance(wake_payload, dict):
-                raise ValueError("wake_payload must be a JSON object")
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_goal_timer_job(
-                    job_id=job_id,
-                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                    continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
-                    branch_id=require_non_empty_str(request_payload.get("branch_id"), "branch_id"),
-                    wake_reason=require_non_empty_str(request_payload.get("wake_reason"), "wake_reason"),
-                    wake_payload=wake_payload,
-                )
+        if await _dispatch_internal_async_operation(
+            operation,
+            job_id=job_id,
+            request_payload=request_payload,
+            tenant_id=resolved_tenant_id,
+            user_id=resolved_user_id,
+        ):
             return
         parent_agent = await _load_async_job_parent_agent(resolved_agent_id)
         set_agent_name(parent_agent.name)
@@ -3281,6 +3218,55 @@ def _start_processing_lease_heartbeat(
     )
 
 
+async def _log_terminal_not_applied(job_id: str, *, role: str, tool_call_id: str) -> None:
+    current = await get_status(job_id)
+    current_status = current.get("status") if current else None
+    if current_status == "cancelled":
+        logger.info(
+            f"Skipping background {role} finalization because job is already cancelled",
+            data={"job_id": job_id, "tool_call_id": tool_call_id},
+        )
+    else:
+        logger.warning(
+            f"Skipping background {role} finalization because terminal status did not advance",
+            data={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
+        )
+
+
+async def _finalize_unbound_background_job(
+    ownership: BatchJobOwnership, *, role: str, terminal_status: str, background_result: Any, tool_call_id: str
+) -> None:
+    """Mark the terminal status of a background job that belongs to no conversation."""
+    job_id = ownership.job_id
+    terminal_applied = False
+    if terminal_status == "cancelled":
+        try:
+            terminal_applied = await mark_cancelled(job_id, "Operation cancelled by user request")
+        except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+            logger.error(
+                f"Failed to mark background {role} job cancelled",
+                data={"job_id": job_id, "error": str(exc)},
+            )
+    elif terminal_status == "completed":
+        try:
+            terminal_applied = await mark_completed(ownership)
+        except (ValueError, TypeError, RuntimeError) as exc:
+            logger.error(
+                f"Failed to mark background {role} job completed",
+                data={"job_id": job_id, "error": str(exc)},
+            )
+    else:
+        try:
+            terminal_applied = await mark_failed(ownership, str(background_result))
+        except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+            logger.error(
+                f"Failed to mark background {role} job failed",
+                data={"job_id": job_id, "error": str(exc)},
+            )
+    if not terminal_applied:
+        await _log_terminal_not_applied(job_id, role=role, tool_call_id=tool_call_id)
+
+
 async def _finalize_background_job(
     *,
     ownership: BatchJobOwnership,
@@ -3305,44 +3291,13 @@ async def _finalize_background_job(
     terminal_error = None if terminal_status != "failed" else str(background_result)
 
     if not conversation_id:
-        terminal_applied = False
-        if is_cancelled:
-            try:
-                terminal_applied = await mark_cancelled(job_id, "Operation cancelled by user request")
-            except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
-                logger.error(
-                    f"Failed to mark background {role} job cancelled",
-                    data={"job_id": job_id, "error": str(exc)},
-                )
-        elif terminal_status == "completed":
-            try:
-                terminal_applied = await mark_completed(ownership)
-            except (ValueError, TypeError, RuntimeError) as exc:
-                logger.error(
-                    f"Failed to mark background {role} job completed",
-                    data={"job_id": job_id, "error": str(exc)},
-                )
-        else:
-            try:
-                terminal_applied = await mark_failed(ownership, str(background_result))
-            except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
-                logger.error(
-                    f"Failed to mark background {role} job failed",
-                    data={"job_id": job_id, "error": str(exc)},
-                )
-        if not terminal_applied:
-            current = await get_status(job_id)
-            current_status = current.get("status") if current else None
-            if current_status == "cancelled":
-                logger.info(
-                    f"Skipping background {role} finalization because job is already cancelled",
-                    data={"job_id": job_id, "tool_call_id": tool_call_id},
-                )
-            else:
-                logger.warning(
-                    f"Skipping background {role} finalization because terminal status did not advance",
-                    data={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
-                )
+        await _finalize_unbound_background_job(
+            ownership,
+            role=role,
+            terminal_status=terminal_status,
+            background_result=background_result,
+            tool_call_id=tool_call_id,
+        )
         return
 
     request_part_id = build_execution_part_id(conversation_id, tool_call_id)
@@ -3469,18 +3424,7 @@ async def _finalize_background_job(
         return
 
     if not terminal_applied:
-        current = await get_status(job_id)
-        current_status = current.get("status") if current else None
-        if current_status == "cancelled":
-            logger.info(
-                f"Skipping background {role} finalization because job is already cancelled",
-                data={"job_id": job_id, "tool_call_id": tool_call_id},
-            )
-        else:
-            logger.warning(
-                f"Skipping background {role} finalization because terminal status did not advance",
-                data={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
-            )
+        await _log_terminal_not_applied(job_id, role=role, tool_call_id=tool_call_id)
         return
 
     try:
@@ -3505,6 +3449,152 @@ async def _finalize_background_job(
             )
 
 
+@dataclass
+class _ProducerOutcome:
+    """What a background producer run left for its finalization."""
+
+    background_result: Any = None
+    run_metadata: dict[str, Any] = field(default_factory=dict)
+    success: bool = False
+    background_terminal_status: str | None = None
+    scheduler_cancelled: bool = False
+    delegation_parked: bool = False
+    approval_parked: bool = False
+    delegation_resume_unavailable: bool = False
+    normal_producer_phase: bool = True
+    claim_lost: bool = False
+    result_records: list[dict[str, Any]] | None = None
+
+
+async def _run_background_producer(
+    outcome: _ProducerOutcome,
+    *,
+    ownership: BatchJobOwnership,
+    runner: Any,
+    role: str,
+    job_id: str,
+    tool_call_id: str,
+    tool_name: str,
+    conversation_id: str | None,
+    root_call_id: str | None,
+    cancellation_token: asyncio.Event,
+    timeout_seconds: float,
+) -> None:
+    """Run the producer, recording its result or park/cancel/timeout state on ``outcome``."""
+    try:
+        resume_state = None
+        if ownership.has_native_event_wait:
+            resume_state = await prepare_delegation_event_resume(ownership)
+        elif role == "sub-agent" and ownership.operation == "sub_agent_async" and ownership.generation > 1:
+            resume_state = await prepare_delegated_turn_resume(ownership)
+        async with asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext():
+            with delegation_resume_scope(resume_state):
+                (
+                    outcome.background_result,
+                    background_status,
+                    outcome.run_metadata,
+                ) = await _await_background_runner_result(
+                    runner=runner,
+                    conversation_id=conversation_id,
+                    root_call_id=root_call_id,
+                    job_id=job_id,
+                    role=role,
+                    tool_call_id=tool_call_id,
+                    cancellation_token=cancellation_token,
+                    timeout_seconds=timeout_seconds,
+                )
+        outcome.normal_producer_phase = background_status != "cancelled" and not (
+            isinstance(outcome.background_result, dict)
+            and outcome.background_result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
+        )
+        if role == "sub-agent":
+            outcome.background_result = sub_agent_result_for_parent(outcome.background_result)
+        tool_result_artifact_ids(outcome.background_result)
+        outcome.success = background_status == "completed"
+        outcome.background_terminal_status = background_status
+        result_status = "cancelled" if background_status == "cancelled" else None
+        if background_status == "failed":
+            logger.error(
+                f"Background {role} job failed via event stream",
+                data={
+                    "job_id": job_id,
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "error_message": outcome.background_result.get("error_message")
+                    if isinstance(outcome.background_result, dict)
+                    else str(outcome.background_result),
+                    "error_type": outcome.background_result.get("error_type")
+                    if isinstance(outcome.background_result, dict)
+                    else None,
+                },
+            )
+        outcome.result_records = _single_result(outcome.success, outcome.background_result, status=result_status)
+    except ApprovalDispatchParked as exc:
+        if exc.job_id != job_id:
+            raise ValueError("Approval park does not match the processing job") from exc
+        outcome.scheduler_cancelled = True
+        outcome.approval_parked = True
+    except DelegationParked as exc:
+        if exc.task_id != job_id:
+            raise ValueError("Native delegation park does not match the processing job") from exc
+        outcome.scheduler_cancelled = True
+        outcome.delegation_parked = True
+    except DelegationResumeUnavailable as exc:
+        if exc.task_id != job_id or not ownership.has_native_event_wait:
+            raise ValueError("Native authorization deferral does not match the processing job") from exc
+        outcome.scheduler_cancelled = True
+        outcome.delegation_resume_unavailable = True
+    except OperationCancelled as exc:
+        outcome.normal_producer_phase = False
+        outcome.background_terminal_status = execution_status_for_terminal_outcome(exc.terminal_outcome)
+        outcome.background_result = {
+            "cancelled": outcome.background_terminal_status == "cancelled",
+            "status": outcome.background_terminal_status,
+            "terminal_outcome": exc.terminal_outcome,
+        }
+        try:
+            await save_results(
+                ownership,
+                _single_result(
+                    False,
+                    outcome.background_result,
+                    status="cancelled" if outcome.background_result["cancelled"] else None,
+                ),
+            )
+        except (ConnectionError, TimeoutError, ValueError) as e:
+            logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
+    except asyncio.TimeoutError:
+        outcome.background_terminal_status = "failed"
+        outcome.background_result = {
+            "error_message": f"Background {role} job timed out after {int(timeout_seconds)} seconds",
+            "error_type": "TIMEOUT",
+            "timeout_seconds": timeout_seconds,
+            "terminal_outcome": TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+        }
+        try:
+            await save_results(ownership, _single_result(False, outcome.background_result))
+        except (ValueError, TypeError, RuntimeError) as e:
+            logger.warning(f"Failed to save timeout result for {role} job {job_id}: {e}")
+    except asyncio.CancelledError:
+        outcome.scheduler_cancelled = True
+        logger.warning(
+            f"Background {role} job cancelled externally (CancelledError)",
+            data={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
+        )
+        raise
+    except BatchJobClaimLost:
+        outcome.scheduler_cancelled = True
+        outcome.claim_lost = True
+        return
+    except Exception as exc:  # noqa: BLE001 - actual producer/result-shaping boundary, not persistence
+        outcome.background_terminal_status = "failed"
+        outcome.background_result = error_payload_from_exception(exc)
+        if isinstance(exc, ToolExecutionError):
+            outcome.background_result["error_type"] = redact_text(exc.error_type)
+        outcome.result_records = _single_result(False, outcome.background_result)
+        outcome.result_records[0]["error"] = outcome.background_result["error_message"]
+
+
 async def _execute_background_job(
     *,
     job_id: str,
@@ -3523,15 +3613,7 @@ async def _execute_background_job(
     Handles: mark_processing, run → await result, save_results,
     error/cancel/timeout handling, _finalize_background_job, deregister_call.
     """
-    background_result: Any = None
-    run_metadata: dict[str, Any] = {}
-    success = False
-    background_terminal_status: str | None = None
-    scheduler_cancelled = False
-    delegation_parked = False
-    approval_parked = False
-    delegation_resume_unavailable = False
-    normal_producer_phase = True
+    outcome = _ProducerOutcome()
     heartbeat_stop = asyncio.Event()
     heartbeat_task: asyncio.Task[None] | None = None
     try:
@@ -3578,124 +3660,31 @@ async def _execute_background_job(
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
         heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)
-        result_records: list[dict[str, Any]] | None = None
         try:
-            try:
-                resume_state = None
-                if ownership.has_native_event_wait:
-                    resume_state = await prepare_delegation_event_resume(ownership)
-                elif role == "sub-agent" and ownership.operation == "sub_agent_async" and ownership.generation > 1:
-                    resume_state = await prepare_delegated_turn_resume(ownership)
-                async with (
-                    asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
-                ):
-                    with delegation_resume_scope(resume_state):
-                        background_result, background_status, run_metadata = await _await_background_runner_result(
-                            runner=runner,
-                            conversation_id=conversation_id,
-                            root_call_id=root_call_id,
-                            job_id=job_id,
-                            role=role,
-                            tool_call_id=tool_call_id,
-                            cancellation_token=cancellation_token,
-                            timeout_seconds=timeout_seconds,
-                        )
-                normal_producer_phase = background_status != "cancelled" and not (
-                    isinstance(background_result, dict)
-                    and background_result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
-                )
-                if role == "sub-agent":
-                    background_result = sub_agent_result_for_parent(background_result)
-                tool_result_artifact_ids(background_result)
-                success = background_status == "completed"
-                background_terminal_status = background_status
-                result_status = "cancelled" if background_status == "cancelled" else None
-                if background_status == "failed":
-                    logger.error(
-                        f"Background {role} job failed via event stream",
-                        data={
-                            "job_id": job_id,
-                            "tool_call_id": tool_call_id,
-                            "tool_name": tool_name,
-                            "error_message": background_result.get("error_message")
-                            if isinstance(background_result, dict)
-                            else str(background_result),
-                            "error_type": background_result.get("error_type")
-                            if isinstance(background_result, dict)
-                            else None,
-                        },
-                    )
-                result_records = _single_result(success, background_result, status=result_status)
-            except ApprovalDispatchParked as exc:
-                if exc.job_id != job_id:
-                    raise ValueError("Approval park does not match the processing job") from exc
-                scheduler_cancelled = True
-                approval_parked = True
-            except DelegationParked as exc:
-                if exc.task_id != job_id:
-                    raise ValueError("Native delegation park does not match the processing job") from exc
-                scheduler_cancelled = True
-                delegation_parked = True
-            except DelegationResumeUnavailable as exc:
-                if exc.task_id != job_id or not ownership.has_native_event_wait:
-                    raise ValueError("Native authorization deferral does not match the processing job") from exc
-                scheduler_cancelled = True
-                delegation_resume_unavailable = True
-            except OperationCancelled as exc:
-                normal_producer_phase = False
-                background_terminal_status = execution_status_for_terminal_outcome(exc.terminal_outcome)
-                background_result = {
-                    "cancelled": background_terminal_status == "cancelled",
-                    "status": background_terminal_status,
-                    "terminal_outcome": exc.terminal_outcome,
-                }
-                try:
-                    await save_results(
-                        ownership,
-                        _single_result(
-                            False, background_result, status="cancelled" if background_result["cancelled"] else None
-                        ),
-                    )
-                except (ConnectionError, TimeoutError, ValueError) as e:
-                    logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
-            except asyncio.TimeoutError:
-                background_terminal_status = "failed"
-                background_result = {
-                    "error_message": f"Background {role} job timed out after {int(timeout_seconds)} seconds",
-                    "error_type": "TIMEOUT",
-                    "timeout_seconds": timeout_seconds,
-                    "terminal_outcome": TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
-                }
-                try:
-                    await save_results(ownership, _single_result(False, background_result))
-                except (ValueError, TypeError, RuntimeError) as e:
-                    logger.warning(f"Failed to save timeout result for {role} job {job_id}: {e}")
-            except asyncio.CancelledError:
-                scheduler_cancelled = True
-                logger.warning(
-                    f"Background {role} job cancelled externally (CancelledError)",
-                    data={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
-                )
-                raise
-            except BatchJobClaimLost:
-                scheduler_cancelled = True
+            await _run_background_producer(
+                outcome,
+                ownership=ownership,
+                runner=runner,
+                role=role,
+                job_id=job_id,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+                cancellation_token=cancellation_token,
+                timeout_seconds=timeout_seconds,
+            )
+            if outcome.claim_lost:
                 return
-            except Exception as exc:  # noqa: BLE001 - actual producer/result-shaping boundary, not persistence
-                background_terminal_status = "failed"
-                background_result = error_payload_from_exception(exc)
-                if isinstance(exc, ToolExecutionError):
-                    background_result["error_type"] = redact_text(exc.error_type)
-                result_records = _single_result(False, background_result)
-                result_records[0]["error"] = background_result["error_message"]
-            if result_records is not None:
-                await save_results(ownership, result_records)
+            if outcome.result_records is not None:
+                await save_results(ownership, outcome.result_records)
         except BatchJobClaimLost:
-            scheduler_cancelled = True
+            outcome.scheduler_cancelled = True
             return
         except BaseException:
             # A result-store failure must not finalize an unsaved in-memory
             # result. The existing stale-claim owner retains recovery authority.
-            scheduler_cancelled = True
+            outcome.scheduler_cancelled = True
             raise
         finally:
             try:
@@ -3707,30 +3696,31 @@ async def _execute_background_job(
                     with contextlib.suppress(asyncio.CancelledError):
                         await heartbeat_task
                 await deregister_call(job_id)
-            if not scheduler_cancelled:
+            if not outcome.scheduler_cancelled:
                 await _finalize_background_job(
                     ownership=ownership,
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     conversation_id=conversation_id,
                     role=role,
-                    success=success,
+                    success=outcome.success,
                     producer_outcome=(
-                        background_terminal_status
-                        if normal_producer_phase and background_terminal_status in {"completed", "failed"}
+                        outcome.background_terminal_status
+                        if outcome.normal_producer_phase
+                        and outcome.background_terminal_status in {"completed", "failed"}
                         else None
                     ),
-                    background_result=background_result,
-                    run_metadata=run_metadata,
-                    terminal_status=background_terminal_status,
+                    background_result=outcome.background_result,
+                    run_metadata=outcome.run_metadata,
+                    terminal_status=outcome.background_terminal_status,
                     knowledge_base_scope=knowledge_base_scope,
                 )
 
-            elif approval_parked:
+            elif outcome.approval_parked:
                 await queue_drained_approval_wait(ownership)
-            elif delegation_parked:
+            elif outcome.delegation_parked:
                 await queue_drained_delegation_wait(ownership)
-            elif delegation_resume_unavailable:
+            elif outcome.delegation_resume_unavailable:
                 from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
                     INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
                     INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,

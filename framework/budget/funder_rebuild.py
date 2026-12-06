@@ -6,6 +6,7 @@ outcomes continue committing and deliver after publication, retaining exposure
 until then. All Redis I/O happens outside PostgreSQL sessions.
 """
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -15,6 +16,7 @@ from typing import Any
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy import RowMapping
 
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.context import BudgetContext
@@ -236,6 +238,51 @@ def _require_repair_authority(row: Any, fence: FunderFence, context: BudgetConte
         raise AuthorityUnavailable("Repair authority changed after inspection")
 
 
+async def _require_synchronized_clocks(sessions: SessionFactory, authority: FunderRedisAuthority) -> None:
+    # Redis and PostgreSQL hosts must have synchronized UTC clocks. Verify the
+    # bound before granting a Redis-side operator lease (not a financial TTL).
+    before_clock = datetime.now(timezone.utc).timestamp()
+    async with bounded_session(sessions) as session:
+        database_now = await session.scalar(sa.text("SELECT clock_timestamp()"))
+    redis_time = await authority.redis.time()
+    after_clock = datetime.now(timezone.utc).timestamp()
+    if after_clock - before_clock > 2 or any(
+        abs(after_clock - value) > 2 for value in (database_now.timestamp(), float(redis_time[0]))
+    ):
+        raise AuthorityUnavailable("Rebuild requires PostgreSQL/Redis clock skew below two seconds")
+
+
+def _replay_page(rows: Sequence[RowMapping]) -> tuple[list[dict[str, Any]], Decimal, Decimal, int]:
+    """Return one page's replay payload and its settled, reserved and active totals."""
+    payload: list[dict[str, Any]] = []
+    settled, reserved, active = Decimal(0), Decimal(0), 0
+    for row in rows:
+        charge = row["budget_charge_usd"] if row["kind"] is not None else Decimal(0)
+        # Delivery applies a release that follows an expiry as a correction
+        # of a settled zero; rebuild must reproduce that same attempt state.
+        released = row["kind"] == "release" and row["previous_digest"] is None
+        phase = "reserved" if row["kind"] is None else "released" if released else "settled"
+        payload.append(
+            {
+                "attempt_id": str(row["attempt_id"]),
+                "enrollment_order": row["enrollment_order"],
+                "evidence": row["evidence_digest"],
+                "ceiling": str(usd_units(row["ceiling_usd"])),
+                "phase": phase,
+                "charge": str(usd_units(charge)),
+                "outcome": row["outcome_digest"],
+                "terminal_outcome": row["terminal_digest"],
+                "terminal_charge": str(usd_units(row["terminal_charge"] or Decimal(0))),
+            }
+        )
+        if phase == "reserved":
+            reserved += row["ceiling_usd"]
+            active += 1
+        else:
+            settled += charge
+    return payload, settled, reserved, active
+
+
 async def rebuild_funder(
     sessions: SessionFactory,
     authority: FunderRedisAuthority,
@@ -407,17 +454,7 @@ async def rebuild_funder(
                 },
             )
             await session.commit()
-    # Redis and PostgreSQL hosts must have synchronized UTC clocks. Verify the
-    # bound before granting a Redis-side operator lease (not a financial TTL).
-    before_clock = datetime.now(timezone.utc).timestamp()
-    async with bounded_session(sessions) as session:
-        database_now = await session.scalar(sa.text("SELECT clock_timestamp()"))
-    redis_time = await authority.redis.time()
-    after_clock = datetime.now(timezone.utc).timestamp()
-    if after_clock - before_clock > 2 or any(
-        abs(after_clock - value) > 2 for value in (database_now.timestamp(), float(redis_time[0]))
-    ):
-        raise AuthorityUnavailable("Rebuild requires PostgreSQL/Redis clock skew below two seconds")
+    await _require_synchronized_clocks(sessions, authority)
     guard = f"{fence.prefix}:recovery"
     stage = f"{fence.prefix}:generation:{target.generation}:build"
     if checkpoint is not None and checkpoint["completed_at"] is not None:
@@ -499,31 +536,10 @@ async def rebuild_funder(
             )
         if not rows:
             break
-        payload = []
-        for row in rows:
-            charge = row["budget_charge_usd"] if row["kind"] is not None else Decimal(0)
-            # Delivery applies a release that follows an expiry as a correction
-            # of a settled zero; rebuild must reproduce that same attempt state.
-            released = row["kind"] == "release" and row["previous_digest"] is None
-            phase = "reserved" if row["kind"] is None else "released" if released else "settled"
-            payload.append(
-                {
-                    "attempt_id": str(row["attempt_id"]),
-                    "enrollment_order": row["enrollment_order"],
-                    "evidence": row["evidence_digest"],
-                    "ceiling": str(usd_units(row["ceiling_usd"])),
-                    "phase": phase,
-                    "charge": str(usd_units(charge)),
-                    "outcome": row["outcome_digest"],
-                    "terminal_outcome": row["terminal_digest"],
-                    "terminal_charge": str(usd_units(row["terminal_charge"] or Decimal(0))),
-                }
-            )
-            if phase == "reserved":
-                reserved += row["ceiling_usd"]
-                active += 1
-            else:
-                settled += charge
+        payload, page_settled, page_reserved, page_active = _replay_page(rows)
+        settled += page_settled
+        reserved += page_reserved
+        active += page_active
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         checksum = hashlib.sha256((checksum + encoded).encode()).hexdigest()
         next_cursor = rows[-1]["enrollment_order"]
