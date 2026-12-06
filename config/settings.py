@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -27,6 +27,10 @@ from framework.plugins.registry import is_builtin_provider
 load_dotenv()
 
 _HOSTNAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
+# JWT algorithms accepted for JWKS-verified tokens (AUTH0_ALGORITHMS, AUTH_SERVICE_ALGORITHMS).
+_ASYMMETRIC_JWT_ALGORITHMS = frozenset(
+    {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES256K", "ES384", "ES512", "EdDSA"}
+)
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -948,6 +952,21 @@ class Settings(BaseSettings):
             raise ValueError("AUTH0_ALGORITHMS value is invalid")
 
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
+
+    @field_validator("AUTH0_ALGORITHMS", "AUTH_SERVICE_ALGORITHMS")
+    @classmethod
+    def _require_asymmetric_algorithms(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        """Tokens are verified with JWKS public keys, so only asymmetric algorithms are meaningful.
+
+        Rejecting HS*/none closes algorithm-confusion attacks where a public key is used as an HMAC secret.
+        """
+        rejected = [algorithm for algorithm in value if algorithm not in _ASYMMETRIC_JWT_ALGORITHMS]
+        if rejected:
+            raise ValueError(
+                f"{info.field_name} allows only asymmetric algorithms "
+                f"({', '.join(sorted(_ASYMMETRIC_JWT_ALGORITHMS))}); rejected: {', '.join(rejected)}"
+            )
+        return value
 
     @field_validator("HTML_CANVAS_IMAGE_HOSTS", mode="before")
     @classmethod
