@@ -263,20 +263,45 @@ def test_secrets_manager_cleanup_scheduler_handles_closed_loop():
     service._schedule_inflight_fetch_cleanup("openai", task)  # type: ignore[arg-type]
 
 
-def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine():
+def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine(monkeypatch):
     from framework.services import secrets_manager as module
 
-    class _RejectingLoop:
+    class _OpenLoop:
         def is_closed(self) -> bool:
             return False
 
-        def create_task(self, _cleanup):
-            raise RuntimeError("loop is closing")
+    scheduled = []
 
+    def _rejecting_fire_and_forget(cleanup, *, description):
+        scheduled.append((cleanup, description))
+        raise RuntimeError("loop is closing")
+
+    monkeypatch.setattr(module, "fire_and_forget", _rejecting_fire_and_forget)
     service = module.SecretsManagerService()
-    task = type("_Task", (), {"get_loop": lambda _self: _RejectingLoop()})()
+    task = type("_Task", (), {"get_loop": lambda _self: _OpenLoop()})()
 
     service._schedule_inflight_fetch_cleanup("openai", task)  # type: ignore[arg-type]
+
+    assert len(scheduled) == 1
+    cleanup, _description = scheduled[0]
+    assert cleanup.cr_frame is None  # closed, so no "never awaited" warning
+
+
+async def test_secrets_manager_cleanup_scheduler_keeps_cleanup_task_referenced(monkeypatch):
+    from framework.services import secrets_manager as module
+    from framework.utils import async_tasks
+
+    service = module.SecretsManagerService()
+    fetch = asyncio.get_running_loop().create_future()
+    fetch.set_result("sk-fresh")
+    service._inflight_fetches["openai"] = fetch  # type: ignore[assignment]
+
+    service._schedule_inflight_fetch_cleanup("openai", fetch)  # type: ignore[arg-type]
+    assert any(not task.done() for task in async_tasks._background_tasks)
+
+    await async_tasks.drain_background_tasks(timeout=1)
+    assert "openai" not in service._inflight_fetches
+    assert service._cache["openai"][0] == "sk-fresh"
 
 
 async def test_secrets_manager_cache_invalidation_does_not_cancel_waiting_request(monkeypatch):

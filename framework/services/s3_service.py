@@ -643,21 +643,22 @@ class S3Service:
     async def await_file_upload(
         self,
         pending: PendingS3FileUpload,
-        *,
-        timeout: float | None = None,
     ) -> str:
-        """Wait for an upload deadline without cancelling executor work."""
-        if timeout is None:
-            timeout = DEFAULT_TIMEOUTS["general"]
+        """Wait for an upload deadline without cancelling executor work.
+
+        The general storage deadline always applies. A caller that needs a shorter
+        deadline wraps the call in ``asyncio.timeout``; the shield keeps the executor
+        work running either way.
+        """
         try:
-            await asyncio.wait_for(asyncio.shield(pending.completion), timeout=timeout)
+            await asyncio.wait_for(asyncio.shield(pending.completion), timeout=DEFAULT_TIMEOUTS["general"])
         except ClientError as error:
             error_code = str(error.response.get("Error", {}).get("Code", ""))
             if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
                 raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
             raise
         # codeql[py/path-injection]
-        size = Path(pending.local_file_path).stat().st_size
+        size = await asyncio.to_thread(os.path.getsize, pending.local_file_path)
         logger.info(f"Uploaded to S3: {pending.s3_key} ({size:,} bytes)")
         return pending.s3_key
 

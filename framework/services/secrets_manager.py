@@ -11,6 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
@@ -87,7 +88,7 @@ class SecretsManagerService:
             return
         cleanup = self._finish_inflight_fetch(provider, task)
         try:
-            loop.create_task(cleanup)
+            fire_and_forget(cleanup, description=f"secrets manager in-flight fetch cleanup ({provider})")
         except RuntimeError:
             cleanup.close()
 

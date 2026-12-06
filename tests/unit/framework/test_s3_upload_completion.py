@@ -27,7 +27,8 @@ async def test_file_upload_timeout_does_not_cancel_executor_completion(tmp_path)
     pending = service.start_file_upload(str(source), "temp", "operation", "source.txt")
     await asyncio.to_thread(started.wait, 5)
     with pytest.raises(TimeoutError):
-        await service.await_file_upload(pending, timeout=0.01)
+        async with asyncio.timeout(0.01):
+            await service.await_file_upload(pending)
 
     assert not pending.completion.done()
     release.set()
