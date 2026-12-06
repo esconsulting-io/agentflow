@@ -34,9 +34,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
+from framework.database.connection import get_async_session
 from framework.document_parsing.native_parser import read_native_document
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
+from framework.services import s3_service
 from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
 from framework.vision.message_formatter import is_ready_vision_file
 from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
@@ -279,8 +281,9 @@ async def _with_one_retry(operation: Any, *, event: str, data: dict[str, Any]) -
 
 
 async def _metadata_by_file_id(file_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
-    from framework.attachments.ingestion import get_attachment_metadata_by_ids
-    from framework.database.connection import get_async_session
+    from framework.attachments.ingestion import (  # noqa: PLC0415  # LAYER-1: cycle via framework.attachments.ingestion
+        get_attachment_metadata_by_ids,
+    )
 
     found: dict[str, dict[str, Any]] = {}
     async with get_async_session() as session:
@@ -308,9 +311,7 @@ async def _load_image(ref: AttachmentImageRef, metadata: dict[str, Any], *, tena
         if cached is not None:
             return cached
 
-    from framework.services.s3_service import get_s3_service
-
-    storage = get_s3_service(tenant)
+    storage = s3_service.get_s3_service(tenant)
     try:
         path = await _with_one_retry(
             lambda: storage.download_file(s3_key),
@@ -326,7 +327,9 @@ async def _load_image(ref: AttachmentImageRef, metadata: dict[str, Any], *, tena
     except OSError as exc:
         raise _temporarily_unavailable(ref) from exc
     if content_hash is None:
-        from framework.attachments.ingestion import record_attachment_content_hash
+        from framework.attachments.ingestion import (  # noqa: PLC0415  # LAYER-1: cycle via framework.attachments.ingestion
+            record_attachment_content_hash,
+        )
 
         await record_attachment_content_hash(ref.file_id, sha256)
     elif content_hash != sha256:
@@ -352,7 +355,9 @@ async def _resolve_refs_newest_first(refs: list[AttachmentImageRef], *, model: s
     candidates = refs[: budget.max_images]
     parts: dict[str, dict[str, Any]] = {ref.file_id: _over_budget_part(ref) for ref in refs[budget.max_images :]}
 
-    from framework.attachments.resolve import readable_attachment_ids
+    from framework.attachments.resolve import (  # noqa: PLC0415  # LAYER-1: cycle via framework.attachments.resolve
+        readable_attachment_ids,
+    )
 
     try:
         metadata = await _with_one_retry(

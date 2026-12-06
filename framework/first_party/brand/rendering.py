@@ -22,6 +22,7 @@ import re
 from typing import Any
 
 from jinja2 import Environment
+from jinja2.runtime import Undefined
 from jinja2.sandbox import SandboxedEnvironment
 
 from framework.services.brand_value_utils import has_brand_value
@@ -56,8 +57,6 @@ def _default_filter(value: Any, default_value: str = "", boolean: bool = False) 
     delegating to the standard semantics so existing
     ``{{ profile.x | default("Y") }}`` calls just work.
     """
-    from jinja2.runtime import Undefined
-
     if isinstance(value, Undefined) or value is None:
         return default_value
     if boolean and not value:
@@ -66,8 +65,6 @@ def _default_filter(value: Any, default_value: str = "", boolean: bool = False) 
 
 
 def _plain_text(value: Any) -> str:
-    from jinja2.runtime import Undefined
-
     if isinstance(value, Undefined) or value is None:
         return ""
     return _CONTROL_CHARS_RE.sub("", str(value))

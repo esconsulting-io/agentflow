@@ -16,6 +16,7 @@ import uuid
 from jsonschema.exceptions import SchemaError
 from jsonschema.protocols import Validator
 from jsonschema.validators import validator_for
+from mcp.shared.auth import OAuthClientInformationFull
 from mcp.shared.auth_utils import resource_url_from_server_url
 from referencing import Registry
 
@@ -346,8 +347,6 @@ def _validate_oauth_client_info(client_info: Any) -> None:
     if not isinstance(client_info, dict):
         raise ValueError("oauth payload client_info must be an object when provided")
     # Validate against the pinned MCP SDK contract; reject anything it cannot model.
-    from mcp.shared.auth import OAuthClientInformationFull
-
     try:
         OAuthClientInformationFull.model_validate(client_info)
     except Exception as exc:

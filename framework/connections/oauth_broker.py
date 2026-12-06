@@ -55,6 +55,7 @@ from framework.connections.store import (
 )
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConnectionOauthState
+from framework.integrations.failure_ledger import record_integration_success
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import (
@@ -68,6 +69,7 @@ from framework.oauth.protocol import (
 )
 from framework.oauth.state import base64url_encode, derive_signing_key, sign_state, verify_state
 from framework.security.redaction import redact_text
+from framework.utils import redis_pool
 from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
@@ -514,8 +516,9 @@ async def complete_connection_flow(
             "offline": record.offline,
         },
     )
-    from framework.integrations.action_completion import complete_bound_oauth_action_in_session
-    from framework.integrations.failure_ledger import record_integration_success
+    from framework.integrations.action_completion import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.action_completion
+        complete_bound_oauth_action_in_session,
+    )
 
     await record_integration_success(
         session, user_id=consumed.user_id, entry_id=f"connection:{consumed.provider_id}", auth_succeeded=True
@@ -542,9 +545,8 @@ def _needs_refresh(record: ConnectionRecord, *, skew_seconds: int) -> bool:
 
 
 async def _get_redis() -> Any | None:
-    from framework.utils.redis_pool import get_shared_redis
 
-    return await get_shared_redis()
+    return await redis_pool.get_shared_redis()
 
 
 SessionFactory = Callable[[], Any]

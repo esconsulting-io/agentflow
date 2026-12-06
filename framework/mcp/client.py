@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -36,6 +36,7 @@ from mcp_types import (
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import AnyUrl, BaseModel, ValidationError
 
+from framework.database import connection
 from framework.mcp.connection import (
     EvidenceStream,
     HttpEvidence,
@@ -385,10 +386,11 @@ class StreamableHttpMcpClient:
                 await changed.wait()
                 changed.clear()
                 if self.session_scope is not None:
-                    from framework.database.connection import tenant_context
-                    from framework.mcp.service import McpService
+                    from framework.mcp.service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.service
+                        McpService,
+                    )
 
-                    async with tenant_context(self.session_scope.tenant):
+                    async with connection.tenant_context(self.session_scope.tenant):
                         await McpService.invalidate_notified_catalog(
                             server_id=self.session_scope.server,
                             credential_id=self.credential_id,
@@ -536,7 +538,6 @@ class StreamableHttpMcpClient:
             raise TypeError("MCP tools/call arguments must be an object")
 
         async def request(session: McpConnection, _initialized: McpSessionInfo) -> CallToolResult:
-            from contextlib import nullcontext
 
             approved = (
                 session.approved_tool_headers(approved_input_schema, arguments)

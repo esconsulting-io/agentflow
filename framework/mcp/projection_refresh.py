@@ -11,10 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.shared_registry import get_agent_registry
 from framework.database.connection import get_database
+from framework.integrations.directory import directory_entry_id_for_server
+from framework.integrations.failure_ledger import record_integration_success
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.models import McpServerRecord
+from framework.mcp.oauth_flow import OAUTH_STATE_TTL_SECONDS
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.registry import tool_registry
@@ -184,10 +187,9 @@ async def activate_projected_oauth_grant(
     session: AsyncSession, *, server: McpServerRecord, credential: McpCredentialRecord
 ) -> McpCredentialRecord:
     """Publish a fully provisioned grant and its bound card completion in the same transaction."""
-    from framework.integrations.action_completion import complete_bound_oauth_action_in_session
-    from framework.integrations.directory import directory_entry_id_for_server
-    from framework.integrations.failure_ledger import record_integration_success
-    from framework.mcp.oauth_flow import OAUTH_STATE_TTL_SECONDS
+    from framework.integrations.action_completion import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.action_completion
+        complete_bound_oauth_action_in_session,
+    )
 
     if credential.oauth_grant_id is None or credential.user_id is None:
         raise McpServiceError("Projected OAuth credential has no user grant identity")

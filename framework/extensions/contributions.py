@@ -11,7 +11,7 @@ import inspect
 import re
 import threading
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import CroniterBadDateError, croniter
@@ -26,10 +26,16 @@ from framework.extensions.model_pricing import (
     build_extension_model_pricing_provenance,
 )
 from framework.extensions.scoped_config import ScopedConfigSectionHandler, builtin_scoped_config_sections
+from framework.llm.model_registry import (
+    PROVIDER_ALIASES,
+    ModelSpec,
+    get_code_model_spec,
+    get_model_category,
+    get_supported_model_ids,
+    is_provider_qualified_catalog_model_id,
+    validate_model_specs,
+)
 from framework.security.redaction import redact_text
-
-if TYPE_CHECKING:
-    from framework.llm.model_registry import ModelSpec
 
 ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
@@ -358,14 +364,6 @@ class ExtensionContributionRegistry:
         if not specs and not replacements and not pricing_sources:
             raise ExtensionContributionError("a platform model policy must contribute specs or replacements")
 
-        from framework.llm.model_registry import (
-            PROVIDER_ALIASES,
-            ModelSpec,
-            get_supported_model_ids,
-            is_provider_qualified_catalog_model_id,
-            validate_model_specs,
-        )
-
         invalid_spec_ids = sorted(
             repr(model_id) for model_id in specs if not is_provider_qualified_catalog_model_id(model_id)
         )
@@ -455,11 +453,6 @@ class ExtensionContributionRegistry:
 
     def validate_platform_model_policies(self) -> None:
         """Validate cross-extension model ownership against the completed union."""
-        from framework.llm.model_registry import (
-            get_code_model_spec,
-            get_model_category,
-            get_supported_model_ids,
-        )
 
         with self._lock:
             policies = tuple(

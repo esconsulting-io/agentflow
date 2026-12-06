@@ -8,6 +8,7 @@ import re
 import time
 from typing import Any
 
+from framework.artifacts.child_drafts import withhold_artifact_drafts
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
@@ -141,8 +142,6 @@ def event_to_public_dict(event: Event) -> dict[str, Any]:
         executable_type == "sub_agent" and event.parent_call_id is not None
     )
     if delegated and event.type not in USER_INTERACTION_EVENT_TYPES:
-        from framework.artifacts.child_drafts import withhold_artifact_drafts
-
         for field in ("content", "metadata"):
             event_data[field] = withhold_artifact_drafts(event_data.get(field), frozenset(), historical_snapshots=True)
     return event_data

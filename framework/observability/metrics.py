@@ -10,6 +10,7 @@ from typing import Any
 
 from config import environment as envvars
 from framework.context.tool_context import get_tenant_id
+from framework.logging import enhanced_logger
 
 
 class MetricsClient:
@@ -32,7 +33,9 @@ class MetricsClient:
         self._statsd: Any = None
         if self._enabled:
             try:
-                from datadog.dogstatsd.base import DogStatsd
+                from datadog.dogstatsd.base import (  # noqa: PLC0415  # LAYER-1: statsd client loads only when DD_TRACE_ENABLED
+                    DogStatsd,
+                )
 
                 host = envvars.DD_AGENT_HOST.get("localhost")
                 port = int(envvars.DD_DOGSTATSD_PORT.get("8125"))
@@ -81,9 +84,7 @@ def suppress_telemetry_errors(*, operation: str) -> Iterator[None]:
         if failures & (failures - 1) == 0:
             # An unavailable sink can affect every request. Log cumulative powers of two, without tags or payloads.
             with contextlib.suppress(Exception):
-                from framework.logging.enhanced_logger import get_logger
-
-                get_logger().warning(
+                enhanced_logger.get_logger().warning(
                     "Optional telemetry operation failed",
                     event="telemetry.operation_failed",
                     data={"operation": operation, "failure_count": failures, "error_type": type(exc).__name__},

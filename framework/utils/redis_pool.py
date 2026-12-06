@@ -12,6 +12,8 @@ import contextlib
 import inspect
 from typing import Any
 
+import redis.asyncio as aioredis
+
 from config import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
@@ -69,8 +71,6 @@ async def get_shared_redis() -> Any | None:
     redis_url = settings.REDIS_URL
     if not redis_url:
         return None
-    import redis.asyncio as aioredis  # type: ignore[import-not-found]
-
     try:
         _redis_client = aioredis.from_url(redis_url, decode_responses=True)
         _redis_loop = current_loop

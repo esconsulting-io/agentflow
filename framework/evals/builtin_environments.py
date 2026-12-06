@@ -14,8 +14,12 @@ _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def _generic_reference_guidance() -> EvalEnvironmentReferenceGuidance:
-    from framework.evals.reference import CORE_EVAL_TIMEZONE
-    from framework.extensions.eval_environments import EvalEnvironmentReferenceGuidance
+    from framework.evals.reference import (  # noqa: PLC0415  # LAYER-1: cycle via framework.evals.reference
+        CORE_EVAL_TIMEZONE,
+    )
+    from framework.extensions.eval_environments import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.eval_environments (its registry calls this at import)
+        EvalEnvironmentReferenceGuidance,
+    )
 
     return EvalEnvironmentReferenceGuidance(
         reference_datetime=_REFERENCE_DATETIME,
@@ -36,7 +40,10 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
     bundled agents and tools, and refuses unmocked calls outside its live tools. `demo` is a one-page smoke environment
     that leaves every unmocked call live. Product environments are contributed by extensions.
     """
-    from framework.extensions.eval_environments import EvalEnvironmentContribution, EvalEnvironmentDataset
+    from framework.extensions.eval_environments import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.eval_environments (its registry calls this at import)
+        EvalEnvironmentContribution,
+        EvalEnvironmentDataset,
+    )
 
     environment_root = _PROJECT_ROOT / "eval_environments"
     dataset_root = _PROJECT_ROOT / "eval_datasets" / "local"

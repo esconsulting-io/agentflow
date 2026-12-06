@@ -7,6 +7,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import sqlalchemy as sa
 
+from framework import cancellation
 from framework.batch import job_store as store
 from framework.budget import budget_context_scope
 from framework.budget.run_budget import RunBudget
@@ -33,6 +34,7 @@ from framework.execution.scoped_runtime import capture_runtime_model_policy_over
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
+from framework.utils.encryption import get_encryption_service
 
 
 class DecisionConflict(ValueError):
@@ -101,7 +103,6 @@ def decision_job_id(request_id: str, principal: AuthenticatedPrincipal) -> str:
 
 async def cancel_decision_request(request_id: str, principal: AuthenticatedPrincipal) -> DecisionResponse:
     """Atomically retain Stop even when it wins the race with the original submission."""
-    from framework.cancellation import cancel_call
 
     job_id = decision_job_id(request_id, principal)
     existing = await store.get_status(job_id)
@@ -127,7 +128,7 @@ async def cancel_decision_request(request_id: str, principal: AuthenticatedPrinc
                 session, job_id=job_id, user_id=principal.user_id, items=[], metadata=metadata
             )
             await store.mark_cancelled_in_session(session, job_id, "Decision request suppressed before submission")
-    await cancel_call(f"batch_{job_id}", tenant=principal.tenant_name, user_id=principal.user_id)
+    await cancellation.cancel_call(f"batch_{job_id}", tenant=principal.tenant_name, user_id=principal.user_id)
     return await decision_status(job_id, principal)
 
 
@@ -191,8 +192,6 @@ async def submit_decisions(
             "identity": principal.identity.model_dump(mode="json", exclude={"user_id"}),
         }
         if submission.callback is not None:
-            from framework.utils.encryption import get_encryption_service
-
             config["completion_callback"] = {
                 "url": submission.callback.url,
                 "request_id": submission.request_id,

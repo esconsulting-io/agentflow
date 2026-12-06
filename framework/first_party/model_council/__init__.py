@@ -2,15 +2,21 @@
 
 from pathlib import Path
 
-from framework.extensions import AgentFlowExtension
+from config.settings import MAIN_AGENT_NAME
+from framework.extensions import AgentFlowExtension, register_agent_tool_defaults
 
 
 def register() -> None:
-    from config.settings import MAIN_AGENT_NAME
-    from framework.agents.agent_factory import AgentFactory
-    from framework.extensions import register_agent_tool_defaults
-    from framework.first_party.model_council import tool as _tool  # noqa: F401 - register the actual tool
-    from framework.first_party.model_council.agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAgent
+    from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
+        AgentFactory,
+    )
+    from framework.first_party.model_council import (  # noqa: PLC0415  # LAYER-1: cycle via framework.first_party.model_council.tool
+        tool as _tool,  # noqa: F401 - register the actual tool
+    )
+    from framework.first_party.model_council.agent import (  # noqa: PLC0415  # LAYER-1: cycle via framework.first_party.model_council.agent
+        MODEL_COUNCIL_AGENT_NAME,
+        ModelCouncilAgent,
+    )
 
     AgentFactory.register_implementation(MODEL_COUNCIL_AGENT_NAME, ModelCouncilAgent)
     register_agent_tool_defaults(MAIN_AGENT_NAME, ("model_council",))

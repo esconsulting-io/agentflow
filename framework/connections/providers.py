@@ -21,6 +21,7 @@ from config import environment as envvars
 from config.settings import AGENTFLOW_CONNECTION_PROVIDERS
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.registry import tool_registry
 
 logger = get_logger()
 
@@ -89,7 +90,6 @@ def connection_provider_public_settings(manifest: IntegrationManifest) -> dict[s
 
 
 def _validate_tool_bindings(manifest: IntegrationManifest) -> None:
-    from framework.registry import tool_registry
 
     for binding in manifest.tool_bindings:
         registered = tool_registry.get_tool(binding.tool_name)

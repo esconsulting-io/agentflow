@@ -24,6 +24,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.artifacts.defaults import ArtifactDefault, artifact_id_for, load_artifact_defaults
+from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
 from framework.bootstrap.composition import composed_agent_relationships, validate_composition
 from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
 from framework.budget.contributed_context import snapshot_budget_policy_defaults
@@ -33,6 +34,7 @@ from framework.database.agent_mapping import tenant_configurable_llm_from_metada
 from framework.database.connection import get_current_tenant
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
+from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.guardrails.catalog import default_guardrail_model
 from framework.guardrails.definition import GuardrailDefinition
 from framework.guardrails.definitions import load_guardrail_definitions
@@ -56,8 +58,9 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
+from framework.services import brand_profile_service
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.brand_profile_service import get_persisted_brand_profile
+from framework.services.brand_profile_service import validate_brand_rendering
 from framework.services.brand_template_renderer import render_brand_skill
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
@@ -580,7 +583,6 @@ async def _sync_resource_catalog(db: PostgreSQLDatabase, tenant: str) -> tuple[i
     skills, artifacts = await _upsert_resource_defaults(db)
     await _grant_default_resources(db, skills, artifacts)
     await sync_agent_tool_requirements(db)
-    from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
 
     await converge_agent_control_approvals()
     # The tool step snapshotted assignments before these requirement grants were written.
@@ -597,15 +599,13 @@ async def _upsert_resource_defaults(db: PostgreSQLDatabase) -> tuple[list[SkillD
     Returns the defaults the tenant accepted: a default whose name a tenant
     resource already uses is skipped by ``sync_resource_defaults`` with a warning.
     """
-    from framework.first_party import BRAND_MODULE, first_party_enabled
-    from framework.services.brand_profile_service import validate_brand_rendering
 
     validate_brand_rendering()
     skill_defaults = load_skill_defaults()
     rendered_overrides: dict[str, RenderedSkill] = {}
     templated = [default for default in skill_defaults if default.is_templated]
     if templated:
-        brand_profile = await get_persisted_brand_profile()
+        brand_profile = await brand_profile_service.get_persisted_brand_profile()
         brand_assets = await get_persisted_brand_assets()
         for default in templated:
             body, files = render_brand_skill(brand_profile, brand_assets, default)

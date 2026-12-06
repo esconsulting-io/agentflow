@@ -12,6 +12,8 @@ import json
 import re
 from typing import Any
 
+from framework.llm import usage_helpers
+from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import is_sensitive_key, redact_text
 
@@ -634,9 +636,7 @@ def _tool_label(tool_def: dict[str, Any]) -> str | None:
 
 def _count_tokens(model: str, text: str) -> int:
     try:
-        from framework.llm.usage_helpers import count_local_tokens
-
-        tokens = count_local_tokens(model=model, text=text)
+        tokens = usage_helpers.count_local_tokens(model=model, text=text)
     except Exception as exc:  # noqa: BLE001 - diagnostics should never block a response
         raise RuntimeError(f"Context usage token count failed for model={model}: {exc}") from exc
     if tokens > 0:
@@ -646,8 +646,6 @@ def _count_tokens(model: str, text: str) -> int:
 
 def _model_context_window(model: str) -> int | None:
     try:
-        from framework.llm.model_registry import get_model_context_window
-
         return get_model_context_window(model)
     except Exception as exc:  # noqa: BLE001 - diagnostics can fall back without a context-window hint
         logger.debug(f"Context usage model window lookup failed for model={model}: {exc}")

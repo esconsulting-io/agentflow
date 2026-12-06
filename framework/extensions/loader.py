@@ -8,6 +8,7 @@ import importlib
 from pathlib import Path
 import re
 
+from config import settings as config_settings
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
@@ -22,6 +23,7 @@ from framework.extensions.registry import (
     LoadedExtension,
     extension_registry,
 )
+from framework.first_party import configured_first_party_modules
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
 
@@ -208,11 +210,7 @@ def load_configured_extensions(
             return composed
 
     if module_names is None or provider_selection is None:
-        from config import settings as config_settings
-
         if module_names is None:
-            from framework.first_party import configured_first_party_modules
-
             module_names = (*configured_first_party_modules(), *config_settings.AGENTFLOW_EXTENSION_MODULES)
         if provider_selection is None:
             provider_selection = PluginProviderSelection(

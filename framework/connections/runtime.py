@@ -50,10 +50,12 @@ from framework.integrations.manifests import (
     connection_provider_display_name,
     integration_error_details,
 )
+from framework.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
 from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
+from framework.services.tenant_config_service import get_tenant_web_search_provider
 from framework.utils.datetime_utils import utc_now_aware
 
 if TYPE_CHECKING:
@@ -437,8 +439,6 @@ def _configuration_error(tool_name: str, message: str, *, details: dict[str, str
 
 async def _selected_provider(tool_name: str, capability: str) -> str:
     """The provider the workspace uses for a selectable capability (only ``web_search`` exists)."""
-    from framework.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
-    from framework.services.tenant_config_service import get_tenant_web_search_provider
 
     if capability != "web_search":
         raise ValueError(f"No provider selection exists for capability {capability!r}")

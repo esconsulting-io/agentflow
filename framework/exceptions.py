@@ -7,15 +7,10 @@ including tool errors and validation errors.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from framework.models.core_models import ErrorInfo
 from framework.security.redaction import redact_text, redact_value
-
-# Avoid importing framework modules at import time to prevent circular imports.
-# Only import ErrorInfo for type checking; import at runtime inside methods.
-if TYPE_CHECKING:  # pragma: no cover
-    from framework.models.core_models import ErrorInfo
-
 
 # --- Helpers ---
 
@@ -41,7 +36,6 @@ class FrameworkError(Exception):
 
     def to_error_info(self) -> ErrorInfo:
         """Convert exception to ErrorInfo model."""
-        from framework.models.core_models import ErrorInfo
 
         return ErrorInfo(
             error_message=self.message,
@@ -105,7 +99,6 @@ class ToolError(FrameworkError):
 
     def to_error_info(self) -> ErrorInfo:
         """Convert exception to ErrorInfo model."""
-        from framework.models.core_models import ErrorInfo
 
         return ErrorInfo(
             error_message=redact_text(self.message),

@@ -19,6 +19,8 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.maintenance_progress import OutcomeRecorder, WikiCurationOutcome, maintenance_usage_context
 from framework.observability.usage_context import main_agent_usage_attribution
+from framework.services import tenant_llm_service
+from framework.services.service_registry import ServiceRegistry
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 from framework.wiki.wiki_service import (
@@ -190,8 +192,6 @@ async def _call_json_llm(
     max_tokens: int,
     on_provider_dispatch: Callable[[], None] | None = None,
 ) -> _CuratorOutputT | None:
-    from framework.services.service_registry import ServiceRegistry
-    from framework.services.tenant_llm_service import resolve_task_model
 
     llm_service = ServiceRegistry.get("llm_service")
     dispatch_reported = False
@@ -205,7 +205,7 @@ async def _call_json_llm(
             on_provider_dispatch()
 
     with main_agent_usage_attribution():
-        resolved = await resolve_task_model("wiki curation", require_json_schema=True)
+        resolved = await tenant_llm_service.resolve_task_model("wiki curation", require_json_schema=True)
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=resolved.model,

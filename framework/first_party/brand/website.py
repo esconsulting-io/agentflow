@@ -51,6 +51,7 @@ from framework.security.url_safety import (
     assert_url_fetch_allowed,
     fetch_text_with_safe_redirects,
 )
+from framework.services import tenant_llm_service
 
 logger = get_logger()
 BRAND_PROFILE_MAX_TOKENS = 4096
@@ -1641,7 +1642,7 @@ async def _fetch_brand_search_context(*, company_information: CompanyInformation
     query = _build_brand_search_query(company_information)
 
     try:
-        from tools.research.search_web import search_web_text
+        from tools.research.search_web import search_web_text  # noqa: PLC0415  # LAYER-1: bundled tools content
 
         result = await asyncio.wait_for(
             search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP),
@@ -1717,8 +1718,6 @@ async def _extract_profile_with_llm(
     ):
         return fallback
 
-    from framework.services.tenant_llm_service import resolve_task_model
-
     user_content = text or "(page text unavailable)"
     if company_information is not None:
         user_content += (
@@ -1749,7 +1748,7 @@ async def _extract_profile_with_llm(
         user_content += "\n\nCSS design token hints:\n" + json.dumps(design_tokens.model_dump(), separators=(",", ":"))
 
     has_company_name_candidate = bool(company_information and company_information.company_name_candidate)
-    resolved = await resolve_task_model("brand profile extraction", require_json_schema=True)
+    resolved = await tenant_llm_service.resolve_task_model("brand profile extraction", require_json_schema=True)
     logger.info(
         "Requesting structured brand profile from LLM",
         event="website_to_brand.llm_extract.request",

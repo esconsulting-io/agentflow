@@ -9,6 +9,8 @@ import re
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+import psycopg
+
 from framework.database.tenant_catalog import (
     CATALOG_QUERY,
     catalog_lock_key,
@@ -21,6 +23,7 @@ from framework.database_endpoint import (
     DatabaseEndpoint,
     validate_tenant_name as normalize_tenant_name,
 )
+from framework.extensions import migrations
 from framework.logging.enhanced_logger import get_logger
 
 TENANT_LIST_ENV_VARS = ("TENANT_NAMES", "TENANT_DATABASES")
@@ -210,8 +213,6 @@ def build_admin_database_url(env: Mapping[str, str] | None = None) -> str:
 
 def _default_admin_connector(url: str) -> AbstractContextManager[Any]:
     """Open the catalog reader on the configured PostgreSQL endpoint."""
-    import psycopg
-
     return psycopg.connect(url, autocommit=True)
 
 
@@ -219,10 +220,9 @@ def register_migrated_tenant(
     tenant: str, env: Mapping[str, str] | None = None, *, database_url: str | None = None
 ) -> None:
     """Publish membership after explicit provisioning or adoption of a migrated database."""
-    import psycopg
-
-    from framework.database.schema_readiness import lineage_query
-    from framework.extensions.migrations import build_migration_plan
+    from framework.database.schema_readiness import (  # noqa: PLC0415  # LAYER-1: cycle via framework.database.schema_readiness
+        lineage_query,
+    )
 
     tenant = normalize_tenant_name(tenant)
     env_map = os.environ if env is None else env
@@ -236,7 +236,7 @@ def register_migrated_tenant(
         if record is None:
             raise RuntimeError("Tenant registration database is not available")
         catalog = read_catalog(*record)
-        plan = build_migration_plan()
+        plan = migrations.build_migration_plan()
         expected = {index: target.head for index, target in enumerate(plan.targets)}
         rows = conn.execute(lineage_query(plan)).fetchall()
         if len(rows) != len(expected) or dict(rows) != expected:

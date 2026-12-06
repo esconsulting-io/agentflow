@@ -28,12 +28,14 @@ import uuid
 
 from config import settings as config_settings
 from config.settings import settings
+from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
     validate_terminal_outcome,
 )
+from framework.utils import redis_pool
 from framework.utils.redis_pool import redis_key_segment
 
 logger = get_logger()
@@ -178,7 +180,6 @@ def _current_owner() -> tuple[str | None, str | None]:
     workers running outside any request. Callers that need the owner must
     pass it explicitly.
     """
-    from framework.context.tool_context import get_tenant_id, get_user_id
 
     return get_tenant_id(), get_user_id()
 
@@ -219,9 +220,8 @@ def _decode_redis_text(value: object) -> str:
 
 
 async def _get_redis():
-    from framework.utils.redis_pool import get_shared_redis
 
-    return await get_shared_redis()
+    return await redis_pool.get_shared_redis()
 
 
 async def _write_distributed_active_call(

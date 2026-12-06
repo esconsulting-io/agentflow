@@ -15,6 +15,7 @@ from alembic.script import Script, ScriptDirectory
 from alembic.script.revision import ResolutionError
 from alembic.util import CommandError
 
+from config import settings as config_settings
 from framework.extensions.contracts import _KEBAB_NAME_RE
 from framework.extensions.loader import ExtensionLoadError, discover_extensions
 
@@ -190,8 +191,6 @@ def _build_migration_plan(module_names: tuple[str, ...]) -> MigrationPlan:
 def build_migration_plan(module_names: tuple[str, ...] | list[str] | None = None) -> MigrationPlan:
     """Build the cached core-first migration plan without running extension callbacks."""
     if module_names is None:
-        from config import settings as config_settings
-
         module_names = config_settings.AGENTFLOW_EXTENSION_MODULES
     return _build_migration_plan(tuple(module_names))
 
@@ -212,7 +211,10 @@ def revision_backward_compatible(script: Script) -> bool:
     """
     declared = getattr(script.module, "backward_compatible", None)
     if declared is None:
-        from migrations.reconciled_history import legacy_backward_compatible
+        # Bundled `migrations` content must stay unloaded for extension-only workers.
+        from migrations.reconciled_history import (  # noqa: PLC0415  # LAYER-1: bundled migrations content loads only for legacy revisions
+            legacy_backward_compatible,
+        )
 
         legacy_declared = legacy_backward_compatible(script)
         if legacy_declared is not None:

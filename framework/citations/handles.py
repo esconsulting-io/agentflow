@@ -38,6 +38,9 @@ import re
 from typing import Any, ClassVar, Literal
 from uuid import UUID
 
+from framework.knowledge.citation_locator import parse_kb_document_locator
+from framework.wiki.citation import parse_wiki_citation_locator
+
 CitationType = Literal["kb", "web", "file", "kb_document", "wiki"]
 
 
@@ -135,7 +138,6 @@ class PageCitation:
             raise ValueError("Page citation requires an exact text SHA256")
         if self.citation_type == "kb_document":
             _validate_citation_text(self.kb_name, "kb_name")
-            from framework.knowledge.citation_locator import parse_kb_document_locator
 
             parse_kb_document_locator(self.locator)
         elif self.kb_name is not None:
@@ -186,7 +188,6 @@ class WikiCitation:
     citation_type: ClassVar[CitationType] = "wiki"
 
     def __post_init__(self) -> None:
-        from framework.wiki.citation import parse_wiki_citation_locator
 
         parse_wiki_citation_locator(self.locator)
 
@@ -195,7 +196,6 @@ class WikiCitation:
         return self.locator
 
     def attributes(self) -> tuple[tuple[str, str], ...]:
-        from framework.wiki.citation import parse_wiki_citation_locator
 
         path, _, _ = parse_wiki_citation_locator(self.locator)
         return (("url", self.locator), ("file", path))

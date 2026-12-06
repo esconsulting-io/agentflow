@@ -4,6 +4,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from framework.extensions import AgentFlowExtension
+from framework.first_party import BRAND_MODULE, first_party_enabled
 
 
 class BrandUnavailableError(RuntimeError):
@@ -19,7 +20,6 @@ def require_brand_dependencies() -> None:
 
 
 def require_brand_capability() -> None:
-    from framework.first_party import BRAND_MODULE, first_party_enabled
 
     if not first_party_enabled(BRAND_MODULE):
         raise BrandUnavailableError("The Brand contribution is not enabled in this installation.")

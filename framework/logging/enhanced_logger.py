@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 from contextvars import ContextVar
+from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 import logging
@@ -64,8 +65,10 @@ call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
 def _ddtrace_correlation_fields() -> dict[str, str]:
     try:
-        import ddtrace
-        from ddtrace.trace import tracer
+        import ddtrace  # noqa: PLC0415  # LAYER-1: ddtrace stays unloaded until a record needs trace ids
+        from ddtrace.trace import (  # noqa: PLC0415  # LAYER-1: ddtrace stays unloaded until a record needs trace ids
+            tracer,
+        )
     except ImportError:
         return {}
 
@@ -97,8 +100,6 @@ def json_serialize_default(obj):
             return f"<bytes of len {len(obj)}>"
     # Handle dataclasses (like MessageChunk) before Pydantic models
     if hasattr(obj, "__dataclass_fields__"):
-        from dataclasses import asdict
-
         try:
             return asdict(obj)
         except (json.JSONDecodeError, KeyError, TypeError):
@@ -240,7 +241,9 @@ class DatadogHandler(logging.Handler):
     def _get_tenant() -> str | None:
         """Read the current tenant from the database connection ContextVar."""
         try:
-            from framework.database.connection import get_current_tenant
+            from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cold-load cycle via config.settings (see below)
+                get_current_tenant,
+            )
 
             return get_current_tenant()
         # ImportError: config.settings emits a log at module-init time; if that
@@ -298,7 +301,9 @@ class DatadogHandler(logging.Handler):
     def _count_dropped(count: int, *, reason: str) -> None:
         # A logging handler cannot report its own delivery failures through the logger.
         with contextlib.suppress(Exception):
-            from framework.observability.metrics import MetricsClient
+            from framework.observability.metrics import (  # noqa: PLC0415  # LAYER-1: cycle via framework.observability.metrics
+                MetricsClient,
+            )
 
             MetricsClient.get().increment("logs.dropped", value=count, tags=[f"reason:{reason}"], include_tenant=False)
 

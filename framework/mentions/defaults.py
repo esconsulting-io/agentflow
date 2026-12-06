@@ -196,7 +196,9 @@ def load_mention_definitions() -> MentionDiscoveryResult:
 
 def _validate_registered_provider_references() -> None:
     """Raise when a mention definition's required runtime provider is not registered."""
-    from framework.mentions.providers import is_mention_provider_registered
+    from framework.mentions.providers import (  # noqa: PLC0415  # LAYER-1: cycle via framework.mentions.providers
+        is_mention_provider_registered,
+    )
 
     missing_providers: dict[str, list[str]] = {}
     for definition in _DEFINITIONS.values():
@@ -247,7 +249,7 @@ def _import_mention_module(
     if module_name in sys.modules:
         result.loaded_modules.append(str(path))
         return
-    from framework.mentions import providers
+    from framework.mentions import providers  # noqa: PLC0415  # LAYER-1: cycle via framework.mentions
 
     definitions_before = dict(_DEFINITIONS)
     sources_before = dict(_DEFINITION_SOURCES)

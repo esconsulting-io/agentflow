@@ -15,6 +15,7 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.plugins.principal_adapter import to_plugin_auth_principal
+from framework.services import tenant_llm_service
 from framework.services.service_registry import ServiceRegistry
 from framework.vision.image_utils import get_image_mime_type
 from framework.vision.message_formatter import create_vision_message
@@ -149,10 +150,8 @@ class VisionAnalyzer:
             ):
                 raise ValueError("Vision image content is unavailable.")
 
-            from framework.services.tenant_llm_service import resolve_task_model
-
             usage_context = await _image_usage_context()
-            resolved = await resolve_task_model("image analysis", require_vision=True)
+            resolved = await tenant_llm_service.resolve_task_model("image analysis", require_vision=True)
             content = await self._complete(vision_message_content, model=resolved.model, context=usage_context)
         except (ValueError, OSError) as e:
             raise VisionAnalysisError(f"Vision analysis failed: {e}") from e

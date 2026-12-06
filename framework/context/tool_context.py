@@ -15,6 +15,7 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.providers import tenant_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.identity.principal import (
     AuthenticatedPrincipal,
@@ -23,6 +24,8 @@ from framework.identity.principal import (
     PrincipalRef,
     parse_canonical_principal_id,
 )
+from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.llm.service_tier import clear_tenant_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
@@ -30,7 +33,6 @@ from framework.models.memory_policy import MemoryPolicy
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
 logger = get_logger()
@@ -329,7 +331,6 @@ def get_knowledge_bases() -> list[str] | None:
 
 def set_knowledge_base_scope(projection: KnowledgeBaseScopeProjection | None) -> None:
     """Bind the verified KB ownership/binding authority for this execution; ``None`` removes it."""
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     if projection is None:
         _clear_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY)
@@ -455,7 +456,6 @@ def bind_tool_runtime_scopes(
     into the request cache in place (one is created when the call has none), so request-scoped state that services
     memoize in that cache during the call stays shared with the request.
     """
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     scoped: dict[str, Any] = {
         _REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY: _validate_context_bool(goal_mode_active, "goal_mode_active")
@@ -685,8 +685,9 @@ def _clear_request_scoped_state() -> None:
 
 def clear_context() -> None:
     """Reset every context variable, including the DB-routing tenant and the tenant service tier."""
-    from framework.database.connection import set_current_tenant
-    from framework.llm.service_tier import clear_tenant_service_tier
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle via framework.database.connection
+        set_current_tenant,
+    )
 
     current_bearer_token.set(None)
     current_auth_principal.set(None)
@@ -710,7 +711,6 @@ def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef
     computed rather than resolved so that building a principal stays
     synchronous - it is a public seam that org extensions call.
     """
-    from framework.budget.providers import tenant_budget_context
 
     context = tenant_budget_context(tenant_name)
     actor_subject = BudgetSubject(

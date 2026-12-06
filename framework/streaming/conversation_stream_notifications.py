@@ -50,7 +50,9 @@ _local_wakes: OrderedDict[str, _LocalWakeState] = OrderedDict()
 def _tenant_segment(tenant_id: str | None = None) -> str:
     """Return the wake namespace for ``tenant_id``, else the tenant ``get_database`` would write to."""
     # connection imports postgresql, whose conversation-parts mixin imports this module.
-    from framework.database.connection import resolved_tenant_name
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle via framework.database.connection
+        resolved_tenant_name,
+    )
 
     tenant_name = tenant_id if tenant_id is not None else resolved_tenant_name()
     if not tenant_name:

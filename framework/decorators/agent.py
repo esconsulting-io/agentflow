@@ -100,8 +100,13 @@ def agent(
     """
 
     def decorator(cls: AgentClass) -> AgentClass:
-        from framework.agents.agent import Agent, AgentDefinition
-        from framework.agents.sub_agent import SubAgent
+        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent
+            Agent,
+            AgentDefinition,
+        )
+        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.sub_agent
+            SubAgent,
+        )
 
         agent_name = name or cls.__name__
 

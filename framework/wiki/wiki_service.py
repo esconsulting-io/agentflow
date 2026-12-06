@@ -369,7 +369,9 @@ def _page_search_matches(page: WikiPageData, query_lower: str) -> list[WikiSearc
 
 
 def invalidate_wiki_prompt_cache(user_id: str) -> None:
-    from framework.prompts.block_registry import invalidate_user_prompt_block_cache
+    from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.block_registry
+        invalidate_user_prompt_block_cache,
+    )
 
     invalidate_user_prompt_block_cache(user_id=user_id)
 

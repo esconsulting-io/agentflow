@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, overload
 
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.extensions.contracts import ExtensionContributionError, _is_exact_string
+from framework.llm.model_registry import serialize_rate_table
 
 if TYPE_CHECKING:
     from framework.llm.model_registry import ModelSpec
@@ -75,7 +76,6 @@ def _normalized_rate_table(rates: Mapping[str, _PricingRate]) -> dict[str, str |
 def _normalized_rate_table(rates: Mapping[str, _PricingRate] | None) -> dict[str, str | None] | None:
     if rates is None:
         return None
-    from framework.llm.model_registry import serialize_rate_table
 
     return serialize_rate_table({bucket: rates[bucket] for bucket in sorted(_PRICING_RATE_BUCKETS)})
 

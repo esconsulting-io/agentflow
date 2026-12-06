@@ -4,7 +4,9 @@ from collections.abc import Iterable
 from html import escape
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
+from framework.integrations.availability import get_integration_availability
 from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
+from framework.mentions.http_provider import HttpMentionProvider
 from framework.mentions.models import (
     MentionDataObject,
     MentionDefinition,
@@ -210,8 +212,10 @@ def register_mention_provider(provider: MentionSearchProvider) -> None:
 
 
 def _register_core_mention_providers() -> None:
-    from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
-    from framework.mentions.http_provider import HttpMentionProvider
+    from framework.mentions.core_providers import (  # noqa: PLC0415  # LAYER-1: cycle via framework.mentions.core_providers
+        FileMentionProvider,
+        KnowledgeBaseMentionProvider,
+    )
 
     for provider in (KnowledgeBaseMentionProvider(), FileMentionProvider(), HttpMentionProvider()):
         register_mention_provider(provider)
@@ -262,7 +266,6 @@ def get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
 async def _mention_provider_unavailable_reason(provider: MentionSearchProvider) -> str | None:
     if provider.integration_id is None:
         return None
-    from framework.integrations.availability import get_integration_availability
 
     availability = await get_integration_availability(provider.integration_id)
     if availability.configured:

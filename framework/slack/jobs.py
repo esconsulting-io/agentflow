@@ -18,6 +18,8 @@ from framework.database.connection import tenant_context
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
+from framework.slack.commands import SlackCommand
+from framework.slack.events import normalize_slack_event
 from framework.slack.interactive import normalize_regenerate_action
 
 
@@ -52,7 +54,9 @@ async def queue_slack_turn(*, tenant_id: str, request: SlackTurnJob, delivery_id
 
 
 async def process_slack_turn_job(*, job_id: str, tenant_id: str, request_payload: dict[str, Any]) -> None:
-    from framework.slack.http_dispatcher import get_slack_http_dispatcher
+    from framework.slack.http_dispatcher import (  # noqa: PLC0415  # LAYER-1: cycle via framework.slack.http_dispatcher
+        get_slack_http_dispatcher,
+    )
 
     async with tenant_context(tenant_id):
         ownership = await mark_processing(job_id)
@@ -77,8 +81,6 @@ async def process_slack_turn_job(*, job_id: str, tenant_id: str, request_payload
 
 
 async def _linked_principal_id(tenant_id: str, request: SlackTurnJob) -> str | None:
-    from framework.slack.commands import SlackCommand
-    from framework.slack.events import normalize_slack_event
 
     if request.kind == "command":
         command = SlackCommand.model_validate(request.payload)

@@ -5,8 +5,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator, Literal
+from typing import Any, AsyncIterator, Iterator, Literal
 
+from framework.evals import dispatcher
 from framework.exceptions import ToolError
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptPhase,
@@ -15,13 +16,11 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentError,
     eval_environment_registry,
 )
+from framework.models.skill_preview import SkillPreviewDefinition
 
 EVAL_ATTEMPT_HEADER = "X-AgentFlow-Eval-Attempt"
 EVAL_LEASE_HEADER = "X-AgentFlow-Eval-Lease"
 EVAL_GENERATION_HEADER = "X-AgentFlow-Eval-Generation"
-
-if TYPE_CHECKING:
-    from framework.models.skill_preview import SkillPreviewDefinition
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -47,8 +46,6 @@ class EvalChatContext:
         ):
             raise ValueError("Private draft evaluations require an exact draft and evaluation run")
         if self.skill_preview is not None:
-            from framework.models.skill_preview import SkillPreviewDefinition
-
             if not isinstance(self.skill_preview, SkillPreviewDefinition) or not self.experiment_id:
                 raise ValueError("Skill previews require a typed source and an evaluation run")
             if self.private_draft_id is not None and self.private_draft_id != self.skill_preview.draft_id:
@@ -211,7 +208,9 @@ async def verified_metadata_egress_scope(*, boundary: str, operation: str) -> As
         raise EvalEnvironmentError("metadata egress requires the active verified environment and metadata subject")
     if not isinstance(boundary, str) or not boundary or not isinstance(operation, str) or not operation:
         raise EvalEnvironmentError("metadata egress requires an exact boundary and operation")
-    from framework.evals.attempt import verify_eval_attempt
+    from framework.evals.attempt import (  # noqa: PLC0415  # LAYER-1: cycle via framework.evals.attempt
+        verify_eval_attempt,
+    )
 
     await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
     token = _verified_metadata_egress.set((binding, boundary, operation))
@@ -240,11 +239,13 @@ def guard_business_egress(*, boundary: str, operation: str | None = None) -> Non
     ):
         return
     live_tool = active_live_tool()
-    if eval_environment is not None and not evaluation_prompt_active() and live_tool is not None:
-        from framework.evals.dispatcher import eval_environment_includes_tool
-
-        if not eval_environment_includes_tool(eval_environment, live_tool):
-            return
+    if (
+        eval_environment is not None
+        and not evaluation_prompt_active()
+        and live_tool is not None
+        and not dispatcher.eval_environment_includes_tool(eval_environment, live_tool)
+    ):
+        return
     raise ToolError(
         message="Live business-system network access is allowed only inside an unmocked eval tool.",
         tool_name=boundary,

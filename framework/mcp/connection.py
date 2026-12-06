@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import json
 from typing import Any, cast
 
 from anyio import EndOfStream
@@ -43,8 +44,6 @@ class HttpEvidence:
     async def observe(self, response: httpx2.Response) -> None:
         request = response.request
         if request.method == "POST" and response.status_code >= 300:
-            import json
-
             request_id = json.loads(request.content).get("id")
             if type(request_id) in (str, int):
                 self.rejected[request_id] = response

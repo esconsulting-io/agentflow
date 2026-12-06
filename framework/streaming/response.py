@@ -10,8 +10,10 @@ from typing import Any
 from fastapi.responses import StreamingResponse
 
 from config import settings
+from framework import cancellation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
+from framework.observability.metrics import MetricsClient as _SSEMetrics
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_json import create_error_event, event_to_public_dict, is_trace_phase_event
@@ -155,9 +157,7 @@ def create_sse_response(
             """
             if cancel_on_disconnect and last_root_call_id:
                 try:
-                    from framework.cancellation import cancel_call
-
-                    await cancel_call(last_root_call_id)
+                    await cancellation.cancel_call(last_root_call_id)
                     logger.info(f"Cancelled agent execution {last_root_call_id} on client disconnect")
                 except (ValueError, TypeError, RuntimeError) as exc:
                     logger.warning(
@@ -180,8 +180,6 @@ def create_sse_response(
 
         try:
             try:
-                from framework.observability.metrics import MetricsClient as _SSEMetrics
-
                 _sse_metrics = _SSEMetrics.get()
                 _record_sse_metric("increment", "sse.connections_opened")
             except Exception as metrics_exc:  # noqa: BLE001 — metrics must never affect stream cleanup

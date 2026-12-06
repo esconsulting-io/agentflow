@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from framework.models.executable import Event
+from framework.services import conversation_root_turn_service
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event
 from framework.utils.serialization import safe_json_serialize
@@ -104,9 +105,8 @@ class RunEventJournal:
         return seq
 
     def _capture_generation(self) -> None:
-        from framework.services.conversation_root_turn_service import current_root_turn
 
-        lease = current_root_turn()
+        lease = conversation_root_turn_service.current_root_turn()
         if lease is not None:
             lease.check()
             if lease.authority.conversation_id != self.conversation_id or lease.root_call_id != self.root_call_id:
@@ -171,9 +171,8 @@ class RunEventJournal:
         Missing/expired replay is not reconstructed. The caller continues its
         durable work and clients use the conversation snapshot recovery path.
         """
-        from framework.services.conversation_root_turn_service import current_root_turn
 
-        if current_root_turn() is None:
+        if conversation_root_turn_service.current_root_turn() is None:
             raise ValueError("Run journal resume requires the bound root successor")
         if type(previous_generation) is not int or previous_generation < 1:
             raise ValueError("Run journal resume requires its original producer generation")
@@ -185,9 +184,8 @@ class RunEventJournal:
         The approval successor supplies its committed bounded issuer lineage;
         arbitrary earlier producers and terminal streams cannot be taken over.
         """
-        from framework.services.conversation_root_turn_service import current_root_turn
 
-        if current_root_turn() is None:
+        if conversation_root_turn_service.current_root_turn() is None:
             raise ValueError("Run journal recovery requires the bound root successor")
         if (
             not previous_generations

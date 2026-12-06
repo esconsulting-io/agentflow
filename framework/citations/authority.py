@@ -95,7 +95,9 @@ def search_source_hint(
         return None
     # Reuse the exact projection owner before central fitting; never derive
     # provenance from a fitted value that may have changed a short identifier.
-    from framework.tools.result_serialization import model_visible_tool_result
+    from framework.tools.result_serialization import (  # noqa: PLC0415  # LAYER-1: cycle via framework.tools.result_serialization
+        model_visible_tool_result,
+    )
 
     projection = model_visible_tool_result(result, tool_name=tool_name) if slot_layout == "model" else result
     slots = [

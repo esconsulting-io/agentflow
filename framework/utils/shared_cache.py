@@ -16,6 +16,7 @@ import json
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.observability import metrics
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 from framework.utils.redis_pool import get_shared_redis
 
@@ -183,10 +184,9 @@ def _emit_metric(cache_name: str, *, hit: bool, backend: str) -> None:
     - ``backend:{redis|local|none}`` — where the hit came from, or
       ``none`` for a full miss across all backends
     """
-    from framework.observability.metrics import safe_increment
 
     outcome = "hit" if hit else "miss"
-    safe_increment(
+    metrics.safe_increment(
         "shared_cache",
         tags=[f"cache:{cache_name}", f"outcome:{outcome}", f"backend:{backend}"],
     )

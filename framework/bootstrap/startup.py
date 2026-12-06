@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass
 import re
 from typing import Literal
 
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from config import environment as envvars
@@ -36,6 +37,7 @@ from framework.extensions.loader import load_configured_extensions
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.litellm_service import get_llm_service
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
 from framework.mentions.defaults import load_mention_definitions
 from framework.prompts.blocks import discover_extension_prompts
 from framework.registry import tool_registry
@@ -109,11 +111,8 @@ class Application:
             return
 
         self._enforce_database_startup_policy()
-        if not AGENTFLOW_ALLOW_NO_DATABASE:
-            from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
-
-            if explicit_mcp_oauth_configuration():
-                validate_mcp_oauth_configuration(tenant_id="configuration-check")
+        if not AGENTFLOW_ALLOW_NO_DATABASE and explicit_mcp_oauth_configuration():
+            validate_mcp_oauth_configuration(tenant_id="configuration-check")
 
         # ===== Phase 1: Tenant-agnostic initialization =====
 
@@ -289,10 +288,6 @@ class Application:
                     self._record_tenant_failed(tenant_name, "database health check failed")
                     logger.error("Database health check failed during pre-warming", exc_info=False)
                     return
-
-                from sqlalchemy import text
-
-                from framework.mcp.oauth_config import validate_mcp_oauth_configuration
 
                 async with tenant_db.async_session_factory() as session:
                     installed_oauth = await session.scalar(

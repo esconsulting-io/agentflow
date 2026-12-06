@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from config import settings
 from config.settings import production_like_environment
 from framework.logging.enhanced_logger import get_logger
+from framework.observability import metrics
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.redis_pool import get_shared_redis
 
@@ -37,9 +38,7 @@ def _record_sse_rejection(
     with contextlib.suppress(Exception):
         logger.warning("SSE admission refused", event="sse.capacity_rejected", data=data)
     with contextlib.suppress(Exception):
-        from framework.observability.metrics import safe_increment
-
-        safe_increment("sse.capacity_rejected", tags=[f"reason:{reason}"], include_tenant=False)
+        metrics.safe_increment("sse.capacity_rejected", tags=[f"reason:{reason}"], include_tenant=False)
 
 
 _sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)

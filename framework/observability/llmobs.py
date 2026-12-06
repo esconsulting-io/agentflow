@@ -14,6 +14,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from config import environment as envvars
+from config.settings import settings
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.observability._noop import NOOP_SPAN
 from framework.observability.metrics import suppress_telemetry_errors
@@ -43,7 +44,6 @@ _DD_SERVICE_ENV = (envvars.DD_SERVICE.get() or "").strip() or None
 # ``monkeypatch.setattr(settings, ...)`` in tests (and any future
 # runtime reconfiguration) takes effect.
 def _resolve_capture_content() -> bool:
-    from config.settings import settings
 
     return bool(settings.DD_LLMOBS_CAPTURE_CONTENT)
 
@@ -95,7 +95,7 @@ def _load_llmobs() -> Any | None:
     if not _llmobs_enabled():
         return None
     try:
-        from ddtrace.llmobs import LLMObs
+        from ddtrace.llmobs import LLMObs  # noqa: PLC0415  # LAYER-1: loads only when LLM Observability is enabled
 
         _LLMOBS = LLMObs
     except (ImportError, ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - environment dependent

@@ -24,8 +24,10 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 import xmltodict
 
+from framework.artifacts.data_views import _NUMBER_SPEC_KEYS, _literal_number, _tag_attributes
 from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from framework.database.connection import get_database, resolved_tenant_name
+from framework.extensions import contributions
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 
@@ -182,7 +184,9 @@ def _set_lru(
 
 def _invalidate_middleware_tag_caches_for(tenant_id: str) -> None:
     """Drop just one tenant's compiled tag pattern + buffered set."""
-    from framework.streaming import artifact_middleware
+    from framework.streaming import (  # noqa: PLC0415  # LAYER-1: cycle via framework.streaming.artifact_middleware
+        artifact_middleware,
+    )
 
     artifact_middleware._buffered_tags_cache.pop(tenant_id, None)
     artifact_middleware._tag_open_pattern_cache.pop(tenant_id, None)
@@ -191,7 +195,9 @@ def _invalidate_middleware_tag_caches_for(tenant_id: str) -> None:
 def _invalidate_all_middleware_tag_caches() -> None:
     """Clear every tenant's middleware tag caches. Use sparingly — pairs only
     with ``invalidate_artifact_type_caches`` (defaults change)."""
-    from framework.streaming import artifact_middleware
+    from framework.streaming import (  # noqa: PLC0415  # LAYER-1: cycle via framework.streaming.artifact_middleware
+        artifact_middleware,
+    )
 
     artifact_middleware._buffered_tags_cache.clear()
     artifact_middleware._tag_open_pattern_cache.clear()
@@ -247,11 +253,10 @@ SELF_CLOSING_TAGS: set[str] = {
 
 def get_all_buffered_tags() -> set[str]:
     """Return artifact tags and all buffered core/extension UI tags."""
-    from framework.extensions.contributions import extension_contribution_registry
 
     extension_buffered: set[str] = set()
     extension_unbuffered: set[str] = set()
-    for contribution in extension_contribution_registry.streaming_tags():
+    for contribution in contributions.extension_contribution_registry.streaming_tags():
         extension_buffered.update(contribution.buffered_tags)
         extension_unbuffered.update(contribution.unbuffered_tags)
 
@@ -271,10 +276,9 @@ def get_all_buffered_tags() -> set[str]:
 
 def get_all_unbuffered_tags() -> set[str]:
     """Return core and extension UI tags that stream through unbuffered."""
-    from framework.extensions.contributions import extension_contribution_registry
 
     unbuffered = set(UNBUFFERED_UI_COMPONENT_TAGS)
-    for contribution in extension_contribution_registry.streaming_tags():
+    for contribution in contributions.extension_contribution_registry.streaming_tags():
         unbuffered.update(contribution.unbuffered_tags)
     return unbuffered
 
@@ -775,7 +779,6 @@ def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any
 
 
 def _parse_inline_visual_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
-    from framework.artifacts.data_views import _NUMBER_SPEC_KEYS, _literal_number, _tag_attributes
 
     opening = _find_xml_opening_tag(artifact_type, xml_content, include_self_closing=True)
     if opening is None:

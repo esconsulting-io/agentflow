@@ -14,6 +14,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
 )
 from framework.guardrails.definition import GuardrailStage, is_custom_guardrail_slug
+from framework.guardrails.definitions import get_guardrail_definition
 from framework.guardrails.llm_evaluator import (
     STRUCTURED_GUARDRAIL_MAX_TOKENS,
     call_guardrail_model,
@@ -45,7 +46,6 @@ async def probe_guardrail_model(
     The probe sends the runtime evaluator's messages, temperature, token limit and reasoning through the same
     guardrail model call, funded by the tenant's configured funder.
     """
-    from framework.guardrails.definitions import get_guardrail_definition
 
     definition = get_guardrail_definition(guardrail_id)
     if definition is not None:

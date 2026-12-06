@@ -42,6 +42,7 @@ from config.settings import (
     AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED,
     AGENTFLOW_DEFAULT_CONTENT_ENABLED,
 )
+from framework import first_party
 from framework.content_sources import ContentLayer, ContentSource
 
 ContentKind = Literal["prompts", "artifacts", "skills", "knowledge_bases", "mentions", "entity_resolvers"]
@@ -60,7 +61,9 @@ def content_sources(kind: ContentKind, *, framework_root: Path | None) -> tuple[
     framework_sources = (ContentSource("framework", framework_root),) if AGENTFLOW_DEFAULT_CONTENT_ENABLED else ()
     engine_sources = ()
     if kind == "prompts" and framework_root == Path(__file__).resolve().parents[1] / "prompts":
-        from framework.prompts.discovery import builtin_prompt_root
+        from framework.prompts.discovery import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.discovery
+            builtin_prompt_root,
+        )
 
         engine_sources = (ContentSource("framework", builtin_prompt_root()),)
     return (
@@ -80,9 +83,8 @@ def _first_party_content_roots(kind: ContentKind, framework_root: Path | None) -
     # Explicit alternate framework roots (e.g. isolated discovery) replace its default contributions too.
     if framework_root != Path(__file__).resolve().parents[1] / kind:
         return ()
-    from framework.first_party import default_content_roots
 
-    return _roots(default_content_roots(), kind)
+    return _roots(first_party.default_content_roots(), kind)
 
 
 @cache
@@ -136,10 +138,11 @@ def _bundled_content_pack_dirs() -> tuple[Path, ...]:
 
 def _extension_content_dirs() -> tuple[Path, ...]:
     """Return the content roots owned by loaded extension descriptors."""
-    from framework.extensions.registry import extension_registry
-    from framework.first_party import default_content_roots
+    from framework.extensions.registry import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.registry
+        extension_registry,
+    )
 
-    selected_roots = set(default_content_roots())
+    selected_roots = set(first_party.default_content_roots())
     return tuple(root for root in extension_registry.content_roots() if root not in selected_roots)
 
 

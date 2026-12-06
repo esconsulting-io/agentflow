@@ -14,6 +14,7 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from framework.evals.builtin_environments import builtin_eval_environments
 from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError, _is_exact_string
 from framework.integrations.shared_provider import SharedIntegrationSubject
 
@@ -270,7 +271,6 @@ class EvalEnvironmentRegistry:
     """
 
     def __init__(self) -> None:
-        from framework.evals.builtin_environments import builtin_eval_environments
 
         self._environments: dict[str, EvalEnvironmentContribution] = {}
         self._lock = threading.RLock()

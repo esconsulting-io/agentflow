@@ -12,10 +12,12 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
+from framework.citations.read_pages import source_text_sha256
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import PersonalScopePartition
+from framework.wiki.citation import parse_wiki_citation_locator
 from framework.wiki.cursors import decode_wiki_cursor, encode_wiki_cursor
 from framework.wiki.wiki_service import (
     WikiPageExists,
@@ -206,8 +208,6 @@ async def restore_wiki_page_version(
 
 
 async def read_wiki_citation(user_id: str, source: str, *, partition: PersonalScopePartition) -> str | None:
-    from framework.citations.read_pages import source_text_sha256
-    from framework.wiki.citation import parse_wiki_citation_locator
 
     path, updated_at, digest = parse_wiki_citation_locator(source)
     db = await get_database()

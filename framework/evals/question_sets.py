@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.datasets import EvaluationQuestionInput, load_answered_questions
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.registry import extension_registry
 
@@ -58,7 +58,6 @@ def _question_set_sources() -> tuple[_QuestionSetSource, ...]:
 def load_packaged_question_set(
     source: _QuestionSetSource,
 ) -> PackagedEvaluationQuestionSet:
-    from framework.evals.datasets import load_answered_questions
 
     if source.eval_environment is not None:
         eval_environment_registry.require(source.eval_environment)

@@ -21,6 +21,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationEnvironmentSession
+from framework.evals.demo_simulation import (
+    lookup_arguments as legacy_lookup_arguments,
+    lookup_fallback,
+    simulate_interaction,
+)
 from framework.evals.errors import EvalEnvironmentDispatchError
 from framework.extensions.eval_environments import (
     EvalEnvironmentArgumentPhase,
@@ -748,8 +753,6 @@ def _lookup_interaction(
 ) -> EvalInteraction | None:
     fallback = None
     if environment.interaction_mode == "legacy_demo_v1":
-        from framework.evals.demo_simulation import lookup_fallback
-
         fallback = lookup_fallback(tool_name, arguments)
     exact: EvalInteraction | None = None
     partial_matches: list[EvalInteraction] = []
@@ -1124,8 +1127,6 @@ def _simulate_interaction(
     result: Any,
 ) -> EvalEnvironmentInteractionOutcome | None:
     if environment.interaction_mode == "legacy_demo_v1":
-        from framework.evals.demo_simulation import simulate_interaction
-
         handler = simulate_interaction
     else:
         contribution = eval_environment_registry.require(environment.eval_environment)
@@ -1191,8 +1192,6 @@ def _dispatch_in_session(
 
     lookup_arguments = arguments
     if environment.interaction_mode == "legacy_demo_v1":
-        from framework.evals.demo_simulation import lookup_arguments as legacy_lookup_arguments
-
         lookup_arguments = legacy_lookup_arguments(tool_name, arguments)
     expected = _lookup_interaction(
         environment,

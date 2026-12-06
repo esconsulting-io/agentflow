@@ -20,6 +20,7 @@ from framework.database.base import ArtifactData
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.datasets import QuestionTurn
 from framework.evals.dispatcher import eval_environment_mocked_tools, get_eval_environment_initial_state_value
+from framework.evals.eval_accounts import EVAL_RECORD_COLLECTIONS, eval_record_uuids
 from framework.evals.reference import eval_environment_reference_datetime
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES
@@ -130,8 +131,6 @@ def judge_context(*, eval_environment: str | None) -> dict[str, Any]:
         eval_environment is not None
         and eval_environment_registry.require(eval_environment).interaction_mode == "legacy_demo_v1"
     ):
-        from framework.evals.eval_accounts import EVAL_RECORD_COLLECTIONS, eval_record_uuids
-
         entity_aliases = eval_record_uuids(
             {
                 collection: get_eval_environment_initial_state_value(eval_environment, collection)

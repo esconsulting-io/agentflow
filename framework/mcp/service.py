@@ -2430,9 +2430,9 @@ class McpService:
                 candidates.append((name, remote))
             pending_agents = []
             if remote_tool_name is None:
-                from framework.mcp.server_assignment import pending_initial_server_agents
+                from framework.mcp import server_assignment as assignment  # noqa: PLC0415  # LAYER-1: import cycle
 
-                pending_agents = await pending_initial_server_agents(write_session, server_id=current.id)
+                pending_agents = await assignment.pending_initial_server_agents(write_session, server_id=current.id)
             await acquire_locks(
                 write_session,
                 [
@@ -2468,9 +2468,9 @@ class McpService:
             ]
             await ToolService.insert_mcp_tools_in_session(write_session, tools)
             if remote_tool_name is None:
-                from framework.mcp.server_assignment import complete_initial_server_assignments
+                from framework.mcp import server_assignment as assignment  # noqa: PLC0415  # LAYER-1: import cycle
 
-                await complete_initial_server_assignments(
+                await assignment.complete_initial_server_assignments(
                     write_session,
                     server_id=current.id,
                     agent_ids=pending_agents,

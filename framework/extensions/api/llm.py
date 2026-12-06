@@ -11,6 +11,7 @@ from framework.llm.response_formats import (
     validate_json_schema_response,
 )
 from framework.llm.usage_helpers import count_local_tokens
+from framework.services import tenant_llm_service
 
 if TYPE_CHECKING:
     from framework.llm.litellm_service import LiteLLMService
@@ -24,15 +25,15 @@ if TYPE_CHECKING:
 def __getattr__(name: str) -> object:
     # Policy resolution depends on tenant services; keep declaration-only imports cold.
     if name in {"ResolvedTenantModel", "resolve_task_model", "resolve_tenant_model"}:
-        from framework.services import tenant_llm_service
-
         return getattr(tenant_llm_service, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def get_llm_service() -> "LiteLLMService":
     """Resolve the installation's dispatcher when an extension needs to call a model."""
-    from framework.llm.litellm_service import get_llm_service as resolve_service
+    from framework.llm.litellm_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.llm.litellm_service
+        get_llm_service as resolve_service,
+    )
 
     return resolve_service()
 

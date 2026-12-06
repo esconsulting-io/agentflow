@@ -23,6 +23,7 @@ from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READ
 from framework.knowledge.kb_lookup import resolve_knowledge_base_records
 from framework.knowledge.run_access import readable_run_knowledge_bases
 from framework.logging.enhanced_logger import get_logger
+from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionHydrationResult
 from framework.mentions.providers import get_provider, require_mention_provider_available
@@ -88,7 +89,6 @@ async def resolve_core_mention_entities(refs: list[dict[str, Any]]) -> EntityRes
     """Resolve one built-in system's refs through its provider's batch hydration."""
     # framework.mentions.providers imports core_providers while registering it, so a module-level import here
     # would depend on which of the two loads first.
-    from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
 
     definitions = {
         (definition.ref_config["system"], definition.ref_config["type"]): definition

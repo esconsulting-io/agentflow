@@ -11,6 +11,14 @@ from collections.abc import Mapping
 
 from framework.agents.configuration_errors import AgentNotAssignableError
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import defaults
+from framework.content_validation import validate_content_targeting
+from framework.extensions import contributions
+from framework.integrations import manifests, probes
+from framework.registry import tool_registry
+from framework.skills.defaults import load_skill_defaults
+from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
+from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
 
 def _validate_sub_agent_parents(registered_agents: Mapping[str, type]) -> None:
@@ -27,18 +35,19 @@ def _validate_sub_agent_parents(registered_agents: Mapping[str, type]) -> None:
 
 def composed_agent_relationships(registered_agents: Mapping[str, type]) -> dict[str, set[str]]:
     """Resolve the declared graph once, refusing topology that the factory cannot load."""
-    from framework.extensions.contributions import extension_contribution_registry
 
     _validate_sub_agent_parents(registered_agents)
-    extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names=registered_agents)
+    contributions.extension_contribution_registry.validate_agent_relationship_defaults(
+        registered_agent_names=registered_agents
+    )
     children: dict[str, set[str]] = {}
     for name, cls in registered_agents.items():
         if issubclass(cls, SubAgent):
             for parent in cls._sub_agent_definition.parents:
                 children.setdefault(parent, set()).add(name)
-    for parent, additions in extension_contribution_registry.agent_relationship_defaults().items():
+    for parent, additions in contributions.extension_contribution_registry.agent_relationship_defaults().items():
         children.setdefault(parent, set()).update(additions)
-    for parent, exclusions in extension_contribution_registry.agent_relationship_exclusions().items():
+    for parent, exclusions in contributions.extension_contribution_registry.agent_relationship_exclusions().items():
         if parent in children:
             children[parent].difference_update(exclusions)
 
@@ -70,38 +79,29 @@ def validate_composition(registered_agents: Mapping[str, type]) -> None:
 
     Requires agent implementations, configured extensions and tool modules to be loaded.
     """
-    from framework.artifacts.defaults import load_artifact_defaults
-    from framework.content_validation import validate_content_targeting
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.integrations.manifests import validate_integration_manifest_agent_bindings
-    from framework.integrations.probes import validate_integration_probe_bindings
-    from framework.registry import tool_registry
-    from framework.skills.defaults import load_skill_defaults
-    from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
-    from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
     composed_agent_relationships(registered_agents)
     registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
-    validate_integration_manifest_agent_bindings(registered_agents.keys())
-    extension_contribution_registry.validate_agent_tool_defaults(
+    manifests.validate_integration_manifest_agent_bindings(registered_agents.keys())
+    contributions.extension_contribution_registry.validate_agent_tool_defaults(
         registered_agent_names=registered_agents,
         registered_tool_names=registered_tool_names,
     )
-    artifact_defaults = load_artifact_defaults()
-    extension_contribution_registry.validate_resource_policies(
+    artifact_defaults = defaults.load_artifact_defaults()
+    contributions.extension_contribution_registry.validate_resource_policies(
         agent_names=registered_agents,
         skill_names={default.name for default in load_skill_defaults()},
         artifact_names={default.name for default in artifact_defaults},
     )
-    extension_contribution_registry.validate_agent_artifact_defaults(
+    contributions.extension_contribution_registry.validate_agent_artifact_defaults(
         registered_agent_names=registered_agents,
         registered_artifact_names={default.name for default in artifact_defaults},
     )
-    extension_contribution_registry.validate_streaming_tags(
+    contributions.extension_contribution_registry.validate_streaming_tags(
         reserved_tags={default.name for default in artifact_defaults}
         | UI_COMPONENT_TAGS
         | UNBUFFERED_UI_COMPONENT_TAGS,
     )
     get_scheduled_job_specs()
-    validate_integration_probe_bindings()
+    probes.validate_integration_probe_bindings()
     validate_content_targeting(registered_agents.keys())

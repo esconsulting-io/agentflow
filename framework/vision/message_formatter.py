@@ -37,8 +37,12 @@ def is_ready_vision_file(file_content: dict[str, Any]) -> bool:
 def _format_text_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
     """Return ``text`` followed by each non-image attachment as an ``<attached_document>`` block."""
     # Lazy: both modules import this one (attachments directly; context_aggregation via runtime_context).
-    from framework.execution.attachments import attached_document
-    from framework.prompts.context_aggregation import render_attached_document
+    from framework.execution.attachments import (  # noqa: PLC0415  # LAYER-1: cycle via framework.execution.attachments
+        attached_document,
+    )
+    from framework.prompts.context_aggregation import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.context_aggregation
+        render_attached_document,
+    )
 
     documents = (render_attached_document(attached_document(content)) for content in file_contents)
     return "\n\n".join(part for part in (text, *documents) if part)

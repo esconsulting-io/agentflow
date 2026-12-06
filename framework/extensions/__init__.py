@@ -282,7 +282,9 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:
     if name == "bind_current_delegation_event_target":
-        from framework.services.delegation_events import bind_current_delegation_event_target
+        from framework.services.delegation_events import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.delegation_events
+            bind_current_delegation_event_target,
+        )
 
         return bind_current_delegation_event_target
     # Runtime issuance depends on services which themselves use extension registries.
@@ -293,7 +295,9 @@ def __getattr__(name: str) -> Any:
         "RuntimeSessionResult",
         "issue_machine_runtime_session",
     }:
-        from framework.services import runtime_session_service
+        from framework.services import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.runtime_session_service
+            runtime_session_service,
+        )
 
         return getattr(runtime_session_service, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

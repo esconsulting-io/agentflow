@@ -39,14 +39,22 @@ from framework.connections.store import (
     stored_workspace_connection,
     workspace_connections,
 )
+from framework.context.tool_context import get_tenant_id
 from framework.database.connection import (
     get_current_tenant,
     get_database,
     require_matching_tenant_identity,
+    resolved_tenant_name,
     tenant_context,
 )
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.manifests import INTEGRATION_MANIFESTS, IntegrationField, IntegrationManifest
+from framework.integrations.manifests import (
+    INTEGRATION_MANIFESTS,
+    IntegrationField,
+    IntegrationManifest,
+    integration_location_for_key_id,
+    normalize_external_api_key_provider,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.utils.datetime_utils import utc_now_aware
@@ -412,9 +420,6 @@ async def resolve_external_api_key(provider: str, tenant_id: str | None = None) 
     For trusted installation code that sends a key itself. ``None`` when the workspace has no key for the
     provider; a key it has but cannot use (unreadable, incomplete, turned off) raises ``WorkspaceApiKeyUnavailable``.
     """
-    from framework.context.tool_context import get_tenant_id
-    from framework.database.connection import resolved_tenant_name
-    from framework.integrations.manifests import integration_location_for_key_id, normalize_external_api_key_provider
 
     tenant = tenant_id or get_tenant_id() or resolved_tenant_name()
     if not tenant:

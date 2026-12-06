@@ -2,7 +2,9 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, field_validator, model_validator
+
+from framework.execution.completion_callback import validate_callback_url
 
 Identifier = Annotated[str, Field(strict=True, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
 Text = Annotated[str, Field(strict=True, min_length=1)]
@@ -61,7 +63,6 @@ class DecisionCallback(DecisionModel):
     @field_validator("url")
     @classmethod
     def valid_url(cls, value: str) -> str:
-        from framework.execution.completion_callback import validate_callback_url
 
         if value != value.strip():
             raise ValueError("Callback URL must not contain surrounding whitespace")
@@ -149,7 +150,6 @@ class DecisionResponse(DecisionModel):
 
 def validate_answers(payload: object, questions: dict[str, DecisionQuestion]) -> dict[str, DecisionAnswer]:
     """Refuse absent questions, invalid options and broken distributions without repairing them."""
-    from pydantic import TypeAdapter
 
     answers = TypeAdapter(dict[str, DecisionAnswer]).validate_python(payload)
     if set(answers) != set(questions):

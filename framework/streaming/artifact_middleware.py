@@ -46,6 +46,7 @@ from framework.artifacts.data_views import (
 )
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.generation_errors import artifact_content_error_message
+from framework.artifacts.magazine_charts import resolve_magazine_payload
 from framework.artifacts.markers import (
     ARTIFACT_ID_PATTERN,
     ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN,
@@ -994,7 +995,6 @@ class ArtifactMiddleware:
         )
 
     async def _resolve_magazine_payload(self, output: str) -> str:
-        from framework.artifacts.magazine_charts import resolve_magazine_payload
 
         async def resolve_sources(cache_ids: list[str]) -> dict[str, Any]:
             await self._prefetch_public_result_sources(cache_ids)
