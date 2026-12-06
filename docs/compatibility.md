@@ -14,7 +14,7 @@ never breaks anything and adds no migration that a previous patch of the same mi
 | `X.Y.ZaN` | `0.3.0a216` | On-demand build from `main` before `0.3.0rc1` (the legacy alpha stream) | Only with your own qualification, as today |
 | `X.Y.Z.devN` | `0.4.0.dev3` | On-demand build from `main` after the previous minor's first rc | No |
 | `X.Y.ZrcN` | `0.3.0rc1` | Daily release candidate: rehearsed and e2e-tested before tagging | In dev / staging, to qualify it |
-| `X.Y.Z` | `0.3.0` | Stable: an rc promoted after one working day on Syncly dev-next | Yes |
+| `X.Y.Z` | `0.3.0` | Stable: an rc promoted after one working day on the hosted soak environment | Yes |
 | `X.Y.Z.devN+g<sha>` | `0.4.0.dev17+gabc123` | Preview of a branch, never a release | Never (and never against a shared database if it carries off-`main` migrations) |
 
 Pin an exact version. Every release is an immutable GitHub Release whose `core-release.json` lists the sha256 of each
@@ -42,10 +42,10 @@ for stable, the promotion record.
 ## Migrations
 
 - **Supported upgrade paths** to a release are from: the last stable release, the previous release candidate, every
-  version a known consumer pins (today Syncly's `agentflow-package.lock`), and the previous two minors once they exist.
+  version a known consumer pins (its `agentflow-package.lock`), and the previous two minors once they exist.
   Release cut proves this for every rc and stable before the tag exists, from the last stable, the previous rc and the
-  latest five published alphas/dev builds (consumers stay within those; Syncly's actual pin is added when Release cut
-  can read it). It installs each version's published wheel in a clean environment, migrates a disposable Postgres to
+  latest five published alphas/dev builds (consumers stay within those; a known consumer's actual pin is added when
+  Release cut can read it). It installs each version's published wheel in a clean environment, migrates a disposable Postgres to
   its head, then upgrades it with the candidate.
   The result is in the release's `release-evidence.json`.
 - **Downgrades are refused**: migrations only go forward. A rollback is a redeploy of a previous version on the

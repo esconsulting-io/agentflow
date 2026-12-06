@@ -62,9 +62,9 @@ jobs:
     env:
       # Collection imports test modules; nothing connects.
       OPENAI_API_KEY: dummy-openai-key-for-testing
-      DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
+      DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow
       REDIS_URL: redis://localhost:6379/0
-      TENANT: syncly
+      TENANT: agentflow
       DEV_AUTH_BYPASS: "true"
       PLATFORM_LLM_API_KEY_SOURCE: environment
     steps:
@@ -95,7 +95,7 @@ jobs:
         env:
           POSTGRES_USER: agentflow
           POSTGRES_PASSWORD: agentflow
-          POSTGRES_DB: syncly
+          POSTGRES_DB: agentflow
         ports:
           - 5432:5432
         options: >-
@@ -231,16 +231,12 @@ jobs:
         run: |
           cat >>"$GITHUB_ENV" <<'EOF'
           OPENAI_API_KEY=dummy-openai-key-for-testing
-          DATABASE_URL=postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
+          DATABASE_URL=postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow
           REDIS_URL=redis://localhost:6379/0
-          BUDGET_TEST_DATABASE_URL=postgresql://agentflow:agentflow@localhost:5432/syncly
+          BUDGET_TEST_DATABASE_URL=postgresql://agentflow:agentflow@localhost:5432/agentflow
           BUDGET_TEST_REDIS_URL=redis://localhost:6379/1
-          RUNTIME_SESSION_TEST_DATABASE_URL=postgresql://agentflow:agentflow@localhost:5432/syncly
-          TENANT=syncly
-          ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY=1
-          ALLOW_USAGE_LATENCY_STAGES_TESTS_ON_SYNCLY=1
-          ALLOW_USAGE_METRICS_TESTS_ON_SYNCLY=1
-          ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY=1
+          RUNTIME_SESSION_TEST_DATABASE_URL=postgresql://agentflow:agentflow@localhost:5432/agentflow
+          TENANT=agentflow
           DEV_AUTH_BYPASS=true
           LOCAL_DEVELOPMENT=true
           EOF

@@ -170,7 +170,7 @@ def rehearsal_baselines(
     """Versions a candidate must upgrade from (2.2), all derived from Core's own releases, all older than it.
 
     The last stable, the previous rc, and the latest `alphas` on-demand builds (alpha or dev), which cover any version
-    a consumer keeps pinned near the head (Syncly's auto-pin bot does). Only published releases count: a tag whose
+    a consumer keeps pinned near the head (an auto-pin bot does). Only published releases count: a tag whose
     publication failed has no wheel to install. A consumer pin is added by the workflow when it can read it.
     """
     current = parse_release(candidate)

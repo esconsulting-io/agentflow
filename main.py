@@ -1,17 +1,6 @@
 from pathlib import Path
-import warnings
 
-# Snowflake-connector-python vendors an older `requests` that complains when newer
-# urllib3 / chardet / charset_normalizer versions are installed. Snowflake operations
-# still work; the warning is noise. Filter it before any agentflow module imports
-# snowflake.connector.
-warnings.filterwarnings(
-    "ignore",
-    message=r"urllib3 \(.*\) or chardet \(.*\)/charset_normalizer \(.*\) doesn't match a supported version!",
-    module=r"snowflake\.connector\.vendored\.requests",
-)
-
-from app.asgi import app  # noqa: F401, E402 — uvicorn resolves "main:app" from this module
+from app.asgi import app  # noqa: F401 — uvicorn resolves "main:app" from this module
 
 _UVICORN_LOG_CONFIG_PATH = str(Path(__file__).resolve().parent / "config" / "uvicorn_logging.json")
 

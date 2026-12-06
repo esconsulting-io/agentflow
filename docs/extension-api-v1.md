@@ -47,14 +47,14 @@ storage/materialization, fixture-engine isolation, provisioning locks, shared ca
 complete model/prompt workflows. Those dependencies are private and need explicit paired qualification when Core
 changes; exposing every internal class would freeze the implementation instead of establishing a useful API.
 
-The Syncly candidate records each retained private dependency by production file, module, symbol and reviewed reason.
+An advanced host extension records each retained private dependency by production file, module, symbol and reviewed reason.
 Its default-deny import ratchet checks actual public `__all__` exports, forbids new private sites, and requires removing
 stale exceptions. Historical migration imports are preserved separately. This is an explicit remaining advanced-host
 boundary, not a claim that every consumer import has migrated to the public API.
 
 ## Qualification
 
-The runnable example exercises the normal descriptor and tenant convergence path against PostgreSQL. The Syncly consumer
+The runnable example exercises the normal descriptor and tenant convergence path against PostgreSQL. An advanced host consumer
 exercises actual registration, prompt builders, schema/field behavior, integration ownership, provisioning and content
 discovery against an unpublished installed wheel. Negative import mutations must fail the consumer ratchet. Public
 symbols and version rejection are checked separately from source-only import inspection.

@@ -6,7 +6,7 @@ the Make targets and scripts below.
 
 ## Shared Core alpha delivery
 
-Syncly and Honeycomb share the Core alpha published from `main` by the Release cut workflow. An extensions pin selects the package for each deployment. The release instructions cover lineage checks, compatibility evidence, publication and adoption. [Releases](../AGENTS.md#releases)
+Hosted deployments share the Core releases published from `main` by the Release cut workflow. An extensions pin selects the package for each deployment. The release instructions cover lineage checks, compatibility evidence, publication and adoption. [Releases](../AGENTS.md#releases)
 
 ## Local Full Stack
 
@@ -1267,8 +1267,8 @@ document before applying a later override. The raw binding history remains avail
 Bundled `view_file` uses the service-auth contract for authorized native visual evidence. It reads tenant-scoped
 stored files and prepares their pixels for the model using the existing attachment/KB access checks. Its
 foreground execution no longer depends on the unrelated `INTERNAL_API_TOKEN` integration credential. Internal-auth
-tools and background execution require an available installation-owned proxy. Syncly supplies that capability
-and reads its own API credential. Upgrade the Core package and matching extension together for background jobs. Code-owned tool catalog convergence records the corrected declaration on the
+tools and background execution require an available installation-owned proxy. A host installation supplies that
+capability and reads its own API credential. Upgrade the Core package and matching extension together for background jobs. Code-owned tool catalog convergence records the corrected declaration on the
 next normal authorized bootstrap.
 
 ### Catalog creation provenance

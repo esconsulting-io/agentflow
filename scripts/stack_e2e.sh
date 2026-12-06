@@ -10,8 +10,7 @@
 # catalog-synced) on an existing PostgreSQL server, the scripted provider
 # (tests/stack_e2e/fake_llm_provider.py), and this checkout's API
 # (WORKER_MODE=web) and worker (WORKER_MODE=worker) as separate processes.
-# No paid provider, Auth0 or remote service is called. Ported from Syncly's
-# snc-spa scripts/e2e-evals-stack.sh without the SPA.
+# No paid provider, Auth0 or remote service is called.
 #
 # Requires `uv sync --locked` and running PostgreSQL (pgvector) and Redis.
 # E2E_POSTGRES_URL is the server's admin URL without a database (default
@@ -189,7 +188,7 @@ E2E_APP_DIR=$CORE_DIR
 E2E_APP_COMMIT=$(app_commit)
 EOF
 
-  # The installation extension that vouches for the internal proxy (Syncly's host provides one in production).
+  # The installation extension that vouches for the internal proxy (a host installation provides one in production).
   # Wheel mode runs isolated outside the checkout, so the same fixture is copied into the throwaway candidate env.
   local proxy_extension=tests.fixtures.internal_proxy
   if [[ -n "$APP_PYTHON" ]]; then

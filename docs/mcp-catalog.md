@@ -62,7 +62,7 @@ removed-tool filtering, repeat refresh, concurrent user edits, rollback, and del
 | Metabase | https://registry.modelcontextprotocol.io/v0/servers?search=metabase, https://www.metabase.com/docs | Requires tenant host: `https://{metabase_host}/api/mcp` | Streamable HTTP | Static headers | Manual concrete URL fits; catalog cannot install templated host today | No, requires tenant URL and credentials | Medium: mostly analytics reads, token permissions vary | blocked |
 | PostHog | https://registry.modelcontextprotocol.io/v0/servers?search=posthog, https://posthog.com/docs | `https://mcp.posthog.com/mcp` | Streamable HTTP | Static headers | Yes | OAuth metadata probes, but registry contract is bearer PAT; tool discovery returns 401 without token | High: personal API key can include read/write operations | supported |
 | Unleash | https://registry.modelcontextprotocol.io/v0/servers?search=unleash, https://github.com/Unleash/unleash-mcp | None | stdio/local package | Unsupported | No | No hosted endpoint to probe | High: feature flag changes are production-sensitive | unsupported |
-| Snowflake | https://registry.modelcontextprotocol.io/v0/servers?search=snowflake, https://github.com/Snowflake-Labs/mcp | None | stdio/local package | Unsupported | No | No hosted endpoint to probe | High: SQL/warehouse access; AgentFlow already has native SnowflakeAgent guards | unsupported |
+| Snowflake | https://registry.modelcontextprotocol.io/v0/servers?search=snowflake, https://github.com/Snowflake-Labs/mcp | None | stdio/local package | Unsupported | No | No hosted endpoint to probe | High: SQL/warehouse access; prefer a guarded native warehouse integration from an extension | unsupported |
 
 ## X (Twitter) public queries
 

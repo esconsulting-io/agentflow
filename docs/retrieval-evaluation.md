@@ -202,8 +202,7 @@ qualification used that same marker expression and sharding plugin on the actual
 ingestion/multi-evidence and memory cases. This closes the missing-harness finding;
 it does not qualify production defaults or customer answer quality.
 
-The inspected local Syncly extension eval assets at revision
-`05ac8397aea9fe37818a4d189dab0c7981fbc9db` contain 147 core questions (153 turns),
+The inspected private host-extension eval assets contain 147 core questions (153 turns),
 15 misdirection questions (16 turns), and two archival-memory questions. Their
 reference calls do not require `retrieval` or `read_kb_document`. The core fixture
 has three KB identities, four saved memories and a canned empty retrieval result;

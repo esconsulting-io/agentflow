@@ -50,7 +50,7 @@ _SCOPE_PROVIDER_SETTINGS = (
 def _reject_scoped_installation() -> None:
     """Agent MCP principals are tenant-level: they carry no verified runtime scope path or scoped budget context.
 
-    On an installation that partitions runtime by scope (Xplor), such a principal would see tenant-wide resources, so
+    On an installation that partitions runtime by scope, such a principal would see tenant-wide resources, so
     agent MCP refuses to start there until scope arrives through the provider interface.
     """
     scoped = [name for name in _SCOPE_PROVIDER_SETTINGS if getattr(settings_module, name) != "default"]

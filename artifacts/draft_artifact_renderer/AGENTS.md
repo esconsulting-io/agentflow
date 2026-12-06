@@ -53,7 +53,7 @@ Existing 65,536-byte example-data and component row-count limits still apply.
 1. SPA creates a conversation with
    `origin_metadata = { "surface": "artifacts_settings", "custom_artifact_authoring": { label, description } }`
    via `POST /api/v1/conversations` (`ConversationCreateRequest`).
-2. Syncly Settings opens `MainAgent`. Core selects the artifact authoring prompt from the recorded
+2. The client's Settings surface opens `MainAgent`. Core selects the artifact authoring prompt from the recorded
    Settings surface and directs the agent to load the `artifact-authoring` skill. Clients that explicitly
    select the admin-only `ResourceAuthorAgent` can use the same draft contract. The agent emits one
    `<draft_artifact_renderer>` whose JSON body is `{mdx, example_data}`.
