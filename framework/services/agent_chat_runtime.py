@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -824,6 +824,295 @@ class _DetachedProgressHeartbeat:
             logger.exception(f"Detached-run progress heartbeat for {self._root_call_id} failed")
 
 
+@dataclass(slots=True)
+class _StreamConsumption:
+    """Mutable outcome of one consumed stream, shared by its event loop and its durable cleanup."""
+
+    sink: AgentChatEventSink
+    conversation_id: str
+    root_call_id: str
+    conversation_run_id: str | None
+    error_event_factory: Callable[[str, dict[str, Any]], Any] | None
+    final_status: str = "completed"
+    error_info: dict[str, Any] | None = None
+    sink_failed: bool = False
+    root_error_published: bool = False
+    budget_warning_attached: bool = False
+
+    async def publish_root_error(self, during: str) -> None:
+        """Publish the root error event for ``error_info``; a sink failure is recorded, never raised."""
+        error_event_factory = cast(Callable[[str, dict[str, Any]], Any], self.error_event_factory)
+        try:
+            await self.sink.publish(error_event_factory(self.root_call_id, cast(dict[str, Any], self.error_info)))
+            self.root_error_published = True
+        except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
+            self.sink_failed = True
+            logger.warning(
+                f"Agent chat event sink failed while publishing {during} error "
+                f"for conversation_id={self.conversation_id} root_call_id={self.root_call_id}: {sink_exc}",
+                exc_info=True,
+            )
+
+
+def _start_consume_workflow_span(
+    *, conversation_id: str, tenant_name: str, agent_id: str | None, root_call_id: str, conversation_run_id: str | None
+) -> Any:
+    return start_llmobs_span(
+        "workflow",
+        name="agent_chat.consume",
+        ml_app=resolve_ml_app(),
+        session_id=conversation_id,
+        metadata={
+            "conversation_id": conversation_id,
+            "tenant_name": tenant_name,
+            "agent_id": agent_id,
+            "conversation_run_id": conversation_run_id,
+        },
+        tags={
+            "conversation_id": conversation_id,
+            "root_call_id": root_call_id,
+            "agent_id": agent_id or "",
+            "conversation_run_id": conversation_run_id or "",
+        },
+    )
+
+
+def _start_progress_heartbeat(
+    root_call_id: str, note_progress_func: Callable[[str], Awaitable[None]] | None
+) -> tuple[_DetachedProgressHeartbeat | None, asyncio.Task[None] | None]:
+    if note_progress_func is None:
+        return None, None
+    progress_heartbeat = _DetachedProgressHeartbeat(
+        root_call_id,
+        note_progress_func,
+        _detached_progress_heartbeat_seconds(),
+    )
+    progress_heartbeat_task = asyncio.create_task(
+        progress_heartbeat.run(),
+        name=f"detached_progress_heartbeat_{root_call_id}",
+    )
+    return progress_heartbeat, progress_heartbeat_task
+
+
+async def _with_budget_warning(
+    state: _StreamConsumption, event: Any, budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]]
+) -> Any:
+    try:
+        budget_warning = await budget_warning_func()
+        if budget_warning is not None:
+            event = _attach_budget_warning(event, budget_warning)
+            state.budget_warning_attached = True
+    except Exception as warning_exc:  # noqa: BLE001 - warnings never fail a completed turn
+        logger.warning(
+            f"Failed to project budget warning for conversation_id={state.conversation_id}: {warning_exc}",
+            event="budget_warning.stream_projection_failed",
+        )
+    return event
+
+
+async def _publish_stream_event(state: _StreamConsumption, event: Any, *, variant_event: bool) -> None:
+    root_call_id = state.root_call_id
+    try:
+        # Typed SDKs interpret a plain root END as a successful
+        # FinalResponse. Send the existing cancellation lifecycle
+        # discriminator first; keep END for raw-stream consumers.
+        if (
+            not variant_event
+            and state.final_status == "cancelled"
+            and (is_root_error_event(event, root_call_id) or root_end_cancelled_info(event, root_call_id) is not None)
+        ):
+            await state.sink.publish(
+                run_cancelled_event(state.conversation_id, root_call_id, state.conversation_run_id)
+            )
+        await state.sink.publish(event)
+        if not variant_event and is_root_error_event(event, root_call_id):
+            state.root_error_published = True
+    except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
+        state.sink_failed = True
+        logger.warning(
+            f"Agent chat event sink failed for conversation_id={state.conversation_id} "
+            f"root_call_id={root_call_id}: {sink_exc}",
+            exc_info=True,
+        )
+
+
+async def _consume_stream_event(
+    state: _StreamConsumption,
+    event: Any,
+    *,
+    user_id: str | None,
+    compare_roots: tuple[str, ...],
+    progress_heartbeat: _DetachedProgressHeartbeat | None,
+    budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]] | None,
+) -> None:
+    """Record, classify and deliver one event of the consumed stream."""
+    root_call_id = state.root_call_id
+    if progress_heartbeat is not None:
+        progress_heartbeat.observe(event)
+    await record_conversation_run_event_markers(
+        event=event,
+        conversation_id=state.conversation_id,
+        user_id=user_id,
+        run_id=state.conversation_run_id,
+    )
+    metadata = event_metadata(event)
+    variant_index = metadata.get("variant_index")
+    variant_event = (
+        type(variant_index) is int
+        and 0 <= variant_index < len(compare_roots)
+        and event_call_ids(event)[2] == compare_roots[variant_index]
+    )
+    outcome_root = None if variant_event else root_call_id
+
+    if not variant_event and (terminal_status := root_event_run_status(event, outcome_root)):
+        state.final_status, state.error_info = terminal_status
+    elif not variant_event and is_foreground_approval_event(event):
+        state.final_status = "waiting_for_user"
+    if (
+        not variant_event
+        and state.final_status == "completed"
+        and is_root_end_event(event, root_call_id)
+        and budget_warning_func is not None
+        and not state.budget_warning_attached
+    ):
+        event = await _with_budget_warning(state, event, budget_warning_func)
+    if not state.sink_failed:
+        await _publish_stream_event(state, event, variant_event=variant_event)
+
+
+async def _stop_progress_heartbeat(progress_heartbeat_task: asyncio.Task[None] | None) -> None:
+    if progress_heartbeat_task is not None:
+        progress_heartbeat_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await progress_heartbeat_task
+
+
+async def _publish_compare_terminal_event(state: _StreamConsumption) -> None:
+    try:
+        if not state.sink_failed and state.final_status == "cancelled":
+            await state.sink.publish(
+                run_cancelled_event(state.conversation_id, state.root_call_id, state.conversation_run_id)
+            )
+        elif (
+            not state.sink_failed
+            and state.final_status == "failed"
+            and state.error_info is not None
+            and state.error_event_factory is not None
+            and not state.root_error_published
+        ):
+            await state.sink.publish(state.error_event_factory(state.root_call_id, state.error_info))
+            state.root_error_published = True
+    except Exception as sink_exc:  # noqa: BLE001 - final delivery cannot undo a durable outcome
+        state.sink_failed = True
+        logger.warning(
+            f"Compare terminal event sink failed for conversation_id={state.conversation_id}: {sink_exc}",
+            exc_info=True,
+        )
+
+
+async def _settle_consumed_run(
+    state: _StreamConsumption,
+    *,
+    run_freshness_task: asyncio.Task[None] | None,
+    run_freshness_stop: asyncio.Event,
+    compare_roots: tuple[str, ...],
+) -> None:
+    """Stop the freshness heartbeat, settle the run, and report the turn exactly as the row records it."""
+    conversation_run_id = state.conversation_run_id
+    await _stop_run_freshness_task(
+        run_freshness_task,
+        stop_event=run_freshness_stop,
+        run_id=conversation_run_id,
+    )
+    settlement_failure = await settle_conversation_run(
+        run_id=conversation_run_id,
+        status=state.final_status,
+        error_info=state.error_info,
+    )
+    if settlement_failure is not None:
+        # The run settled as failed: report the turn exactly as the row records it.
+        state.final_status, state.error_info = "failed", settlement_failure
+        if state.error_event_factory is not None and not state.root_error_published and not state.sink_failed:
+            await state.publish_root_error("finalization")
+    if compare_roots and conversation_run_id is not None and settlement_failure is None:
+        settled_run = await ConversationService.get_run(conversation_run_id)
+        if settled_run is None or settled_run.status not in {"completed", "failed", "cancelled"}:
+            raise RuntimeError("Compare run did not record its actual terminal outcome")
+        state.final_status, state.error_info = settled_run.status, settled_run.error_info
+        await _publish_compare_terminal_event(state)
+
+
+async def _release_consumed_run(
+    state: _StreamConsumption,
+    *,
+    lock_lease: RequestLockLease | None,
+    schedule_memory: bool,
+    user_id: str | None,
+    tenant_name: str,
+    agent_id: str | None,
+) -> None:
+    if lock_lease is not None:
+        try:
+            await lock_lease.release()
+        except Exception as e:  # noqa: BLE001 - log lease cleanup failure without replacing the terminal outcome
+            logger.warning(f"Failed to release request lock for detached chat {state.conversation_id}: {e}")
+    if schedule_memory and state.final_status == "completed" and user_id:
+        schedule_memory_creation(
+            state.conversation_id,
+            user_id,
+            tenant_name,
+            agent_id=agent_id,
+        )
+
+
+def _close_consume_workflow_span(state: _StreamConsumption, workflow_llmobs_handle: Any) -> None:
+    if state.final_status == "failed":
+        mark_llmobs_span_error(
+            span=workflow_llmobs_handle.span,
+            error_type=state.error_info.get("error_type") if state.error_info else None,
+            error_message=state.error_info.get("error_message") if state.error_info else None,
+        )
+    try:
+        workflow_llmobs_handle.annotate(
+            output_data={"final_status": state.final_status},
+            tags={
+                "root_call_id": state.root_call_id,
+                "final_status": state.final_status,
+            },
+        )
+    except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
+        logger.warning(f"LLMObs workflow annotation failed for conversation {state.conversation_id}: {e}")
+    try:
+        workflow_llmobs_handle.close()
+    except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
+        logger.warning(f"LLMObs workflow span close failed for conversation {state.conversation_id}: {e}")
+
+
+async def _finish_consumed_stream(
+    state: _StreamConsumption, workflow_llmobs_handle: Any, finish_watchdog: Any | None
+) -> None:
+    """Finish the sink, run the caller's watchdog, then close the workflow span whatever happened."""
+    try:
+        with contextlib.suppress(Exception):
+            await state.sink.finish()
+    finally:
+        try:
+            try:
+                if finish_watchdog is not None:
+                    await finish_watchdog()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 — preserve watchdog failures after recording telemetry
+                mark_llmobs_span_error(
+                    span=workflow_llmobs_handle.span,
+                    error_type=type(e).__name__,
+                    error_message=str(e),
+                )
+                raise
+        finally:
+            _close_consume_workflow_span(state, workflow_llmobs_handle)
+
+
 async def consume_agent_chat_stream(
     *,
     event_generator: Any,
@@ -846,50 +1135,30 @@ async def consume_agent_chat_stream(
     Sink delivery is best-effort: a transport failure should not cancel the
     agent run or prevent the assistant turn from being persisted.
     """
-    final_status = "completed"
-    error_info: dict[str, Any] | None = None
+    state = _StreamConsumption(
+        sink=sink,
+        conversation_id=conversation_id,
+        root_call_id=root_call_id,
+        conversation_run_id=conversation_run_id,
+        error_event_factory=error_event_factory,
+    )
     lease = current_root_turn()
     compare_roots = lease.response_root_call_ids if lease is not None else ()
-    sink_failed = False
-    root_error_published = False
-    budget_warning_attached = False
     run_freshness_stop = asyncio.Event()
     run_freshness_task: asyncio.Task[None] | None = None
-    workflow_llmobs_handle = start_llmobs_span(
-        "workflow",
-        name="agent_chat.consume",
-        ml_app=resolve_ml_app(),
-        session_id=conversation_id,
-        metadata={
-            "conversation_id": conversation_id,
-            "tenant_name": tenant_name,
-            "agent_id": agent_id,
-            "conversation_run_id": conversation_run_id,
-        },
-        tags={
-            "conversation_id": conversation_id,
-            "root_call_id": root_call_id,
-            "agent_id": agent_id or "",
-            "conversation_run_id": conversation_run_id or "",
-        },
+    workflow_llmobs_handle = _start_consume_workflow_span(
+        conversation_id=conversation_id,
+        tenant_name=tenant_name,
+        agent_id=agent_id,
+        root_call_id=root_call_id,
+        conversation_run_id=conversation_run_id,
     )
     if conversation_run_id is not None:
         run_freshness_task = asyncio.create_task(
             _refresh_conversation_run_until_stopped(run_id=conversation_run_id, stop_event=run_freshness_stop),
             name=f"conversation_run_freshness_{conversation_run_id}",
         )
-    progress_heartbeat: _DetachedProgressHeartbeat | None = None
-    progress_heartbeat_task: asyncio.Task[None] | None = None
-    if note_progress_func is not None:
-        progress_heartbeat = _DetachedProgressHeartbeat(
-            root_call_id,
-            note_progress_func,
-            _detached_progress_heartbeat_seconds(),
-        )
-        progress_heartbeat_task = asyncio.create_task(
-            progress_heartbeat.run(),
-            name=f"detached_progress_heartbeat_{root_call_id}",
-        )
+    progress_heartbeat, progress_heartbeat_task = _start_progress_heartbeat(root_call_id, note_progress_func)
     try:
         # The durable cleanup in this function's ``finally`` (run finalization,
         # lock release, sink finish, ``finish_watchdog``) is guaranteed once
@@ -898,76 +1167,22 @@ async def consume_agent_chat_stream(
         # without running its own preflight cleanup.
         async with contextlib.aclosing(event_generator) as guarded:
             async for event in guarded:
-                if progress_heartbeat is not None:
-                    progress_heartbeat.observe(event)
-                await record_conversation_run_event_markers(
-                    event=event,
-                    conversation_id=conversation_id,
+                await _consume_stream_event(
+                    state,
+                    event,
                     user_id=user_id,
-                    run_id=conversation_run_id,
+                    compare_roots=compare_roots,
+                    progress_heartbeat=progress_heartbeat,
+                    budget_warning_func=budget_warning_func,
                 )
-                metadata = event_metadata(event)
-                variant_index = metadata.get("variant_index")
-                variant_event = (
-                    type(variant_index) is int
-                    and 0 <= variant_index < len(compare_roots)
-                    and event_call_ids(event)[2] == compare_roots[variant_index]
-                )
-                outcome_root = None if variant_event else root_call_id
-
-                if not variant_event and (terminal_status := root_event_run_status(event, outcome_root)):
-                    final_status, error_info = terminal_status
-                elif not variant_event and is_foreground_approval_event(event):
-                    final_status = "waiting_for_user"
-                if (
-                    not variant_event
-                    and final_status == "completed"
-                    and is_root_end_event(event, root_call_id)
-                    and budget_warning_func is not None
-                    and not budget_warning_attached
-                ):
-                    try:
-                        budget_warning = await budget_warning_func()
-                        if budget_warning is not None:
-                            event = _attach_budget_warning(event, budget_warning)
-                            budget_warning_attached = True
-                    except Exception as warning_exc:  # noqa: BLE001 - warnings never fail a completed turn
-                        logger.warning(
-                            f"Failed to project budget warning for conversation_id={conversation_id}: {warning_exc}",
-                            event="budget_warning.stream_projection_failed",
-                        )
-                if not sink_failed:
-                    try:
-                        # Typed SDKs interpret a plain root END as a successful
-                        # FinalResponse. Send the existing cancellation lifecycle
-                        # discriminator first; keep END for raw-stream consumers.
-                        if (
-                            not variant_event
-                            and final_status == "cancelled"
-                            and (
-                                is_root_error_event(event, root_call_id)
-                                or root_end_cancelled_info(event, root_call_id) is not None
-                            )
-                        ):
-                            await sink.publish(run_cancelled_event(conversation_id, root_call_id, conversation_run_id))
-                        await sink.publish(event)
-                        if not variant_event and is_root_error_event(event, root_call_id):
-                            root_error_published = True
-                    except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
-                        sink_failed = True
-                        logger.warning(
-                            f"Agent chat event sink failed for conversation_id={conversation_id} "
-                            f"root_call_id={root_call_id}: {sink_exc}",
-                            exc_info=True,
-                        )
     except asyncio.CancelledError:
-        final_status = "cancelled"
-        error_info = None
+        state.final_status = "cancelled"
+        state.error_info = None
         raise
     except Exception as e:  # noqa: BLE001 - persist arbitrary detached execution failures as a terminal outcome
         logger.exception("Detached chat execution failed")
-        final_status = "failed"
-        error_info = enrich_error_info(
+        state.final_status = "failed"
+        state.error_info = enrich_error_info(
             {
                 "error_type": redact_text(type(e).__name__, max_chars=256),
                 "error_message": redact_text(str(e)),
@@ -976,84 +1191,27 @@ async def consume_agent_chat_stream(
             exc=e,
             request_id=root_call_id,
         )
-        if error_event_factory is not None and not sink_failed:
-            try:
-                await sink.publish(error_event_factory(root_call_id, error_info))
-                root_error_published = True
-            except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
-                sink_failed = True
-                logger.warning(
-                    f"Agent chat event sink failed while publishing terminal error "
-                    f"for conversation_id={conversation_id} root_call_id={root_call_id}: {sink_exc}",
-                    exc_info=True,
-                )
+        if error_event_factory is not None and not state.sink_failed:
+            await state.publish_root_error("terminal")
     finally:
-        if progress_heartbeat_task is not None:
-            progress_heartbeat_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await progress_heartbeat_task
+        await _stop_progress_heartbeat(progress_heartbeat_task)
         try:
             try:
-                await _stop_run_freshness_task(
-                    run_freshness_task,
-                    stop_event=run_freshness_stop,
-                    run_id=conversation_run_id,
+                await _settle_consumed_run(
+                    state,
+                    run_freshness_task=run_freshness_task,
+                    run_freshness_stop=run_freshness_stop,
+                    compare_roots=compare_roots,
                 )
-                settlement_failure = await settle_conversation_run(
-                    run_id=conversation_run_id,
-                    status=final_status,
-                    error_info=error_info,
-                )
-                if settlement_failure is not None:
-                    # The run settled as failed: report the turn exactly as the row records it.
-                    final_status, error_info = "failed", settlement_failure
-                    if error_event_factory is not None and not root_error_published and not sink_failed:
-                        try:
-                            await sink.publish(error_event_factory(root_call_id, error_info))
-                            root_error_published = True
-                        except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
-                            sink_failed = True
-                            logger.warning(
-                                f"Agent chat event sink failed while publishing finalization error "
-                                f"for conversation_id={conversation_id} root_call_id={root_call_id}: {sink_exc}",
-                                exc_info=True,
-                            )
-                if compare_roots and conversation_run_id is not None and settlement_failure is None:
-                    settled_run = await ConversationService.get_run(conversation_run_id)
-                    if settled_run is None or settled_run.status not in {"completed", "failed", "cancelled"}:
-                        raise RuntimeError("Compare run did not record its actual terminal outcome")
-                    final_status, error_info = settled_run.status, settled_run.error_info
-                    try:
-                        if not sink_failed and final_status == "cancelled":
-                            await sink.publish(run_cancelled_event(conversation_id, root_call_id, conversation_run_id))
-                        elif (
-                            not sink_failed
-                            and final_status == "failed"
-                            and error_info is not None
-                            and error_event_factory is not None
-                            and not root_error_published
-                        ):
-                            await sink.publish(error_event_factory(root_call_id, error_info))
-                            root_error_published = True
-                    except Exception as sink_exc:  # noqa: BLE001 - final delivery cannot undo a durable outcome
-                        sink_failed = True
-                        logger.warning(
-                            f"Compare terminal event sink failed for conversation_id={conversation_id}: {sink_exc}",
-                            exc_info=True,
-                        )
             finally:
-                if lock_lease is not None:
-                    try:
-                        await lock_lease.release()
-                    except Exception as e:  # noqa: BLE001 - log lease cleanup failure without replacing the terminal outcome
-                        logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
-                if schedule_memory and final_status == "completed" and user_id:
-                    schedule_memory_creation(
-                        conversation_id,
-                        user_id,
-                        tenant_name,
-                        agent_id=agent_id,
-                    )
+                await _release_consumed_run(
+                    state,
+                    lock_lease=lock_lease,
+                    schedule_memory=schedule_memory,
+                    user_id=user_id,
+                    tenant_name=tenant_name,
+                    agent_id=agent_id,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 — preserve finalization failures after recording telemetry
@@ -1064,46 +1222,11 @@ async def consume_agent_chat_stream(
             )
             raise
         finally:
-            try:
-                with contextlib.suppress(Exception):
-                    await sink.finish()
-            finally:
-                try:
-                    try:
-                        if finish_watchdog is not None:
-                            await finish_watchdog()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as e:  # noqa: BLE001 — preserve watchdog failures after recording telemetry
-                        mark_llmobs_span_error(
-                            span=workflow_llmobs_handle.span,
-                            error_type=type(e).__name__,
-                            error_message=str(e),
-                        )
-                        raise
-                finally:
-                    if final_status == "failed":
-                        mark_llmobs_span_error(
-                            span=workflow_llmobs_handle.span,
-                            error_type=error_info.get("error_type") if error_info else None,
-                            error_message=error_info.get("error_message") if error_info else None,
-                        )
-                    try:
-                        workflow_llmobs_handle.annotate(
-                            output_data={"final_status": final_status},
-                            tags={
-                                "root_call_id": root_call_id,
-                                "final_status": final_status,
-                            },
-                        )
-                    except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
-                        logger.warning(f"LLMObs workflow annotation failed for conversation {conversation_id}: {e}")
-                    try:
-                        workflow_llmobs_handle.close()
-                    except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
-                        logger.warning(f"LLMObs workflow span close failed for conversation {conversation_id}: {e}")
+            await _finish_consumed_stream(state, workflow_llmobs_handle, finish_watchdog)
 
-    return AgentChatConsumptionResult(status=final_status, error_info=error_info, sink_failed=sink_failed)
+    return AgentChatConsumptionResult(
+        status=state.final_status, error_info=state.error_info, sink_failed=state.sink_failed
+    )
 
 
 async def resolve_agent_db_id_by_name_or_id(agent_ref: str) -> str | None:

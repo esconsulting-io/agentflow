@@ -9,10 +9,13 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 import sqlalchemy as sa
+from sqlalchemy.engine import RowMapping
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.batch.job_store import (
+    BatchJobOwnership,
     JobMetadata,
     create_job_in_session,
     current_job_claim,
@@ -35,11 +38,12 @@ from framework.execution.scoped_runtime import capture_current_runtime_model_pol
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
-from framework.services.conversation_root_turn_service import current_root_turn
+from framework.services.conversation_root_turn_service import RootTurnLease, current_root_turn
 from framework.services.foreground_steps import ForegroundStepRecovery
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,
     WriterIntentTarget,
+    WriterIssuer,
     capture_current_writer_in_session,
     park_root_writer_for_approval_in_session,
 )
@@ -282,55 +286,30 @@ def _bind_scope(scope: ForegroundToolApprovalScope) -> Iterator[None]:
         _scope.reset(token)
 
 
-async def prepare_foreground_approval(
-    request: ApprovalRequest, *, context: ExecutionContext
-) -> "DurableDispatchApproval | None":
-    """Persist a future dispatch before exposing its card; never infer an old card is resumable."""
-    scope = _scope.get()
-    if scope is None:
-        return None
-    from framework.services.approval_dispatch_waits import (
-        DurableDispatchApproval,
-        _request_payload,
-        ensure_dispatch_approval_card,
-    )
-
-    lease, principal = current_root_turn(), get_auth_principal()
-    continuation = scope.agent_continuation
-    expected_parent = continuation.invocation.call_id if continuation is not None else None
-    if continuation is not None:
-        frame = continuation.invocation
-        if (
-            frame.definition.agent_id != scope.agent_id
-            or frame.tool_assignment_owners.get(scope.tool_name) != scope.tool_assignment_agent_id
-            or frame.tool_fingerprints.get(scope.tool_name) != scope.fingerprints.get(scope.tool_name)
-        ):
-            raise PermissionError("Foreground approval lost its accepted executing frame")
-        root = continuation
-        while root.parent is not None:
-            root = root.parent
-        if lease is None or root.invocation.call_id != lease.root_call_id:
-            raise PermissionError("Foreground approval lost its accepted root invocation")
-    if lease is not None and context.parent_call_id != expected_parent:
-        return None
+def _require_accepted_agent_frame(
+    scope: ForegroundToolApprovalScope, continuation: AgentApprovalContinuation, lease: RootTurnLease | None
+) -> None:
+    frame = continuation.invocation
     if (
-        lease is None
-        or lease.run_id is None
-        or principal is None
-        or principal.runtime_budget_context is None
-        or context.parent_call_id != expected_parent
-        or (continuation is None and request.call_id != lease.root_call_id)
-        or (continuation is not None and request.call_id == lease.root_call_id)
-        or request.conversation_id != lease.authority.conversation_id
-        or request.user_id != principal.user_id
-        or request.tool_name != scope.tool_name
+        frame.definition.agent_id != scope.agent_id
+        or frame.tool_assignment_owners.get(scope.tool_name) != scope.tool_assignment_agent_id
+        or frame.tool_fingerprints.get(scope.tool_name) != scope.fingerprints.get(scope.tool_name)
     ):
-        raise PermissionError("Foreground approval requires its exact admitted direct tool and recipient")
+        raise PermissionError("Foreground approval lost its accepted executing frame")
+    root = continuation
+    while root.parent is not None:
+        root = root.parent
+    if lease is None or root.invocation.call_id != lease.root_call_id:
+        raise PermissionError("Foreground approval lost its accepted root invocation")
 
-    job_id = "foreground_approval_" + canonical_json_hash([lease.run_id, request.call_id])
-    request.dispatch_wait_job_id = job_id
-    claim = current_job_claim()
-    checkpoint = ForegroundApprovalCheckpointData(
+
+def _foreground_checkpoint(
+    scope: ForegroundToolApprovalScope,
+    continuation: AgentApprovalContinuation | None,
+    claim: BatchJobOwnership | None,
+    context: ExecutionContext,
+) -> ForegroundApprovalCheckpointData:
+    return ForegroundApprovalCheckpointData(
         kind="agent_tool" if continuation is not None else "direct_tool",
         agent_continuation=continuation,
         source_continuation_job_id=(
@@ -352,6 +331,121 @@ async def prepare_foreground_approval(
         user_display_name=scope.runtime.identity.user_display_name,
         persist_trace_phases=scope.persist_trace_phases,
     )
+
+
+async def _lock_foreground_predecessor(
+    session: AsyncSession,
+    claim: BatchJobOwnership | None,
+    *,
+    run_id: str,
+    issuer: WriterIssuer,
+    continuation: AgentApprovalContinuation | None,
+) -> tuple[ForegroundApprovalCheckpoint | None, ForegroundStepRecovery | None]:
+    """Lock and verify the exact continued or approved predecessor this claim resumes, if any."""
+    predecessor = None
+    predecessor_step = None
+    if claim is not None and claim.operation == "foreground_continuation":
+        source = await session.get(ForegroundContinuation, run_id, with_for_update=True)
+        if (
+            source is None
+            or source.job_id != claim.job_id
+            or source.phase != "model_dispatching"
+            or source.issuer != issuer.root_payload()
+            or continuation is None
+        ):
+            raise PermissionError("Foreground approval has no exact continued root predecessor")
+    elif claim is not None:
+        predecessor = await session.get(ForegroundApprovalCheckpoint, claim.job_id, with_for_update=True)
+        predecessor_step = (
+            ForegroundStepRecovery.model_validate(predecessor.step_recovery)
+            if predecessor is not None and predecessor.step_recovery is not None
+            else None
+        )
+        if (
+            not settings.AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED
+            or claim.operation != FOREGROUND_APPROVAL_OPERATION
+            or continuation is None
+            or predecessor is None
+            or predecessor.run_id != run_id
+            or predecessor.started_at is None
+            or predecessor.parked_at is None
+            or predecessor_step is None
+            or predecessor_step.phase != "model_dispatching"
+            or predecessor_step.claim_generation != claim.generation
+        ):
+            raise PermissionError("Foreground approval has no exact approved predecessor")
+    return predecessor, predecessor_step
+
+
+async def _retained_foreground_tool_request(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    scope: ForegroundToolApprovalScope,
+    call_id: str | None,
+    parent_call_id: str | None,
+) -> RowMapping | None:
+    return (
+        (
+            await session.execute(
+                sa.text("""
+                SELECT run.extra_metadata
+                FROM conversation_runs run JOIN conversation_parts part ON part.conversation_id=run.conversation_id
+                WHERE run.id=:run_id AND part.id=:part_id AND part.call_id=:call_id
+                  AND part.root_call_id=run.root_call_id AND part.parent_call_id IS NOT DISTINCT FROM :parent_call_id
+                  AND part.part_type='tool_request' AND part.replaced_at IS NULL
+                """),
+                {
+                    "run_id": run_id,
+                    "part_id": scope.request_part_id,
+                    "call_id": call_id,
+                    "parent_call_id": parent_call_id,
+                },
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+
+
+async def prepare_foreground_approval(
+    request: ApprovalRequest, *, context: ExecutionContext
+) -> "DurableDispatchApproval | None":
+    """Persist a future dispatch before exposing its card; never infer an old card is resumable."""
+    scope = _scope.get()
+    if scope is None:
+        return None
+    from framework.services.approval_dispatch_waits import (
+        DurableDispatchApproval,
+        _request_payload,
+        ensure_dispatch_approval_card,
+    )
+
+    lease, principal = current_root_turn(), get_auth_principal()
+    continuation = scope.agent_continuation
+    expected_parent = continuation.invocation.call_id if continuation is not None else None
+    if continuation is not None:
+        _require_accepted_agent_frame(scope, continuation, lease)
+    if lease is not None and context.parent_call_id != expected_parent:
+        return None
+    if (
+        lease is None
+        or lease.run_id is None
+        or principal is None
+        or principal.runtime_budget_context is None
+        or context.parent_call_id != expected_parent
+        or (continuation is None and request.call_id != lease.root_call_id)
+        or (continuation is not None and request.call_id == lease.root_call_id)
+        or request.conversation_id != lease.authority.conversation_id
+        or request.user_id != principal.user_id
+        or request.tool_name != scope.tool_name
+    ):
+        raise PermissionError("Foreground approval requires its exact admitted direct tool and recipient")
+
+    job_id = "foreground_approval_" + canonical_json_hash([lease.run_id, request.call_id])
+    request.dispatch_wait_job_id = job_id
+    claim = current_job_claim()
+    checkpoint = _foreground_checkpoint(scope, continuation, claim, context)
     async with get_async_session() as session, session.begin():
         if claim is not None:
             await lock_processing_claim_in_session(session, claim)
@@ -366,58 +460,11 @@ async def prepare_foreground_approval(
         )
         if issuer.run_id != lease.run_id or issuer.actor_id != request.user_id:
             raise PermissionError("Foreground approval does not belong to this run")
-        predecessor = None
-        predecessor_step = None
-        if claim is not None and claim.operation == "foreground_continuation":
-            source = await session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
-            if (
-                source is None
-                or source.job_id != claim.job_id
-                or source.phase != "model_dispatching"
-                or source.issuer != issuer.root_payload()
-                or continuation is None
-            ):
-                raise PermissionError("Foreground approval has no exact continued root predecessor")
-        elif claim is not None:
-            predecessor = await session.get(ForegroundApprovalCheckpoint, claim.job_id, with_for_update=True)
-            predecessor_step = (
-                ForegroundStepRecovery.model_validate(predecessor.step_recovery)
-                if predecessor is not None and predecessor.step_recovery is not None
-                else None
-            )
-            if (
-                not settings.AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED
-                or claim.operation != FOREGROUND_APPROVAL_OPERATION
-                or continuation is None
-                or predecessor is None
-                or predecessor.run_id != lease.run_id
-                or predecessor.started_at is None
-                or predecessor.parked_at is None
-                or predecessor_step is None
-                or predecessor_step.phase != "model_dispatching"
-                or predecessor_step.claim_generation != claim.generation
-            ):
-                raise PermissionError("Foreground approval has no exact approved predecessor")
-        retained = (
-            (
-                await session.execute(
-                    sa.text("""
-                SELECT run.extra_metadata
-                FROM conversation_runs run JOIN conversation_parts part ON part.conversation_id=run.conversation_id
-                WHERE run.id=:run_id AND part.id=:part_id AND part.call_id=:call_id
-                  AND part.root_call_id=run.root_call_id AND part.parent_call_id IS NOT DISTINCT FROM :parent_call_id
-                  AND part.part_type='tool_request' AND part.replaced_at IS NULL
-                """),
-                    {
-                        "run_id": lease.run_id,
-                        "part_id": scope.request_part_id,
-                        "call_id": request.call_id,
-                        "parent_call_id": expected_parent,
-                    },
-                )
-            )
-            .mappings()
-            .one_or_none()
+        predecessor, predecessor_step = await _lock_foreground_predecessor(
+            session, claim, run_id=lease.run_id, issuer=issuer, continuation=continuation
+        )
+        retained = await _retained_foreground_tool_request(
+            session, run_id=lease.run_id, scope=scope, call_id=request.call_id, parent_call_id=expected_parent
         )
         if retained is None:
             raise PermissionError("Foreground approval requires its persisted tool request")
