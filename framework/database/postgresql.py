@@ -236,13 +236,13 @@ class PostgreSQLDatabase(
                 pool_pre_ping=self.config.pool_pre_ping,
                 pool_use_lifo=self.config.pool_use_lifo,
                 echo=self.config.echo,
+                hide_parameters=True,  # ERR-4: row values stay out of exception text and logs.
                 connect_args={
                     **asyncpg_pgbouncer_connect_args(self.config.pgbouncer_mode),
                     "server_settings": {"timezone": "UTC"},
                 },
             )
 
-            # Create session factory
             session_factory = sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
             self.engine = engine
             self._async_session_factory = session_factory

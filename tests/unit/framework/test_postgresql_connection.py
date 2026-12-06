@@ -4,6 +4,7 @@ from typing import cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from framework.database import operator
 from framework.database.base import DatabaseConfig
 import framework.database.postgresql as postgresql_module
 from framework.database.postgresql import PostgreSQLDatabase
@@ -56,6 +57,7 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
         "pool_pre_ping": True,
         "pool_use_lifo": True,
         "echo": False,
+        "hide_parameters": True,
         "connect_args": {"server_settings": {"timezone": "UTC"}},
     }
     assert captured["sessionmaker_kwargs"] == {
@@ -126,3 +128,25 @@ async def test_initialize_disposes_engine_when_sessionmaker_fails(monkeypatch):
     assert db.engine is None
     with pytest.raises(RuntimeError, match="Database not initialized"):
         _ = db.async_session_factory
+
+
+async def test_operator_audit_engine_hides_bound_parameters(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _Stop(Exception):
+        pass
+
+    def fake_create_async_engine(url: str, **kwargs):
+        captured.update(kwargs)
+        raise _Stop
+
+    for name in ("AURORA_ENDPOINT", "AURORA_USERNAME", "AURORA_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h:5432/control")
+    monkeypatch.setattr(operator, "create_async_engine", fake_create_async_engine)
+
+    with pytest.raises(_Stop):
+        async with operator.readonly_tenant_connection("acme"):
+            pass
+
+    assert captured["hide_parameters"] is True

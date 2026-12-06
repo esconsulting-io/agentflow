@@ -31,6 +31,8 @@ async def readonly_tenant_connection(tenant: str) -> AsyncIterator[AsyncConnecti
     engine = create_async_engine(
         with_pgbouncer_dialect_args(url, pgbouncer_mode),
         poolclass=NullPool,
+        # ERR-4: row values stay out of exception text and logs.
+        hide_parameters=True,
         connect_args={
             **asyncpg_pgbouncer_connect_args(pgbouncer_mode),
             "timeout": 10,
