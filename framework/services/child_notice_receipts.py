@@ -14,8 +14,14 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from framework.agents.message_seq import message_seq
+from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
+from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.utils.datetime_utils import utc_now_naive
 
 CHILD_NOTICE_RECEIPT_KEY = "child_notice_receipt"
 UNCONSUMED_RECEIPT_SEQS_KEY = "unconsumed_receipt_seqs"
@@ -63,14 +69,20 @@ def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Ma
 
 def attach_child_notice_result(message: dict[str, Any], part: Any) -> None:
     """Project only a canonical persisted root receipt, never client message metadata."""
-    from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+    from framework.models.child_notice import (  # noqa: PLC0415  # LAYER-1: cycle with child_notice
+        CHILD_NOTICE_RESULT_KEY,
+        ChildNoticeResult,
+    )
 
     if part.extra_metadata is None or CHILD_NOTICE_RESULT_KEY not in part.extra_metadata:
         return
     if is_root_receipt(
         part_type=part.part_type, parent_call_id=part.parent_call_id, extra_metadata=part.extra_metadata
     ):
-        from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
+        from framework.batch.background_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle with background_follow_up
+            background_follow_up_call_id,
+            background_follow_up_seed_part_id,
+        )
 
         task_id = part.extra_metadata["task_id"]
         recipient_task_id = part.extra_metadata.get("recipient_task_id", task_id)
@@ -96,9 +108,11 @@ async def _upgrade_pre_receipt_completion_seed(
     metadata: dict[str, Any],
 ) -> ConversationPartData | None:
     """Upgrade only the deterministic seed emitted by the pre-receipt completion producer."""
-    from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
-    from framework.database.connection import get_database
-    from framework.database.migration_models import Conversation, ConversationPart
+    from framework.batch.background_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle with background_follow_up
+        background_follow_up_call_id,
+        background_follow_up_seed_part_id,
+    )
+    from framework.database.connection import get_database  # noqa: PLC0415  # LAYER-1: cycle with database.connection
 
     task_id = metadata.get("task_id")
     legacy_metadata = {key: metadata[key] for key in ("ui_hidden", "trigger_type", "trigger_display")}
@@ -177,8 +191,7 @@ async def persist_child_notice_in_session(
     Only a completion caller that validated its source may enable the exact
     pre-receipt seed upgrade; ordinary messages never use that transition.
     """
-    from framework.database.connection import get_database
-    from framework.utils.datetime_utils import utc_now_naive
+    from framework.database.connection import get_database  # noqa: PLC0415  # LAYER-1: cycle with database.connection
 
     db = await get_database()
     existing = await db.get_conversation_part(part_id, session=session)
@@ -235,12 +248,10 @@ async def pending_root_child_notices(
     input_history: Iterable[dict[str, Any]],
 ) -> list[ConversationPartData]:
     """Current owned receipt input for a running root; two bounded reads, never per-child I/O."""
-    from sqlalchemy.orm import aliased
-
-    from framework.database._grants_mixin import _GrantsMixin
-    from framework.database.connection import get_async_session, resolved_tenant_name
-    from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
-    from framework.execution.runtime_partition import current_runtime_scope_partition
+    from framework.database.connection import (
+        get_async_session,  # noqa: PLC0415  # LAYER-1: cycle with connection
+        resolved_tenant_name,  # noqa: PLC0415  # LAYER-1: cycle with connection
+    )
     from framework.services.conversation_root_turn_service import current_root_turn, fence_current_root_turn
 
     lease = current_root_turn()
@@ -405,8 +416,6 @@ async def consume_receipts_in_session(session: AsyncSession, *, conversation_id:
 
 
 def input_receipt_seqs(history: Iterable[dict[str, Any]], unconsumed: frozenset[int]) -> set[int]:
-    from framework.agents.message_seq import message_seq
-
     return {seq for message in history if (seq := message_seq(message)) is not None and seq in unconsumed}
 
 
@@ -431,7 +440,7 @@ def note_turn_receipts_consumed(seqs: frozenset[int]) -> None:
 
 async def consume_turn_receipts() -> None:
     """Consume the bound turn's input receipts when it has no run row to finalize; call only on success."""
-    from framework.database.connection import get_async_session
+    from framework.database.connection import get_async_session  # noqa: PLC0415  # LAYER-1: cycle with connection
     from framework.services.conversation_root_turn_service import current_root_turn, fence_current_root_turn
 
     lease = current_root_turn()

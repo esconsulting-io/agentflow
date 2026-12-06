@@ -9,6 +9,23 @@ import json
 from typing import TYPE_CHECKING, Any
 import uuid
 
+import sqlalchemy as sa
+
+from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.migration_models import ConversationPart, visible_root_message_part_filter
+from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
+from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn, detached_root_turn
+from framework.services.conversation_title_store import (
+    DEFAULT_TITLE,
+    TITLE_STATE_KEY,
+    TitleState,
+    validate_title_metadata,
+)
+from framework.services.outbox_handlers import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.services.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
+from framework.services.run_callback_delivery import enqueue_run_completion_callback
+
 if TYPE_CHECKING:
     from framework.batch.job_store import JobMetadata
     from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
@@ -51,7 +68,7 @@ from framework.database.base import (
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
 )
-from framework.database.connection import get_current_tenant, get_database, require_canonical_tenant_session
+from framework.database.connection import get_current_tenant, require_canonical_tenant_session
 from framework.database.migration_models import Conversation
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
@@ -129,7 +146,6 @@ async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
     """
     if settled is None or settled.status not in CONVERSATION_RUN_TERMINAL_STATUSES:
         return
-    from framework.services.run_callback_delivery import enqueue_run_completion_callback
 
     try:
         await enqueue_run_completion_callback(
@@ -298,12 +314,6 @@ class ConversationService:
         now = utc_now_naive()
         conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
         partition = scope_partition_key or current_runtime_scope_partition()
-        from framework.services.conversation_title_store import (
-            DEFAULT_TITLE,
-            TITLE_STATE_KEY,
-            TitleState,
-            validate_title_metadata,
-        )
 
         validate_title_metadata(metadata)
         conversation_metadata = dict(json_object_arg(metadata, "metadata"))
@@ -494,7 +504,6 @@ class ConversationService:
         condition where concurrent callers could silently overwrite each other's keys.
         """
         validate_goal_metadata_update(metadata)
-        from framework.services.conversation_title_store import validate_title_metadata
 
         validate_title_metadata(metadata)
         db = await get_database()
@@ -848,9 +857,6 @@ class ConversationService:
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete an experiment and its candidates in one transaction, with durable cache cleanup."""
-        from framework.services.outbox_handlers import HANDLER_CLEANUP_DELETED_CONVERSATIONS
-        from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-
         db = await get_database()
         async with db.async_session_factory() as session, session.begin():
             conversation = await session.scalar(
@@ -1108,7 +1114,6 @@ class ConversationService:
         owns the commit and the stream wake that follows it.
         """
         ConversationService._validate_run_status(status)
-        from framework.services.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
 
         metadata_value = json_object_arg(metadata, "metadata")
         if PRIVATE_WRITER_METADATA_KEYS.intersection(metadata_value):
@@ -1198,8 +1203,6 @@ class ConversationService:
         Takeover, admission and stream stale detection all settle through this
         targeted path; ``sweep_orphaned_runs`` applies the same predicate in bulk.
         """
-        from framework.services.conversation_root_turn_service import detached_root_turn
-
         db = await get_database()
         with detached_root_turn():
             settled = await db.fail_orphaned_conversation_run(
@@ -2102,11 +2105,6 @@ class ConversationService:
         # drops. For pathological conversations with many consecutive
         # non-user/non-agent parts the buffer can under-fill, but the
         # rewriter handles short history gracefully.
-        import sqlalchemy as sa
-
-        from framework.database.connection import get_database
-        from framework.database.migration_models import ConversationPart, visible_root_message_part_filter
-
         limit = ConversationService.REWRITE_HISTORY_TURNS * 4
         db = await get_database()
         async with db.async_session_factory() as session:
@@ -2250,8 +2248,7 @@ class ConversationService:
         Regeneration reuses its actual root lease. Manual truncation acquires the same lease without
         inventing a conversation run; its caller holds admission while cancelling earlier runs.
         """
-        from framework.execution.root_turn import hold_root_turn
-        from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn
+        from framework.execution.root_turn import hold_root_turn  # noqa: PLC0415  # LAYER-1: cycle with root_turn
 
         async def apply() -> tuple[int, bool]:
             part = await ConversationService.get_conversation_part(part_id, conversation_id=conversation_id)
@@ -2281,7 +2278,6 @@ class ConversationService:
                 raise ValueError("Truncation belongs to a different root turn")
             lease.check()
             return await apply()
-        from framework.database.connection import resolved_tenant_name
 
         tenant = resolved_tenant_name()
         if tenant is None:
@@ -2369,10 +2365,6 @@ class ConversationService:
         so exactly that turn's artifacts are superseded, never a still-active
         turn's (no artifact is stamped with an assistant text-segment row id).
         """
-        # Imported lazily: ``artifact_service`` -> ``context_writer`` ->
-        # ``conversation_service`` is a module-level import cycle.
-        from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
-
         creator_ids = (
             replaced_part_ids | {artifact_creator_part_id(call_id) for call_id in replaced_call_ids} | replaced_call_ids
         )

@@ -12,13 +12,21 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.integrations.custom_api_references import validate_custom_api_references
+from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import validate_approval_timeout_seconds
+from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_guard import acquire_locks, tool_lock_key
-from framework.tools.argument_locks import BOUND_ARGUMENTS_KEY, LOCKED_ARGUMENTS_KEY
+from framework.tools.argument_locks import (
+    BOUND_ARGUMENTS_KEY,
+    LOCKED_ARGUMENTS_KEY,
+    configured_locked_arguments,
+    require_enabled_model_locks,
+    validate_bound_arguments,
+    validate_locked_arguments,
+)
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
@@ -174,7 +182,7 @@ class ToolData:
     def runtime_available(self) -> bool:
         if self.source != MCP_SERVER_TOOL_SOURCE:
             return True
-        from framework.mcp.models import parse_mcp_tool_configuration
+        from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
 
         return parse_mcp_tool_configuration(self.configuration).catalog_status == "active"
 
@@ -205,12 +213,16 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     /tools API and tenant lazy-load both produce identical Tool instances,
     including version/updated_at metadata used by tool info responses.
     """
-    from framework.tools.tool import Tool
+    from framework.tools.tool import Tool  # noqa: PLC0415  # LAYER-1: cycle, framework.tools.tool imports this module
 
     config = tool_data.configuration or {}
     if tool_data.source == CUSTOM_TOOL_SOURCE and "custom_api" in config:
-        from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
-        from framework.integrations.custom_api_runtime import CustomApiTool
+        from framework.integrations.custom_api_models import (  # noqa: PLC0415  # LAYER-1: cycle, framework.integrations.custom_api_models imports this module at load time
+            parse_custom_api_tool_configuration,
+        )
+        from framework.integrations.custom_api_runtime import (  # noqa: PLC0415  # LAYER-1: cycle, framework.integrations.custom_api_runtime imports this module at load time
+            CustomApiTool,
+        )
 
         custom_config = parse_custom_api_tool_configuration(config)
         require_approval = config.get("require_approval", True)
@@ -232,8 +244,8 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         tool.runtime_configuration = dict(config)
         return tool
     if tool_data.source == MCP_SERVER_TOOL_SOURCE:
-        from framework.mcp.models import parse_mcp_tool_configuration
-        from framework.mcp.runtime_tool import McpTool
+        from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
+        from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: import cycle with mcp.runtime_tool
 
         mcp_config = parse_mcp_tool_configuration(config)
         require_approval = config.get("require_approval", True)
@@ -271,8 +283,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
 
     if _is_python_function_code_row(tool_data.function_code, config):
         raise UnsupportedPythonToolError(tool_data.name)
-
-    from framework.models.approval_models import ApprovalConfig
 
     require_approval = config.get("require_approval", False)
     if not isinstance(require_approval, bool):
@@ -339,8 +349,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     tool.persistent_metadata = dict(tool_data.metadata or {})
     tool.runtime_configuration = dict(tool_data.configuration or {})
     if uses_toolkit_deps:
-        from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
-
         tool.toolkit_integration_dependencies = parse_tool_integration_dependencies(
             tool_data.name, raw_integration_deps
         )
@@ -357,8 +365,6 @@ def validate_stored_argument_settings(tool_data: "ToolData") -> None:
     Raises:
         ValueError: A setting does not validate against the tool's new arguments.
     """
-    from framework.tools.argument_locks import configured_locked_arguments
-
     configuration = tool_data.configuration
     if LOCKED_ARGUMENTS_KEY not in configuration and BOUND_ARGUMENTS_KEY not in configuration:
         return
@@ -379,11 +385,13 @@ def _validate_tool_runtime_contract(
     configuration: dict[str, Any],
     source: ToolSource = CUSTOM_TOOL_SOURCE,
 ) -> None:
-    from framework.tools.tool import Tool
+    from framework.tools.tool import Tool  # noqa: PLC0415  # LAYER-1: cycle, framework.tools.tool imports this module
 
     source = validate_tool_source(source)
     if source == CUSTOM_TOOL_SOURCE and "custom_api" in configuration:
-        from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
+        from framework.integrations.custom_api_models import (  # noqa: PLC0415  # LAYER-1: cycle, framework.integrations.custom_api_models imports this module at load time
+            parse_custom_api_tool_configuration,
+        )
 
         if function_code is not None:
             raise ValueError("Custom API tools must persist function_code=NULL")
@@ -405,7 +413,7 @@ def _validate_tool_runtime_contract(
         parse_custom_api_tool_configuration(configuration)
         return
     if source == MCP_SERVER_TOOL_SOURCE:
-        from framework.mcp.models import parse_mcp_tool_configuration
+        from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
 
         if function_code is not None:
             raise ValueError("MCP tools must persist function_code=NULL")
@@ -1341,13 +1349,7 @@ class ToolService:
             ValueError: A setting does not fit the tool's arguments, an argument is both fixed and bound, or a
                 model argument is fixed to a model the workspace has not enabled.
         """
-        from framework.database.connection import get_current_tenant
-        from framework.registry import tool_registry
-        from framework.tools.argument_locks import (
-            require_enabled_model_locks,
-            validate_bound_arguments,
-            validate_locked_arguments,
-        )
+        from framework.registry import tool_registry  # noqa: PLC0415  # LAYER-1: framework.registry imports this module
 
         tool = await ToolService._get_tool_in_session(session, tool_id)
         if tool is None:

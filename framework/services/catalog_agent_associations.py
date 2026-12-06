@@ -21,7 +21,7 @@ def visible_agent_associations(
 ) -> dict[str, list[_Assigned]]:
     """Drop the agents ``principal`` may not see from each resource's agent names or refs."""
     # Keep service-first imports independent of agent/runtime initialization.
-    from framework.agents.access import agent_is_accessible
+    from framework.agents.access import agent_is_accessible  # noqa: PLC0415  # LAYER-1: import cycle with agents.access
 
     def name_of(agent: _Assigned) -> str:
         return agent if isinstance(agent, str) else agent.name

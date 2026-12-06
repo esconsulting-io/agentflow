@@ -304,7 +304,7 @@ async def _generate_title_with_helper(
     principal = authenticated_principal_fixture(user_id="title-owner", tenant_name="tenant-a")
     tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model=model)))
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.get_tenant_llm_service",
+        "framework.services.conversation_title_service.get_tenant_llm_service",
         lambda: tenant_service,
     )
     completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])

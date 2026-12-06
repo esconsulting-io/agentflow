@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from framework.database.connection import get_database
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.models.executable import Event, EventType
-from framework.services import agent_chat_runtime
+from framework.services import agent_chat_runtime, agent_message_service, retained_run_cancellation
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
@@ -677,12 +677,12 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     if compare_outcome == "compare_stopped":
                         with monkeypatch.context() as dispatch_profile:
                             if legacy_source:
-                                from framework.batch import processor
 
                                 async def unavailable_dispatch(*args, **kwargs):
                                     raise ConnectionError("Postcommit retained dispatcher unavailable")
 
-                                dispatch_profile.setattr(processor, "process_async_job", unavailable_dispatch)
+                                for consumer in (agent_message_service, retained_run_cancellation):
+                                    dispatch_profile.setattr(consumer, "process_async_job", unavailable_dispatch)
                             stopped = await stop_retained_run(settled, principal, authority="owner")
                         assert stopped.receipt.stop_job_id is not None
                         recorded_stop_jobs.append(stopped.receipt.stop_job_id)

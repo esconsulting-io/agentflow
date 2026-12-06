@@ -2,6 +2,15 @@
 
 from typing import Literal
 
+from framework.artifacts.defaults import get_artifact_defaults
+from framework.tools.catalog import (
+    ARTIFACT_CREATOR_TOOL_NAME,
+    ARTIFACT_EDITOR_TOOL_NAMES,
+    ARTIFACT_LOADER_TOOL_NAME,
+    SKILL_LOADER_TOOL_NAME,
+    TOOL_COMPANIONS,
+)
+
 ResourceKind = Literal["tool", "skill", "artifact"]
 ResourceRef = tuple[ResourceKind, str]
 ResourceGraph = dict[ResourceRef, set[ResourceRef]]
@@ -26,8 +35,7 @@ def tool_companions() -> dict[str, tuple[str, ...]]:
     """
     # Discovery is complete before tenant convergence or request processing.
     # Keep these imports out of low-level catalog initialization.
-    from framework.registry import tool_registry
-    from framework.tools.catalog import SKILL_LOADER_TOOL_NAME, TOOL_COMPANIONS
+    from framework.registry import tool_registry  # noqa: PLC0415  # LAYER-1: framework.registry imports this module
 
     companions = dict(TOOL_COMPANIONS)
     for tool in tool_registry.list_all_tools():
@@ -46,13 +54,7 @@ def resource_dependencies() -> ResourceGraph:
     ``required_tools`` / ``required_artifacts`` / ``required_skills`` live on
     its catalog row. An artifact that accepts attachments needs ``create_artifact``.
     """
-    from framework.artifacts.defaults import get_artifact_defaults
-    from framework.registry import tool_registry
-    from framework.tools.catalog import (
-        ARTIFACT_CREATOR_TOOL_NAME,
-        ARTIFACT_EDITOR_TOOL_NAMES,
-        ARTIFACT_LOADER_TOOL_NAME,
-    )
+    from framework.registry import tool_registry  # noqa: PLC0415  # LAYER-1: framework.registry imports this module
 
     graph: ResourceGraph = {}
 
@@ -79,8 +81,6 @@ def resource_dependencies() -> ResourceGraph:
 
 
 def dependency_rows() -> list[dict[str, str]]:
-    from framework.tools.catalog import ARTIFACT_EDITOR_TOOL_NAMES, ARTIFACT_LOADER_TOOL_NAME
-
     authoring_tools = {("tool", name) for name in (ARTIFACT_LOADER_TOOL_NAME, *ARTIFACT_EDITOR_TOOL_NAMES)}
     return [
         {

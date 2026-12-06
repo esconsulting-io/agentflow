@@ -26,6 +26,12 @@ from framework.goals.models import GoalCheckpoint, GoalContinuationCreate
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_timer_jobs import enqueue_goal_timer
 from framework.services.goal_wake import WakeReason
+from framework.services.goal_workflow_primitives import (
+    GoalWorkflowPrimitiveResult,
+    _event_transport,
+    _timer_branches,
+    build_goal_external_wait_request,
+)
 
 GOAL_WAIT_SETUP_OPERATION = "goal_wait_setup"
 
@@ -37,13 +43,6 @@ def goal_wait_setup_job_id(continuation_id: str) -> str:
 async def request_durable_goal_wait(
     payload: GoalContinuationCreate, *, primitive, config: dict[str, Any], user_id: str
 ):
-    from framework.services.goal_workflow_primitives import (
-        GoalWorkflowPrimitiveResult,
-        _event_transport,
-        _timer_branches,
-        build_goal_external_wait_request,
-    )
-
     db = await get_database()
     async with db.async_session_factory() as session:
         created = await GoalService._create_continuation_in_session(session, payload)

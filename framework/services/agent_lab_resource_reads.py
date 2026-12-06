@@ -5,6 +5,8 @@ from typing import Any
 
 from sqlalchemy import text
 
+from framework.services.runtime_resource_catalog import runtime_resource_catalog
+
 _SKILL_SCOPE = """
     FROM agent_skills a LEFT JOIN skills s
       ON a.skill_id = s.id AND s.is_active = true AND s.available = true
@@ -82,8 +84,6 @@ async def get_agent_lab_available_resource_ids(
     agent_id: str,
 ) -> tuple[set[str], set[str]]:
     """Skill and artifact IDs the source agent is entitled to, including graph-derived ones."""
-    from framework.services.runtime_resource_catalog import runtime_resource_catalog
-
     resources = await runtime_resource_catalog(db=db, agent_id=agent_id, omit_unavailable_producers=True)
     return (
         {skill.id for skill in resources.skills},

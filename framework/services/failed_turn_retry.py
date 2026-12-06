@@ -37,6 +37,7 @@ from framework.prompts.catalog import build_agent_prompt_block_catalog, default_
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
 from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import revoke_response_writers_in_session
 from framework.services.system_events import SystemEventTriggerType
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
@@ -361,7 +362,6 @@ async def admit_failed_turn_retry(
             ConversationRun.root_call_id.is_not(None),
         )
         scope_hint = frozenset((row.id, row.root_call_id) for row in await session.execute(retired_attempts))
-        from framework.services.response_write_fences import revoke_response_writers_in_session
 
         await revoke_response_writers_in_session(
             session,

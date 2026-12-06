@@ -49,7 +49,7 @@ async def chat(requires_database, monkeypatch):
     service = ConversationTitleService(llm)
     monkeypatch.setattr(jobs, "title_service", service)
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.get_tenant_llm_service",
+        "framework.services.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
             resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
         ),
@@ -224,7 +224,7 @@ async def test_creation_preserves_reusable_caller_metadata(chat):
 async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_refresh(chat, monkeypatch):
     identity, _, llm, client = chat
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.get_tenant_llm_service",
+        "framework.services.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None)),
     )
     await jobs.generate_title_background(

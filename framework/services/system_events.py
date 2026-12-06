@@ -368,7 +368,9 @@ def build_system_event(
     internal_action: SystemEventInternalAction | None = None,
 ) -> BuiltSystemEvent:
     """Build one registered event for direct or transactional persistence."""
-    from framework.prompts.system_context import system_event_block
+    from framework.prompts.system_context import (  # noqa: PLC0415  # LAYER-1: cycle, framework.prompts.system_context imports this module at load time
+        system_event_block,
+    )
 
     definition = SYSTEM_EVENT_REGISTRY[kind]
     display = _exact_non_empty_string(trigger_display, "trigger_display")

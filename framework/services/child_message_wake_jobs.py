@@ -14,13 +14,32 @@ from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.background_follow_up import owned_background_source
-from framework.batch.job_store import BatchJobOwnership, JobMetadata, create_job_in_session, parse_job_metadata
+from framework.batch.job_store import (
+    BatchJobOwnership,
+    JobMetadata,
+    create_job_in_session,
+    lock_processing_claim_in_session,
+    parse_job_metadata,
+)
+from framework.batch.subtree_cancellation import require_background_source_not_stopped
+from framework.batch.wake_throttle import interim_wake_slot
 from framework.budget.context import BudgetContext
+from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.request_preparation import load_follow_up_memory_enabled
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.system_context import data_provenance_disclosure, named_context_block
+from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
+from framework.services.conversation_root_turn_service import fence_current_root_turn
+from framework.services.conversation_service import ConversationService
+from framework.services.goal_follow_up_context import load_goal_follow_up_context
+from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
 
 CHILD_MESSAGE_WAKE_OPERATION = "child_message_wake"
@@ -52,7 +71,6 @@ async def resolve_child_message_part_id(payload: dict[str, Any]) -> str:
     seq = payload.get("seq")
     if type(seq) is not int or seq < 0:
         raise ValueError("A child-message wake without message_part_id requires its non-negative seq")
-    from framework.database.connection import get_async_session
 
     async with get_async_session() as session:
         part_id = await session.scalar(
@@ -134,8 +152,6 @@ async def enqueue_child_message_wake_job(
 async def _wake_source_in_session(
     session: AsyncSession, request: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> tuple[Row[Any], Row[Any]]:
-    from framework.batch.subtree_cancellation import require_background_source_not_stopped
-
     source = (
         await session.execute(owned_background_source(source_job_id=request["child_job_id"], user_id=user_id))
     ).one_or_none()
@@ -194,10 +210,6 @@ async def _load_wake_source(
     ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> tuple[Any, Any]:
     """Match Stop's source-run then delivery-claim order before fencing the new root."""
-    from framework.batch.job_store import lock_processing_claim_in_session
-    from framework.database.connection import get_async_session
-    from framework.services.conversation_root_turn_service import fence_current_root_turn
-
     async with get_async_session() as session, session.begin():
         source = await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
         await lock_processing_claim_in_session(session, ownership)
@@ -209,13 +221,6 @@ async def _persist_child_message_receipt(
     ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str, sender: str
 ) -> bool:
     """A waiting active root can read its child's message before the wake owns a turn."""
-    from framework.batch.job_store import lock_processing_claim_in_session
-    from framework.database.connection import get_async_session
-    from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
-    from framework.services.conversation_root_turn_service import fence_current_root_turn
-    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-    from framework.utils.kwargs_utils import build_call_id
-
     conversation_id = request["conversation_id"]
     async with get_async_session() as session, session.begin():
         source, part = await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
@@ -257,8 +262,6 @@ def child_message_wake_prompt(
     message: str,
 ) -> str:
     """The receipt body; immutable once saved, so it carries no changing task state."""
-    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
-
     child_message = named_context_block(
         "sub_agent_message",
         data_provenance_disclosure(message, source="sub-agent message"),
@@ -281,13 +284,10 @@ async def wake_parent_with_child_message(
     ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> str:
     """Deliver one saved child message to its waiting manager, else run the root turn; returns the saved status."""
-    from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
-    from framework.batch.wake_throttle import interim_wake_slot
-    from framework.execution.request_preparation import load_follow_up_memory_enabled
-    from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-    from framework.services.conversation_service import ConversationService
-    from framework.services.goal_follow_up_context import load_goal_follow_up_context
-    from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+    from framework.batch.delegated_parent import (  # noqa: PLC0415  # LAYER-1: cycle with delegated_parent
+        ManagerDelivery,
+        deliver_to_delegated_manager,
+    )
 
     child_job_id = request["child_job_id"]
     conversation_id = request["conversation_id"]
@@ -398,7 +398,9 @@ async def wake_parent_with_child_message(
 async def process_child_message_wake_job(
     *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str
 ) -> None:
-    from framework.batch.internal_wake_jobs import run_internal_wake_job
+    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle with internal_wake_jobs
+        run_internal_wake_job,
+    )
 
     request = child_message_wake_request(
         conversation_id=request_payload.get("conversation_id"),

@@ -26,6 +26,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_async_session, get_database, resolved_tenant_name
 from framework.database.migration_models import ConversationRootTurnLease
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
+from framework.services.response_write_fences import (
+    fence_active_job_claim_in_session,
+    fence_generated_writer_in_session,
+    fence_run_owner_in_session,
+    register_root_writer_in_session,
+    resume_root_writer_for_approval_in_session,
+    resume_root_writer_for_continuation_in_session,
+)
 
 ROOT_TURN_LEASE_SECONDS = 60
 ROOT_TURN_RENEWAL_SECONDS = 20
@@ -192,8 +200,7 @@ async def acquire_root_turn(
     with _authority_errors():
         async with get_async_session() as session, session.begin():
             await _bound_transaction(session)
-            from framework.batch.job_store import current_job_claim
-            from framework.services.response_write_fences import fence_active_job_claim_in_session
+            from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with job_store
 
             actual_claim = current_job_claim()
             if actual_claim is not None:
@@ -214,8 +221,6 @@ async def acquire_root_turn(
             if generation is None:
                 return None
             if approval_resume_job_id is not None:
-                from framework.services.response_write_fences import resume_root_writer_for_approval_in_session
-
                 run_root_call_id = await resume_root_writer_for_approval_in_session(
                     session,
                     RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
@@ -223,8 +228,6 @@ async def acquire_root_turn(
                     approval_resume_job_id,
                 )
             elif continuation_job_id is not None:
-                from framework.services.response_write_fences import resume_root_writer_for_continuation_in_session
-
                 if current is None or not current[0]:
                     raise RootTurnAuthorityLost("Foreground continuation requires an expired actual owner")
                 run_root_call_id = await resume_root_writer_for_continuation_in_session(
@@ -251,7 +254,6 @@ async def acquire_root_turn(
                 if bound is None or not bound["root_call_id"]:
                     raise RootTurnAuthorityLost("Root run has no actual executable root")
                 run_root_call_id = bound["root_call_id"]
-                from framework.services.response_write_fences import register_root_writer_in_session
 
                 await register_root_writer_in_session(
                     session,
@@ -413,8 +415,6 @@ async def fence_current_root_turn(session: AsyncSession, conversation_id: str) -
     Writers outside a bound turn (input admission, outbox, background children)
     and writes to other conversations are independent and not fenced.
     """
-    from framework.services.response_write_fences import fence_generated_writer_in_session
-
     if await fence_generated_writer_in_session(session, conversation_id):
         return
     lease = current_root_turn()
@@ -436,8 +436,6 @@ async def fence_current_root_turn(session: AsyncSession, conversation_id: str) -
 
 async def fence_current_root_run(session: AsyncSession, run_id: str) -> None:
     """Fence whole-turn lifecycle writes independently of a chosen response scope."""
-    from framework.services.response_write_fences import fence_run_owner_in_session
-
     await fence_run_owner_in_session(session, run_id)
 
 

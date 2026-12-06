@@ -10,7 +10,9 @@ import uuid
 import sqlalchemy as sa
 
 from framework.agents.configuration_errors import AgentConfigurationConflict
+from framework.context.tool_context import get_auth_principal, get_knowledge_bases
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
+from framework.identity.authorization import principal_can_administer_agent_resources
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,9 +28,6 @@ KnowledgeBaseAssignmentAuthorizer = Callable[[list[str], Any | None], Awaitable[
 
 def knowledge_base_assignment_selection() -> list[str] | None:
     """Control-plane administrators manage assignments independently of their chat's retrieval selection."""
-    from framework.context.tool_context import get_auth_principal, get_knowledge_bases
-    from framework.identity.authorization import principal_can_administer_agent_resources
-
     selected = get_knowledge_bases()
     if selected is not None and principal_can_administer_agent_resources(get_auth_principal()):
         return None
@@ -42,10 +41,10 @@ def runtime_visible_knowledge_base_ids(
 ) -> list[str]:
     """Project durable assignments through the signed runtime KB ceiling."""
     if principal is None:
-        from framework.context.tool_context import get_auth_principal
-
         principal = get_auth_principal()
-    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+    from framework.execution.scoped_runtime import (  # noqa: PLC0415  # LAYER-1: cycle, framework.execution.scoped_runtime imports this module at load time
+        runtime_resource_is_enabled,
+    )
 
     return [
         kb_id
@@ -101,8 +100,9 @@ async def validate_knowledge_base_ids(
     # active registrations may remain attached while scoped off so an unrelated
     # agent edit does not silently remove durable configuration; execution paths
     # still filter those registrations through the signed runtime policy.
-    from framework.context.tool_context import get_auth_principal
-    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+    from framework.execution.scoped_runtime import (  # noqa: PLC0415  # LAYER-1: cycle, framework.execution.scoped_runtime imports this module at load time
+        runtime_resource_is_enabled,
+    )
 
     principal = get_auth_principal()
     selected_kb_ids = knowledge_base_assignment_selection()

@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.plugins.contracts import ScopeRef
 
 CatalogKind = Literal["skill", "artifact_type"]
@@ -58,8 +59,6 @@ async def lock_catalog_ownership_state(session: AsyncSession) -> CatalogOwnershi
             await session.execute(text("SELECT state,revision FROM catalog_ownership_activation WHERE id=1 FOR SHARE"))
         ).first()
     except DBAPIError as exc:
-        from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-
         if sqlstate(exc) != PG_UNDEFINED_TABLE:
             raise
         raise CatalogOwnershipActivationUnavailable from exc

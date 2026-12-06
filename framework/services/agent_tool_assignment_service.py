@@ -6,6 +6,8 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
+from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+
 if TYPE_CHECKING:
     from framework.services.tool_service import ToolData
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -91,7 +93,9 @@ async def get_active_agent_tool_assignments(
     """
     rows = await _load_active_agent_tool_rows(db, agent_ids, session=session, mcp_runtime=mcp_runtime)
     if mcp_runtime is not None and rows:
-        from framework.mcp.runtime_tool import mcp_runtime_cache_key
+        from framework.mcp.runtime_tool import (  # noqa: PLC0415  # LAYER-1: cycle, framework.mcp.runtime_tool imports this module at load time
+            mcp_runtime_cache_key,
+        )
 
         mcp_runtime.mcp_runtime_cache.observe_authorization(
             mcp_runtime_cache_key(mcp_runtime, "")[:4],
@@ -150,8 +154,9 @@ async def _load_active_agent_tool_rows(
     authorization_column = ""
     parameters: dict[str, Any] = {"agent_ids": requested_ids}
     if mcp_runtime is not None:
-        from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
-        from framework.mcp.server_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
+        from framework.mcp.server_assignment import (  # noqa: PLC0415  # LAYER-1: cycle, framework.mcp.server_assignment imports this module at load time
+            _EFFECTIVE_SERVER_ASSIGNMENT,
+        )
 
         parameters.update(
             mcp_user_id=mcp_runtime.identity.user_id, projection_max_stale=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
@@ -220,7 +225,7 @@ async def _load_active_agent_tool_rows(
 
 
 def _active_agent_tool_assignments_from_rows(rows: list[Any]) -> dict[str, ActiveAgentToolAssignments]:
-    from framework.mcp.models import parse_mcp_tool_configuration
+    from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
 
     tools_by_agent_id: dict[str, list[tuple[str, str]]] = {}
     fingerprints_by_agent_id: dict[str, list[tuple[str, str]]] = {}

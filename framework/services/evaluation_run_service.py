@@ -76,6 +76,7 @@ from framework.services.evaluation_dataset_sources import (
     DatasetSourceChanged,
     read_dataset_question_source,
 )
+from framework.services.skill_draft_preview_service import SkillPreviewReplay, accept_preview, preview_plan
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -1280,8 +1281,6 @@ class EvaluationRunService:
         ``max_cost_usd`` caps every provider call the run makes, candidate and
         judge, including reruns; ``None`` leaves only the monthly caps.
         """
-        from framework.services.skill_draft_preview_service import SkillPreviewReplay, preview_plan
-
         skill_preview = preview_plan(agent_configuration)
         if (
             (not question_set_ids and skill_preview is None)
@@ -1447,8 +1446,6 @@ class EvaluationRunService:
         try:
             async with (await get_database()).async_session_factory() as session, session.begin():
                 if skill_preview is not None:
-                    from framework.services.skill_draft_preview_service import accept_preview
-
                     await accept_preview(session, run_id=run_id, plan=skill_preview)
                 question_sets = (
                     list(

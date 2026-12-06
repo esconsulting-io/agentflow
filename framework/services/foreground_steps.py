@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ForegroundApprovalCheckpoint
+from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 
 StepPhase = Literal["prepared", "tool_dispatching", "tool_complete", "model_dispatching"]
@@ -46,7 +47,6 @@ async def advance_foreground_step(job_id: str, *, phase: StepPhase) -> None:
     claim = current_job_claim()
     if claim is None or claim.job_id != job_id:
         raise PermissionError("Foreground step requires its exact worker claim")
-    from framework.services.conversation_root_turn_service import current_root_turn
 
     lease = current_root_turn()
     if lease is None or lease.run_id is None:

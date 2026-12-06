@@ -19,7 +19,7 @@ from framework.database.migration_models import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.services import outbox_handlers, outbox_service
+from framework.services import conversation_service, outbox_handlers, outbox_service
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id
@@ -114,7 +114,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
         async def reject_cleanup(*args):
             raise RuntimeError("cleanup intent unavailable")
 
-        monkeypatch.setattr(outbox_service, "enqueue_outbox_in_session", reject_cleanup)
+        monkeypatch.setattr(conversation_service, "enqueue_outbox_in_session", reject_cleanup)
         with pytest.raises(RuntimeError, match="cleanup intent unavailable"):
             await ConversationService.delete_conversation(parent)
     else:
@@ -131,7 +131,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
         ) == (0 if fail_after_delete else 1)
     assert len(scheduled) == (0 if fail_after_delete else 1)
     if fail_after_delete:
-        monkeypatch.setattr(outbox_service, "enqueue_outbox_in_session", enqueue)
+        monkeypatch.setattr(conversation_service, "enqueue_outbox_in_session", enqueue)
     else:
         # Cleanup failure must leave a retryable durable row, without resurrecting data.
         invalidate = history_rebuilder.invalidate_history_caches

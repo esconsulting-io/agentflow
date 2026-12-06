@@ -16,7 +16,7 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.artifacts import Artifact, get_artifact
+from framework.artifacts import Artifact, derive_status, get_artifact, plans
 from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.catalog import get_artifact_labels
 from framework.artifacts.child_drafts import (
@@ -43,8 +43,10 @@ from framework.artifacts.defaults import (
     get_artifact_default,
     is_llm_authored_artifact_type,
 )
+from framework.artifacts.html_charts import HTML_CHART_RENDERER_VERSION, html_chart_source_hash
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.plans import PLAN_ARTIFACT_TYPE
 from framework.artifacts.progress import terminal_artifact_state
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -57,7 +59,7 @@ from framework.artifacts.specs import (
     normalize_artifact_content,
     normalize_artifact_state,
 )
-from framework.artifacts.summarizers import artifact_title
+from framework.artifacts.summarizers import artifact_title, get_summarizer
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactCatalogChangedError,
@@ -79,6 +81,7 @@ from framework.models.approval_models import (
     parse_approval_datetime,
     validate_approval_timeout_seconds,
 )
+from framework.services.artifact_review_markers import artifact_review_marker_projection, build_review_marker_projection
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 
@@ -376,8 +379,6 @@ def _validate_custom_content(spec: Artifact, content: dict[str, Any]) -> dict[st
 
 
 async def _load_artifact_context_spec(db: Any, name: str) -> tuple[Any | None, Any | None]:
-    from framework.artifacts.summarizers import get_summarizer
-
     spec = await get_artifact(
         db,
         name,
@@ -396,8 +397,6 @@ def _build_artifact_summary_events_from_spec(
     content: dict[str, Any],
     state: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    from framework.artifacts import derive_status
-
     if spec is None or summarizer is None:
         return []
     summary_dict = summarizer(content)
@@ -689,7 +688,6 @@ class ArtifactService:
         spec, summarizer = await _load_artifact_context_spec(database, artifact.artifact_type)
         if spec is None:
             raise RuntimeError(f"Artifact type {artifact.artifact_type!r} is missing from the catalog")
-        from framework.services.artifact_review_markers import artifact_review_marker_projection
 
         review_projection = artifact_review_marker_projection(spec)
         projector = review_projection.projector
@@ -1258,9 +1256,6 @@ class ArtifactService:
         _reject_server_managed_user_state(artifact.artifact_type, state)
 
         if artifact.artifact_type == "html_canvas" and "html_chart_export" in state:
-            from framework.artifacts.html_charts import HTML_CHART_RENDERER_VERSION, html_chart_source_hash
-            from framework.database.base import ArtifactContentConflict
-
             capture = state["html_chart_export"]
             if (
                 not isinstance(capture, dict)
@@ -1733,7 +1728,9 @@ class ArtifactService:
 
         current_content = artifact.content if isinstance(artifact.content, dict) else {}
         current_state = artifact.state if isinstance(artifact.state, dict) else {}
-        from framework.artifacts.inline_visuals import dataset_view_name
+        from framework.artifacts.inline_visuals import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.inline_visuals imports this module at load time
+            dataset_view_name,
+        )
 
         dataset_view = dataset_view_name(artifact.artifact_type, current_content) is not None
         if dataset_view:
@@ -1800,8 +1797,6 @@ class ArtifactService:
             mdx_source=spec.mdx_source,
         )
 
-        from framework.services.artifact_review_markers import artifact_review_marker_projection
-
         async def _build_locked_system_events(
             updated_artifact: ArtifactData,
             previous_content: dict[str, Any],
@@ -1854,9 +1849,6 @@ class ArtifactService:
         ``OptimisticLockError`` (optimistic lock exhausted) for the endpoint to map to
         400/409.
         """
-        from framework.artifacts import plans
-        from framework.artifacts.plans import PLAN_ARTIFACT_TYPE
-
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
         if not artifact or artifact.draft is not None:
@@ -1909,8 +1901,6 @@ class ArtifactService:
             return InternalArtifactPersistenceProjection(
                 artifact_type=artifact_type,
             )
-
-        from framework.services.artifact_review_markers import build_review_marker_projection
 
         return await build_review_marker_projection(
             db,

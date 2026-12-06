@@ -9,6 +9,7 @@ from typing import Any, Literal, cast
 import sqlalchemy as sa
 
 from config import settings as config_settings
+from framework.batch.processor import process_async_job
 from framework.batch.subtree_cancellation import (
     SUBTREE_CANCELLATION_OPERATION,
     ConversationRunCancellationSource,
@@ -29,6 +30,7 @@ from framework.execution.runtime_partition import current_runtime_scope_partitio
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
+from framework.services.response_write_fences import revoke_run_writers_in_session
 
 logger = get_logger()
 
@@ -125,8 +127,6 @@ async def stop_retained_run(
             .with_for_update()
         )
         if saved is not None:
-            from framework.services.response_write_fences import revoke_run_writers_in_session
-
             await revoke_run_writers_in_session(session, [(run.conversation_id, run.id)])
         conversation = await session.scalar(
             sa.select(Conversation.id)
@@ -245,8 +245,6 @@ async def stop_retained_run(
     assert stop_started_at is not None
     attempt_failed = False
     if dispatch is not None:
-        from framework.batch.processor import process_async_job
-
         try:
             await asyncio.create_task(
                 process_async_job(dispatch[0], request_payload=dispatch[1], tenant_id=actor.tenant_name, user_id=owner)

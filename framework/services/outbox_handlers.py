@@ -58,6 +58,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.provider_dispatch_attempt import (
@@ -67,9 +68,14 @@ from framework.billing.provider_dispatch_attempt import (
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import LLMRequestBlob
+from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from framework.services.conversation_root_turn_service import WriterIntentTarget
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import (
     OutboxPostCommit,
@@ -78,6 +84,8 @@ from framework.services.outbox_service import (
     register_outbox_handler,
 )
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
+from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
+from framework.tools.result_cache import CACHED_RESULTS_TABLE
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
 
@@ -90,8 +98,6 @@ if TYPE_CHECKING:
 
 def protected_outbox_target(handler_name: str, payload: dict[str, Any]) -> WriterIntentTarget | None:
     """Select only the four original conversation-writer intents from actual producer facts."""
-    from framework.services.conversation_root_turn_service import WriterIntentTarget
-
     kinds: dict[str, Literal["execution_part", "text", "reasoning", "snapshot"]] = {
         HANDLER_COMPLETE_EXECUTION_PART: "execution_part",
         HANDLER_RECORD_AGENT_TEXT_SEGMENT: "text",
@@ -187,9 +193,9 @@ HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
 
 
 async def _cleanup_deleted_conversations(payload: dict[str, Any], *, session: AsyncSession) -> OutboxPostCommit:
-    from framework.agents.history_rebuilder import invalidate_history_caches
-    from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
-    from framework.tools.result_cache import CACHED_RESULTS_TABLE
+    from framework.agents.history_rebuilder import (  # noqa: PLC0415  # LAYER-1: cycle, framework.agents.history_rebuilder imports this module at load time
+        invalidate_history_caches,
+    )
 
     ids = payload["conversation_ids"]
     if not isinstance(ids, list) or not ids or any(not isinstance(value, str) or not value for value in ids):
@@ -298,7 +304,6 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
     )
     if cleanup is None:
         return None
-    from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
 
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
     user_id = require_non_empty_str(cleanup.get("user_id"), "user_id")
@@ -311,7 +316,7 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
     )
 
     async def _dispatch() -> None:
-        from framework.batch.processor import process_async_job
+        from framework.batch.processor import process_async_job  # noqa: PLC0415  # LAYER-1: cycle with batch.processor
 
         await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
 
@@ -560,15 +565,11 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
 
 async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
-    from framework.artifacts.follow_up import (
+    from framework.artifacts.follow_up import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.follow_up imports this module at load time
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
         KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
         enqueue_artifact_action_follow_up_job,
     )
-    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     summary = payload.get("summary")
@@ -609,15 +610,11 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
 
 
 async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
-    from framework.artifacts.follow_up import (
+    from framework.artifacts.follow_up import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.follow_up imports this module at load time
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
         KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
         enqueue_goal_progress_after_artifact_action_job,
     )
-    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
@@ -653,9 +650,6 @@ async def _integration_connected_follow_up(payload: dict[str, Any]) -> None:
 
 
 async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
-    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
     from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
 
     await enqueue_question_answer_follow_up_job(
@@ -682,7 +676,7 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
         raise TerminalOutboxError(f"Invalid background completion: {exc}") from exc
 
     async def _dispatch() -> None:
-        from framework.batch.processor import process_async_job
+        from framework.batch.processor import process_async_job  # noqa: PLC0415  # LAYER-1: cycle with batch.processor
 
         await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=None)
 
@@ -690,10 +684,6 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
-    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
     from framework.services.child_message_wake_jobs import (
         CHILD_MESSAGE_WAKE_OPERATION,
         child_message_wake_request,
@@ -731,7 +721,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
     }
 
     async def _dispatch() -> None:
-        from framework.batch.processor import process_async_job
+        from framework.batch.processor import process_async_job  # noqa: PLC0415  # LAYER-1: cycle with batch.processor
 
         await process_async_job(
             wake_job_id,

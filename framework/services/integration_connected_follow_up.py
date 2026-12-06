@@ -22,6 +22,7 @@ from framework.integrations.action_completion import (
     integration_follow_up_seed_id,
 )
 from framework.integrations.action_requests import parse_action_request_id
+from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
@@ -89,8 +90,6 @@ async def enqueue_integration_connected_follow_up(payload: dict[str, Any]) -> st
 async def trigger_integration_connected_follow_up(
     *, conversation_id: str, request_id: str
 ) -> AgentFollowUpResult | None:
-    from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
-
     root_id = integration_follow_up_call_id(request_id)
     run = await ConversationService.get_run_by_root_call_id(root_id)
     if run is not None and run.status in {"completed", "failed", "cancelled"}:

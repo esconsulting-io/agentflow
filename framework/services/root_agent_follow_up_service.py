@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.message_seq import without_input_seq
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.tool_context import get_tenant_context
@@ -358,7 +359,6 @@ async def _run_follow_up_turn(
     run_options = dict(run_kwargs or {})
     if prepare_run_kwargs is not None:
         run_options.update(await prepare_run_kwargs())
-    from framework.agents.agent_factory import AgentFactory
 
     if tenant_id:
         await prime_tenant_artifact_types_best_effort(tenant_id)

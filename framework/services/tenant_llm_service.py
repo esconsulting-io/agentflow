@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import uuid
 
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, MultipleResultsFound, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars, settings as config_settings
@@ -39,6 +39,7 @@ from framework.billing.provider_rate_cards import (
     canonical_provider_rate_card_model_id,
 )
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
+from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import (
     get_current_tenant,
@@ -71,6 +72,7 @@ from framework.llm.model_registry import (
     supports_tools,
     supports_vision,
     temperature_range_error,
+    validate_decision_model_id,
     validate_image_generation_model_id,
 )
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
@@ -99,8 +101,13 @@ from framework.llm.providers.bedrock_access import (
     validate_bedrock_region,
     validate_bedrock_secret_value,
 )
+from framework.llm.providers.bedrock_identity import (
+    platform_aws_credentials_available,
+    resolve_platform_bedrock_identity,
+)
 from framework.llm.reasoning import agent_turn_reasoning
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.secrets_manager import (
     SecretsManagerService,
@@ -145,8 +152,6 @@ SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
     """Resolve the AWS principal and frozen credential material that will pay Bedrock."""
     try:
-        from framework.llm.providers.bedrock_identity import resolve_platform_bedrock_identity
-
         return resolve_platform_bedrock_identity(region)
     except Exception as exc:  # noqa: BLE001 - credential providers expose heterogeneous failures
         raise RuntimeError("Could not resolve the AWS payer identity for Bedrock dispatch") from exc
@@ -393,9 +398,6 @@ def resolve_model_access_availability(
         return ModelAccessAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
     category = get_model_category(model_id)
     if category in {"embedding", "rerank", "image_generation"} and not requires_exact_provider_cost_receipt(model_id):
-        from framework.billing.code_pricing import code_catalog_rate_card
-        from framework.billing.provider_rate_cards import ProviderRateCardPricingError
-
         try:
             code_catalog_rate_card(model=model_id, provider=get_model_provider(model_id), operation=category)
         except (KeyError, ProviderRateCardPricingError):
@@ -596,8 +598,6 @@ def openrouter_litellm_params(api_key: str | None = None) -> dict[str, Any]:
 
 def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
     """Record tenant key-cache outcomes without coupling resolution to DogStatsD."""
-    from framework.observability.metrics import safe_increment
-
     outcome = "hit" if hit else "miss"
     safe_increment("tenant_llm.cache", tags=[f"cache:{cache_name}", f"outcome:{outcome}"])
 
@@ -1022,7 +1022,6 @@ class TenantLLMService:
                 region = resolve_effective_platform_bedrock_region()
             except RuntimeError:
                 return False
-            from framework.llm.providers.bedrock_identity import platform_aws_credentials_available
 
             return await asyncio.to_thread(platform_aws_credentials_available, region)
 
@@ -1899,8 +1898,6 @@ class TenantLLMService:
 
     async def set_default_decision_model(self, tenant_id: str, model: str | None, *, updated_by: str) -> str | None:
         """Set or clear the enabled, credentialed native decision default atomically with model policy."""
-        from framework.llm.model_registry import validate_decision_model_id
-
         if model is not None:
             validate_decision_model_id(model)
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
@@ -2069,8 +2066,6 @@ class TenantLLMService:
         provider entitlement to each in order.
         """
         if principal is None:
-            from framework.context.tool_context import get_auth_principal
-
             principal = get_auth_principal()
         if model is None:
             if not tenant_id:
@@ -2245,8 +2240,6 @@ class TenantLLMService:
         principal: AuthenticatedPrincipal | None = None,
     ) -> ResolvedTenantModel | None:
         if principal is None:
-            from framework.context.tool_context import get_auth_principal
-
             principal = get_auth_principal()
         policy, helper_models = await self.get_model_policy_with_helpers(tenant_id)
         from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
@@ -2347,8 +2340,6 @@ class TenantLLMService:
                 and config.deleted_at is None
             ]
             if len(matches) > 1:
-                from sqlalchemy.exc import MultipleResultsFound
-
                 raise MultipleResultsFound("Multiple active tenant provider configurations")
             return matches[0] if matches else None
         async with self._database_for_tenant(tenant_id) as db:
@@ -3350,8 +3341,6 @@ async def resolve_task_model(
     (tenant Default model, then the cheapest capable enabled model) picks the model.
     Pass the result to the LLM service as ``model=resolved.model, _resolved_model=resolved``.
     """
-    from framework.context.tool_context import get_tenant_id
-
     return await get_tenant_llm_service().resolve_model(
         get_tenant_id(),
         None,

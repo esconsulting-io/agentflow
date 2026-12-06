@@ -364,7 +364,9 @@ async def render_and_persist_brand_skill() -> None:
     over every SkillDefault — calling this from there would double the
     DB round-trip without changing behaviour.
     """
-    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+    from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: cycle, framework.prompts.block_registry imports this module at load time
+        invalidate_tenant_prompt_block_cache,
+    )
     from framework.services.tenant_config_service import get_persisted_brand_assets
 
     try:

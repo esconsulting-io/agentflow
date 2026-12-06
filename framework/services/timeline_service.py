@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import re
 from typing import Any, cast
 
+from framework.agents.display_name import resolve_tool_display_name
 from framework.agents.sub_agent_model_choice import recorded_requested_arguments
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.batch.job_store import async_job_id
@@ -803,7 +804,6 @@ class TimelineBuilder:
         )
         dm = ep.display_metadata
         call_type = self._call_type(ep.part_type)
-        from framework.agents.display_name import resolve_tool_display_name
 
         # Format missing/raw tool labels at read time; retain authored labels
         # and persisted execution identity without rewriting conversation parts.

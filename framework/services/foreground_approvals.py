@@ -7,24 +7,27 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 import sqlalchemy as sa
 
 from config import settings
+from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.batch.job_store import (
     JobMetadata,
     create_job_in_session,
     current_job_claim,
     lock_processing_claim_in_session,
 )
-from framework.context.tool_context import get_auth_principal
+from framework.context.tool_context import bind_tool_runtime_scopes, get_auth_principal
 from framework.database.connection import get_async_session, resolved_tenant_name
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
     ConversationRun,
     ForegroundApprovalCheckpoint,
+    ForegroundContinuation,
 )
+from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -33,12 +36,14 @@ from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.services.conversation_root_turn_service import current_root_turn
+from framework.services.foreground_steps import ForegroundStepRecovery
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,
     WriterIntentTarget,
     capture_current_writer_in_session,
     park_root_writer_for_approval_in_session,
 )
+from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 
 if TYPE_CHECKING:
@@ -78,9 +83,7 @@ class AgentApprovalContinuation(BaseModel):
 
     @model_validator(mode="after")
     def validate_accepted_policy(self):
-        from pydantic import TypeAdapter
-
-        from framework.agents._models import LLMCallOverrides, _RunState
+        from framework.agents._models import LLMCallOverrides, _RunState  # noqa: PLC0415  # LAYER-1: cycle with _models
 
         _RunState.parse_turn_budget_checkpoint(self.turn_budget)
         parameters = TypeAdapter(LLMCallOverrides).validate_python(self.parameters)
@@ -212,9 +215,7 @@ def require_selected_foreground_approval_tools(
     """Reject a known impossible explicit selection before any model or prompt-preparation call."""
     if selected_tools is None or not foreground_approval_context_is_eligible(request_context):
         return
-    from framework.context.tool_context import bind_tool_runtime_scopes
-    from framework.exceptions import ToolExecutionError
-    from framework.tools.tool import Tool
+    from framework.tools.tool import Tool  # noqa: PLC0415  # LAYER-1: cycle, framework.tools.tool imports this module
 
     with bind_tool_runtime_scopes(
         knowledge_bases=request_context.knowledge_bases,
@@ -325,8 +326,6 @@ async def prepare_foreground_approval(
         or request.tool_name != scope.tool_name
     ):
         raise PermissionError("Foreground approval requires its exact admitted direct tool and recipient")
-    from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-    from framework.services.foreground_steps import ForegroundStepRecovery
 
     job_id = "foreground_approval_" + canonical_json_hash([lease.run_id, request.call_id])
     request.dispatch_wait_job_id = job_id
@@ -370,8 +369,6 @@ async def prepare_foreground_approval(
         predecessor = None
         predecessor_step = None
         if claim is not None and claim.operation == "foreground_continuation":
-            from framework.database.migration_models import ForegroundContinuation
-
             source = await session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
             if (
                 source is None
@@ -592,8 +589,6 @@ def foreground_successor_query(job_id: Any, run_id: Any) -> sa.Select:
 
 async def reconcile_foreground_approval_lifecycle() -> int:
     """Close abandoned handoffs without re-executing an uncertain tool body."""
-    from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
-
     async with get_async_session() as session:
         rows = (
             await session.execute(

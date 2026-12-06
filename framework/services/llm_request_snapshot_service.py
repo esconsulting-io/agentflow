@@ -41,12 +41,15 @@ from typing import Any, Literal, get_args
 import sqlalchemy as sa
 
 from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED
+from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import replay_turn_content
 from framework.security.redaction import redact_value
+from framework.services.conversation_root_turn_service import current_root_turn
+from framework.services.llm_parameter_receipts import retain_parameters
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox
 from framework.vision.attachment_images import image_parts_as_references
@@ -261,8 +264,7 @@ async def _rebuild_capture_reason(
     cache behind one conversation-cursor point read.
     """
     try:
-        from framework.agents.history_rebuilder import rebuild
-        from framework.agents.message_seq import strip_seq_keys
+        from framework.agents.history_rebuilder import rebuild  # noqa: PLC0415  # LAYER-1: cycle with history_rebuilder
 
         if not conversation_id:
             history = []
@@ -375,16 +377,13 @@ async def record_llm_request_snapshot(
     if not usage_event_key:
         raise ValueError("record_llm_request_snapshot requires a non-empty usage_event_key")
     # Sampling provenance has conversation retention, independently of diagnostic message snapshots.
-    from framework.services.llm_parameter_receipts import retain_parameters
-
     await retain_parameters(tenant_id=tenant_id, context=context, usage_event_key=usage_event_key, params=params)
     if not LLM_REQUEST_SNAPSHOT_ENABLED:
         return False
     call_id = getattr(context, "call_id", None)
     conversation_id = getattr(context, "conversation_id", None)
     # The writer modules import the LLM service, which imports this module.
-    from framework.batch.job_store import current_job_claim
-    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
 
     if conversation_id is not None and current_root_turn() is None and current_job_claim() is None:
         # A conversation snapshot is written by the turn or claimed job that owns the conversation's
@@ -510,8 +509,7 @@ async def _get_request_snapshots(
     else:
         raise ValueError(f"Unsupported request snapshot lookup column: {lookup_column}")
 
-    from framework.agents.history_rebuilder import rebuild
-    from framework.agents.message_seq import strip_seq_keys
+    from framework.agents.history_rebuilder import rebuild  # noqa: PLC0415  # LAYER-1: cycle with history_rebuilder
 
     db = await get_database()
     async with db.async_session_factory() as session:

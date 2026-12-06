@@ -13,6 +13,7 @@ from framework.extensions.workflow_events import (
     GoalWorkflowPrimitiveType,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
+    durable_workflow_event_provider,
     require_workflow_event_provider,
 )
 from framework.goals.models import (
@@ -68,7 +69,6 @@ async def request_goal_workflow_primitive(
             config=config_payload,
             user_id=user_id_value,
         )
-    from framework.extensions.workflow_events import durable_workflow_event_provider
 
     if durable_workflow_event_provider() is not None:
         from framework.services.goal_wait_setup import request_durable_goal_wait

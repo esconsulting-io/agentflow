@@ -9,7 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import BatchJobOwnership, JobMetadata, create_job_in_session, parse_job_metadata
+from framework.batch.job_store import (
+    BatchJobOwnership,
+    JobMetadata,
+    create_job_in_session,
+    lock_processing_claim_in_session,
+    parse_job_metadata,
+)
+from framework.batch.processor import process_async_job
+from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count_in_session,
@@ -18,15 +26,18 @@ from framework.batch.wake_throttle import (
 from framework.context.tool_context import get_agent_name, get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
+from framework.database.migration_models import BatchJob, ConversationPart
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.request_preparation import load_follow_up_memory_enabled
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
+from framework.services.agent_reply_service import await_delegated_reply
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import fence_generated_writer_in_session
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
@@ -43,6 +54,7 @@ from framework.services.sub_agent_messaging_service import (
     raise_task_error,
     require_runtime_scope,
 )
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.validation import require_non_empty_str
@@ -180,8 +192,6 @@ async def queue_agent_message(
                 )
         await session.commit()
     # Queued rows remain recoverable if this low-latency dispatch is lost.
-    from framework.batch.processor import process_async_job
-
     payload = {
         **request.model_dump(),
         "operation": AGENT_MESSAGE_OPERATION,
@@ -204,8 +214,6 @@ async def process_agent_message_job(
 
     async def work(ownership: BatchJobOwnership) -> str:
         async def prepare_run_kwargs() -> dict[str, RuntimeContext]:
-            from framework.execution.request_preparation import load_follow_up_memory_enabled
-
             context = RuntimeContext(
                 memory_enabled=await load_follow_up_memory_enabled(request.conversation_id, user_id),
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
@@ -217,9 +225,6 @@ async def process_agent_message_job(
             return {"request_context": context}
 
         async def prepare_prompt() -> str:
-            from framework.batch.job_store import lock_processing_claim_in_session
-            from framework.batch.subtree_cancellation import require_background_source_not_stopped
-
             async with get_async_session() as session:
                 await require_background_source_not_stopped(
                     session,
@@ -320,9 +325,6 @@ async def send_task_message(
     ):
         raise ValueError("Conversation input does not match its message and recipient conversation")
     hint = await load_owned_sub_agent_job(task_id, runtime, tool_name=tool_name)
-    from framework.batch.subtree_cancellation import require_background_source_not_stopped
-    from framework.database.migration_models import BatchJob
-    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
     async with get_async_session() as session, session.begin():
         await require_background_source_not_stopped(
@@ -352,8 +354,6 @@ async def send_task_message(
                 tool_name, TASK_NOT_RUNNING, "This conversation was stopped; nothing was sent.", task_id=task_id
             )
         if input_part is not None:
-            from framework.database.migration_models import ConversationPart
-
             existing = (
                 await session.execute(
                     sa.select(ConversationPart.parent_call_id, ConversationPart.content).where(
@@ -417,8 +417,6 @@ async def send_task_message(
     runtime.observed_seqs.append(part.seq)
     await notify_conversation_stream_changed(job.conversation_id)
     if blocking:
-        from framework.services.agent_reply_service import await_delegated_reply
-
         response = await await_delegated_reply(
             conversation_id=job.conversation_id,
             call_id=accepting_call_id,

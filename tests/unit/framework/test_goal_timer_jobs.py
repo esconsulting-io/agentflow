@@ -5,9 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch import job_store
 from framework.goals.models import GoalContinuationData
-from framework.services import goal_timer_jobs, goal_workflow_cancellation
+from framework.services import goal_service, goal_timer_jobs
 from framework.services.goal_service import GoalService
 from framework.services.goal_timer_jobs import goal_timer_job_id
 from tests.fixtures.principals import set_full_context_fixture
@@ -61,9 +60,9 @@ async def test_closed_wait_cancels_timer_losers_but_not_running_winner(
     winner_job_id = goal_timer_job_id(continuation.id, "first_check")
     cancel_job = AsyncMock(return_value=True)
     cancel_workflow = AsyncMock()
-    monkeypatch.setattr(job_store, "mark_cancelled", cancel_job)
+    monkeypatch.setattr(goal_service, "mark_cancelled", cancel_job)
     monkeypatch.setattr(
-        goal_workflow_cancellation,
+        goal_service,
         "cancel_goal_external_wait_best_effort",
         cancel_workflow,
     )

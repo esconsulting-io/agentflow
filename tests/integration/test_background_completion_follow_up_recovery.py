@@ -347,7 +347,7 @@ async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal
         observed.append(("enforce", lease.authority.conversation_id if lease is not None else None))
         return await real_enforce(goal_id, root_call_id)
 
-    monkeypatch.setattr(goal_turn_contract, "enforce_goal_turn_contract", observe_enforce)
+    monkeypatch.setattr(background_follow_up_jobs, "enforce_goal_turn_contract", observe_enforce)
 
     await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, state.payload, apply_inline=False)
     assert await cold_poll(state) == 1

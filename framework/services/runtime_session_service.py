@@ -16,6 +16,11 @@ import config.settings as config_settings
 from framework.budget import BudgetContext
 from framework.budget.contributed_context import resolve_budget_context
 from framework.database.connection import get_database, tenant_context, validate_tenant_name
+from framework.execution.runtime_scope_keys import (
+    canonical_scope_partition,
+    policy_digest,
+    resource_keys_for_payload,
+)
 from framework.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
     RuntimeSessionError,
@@ -23,9 +28,13 @@ from framework.execution.runtime_session_tokens import (
     runtime_session_issuers,
     runtime_session_secret,
 )
-from framework.execution.runtime_sessions import RuntimeSessionSnapshot
+from framework.execution.runtime_sessions import (
+    RuntimeSessionSnapshot,
+    issue_runtime_snapshot_in_session,
+    runtime_principal_key,
+)
 from framework.execution.scoped_runtime import validate_runtime_effective_config
-from framework.identity.display import extract_standard_profile_name
+from framework.identity.display import ProfileObservation, extract_standard_profile_name, record_profiles
 from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
@@ -464,17 +473,6 @@ async def _persist_runtime_snapshot(
 ) -> RuntimeSessionSnapshot:
     """Write one row fencing the session by generation and by scoped policy."""
 
-    from framework.database.connection import tenant_context
-    from framework.execution.runtime_scope_keys import (
-        canonical_scope_partition,
-        policy_digest,
-        resource_keys_for_payload,
-    )
-    from framework.execution.runtime_sessions import (
-        issue_runtime_snapshot_in_session,
-        runtime_principal_key,
-    )
-
     principal_key = runtime_principal_key(
         provider=principal_ref.provider,
         issuer=principal_ref.issuer,
@@ -491,8 +489,6 @@ async def _persist_runtime_snapshot(
                 and isinstance(profile_name, str)
                 and 0 < len(profile_name.strip()) <= 512
             ):
-                from framework.identity.display import ProfileObservation, record_profiles
-
                 await record_profiles(
                     session,
                     [

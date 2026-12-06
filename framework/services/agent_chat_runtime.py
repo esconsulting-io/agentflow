@@ -18,6 +18,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.settings import settings
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
@@ -47,6 +48,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     terminal_outcome_from_metadata,
 )
+from framework.services.foreground_approvals import is_foreground_approval_event, require_parked_foreground_approval
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event
 
@@ -126,8 +128,6 @@ def _detached_progress_heartbeat_seconds() -> float:
     idle-cancelled between fixed 10s heartbeats; clamped to a sane floor so a
     tiny idle window cannot turn the heartbeat into a Redis hot loop.
     """
-    from config.settings import settings
-
     idle_window = settings.DETACHED_RUN_IDLE_CANCEL_SECONDS
     derived = idle_window / _DETACHED_PROGRESS_HEARTBEAT_IDLE_DIVISOR
     return max(
@@ -450,8 +450,6 @@ def derive_run_status_from_events(
     *,
     root_call_id: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
-    from framework.services.foreground_approvals import is_foreground_approval_event
-
     for event in reversed(events):
         if terminal := root_event_run_status(event, root_call_id):
             return terminal
@@ -546,8 +544,6 @@ async def settle_conversation_run(
     cannot land, orphan recovery (``ConversationService.reap_orphaned_run``)
     settles the run later.
     """
-    from framework.services.conversation_root_turn_service import current_root_turn
-
     interrupted_owner = current_root_turn()
     if (
         status == "cancelled"
@@ -559,8 +555,6 @@ async def settle_conversation_run(
     receipts = turn_input_receipts() if status == "completed" else frozenset()
     try:
         if status == "waiting_for_user":
-            from framework.services.foreground_approvals import require_parked_foreground_approval
-
             if run_id is None:
                 raise ValueError("Foreground approval requires its admitted run")
             await require_parked_foreground_approval(run_id)
@@ -920,7 +914,6 @@ async def consume_agent_chat_stream(
                     and event_call_ids(event)[2] == compare_roots[variant_index]
                 )
                 outcome_root = None if variant_event else root_call_id
-                from framework.services.foreground_approvals import is_foreground_approval_event
 
                 if not variant_event and (terminal_status := root_event_run_status(event, outcome_root)):
                     final_status, error_info = terminal_status

@@ -68,7 +68,7 @@ def _catalog_principal(principal: Any) -> Any:
         return principal
     # Identity initialization imports artifact JSON contracts. Execution context
     # is therefore resolved at lookup time, after that import graph is complete.
-    from framework.context.tool_context import get_auth_principal
+    from framework.context.tool_context import get_auth_principal  # noqa: PLC0415  # LAYER-1: cycle with tool_context
 
     return get_auth_principal()
 

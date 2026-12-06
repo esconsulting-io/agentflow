@@ -120,7 +120,7 @@ async def execution_guard(
         yield
         return
 
-    from framework.database.connection import get_database
+    from framework.database.connection import get_database  # noqa: PLC0415  # LAYER-1: cycle with database.connection
 
     lock_keys: list[str] = []
     if agent_id is not None:

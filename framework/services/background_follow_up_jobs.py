@@ -9,6 +9,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agents.history_rebuilder import format_tool_response_content
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
     background_completion_prompt,
@@ -18,6 +19,7 @@ from framework.batch.background_follow_up import (
     manager_completion_notice,
     owned_background_source,
 )
+from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import (
     BatchJobOwnership,
@@ -34,11 +36,20 @@ from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
+from framework.execution.request_preparation import load_follow_up_memory_enabled
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
+from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
 from framework.services.conversation_root_turn_service import fence_current_root_turn
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
+from framework.services.goal_turn_contract import enforce_goal_turn_contract
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.utils.validation import require_non_empty_str
 
@@ -223,12 +234,6 @@ async def persist_background_completion_receipt_in_session(
     session: AsyncSession, *, completion: BackgroundCompletion, config: dict[str, Any], status: str
 ) -> None:
     """Publish ordinary root input with its result, using the caller's source/claim fence."""
-    from framework.agents.history_rebuilder import format_tool_response_content
-    from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
-    from framework.models.enums import CACHED_TOOL_RESULT_KEY
-    from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
-    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-
     db = await get_database()
     prompt = background_completion_prompt(
         role=completion.role,
@@ -293,8 +298,6 @@ async def persist_background_completion_receipt_in_session(
 
 async def _persist_completion_receipt(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
     """Recover a missing receipt; a producer-published receipt is reused unchanged."""
-    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-
     async with get_async_session() as session, session.begin():
         source = await _completion_source_in_session(session, request)
         await lock_processing_claim_in_session(session, ownership)
@@ -309,11 +312,6 @@ async def deliver_background_completion(
     ownership: BatchJobOwnership, request: BackgroundFollowUpPayload, *, tenant_id: str
 ) -> str:
     """Continue the root conversation with one background result; returns the saved job status."""
-    from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
-    from framework.execution.request_preparation import load_follow_up_memory_enabled
-    from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
-    from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-
     completion = request.completion
     # A nested child's result goes to its live delegating manager; anything else continues the root.
     delivery = await deliver_to_delegated_manager(
@@ -367,8 +365,6 @@ async def deliver_background_completion(
 
     async def enforce_goal_turn(follow_up: AgentFollowUpResult) -> None:
         # Goal enforcement writes against this root turn, so it runs under its lease.
-        from framework.services.goal_turn_contract import enforce_goal_turn_contract
-
         if goal_context is None:
             return
         root_call_id = require_non_empty_str(follow_up.root_call_id, "follow-up root_call_id")

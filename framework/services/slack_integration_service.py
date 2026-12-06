@@ -36,7 +36,11 @@ from framework.database.migration_models import (
     SlackUserLink,
 )
 from framework.identity.principal import parse_canonical_principal_id
-from framework.integrations.availability import IntegrationAvailability
+from framework.integrations.availability import (
+    IntegrationAvailability,
+    get_integration_availability,
+    get_integration_dependency_availability,
+)
 from framework.integrations.manifests import INTEGRATION_SPECS
 from framework.integrations.shared_grants import (
     SharedIntegrationGrant,
@@ -1680,15 +1684,12 @@ async def resolve_slack_dependency_availability(
     """Resolve one Slack tool dependency, preserving shared-grant capability detail."""
     if dependency.provider_id != SLACK_APP_INTEGRATION_ID:
         raise ValueError(f"Slack dependency resolver received {dependency.provider_id!r}.")
-    from framework.integrations.availability import get_integration_dependency_availability
 
     return await get_integration_dependency_availability(dependency, tenant_id=tenant_id)
 
 
 async def resolve_slack_integration_availability(tenant_id: str | None) -> IntegrationAvailability:
     """Resolve whether Slack agent/tool surfaces can execute for a tenant."""
-    from framework.integrations.availability import get_integration_availability
-
     return await get_integration_availability(SLACK_APP_INTEGRATION_ID, tenant_id=tenant_id)
 
 

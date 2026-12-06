@@ -9,7 +9,12 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_current_tenant, get_database, require_matching_tenant_identity
+from framework.database.connection import (
+    get_current_tenant,
+    get_database,
+    require_matching_tenant_identity,
+    set_current_tenant,
+)
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import require_brand_capability
@@ -18,7 +23,9 @@ from framework.integrations.web_search import validate_web_search_provider
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.security.url_safety import assert_url_fetch_allowed
 from framework.services.brand_value_utils import has_brand_value
+from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
@@ -268,8 +275,6 @@ async def update_brand_assets(
     # Lazy import to avoid a module-load cycle: url_safety pulls in aiohttp,
     # which cascades into a heavyweight subgraph that doesn't belong on the
     # config-service hot path.
-    from framework.security.url_safety import assert_url_fetch_allowed
-
     validated: dict[str, str | None] = {}
     for column, value in fields.items():
         if value is None or value == "":
@@ -375,7 +380,6 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     if not first_party_enabled(BRAND_MODULE):
         return
     require_brand_capability()
-    from framework.database.connection import set_current_tenant
     from framework.services.brand_profile_service import (
         get_persisted_brand_profile,
         render_and_persist_brand_skill,
@@ -585,8 +589,6 @@ async def set_agent_display_name_override(
                 {"id": _SINGLETON_ID, "key": key, "updated_by": updated_by},
             )
         if audit_principal is not None:
-            from framework.services.catalog_audit_service import record_catalog_mutation
-
             await record_catalog_mutation(
                 scoped,
                 audit_principal,

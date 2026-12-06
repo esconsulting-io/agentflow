@@ -6,6 +6,7 @@ only their admitted issuer; replay never installs a live root lease.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -18,8 +19,29 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
+from config import settings
+from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
 from framework.artifacts.json_contract import canonical_json_bytes, json_values_equal
-from framework.database.connection import resolved_tenant_name
+from framework.context.tool_context import get_auth_principal
+from framework.database.base import compare_variant_group
+from framework.database.connection import require_canonical_tenant_session, resolved_tenant_name
+from framework.database.migration_models import (
+    ApprovalDispatchWait,
+    ArtifactInstance,
+    BatchJob,
+    ForegroundApprovalCheckpoint,
+    ForegroundContinuation,
+)
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from framework.services.access_control_service import require_conversation_access
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
+    build_execution_response_part_id,
+    build_terminal_agent_text_part_id,
+)
+from framework.utils.datetime_utils import as_utc_naive
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
@@ -211,7 +233,6 @@ async def park_root_writer_for_approval_in_session(session: Any, job_id: str) ->
     no new writer until its approved job installs the single successor below.
     """
     from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-    from framework.database.migration_models import ApprovalDispatchWait, BatchJob, ForegroundApprovalCheckpoint
     from framework.services.conversation_root_turn_service import current_root_turn
 
     lease = current_root_turn()
@@ -258,8 +279,6 @@ async def park_root_writer_for_approval_in_session(session: Any, job_id: str) ->
     ):
         raise _lost("Foreground approval does not identify this drained producer")
     if claim is not None and claim.operation == "foreground_continuation":
-        from framework.database.migration_models import ForegroundContinuation
-
         source = await session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
         if (
             source is None
@@ -288,11 +307,7 @@ async def resume_root_writer_for_approval_in_session(session: Any, authority: An
     Historical started checkpoints stay unknown. New workers may certify an
     undispatched step; only that positive evidence permits a later claimant.
     """
-    from config import settings
     from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-    from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, ForegroundApprovalCheckpoint
-    from framework.execution.background_turn_priority import BackgroundTurnDeferred
-    from framework.models.approval_models import ApprovalRequest, ApprovalStatus
     from framework.services.foreground_steps import ForegroundStepRecovery
 
     claim = current_job_claim()
@@ -407,8 +422,6 @@ async def resume_root_writer_for_approval_in_session(session: Any, authority: An
 async def resume_root_writer_for_continuation_in_session(session: Any, authority: Any, run_id: str, job_id: str) -> str:
     """Adopt only the exact positive join under an expired predecessor and claimed recovery ticket."""
     from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-    from framework.database.migration_models import ForegroundContinuation
-    from framework.execution.background_turn_priority import BackgroundTurnDeferred
 
     claim = current_job_claim()
     if claim is None or claim.job_id != job_id or claim.operation != "foreground_continuation":
@@ -578,7 +591,7 @@ def _claim_matches(row: Any, issuer: WriterIssuer) -> bool:
 
 
 def _require_scheduling_claim(row: Any, claim: BatchJobOwnership, conversation_id: str) -> None:
-    from framework.batch.job_store import is_internal_wake_operation
+    from framework.batch.job_store import is_internal_wake_operation  # noqa: PLC0415  # LAYER-1: cycle with job_store
 
     metadata = row["metadata"]
     config = metadata.get("config") if isinstance(metadata, dict) else None
@@ -599,8 +612,6 @@ def _require_scheduling_claim(row: Any, claim: BatchJobOwnership, conversation_i
 
 def _is_cancelled_terminal_intent(issuer: WriterIssuer) -> bool:
     """A durable cancelled run authorizes only its pre-admitted empty root marker."""
-    from framework.services.execution_contract import build_terminal_agent_text_part_id
-
     target = issuer.target
     expected = build_terminal_agent_text_part_id(issuer.conversation_id, issuer.response_root_call_id, "cancelled")
     return (
@@ -649,7 +660,7 @@ async def _live_root(session: Any, issuer: WriterIssuer) -> None:
 
 async def capture_current_writer_in_session(session: Any, target: WriterIntentTarget) -> WriterIssuer:
     """Validate the actual producer before inserting a protected intent; retain locks through commit."""
-    from framework.batch.job_store import current_job_claim
+    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
     from framework.services.conversation_root_turn_service import current_root_turn
 
     if _replayed_writer.get() is not None:
@@ -756,8 +767,6 @@ async def guard_root_memory_checkpoint_source_in_session(
     to the source-bound root checkpoint transaction; it does not install a
     generated-writer context or authorize child/scoped writes.
     """
-    from framework.database.connection import require_canonical_tenant_session
-
     await require_canonical_tenant_session(session)
     issuer = WriterIssuer.from_payload(issuer_payload)
     if issuer.job_id is not None or issuer.tenant_name != resolved_tenant_name():
@@ -1113,14 +1122,15 @@ async def load_recovered_job_settlements_in_session(
     the recovery owner. Results are private transaction-bound values, not input
     payloads, claims, live issuers or reusable saved authority.
     """
-    from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
-    from framework.batch.background_follow_up import background_result_extra_metadata, background_result_output_data
-    from framework.batch.job_store import (
+    from framework.batch.background_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle with background_follow_up
+        background_result_extra_metadata,
+        background_result_output_data,
+    )
+    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle, framework.batch.job_store imports this module at load time
         STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
         _classify_stale_async_items,
         _recovered_background_result,
     )
-    from framework.utils.datetime_utils import as_utc_naive
 
     transaction = _settlement_transaction(session)
     if not job_ids:
@@ -1205,9 +1215,7 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
 ) -> list[_ReclaimedNestedRequestSource]:
     """Load nested requests using only rows returned by this transaction's reclaim UPDATE."""
     from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, async_job_id
-    from framework.services.execution_contract import build_execution_part_id
     from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
-    from framework.utils.datetime_utils import as_utc_naive
 
     transaction = _settlement_transaction(session)
     tenant_name = _identity(resolved_tenant_name())
@@ -1430,7 +1438,6 @@ async def _terminal_job_settlement_in_session(
 ) -> AsyncIterator[datetime | None]:
     """Bind an exact pair only; None grants no frame when the transcript target is absent."""
     from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 
     if (
         source.session is not session
@@ -1515,9 +1522,10 @@ async def cancelled_job_settlement_in_session(
     session: Any, *, job_id: str, owner_id: str | None, metadata: dict[str, Any]
 ) -> AsyncIterator[datetime | None]:
     """Settle only this actual cancellation; absent targets grant no frame or write authority."""
-    from framework.batch.background_follow_up import background_result_extra_metadata, background_result_output_data
-    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-    from framework.utils.datetime_utils import as_utc_naive
+    from framework.batch.background_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle with background_follow_up
+        background_result_extra_metadata,
+        background_result_output_data,
+    )
 
     transaction = _settlement_transaction(session)
     row = (
@@ -1583,7 +1591,6 @@ async def reclaimed_sub_agent_nested_request_settlement_in_session(
 ) -> AsyncIterator[datetime]:
     """Authorize one exact nested request from a successful same-transaction reclaim."""
     from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, async_job_id
-    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 
     if (
         not isinstance(source, _ReclaimedNestedRequestSource)
@@ -1716,7 +1723,7 @@ async def fence_generated_writer_in_session(
     required: bool = False,
 ) -> bool:
     """Fence generated persistence; independent authorized input/system mutations are not issuers."""
-    from framework.batch.job_store import current_job_claim
+    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
     from framework.services.conversation_root_turn_service import current_root_turn
 
     replay = _replayed_writer.get()
@@ -1887,8 +1894,6 @@ async def select_response_writer_in_session(
     session: Any, conversation_id: str, kept_root_call_id: str
 ) -> SelectedResponseWriter | None:
     """Revoke actual registered siblings while retaining the selected producer's identity."""
-    from framework.database.base import compare_variant_group
-
     await session.execute(
         sa.text("SELECT conversation_id FROM conversation_root_turn_leases WHERE conversation_id=:id FOR SHARE"),
         {"id": conversation_id},
@@ -2248,8 +2253,6 @@ def _expected_intent_part_ids(target: WriterIntentTarget) -> frozenset[str]:
     if target.part_id is None:
         return frozenset()
     if target.kind == "execution_part":
-        from framework.services.execution_contract import build_execution_response_part_id
-
         return frozenset({target.part_id, build_execution_response_part_id(target.part_id)})
     if target.kind in {"text", "reasoning"}:
         return frozenset({target.part_id})
@@ -2267,10 +2270,8 @@ async def standalone_conversation_writer(
     agent_id: str | None,
 ) -> AsyncIterator[Any]:
     """Adopt only a genuine otherwise-unowned root; an existing delegate never becomes a new root."""
-    from framework.batch.job_store import current_job_claim
-    from framework.context.tool_context import get_auth_principal
-    from framework.execution.root_turn import hold_root_turn
-    from framework.services.access_control_service import require_conversation_access
+    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
+    from framework.execution.root_turn import hold_root_turn  # noqa: PLC0415  # LAYER-1: cycle with execution.root_turn
     from framework.services.agent_chat_runtime import error_payload_from_exception, settle_conversation_run
     from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn
     from framework.services.conversation_service import ConversationService
@@ -2308,8 +2309,6 @@ async def standalone_conversation_writer(
                 try:
                     yield run
                 except BaseException as exc:
-                    import asyncio
-
                     await settle_conversation_run(
                         run_id=run.id,
                         status="cancelled" if isinstance(exc, asyncio.CancelledError) else "failed",
@@ -2344,7 +2343,7 @@ def require_non_replay_writer() -> None:
 
 async def fence_run_admission_in_session(session: Any, conversation_id: str) -> None:
     """Lifecycle admission precedes response ownership; retain genuine current producer locks if present."""
-    from framework.batch.job_store import current_job_claim
+    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
     from framework.services.conversation_root_turn_service import current_root_turn, fence_root_turn_transaction
 
     claim = current_job_claim()
@@ -2358,7 +2357,7 @@ async def fence_run_admission_in_session(session: Any, conversation_id: str) -> 
 
 async def fence_run_owner_in_session(session: Any, run_id: str) -> None:
     """The whole-turn owner may finalize a selected winner even when its primary response was discarded."""
-    from framework.batch.job_store import current_job_claim
+    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
     from framework.services.conversation_root_turn_service import current_root_turn
 
     require_non_replay_writer()

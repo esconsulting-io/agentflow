@@ -37,6 +37,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.plugins.contracts import ScopeRef
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.response_write_fences import revoke_run_writers_in_session
 
 logger = get_logger()
 _STOP_PAGE_SIZE = 32
@@ -381,8 +382,6 @@ async def cancel_client_request_scope(
         # Resolve only actual saved admission coordinates. A prepared fence
         # without a matching server run remains suppression, never a guessed run.
         if rows:
-            from framework.services.response_write_fences import revoke_run_writers_in_session
-
             admitted_runs = (
                 (
                     await session.execute(

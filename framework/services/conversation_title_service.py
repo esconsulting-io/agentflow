@@ -11,9 +11,11 @@ from framework.database.connection import require_resolved_tenant_name, tenant_c
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService, get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
+from framework.llm.service_tier import get_background_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import conversation_title_store
+from framework.services.tenant_llm_service import get_tenant_llm_service
 
 logger = get_logger()
 
@@ -124,7 +126,6 @@ class ConversationTitleService:
                 return existing_title
 
         truncated_message = message[:6000] + "...(truncated)" if len(message) > 6000 else message
-        from framework.services.tenant_llm_service import get_tenant_llm_service
 
         resolved_model = (
             await get_tenant_llm_service().resolve_helper_model(
@@ -175,8 +176,6 @@ class ConversationTitleService:
 
             # Title generation is a background / non-interactive LLM call,
             # so use the cheaper ``flex`` service tier when configured.
-            from framework.llm.service_tier import get_background_service_tier
-
             title_event_seed = message if user_seq is None else f"{user_seq}:{message}"
             response = await llm_service.create_chat_completion(
                 messages=messages,

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from config import settings as config_settings
+from framework.agents._models import _RunState
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
@@ -55,6 +56,7 @@ from framework.services._delegation_event_access import (
 )
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
+from framework.services.response_write_fences import seal_job_writer_in_session
 from framework.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
@@ -174,7 +176,6 @@ async def queue_drained_delegation_wait(claim: BatchJobOwnership) -> None:
         deadline = datetime.fromisoformat(slot["deadline"])
         if deadline.tzinfo is None:
             raise ValueError("Native event wait deadline must include its timezone")
-        from framework.services.response_write_fences import seal_job_writer_in_session
 
         await seal_job_writer_in_session(session, claim, outcome="parked")
         job.status = "queued"
@@ -337,8 +338,6 @@ async def _require_completed_creator(session: AsyncSession, config: dict[str, An
 
 
 def _validated_turn_budget_checkpoint(checkpoint: Mapping[str, int | bool]) -> dict[str, int | bool]:
-    from framework.agents._models import _RunState
-
     _RunState.parse_turn_budget_checkpoint(checkpoint)
     return dict(checkpoint)
 

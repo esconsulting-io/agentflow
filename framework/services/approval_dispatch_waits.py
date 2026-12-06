@@ -20,7 +20,11 @@ from framework.database.migration_models import (
 )
 from framework.models.approval_models import ApprovalConfig, ApprovalRequest, ApprovalResponse, ApprovalStatus
 from framework.models.executable import ExecutionContext
+from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_root_turn_service import current_root_turn
+from framework.services.foreground_approvals import foreground_successor_query, prepare_foreground_approval
+from framework.services.response_write_fences import seal_job_writer_in_session
 
 
 @dataclass(frozen=True)
@@ -56,8 +60,6 @@ async def ensure_dispatch_approval_card(
         raise PermissionError("Durable approval card does not match its admitted request")
     response = await ArtifactService.get_approval_response(request.id)
     if response is None and persisted.is_expired():
-        from framework.services.approval_manager import get_approval_manager
-
         response = await get_approval_manager()._resolve_request(
             persisted,
             ApprovalResponse(
@@ -98,12 +100,9 @@ async def prepare_dispatch_approval(
     if claim is None:
         if escalate_on_timeout or not settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED:
             return None
-        from framework.services.foreground_approvals import prepare_foreground_approval
 
         return await prepare_foreground_approval(request, context=context)
     if claim.operation in {"foreground_approval", "foreground_continuation"} and not escalate_on_timeout:
-        from framework.services.foreground_approvals import prepare_foreground_approval
-
         successor = await prepare_foreground_approval(request, context=context)
         if successor is not None:
             return successor
@@ -138,9 +137,6 @@ async def prepare_dispatch_approval(
             raise PermissionError("Durable approval requires the exact admitted dispatch identity")
         wait = await session.get(ApprovalDispatchWait, claim.job_id)
         if metadata["operation"] == "foreground_approval":
-            from framework.database.migration_models import ForegroundApprovalCheckpoint
-            from framework.services.conversation_root_turn_service import current_root_turn
-
             checkpoint = await session.get(ForegroundApprovalCheckpoint, claim.job_id)
             lease = current_root_turn()
             if (
@@ -214,8 +210,6 @@ async def prepare_dispatch_approval(
 
 def foreground_dispatch_run_query(job_id):
     """The original recipient and root must still own an open foreground run."""
-    from framework.services.foreground_approvals import foreground_successor_query
-
     return (
         sa.select(ConversationRun.id)
         .join(ForegroundApprovalCheckpoint, ForegroundApprovalCheckpoint.run_id == ConversationRun.id)
@@ -320,8 +314,6 @@ async def queue_resolved_dispatch_waits(*, approval_id: str | None = None) -> in
 
 async def queue_drained_approval_wait(claim: BatchJobOwnership) -> None:
     """Release a parked approval's exact claim only after producer and heartbeat stop."""
-    from framework.services.response_write_fences import seal_job_writer_in_session
-
     async with get_async_session() as session:
         await lock_processing_claim_in_session(session, claim)
         job = await session.get(BatchJob, claim.job_id)

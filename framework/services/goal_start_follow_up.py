@@ -20,6 +20,7 @@ from framework.services.goal_background_run_guard import (
 )
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalCheckpoint, GoalService
+from framework.services.goal_start_jobs import enqueue_goal_start_follow_up
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
@@ -72,8 +73,6 @@ async def create_and_enqueue_goal_start_follow_up(
     budget_context: BudgetContext,
 ) -> ConversationRunData:
     """Create the hidden start run and enqueue the worker job that consumes it."""
-    from framework.services.goal_start_jobs import enqueue_goal_start_follow_up
-
     run = await create_goal_start_follow_up_run(
         snapshot=snapshot,
         user_id=user_id,

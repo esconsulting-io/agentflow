@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import json
 from typing import cast
 import uuid
 
@@ -66,8 +67,6 @@ def build_custom_artifact_mdx_teaching_prompt(
     mdx_source: str,
 ) -> str:
     """Teach the LLM to emit runtime data while the catalog owns presentation."""
-    import json
-
     validate_custom_artifact_runtime_data(example_data, example_data, mdx_source=mdx_source)
     example = {"title": label, **example_data}
     # Compact independently so one component constraint does not retain unrelated large datasets.

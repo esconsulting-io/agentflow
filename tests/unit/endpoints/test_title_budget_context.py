@@ -44,7 +44,7 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     monkeypatch.setattr(conversation_title_store, "claim_initial_title", AsyncMock(return_value="claim-token"))
     monkeypatch.setattr(conversation_title_store, "release_refresh", AsyncMock())
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.get_tenant_llm_service",
+        "framework.services.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
             resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o-mini"))
         ),

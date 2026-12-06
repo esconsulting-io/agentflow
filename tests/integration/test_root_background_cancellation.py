@@ -36,6 +36,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_canonical_principal_id
+from framework.services import agent_message_service, retained_run_cancellation
 from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
@@ -377,7 +378,8 @@ async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_i
     # Fault only the dispatch boundary after the actual owner has committed its
     # Stop job/backlink. No synthetic failure status or authority is inserted.
     with monkeypatch.context() as patch:
-        patch.setattr(processor, "process_async_job", unavailable_dispatch)
+        for consumer in (agent_message_service, retained_run_cancellation):
+            patch.setattr(consumer, "process_async_job", unavailable_dispatch)
         first = await stop_run(state, run_id)
     assert isinstance(first, JSONResponse) and first.status_code == 409
     first_receipt = json.loads(first.body)["cancellation_receipt"]
@@ -391,7 +393,8 @@ async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_i
     assert pending_marker is None
 
     with monkeypatch.context() as patch:
-        patch.setattr(processor, "process_async_job", unavailable_dispatch)
+        for consumer in (agent_message_service, retained_run_cancellation):
+            patch.setattr(consumer, "process_async_job", unavailable_dispatch)
         second = await stop_run(state, run_id)
     assert isinstance(second, JSONResponse) and second.status_code == 409
     receipt = json.loads(second.body)["cancellation_receipt"]

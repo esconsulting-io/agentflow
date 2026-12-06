@@ -21,6 +21,14 @@ from framework.execution.runtime_context import StoredSystemPrompt
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.system_prompt_provenance import SystemPromptProvenance, SystemPromptUse
+from framework.prompts.catalog import (
+    build_prompt_block_catalog,
+    default_prompt_block_ids,
+    managed_system_block_names,
+    project_prompt_block_ids,
+)
+from framework.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
+from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.services.conversation_service import ConversationService
 
 _SELECT_STORED = sa.text(
@@ -138,9 +146,6 @@ def prompt_configuration_digest(
     agent: Any, *, prompt_config: dict[str, Any] | None, db_prompt_blocks: list[PromptBlockDefinition]
 ) -> str:
     """Fingerprint selected system definitions, not their changing runtime data."""
-    from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids, project_prompt_block_ids
-    from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-
     rows = filter_db_prompt_blocks_for_agent(
         db_prompt_blocks,
         agent.name,
@@ -174,8 +179,6 @@ def prompt_configuration_digest(
         for name in selected
         if (item := items[name]).message == "system"
     ]
-    from framework.prompts.catalog import managed_system_block_names
-    from framework.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
 
     if managed_system_block_names(
         agent_name=agent.name,

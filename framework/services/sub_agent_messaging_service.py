@@ -39,6 +39,12 @@ from framework.batch.job_store import (
     validate_async_job_access,
 )
 from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
+from framework.batch.subtree_cancellation import (
+    enqueue_subtree_cancellation_job_in_session,
+    has_unfinished_background_descendants,
+    require_background_source_not_stopped,
+    schedule_subtree_cancellation,
+)
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count_in_session,
@@ -50,13 +56,18 @@ from framework.database.connection import get_async_session, get_current_tenant,
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
 from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
+from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.db_session import session_scope
@@ -446,10 +457,6 @@ async def persist_parent_agent_message(
     The old child coordinates are hints, never authority. This is parent-authored
     input, not generated output owned by the child's original response root.
     """
-    from framework.batch.subtree_cancellation import require_background_source_not_stopped
-    from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
-    from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
-
     scope = require_runtime_scope(runtime, "message_agent")
     if conversation_id != scope.conversation_id or not isinstance(root_call_id, str) or not root_call_id:
         raise PermissionError("Parent input does not match its actual runtime")
@@ -657,9 +664,6 @@ async def deliver_to_parent(
     if not job.has_runtime_scope_snapshot:
         raise ValueError("Cannot wake a parent from a legacy sub-agent job without its runtime-scope snapshot")
 
-    from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
-    from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-
     db = await get_database()
     async with db.async_session_factory() as session:
         # Both counters, the message and the wake intent commit together.
@@ -690,7 +694,6 @@ async def deliver_to_parent(
             "conversation_id": conversation_id,
             "message_part_id": persisted.id,
         }
-        from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 
         wake_payload["budget_context"] = capture_current_runtime_budget_context_payload()
         if knowledge_base_scope is not None:
@@ -771,12 +774,6 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any
     """
     raw_status = job.raw_status
     if is_terminal_async_job_status(raw_status):
-        from framework.batch.subtree_cancellation import (
-            enqueue_subtree_cancellation_job_in_session,
-            has_unfinished_background_descendants,
-            schedule_subtree_cancellation,
-        )
-
         async with get_async_session() as session, session.begin():
             anchor = await session.scalar(
                 sa.select(BatchJob.job_metadata).where(BatchJob.id == job.conversation_task_id).with_for_update()

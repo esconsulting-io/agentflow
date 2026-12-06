@@ -25,6 +25,7 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
+from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -37,6 +38,7 @@ from framework.models.approval_models import (
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.services.approval_manager import get_approval_manager
+from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
@@ -309,6 +311,11 @@ async def handle_executable_approval_workflow(
     does not re-read ambient ``tool_approval_policies`` ContextVars — those must
     not be consulted across an approval wait after ``tool_runtime_scope`` exits.
     """
+    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with job_store
+    from framework.services.approval_dispatch_waits import (  # noqa: PLC0415  # LAYER-1: cycle via approval_dispatch_waits
+        prepare_dispatch_approval,
+    )
+
     if not (approval_config and approval_config.enabled):
         return
     if type(unattended) is not bool:
@@ -378,10 +385,6 @@ async def handle_executable_approval_workflow(
         call_id=event_call_id,
         timeout_seconds=timeout,
     )
-    from framework.batch.job_store import current_job_claim
-    from framework.execution.approval_dispatch import ApprovalDispatchParked
-    from framework.services.approval_dispatch_waits import prepare_dispatch_approval
-    from framework.services.conversation_root_turn_service import current_root_turn
 
     claim = current_job_claim()
     durable_required = (

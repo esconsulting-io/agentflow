@@ -45,7 +45,7 @@ from framework.observability.usage_context import (
     main_agent_usage_attribution,
     system_usage_attribution,
 )
-from framework.services import tenant_llm_service
+from framework.services import conversation_title_service, tenant_llm_service
 from framework.services.conversation_title_service import ConversationTitleService
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -265,6 +265,7 @@ async def _title_helper_enabled(monkeypatch):
 
     set_tenant_context("tenant-a")
     monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", _TenantService)
+    monkeypatch.setattr(conversation_title_service, "get_tenant_llm_service", _TenantService)
     async with tenant_context("tenant-a"):
         yield
 

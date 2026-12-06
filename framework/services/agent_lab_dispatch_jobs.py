@@ -11,6 +11,7 @@ from framework.batch.job_store import (
     JobMetadata,
     claim_job_in_session,
     create_job_in_session,
+    parse_job_metadata,
 )
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -108,8 +109,6 @@ async def enqueue_lane_in_session(
         ),
     )
     if existing is not None:
-        from framework.batch.job_store import parse_job_metadata
-
         config = parse_job_metadata(existing).get("config")
         if not isinstance(config, dict) or any(
             config.get(key) != value

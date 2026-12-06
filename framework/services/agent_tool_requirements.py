@@ -8,10 +8,19 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.artifacts.defaults import get_artifact_defaults
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
-from framework.services.resource_dependencies import ResourceGraph, ResourceKind, ResourceRef
+from framework.services.resource_dependencies import (
+    ResourceGraph,
+    ResourceKind,
+    ResourceRef,
+    dependency_rows,
+    required_resource_names,
+    resource_closure,
+    resource_dependencies,
+)
 from framework.skills.validation import (
     validate_skill_required_artifacts,
     validate_skill_required_skills,
@@ -65,8 +74,6 @@ async def read_skill_dependency_graph(session: AsyncSession) -> ResourceGraph:
     graph; a skill row's own tool and artifact requirements are reported on the
     skill itself.
     """
-    from framework.services.resource_dependencies import resource_dependencies
-
     graph = resource_dependencies()
     rows = await session.execute(
         text("SELECT name, required_skills FROM skills WHERE is_active = true AND required_skills <> '[]'::jsonb")
@@ -80,8 +87,6 @@ async def read_skill_dependency_graph(session: AsyncSession) -> ResourceGraph:
 
 async def read_resource_graph(session: AsyncSession) -> ResourceGraph:
     """Code edges plus every active skill row's editable tool/artifact/skill edges (one bounded read)."""
-    from framework.services.resource_dependencies import resource_dependencies
-
     graph = resource_dependencies()
     rows = await session.execute(
         text("SELECT name, required_tools, required_artifacts, required_skills FROM skills WHERE is_active = true")
@@ -102,8 +107,6 @@ async def require_resource_not_included(
     Removing such a root would be inert (the graph keeps composing it), so a
     single-resource removal names the owners instead of pretending to succeed.
     """
-    from framework.services.resource_dependencies import resource_closure
-
     graph = await read_resource_graph(session)
     rows = await session.execute(
         text("""
@@ -132,8 +135,6 @@ async def require_resource_not_included(
 
 async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind, name: str) -> list[str]:
     """Find direct and graph owners, including a just-archived root."""
-    from framework.services.resource_dependencies import required_resource_names
-
     graph = await read_resource_graph(session)
     owners = [
         {"kind": kind, "name": name},
@@ -183,8 +184,6 @@ async def get_agent_tool_requirements(
     """Read explicit owners, including inactive ones; tenant scans target active agents."""
     if agent_ids is not None and not agent_ids:
         return {}
-    from framework.artifacts.defaults import get_artifact_defaults
-    from framework.services.resource_dependencies import dependency_rows
 
     non_authored = {spec.name for spec in get_artifact_defaults() if not spec.llm_authored}
     rows = await session.execute(

@@ -34,7 +34,11 @@ from framework.models.agent_lab_recommendations import (
 )
 from framework.security.redaction import redact_text
 from framework.services.agent_lab_conversations import is_agent_lab_session_conversation
-from framework.services.agent_lab_recommendations import agent_lab_auto_state, update_agent_lab_auto_state
+from framework.services.agent_lab_recommendations import (
+    agent_lab_auto_state,
+    recommend_agent_lab_configurations,
+    update_agent_lab_auto_state,
+)
 from framework.services.conversation_service import ConversationService
 
 RECOMMENDATION_OPERATION = "agent_lab_recommendation"
@@ -161,8 +165,6 @@ async def process_agent_lab_recommendation_job(
         if evidence_part is None or not isinstance(evidence_part.content, str):
             raise ValueError("Recommendation evidence is unavailable")
         snapshot = AgentLabEvidenceSnapshot.model_validate_json(evidence_part.content)
-
-        from framework.services.agent_lab_recommendations import recommend_agent_lab_configurations
 
         funding = BudgetContext.model_validate(budget_context)
         overlay = require_runtime_model_policy_overlay(request_payload, owner="Agent Lab recommendation job")

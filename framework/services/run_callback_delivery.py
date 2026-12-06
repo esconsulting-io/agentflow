@@ -16,6 +16,13 @@ from typing import Any
 
 import aiohttp
 
+from framework.execution.run_callback_registry import (
+    CallbackSecretUndecryptableError,
+    clear_legacy_run_callback,
+    decrypt_run_callback_secret,
+    read_callback_delivery,
+    read_legacy_run_callback,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.url_safety import (
@@ -24,7 +31,13 @@ from framework.security.url_safety import (
     UrlHostResolutionError,
     assert_url_fetch_allowed,
 )
-from framework.services.outbox_service import OutboxRetryPolicy, TerminalOutboxError, register_outbox_handler
+from framework.services.outbox_service import (
+    OutboxRetryPolicy,
+    TerminalOutboxError,
+    enqueue_outbox,
+    register_outbox_handler,
+    schedule_outbox_apply,
+)
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
@@ -106,11 +119,6 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
     the next attempt. A host DNS simply failed to answer for is the opposite
     case and is re-raised, so the outbox retries it.
     """
-    from framework.execution.run_callback_registry import (
-        CallbackSecretUndecryptableError,
-        decrypt_run_callback_secret,
-    )
-
     if "callback_secret" in payload:
         # Keep the original outbox row parked for authorized review. Never send,
         # log, silently drop or copy a legacy plaintext credential into new work.
@@ -209,20 +217,12 @@ async def enqueue_run_completion_callback(
     and leaves the answer behind the receiver's normal authenticated read
     rather than pushing it to whatever URL was registered.
     """
-    from framework.execution.run_callback_registry import (
-        clear_legacy_run_callback,
-        read_callback_delivery,
-        read_legacy_run_callback,
-    )
-    from framework.services.outbox_service import schedule_outbox_apply
-
     delivery = await read_callback_delivery(run_id)
     if delivery is not None:
         outbox_id, payload = delivery
         if outbox_id is not None and payload is not None:
             schedule_outbox_apply(outbox_id, RUN_CALLBACK_HANDLER, payload)
         return outbox_id is not None
-    from framework.services.outbox_service import enqueue_outbox
 
     callback = await read_legacy_run_callback(run_id)
     if callback is None:

@@ -27,6 +27,7 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
@@ -212,7 +213,6 @@ async def answer_nonblocking_question(
         ),
         "budget_context": principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
     }
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
     runtime_scope_snapshot = RuntimeScopeSnapshot.capture(principal)
     follow_up_payload["runtime_scope_snapshot"] = (

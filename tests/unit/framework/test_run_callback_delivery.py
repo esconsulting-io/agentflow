@@ -44,6 +44,7 @@ _SECRET = "s" * 32
 @pytest.fixture(autouse=True)
 def encryption_key(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(registry_mod, "read_callback_delivery", AsyncMock(return_value=None))
+    monkeypatch.setattr(delivery_mod, "read_callback_delivery", AsyncMock(return_value=None))
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     yield
@@ -85,7 +86,7 @@ async def _registered_outbox_payload(monkeypatch: pytest.MonkeyPatch, *, run_id:
     )
     monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     enqueue = AsyncMock(return_value="outbox-1")
-    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
 
     assert await enqueue_run_completion_callback(
         run_id=run_id, conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -219,7 +220,7 @@ async def test_plaintext_registration_is_refused_without_clearing_or_copying_it(
     redis.store[registry_mod._key("run-1")] = original
     monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     enqueue = AsyncMock()
-    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
     assert (
         await enqueue_run_completion_callback(
             run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -448,9 +449,9 @@ async def test_enqueue_is_a_no_op_when_no_callback_was_registered(monkeypatch: p
     enqueue = AsyncMock()
     monkeypatch.setattr(delivery_mod, "register_outbox_handler", lambda *_a, **_k: None)
     monkeypatch.setattr(
-        "framework.execution.run_callback_registry.read_legacy_run_callback", AsyncMock(return_value=None)
+        "framework.services.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -469,12 +470,12 @@ async def test_enqueue_sends_identifiers_and_status_but_not_the_answer(monkeypat
     """
     enqueue = AsyncMock(return_value="outbox-1")
     monkeypatch.setattr(
-        "framework.execution.run_callback_registry.read_legacy_run_callback",
+        "framework.services.run_callback_delivery.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
-    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
     cleared = AsyncMock()
-    monkeypatch.setattr("framework.execution.run_callback_registry.clear_legacy_run_callback", cleared)
+    monkeypatch.setattr("framework.services.run_callback_delivery.clear_legacy_run_callback", cleared)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="failed"
@@ -504,10 +505,10 @@ async def test_enqueue_refuses_to_deliver_a_null_message_id(monkeypatch: pytest.
     """
     enqueue = AsyncMock()
     monkeypatch.setattr(
-        "framework.execution.run_callback_registry.read_legacy_run_callback",
+        "framework.services.run_callback_delivery.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
-    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
 
     with pytest.raises(ValueError, match="message_id"):
         await enqueue_run_completion_callback(
@@ -526,7 +527,7 @@ async def test_enqueue_ignores_a_null_message_id_when_no_callback_is_registered(
     registry lookup would reject a perfectly normal goal follow-up run.
     """
     monkeypatch.setattr(
-        "framework.execution.run_callback_registry.read_legacy_run_callback", AsyncMock(return_value=None)
+        "framework.services.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
     )
 
     assert (
@@ -621,7 +622,7 @@ async def test_a_terminal_run_enqueues_its_delivery(
     from framework.services import conversation_service as service_mod
 
     enqueue = AsyncMock(return_value=True)
-    monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
+    monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
     await service_mod._notify_run_terminal(_run(status=terminal_status))
 
@@ -642,7 +643,7 @@ async def test_notify_is_silent_when_the_compare_and_set_lost(monkeypatch: pytes
     from framework.services import conversation_service as service_mod
 
     enqueue = AsyncMock()
-    monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
+    monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
     await service_mod._notify_run_terminal(None)
 
@@ -653,7 +654,7 @@ async def test_notify_is_silent_for_a_run_that_is_not_terminal(monkeypatch: pyte
     from framework.services import conversation_service as service_mod
 
     enqueue = AsyncMock()
-    monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
+    monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
     await service_mod._notify_run_terminal(_run(status="running"))
 
@@ -665,7 +666,7 @@ async def test_a_failed_notification_does_not_fail_the_run(monkeypatch: pytest.M
     from framework.services import conversation_service as service_mod
 
     enqueue = AsyncMock(side_effect=RuntimeError("outbox unavailable"))
-    monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
+    monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
     await service_mod._notify_run_terminal(_run())
 

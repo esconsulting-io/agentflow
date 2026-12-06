@@ -114,7 +114,6 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
         AgentLabRecommendationAttempt,
         AgentLabRecommendationResult,
     )
-    from framework.services import agent_lab_recommendations
 
     funding = tenant_budget_context("tenant-1")
     auto = AgentLabAutoState(
@@ -163,7 +162,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
         )
 
     provider = AsyncMock(side_effect=recommend)
-    monkeypatch.setattr(agent_lab_recommendations, "recommend_agent_lab_configurations", provider)
+    monkeypatch.setattr(jobs, "recommend_agent_lab_configurations", provider)
     before = get_current_budget_context()
     await jobs.process_agent_lab_recommendation_job(
         job_id="job-1",

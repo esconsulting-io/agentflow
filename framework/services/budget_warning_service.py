@@ -12,11 +12,13 @@ from sqlalchemy.dialects import postgresql
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom
 from framework.budget.funder_runtime import runtime_authority
+from framework.budget.partitions import next_month_reset_utc
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import BudgetWarningDelivery
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
 
@@ -61,8 +63,6 @@ def _in_warning_band(remaining_percent: float | None) -> bool:
 
 
 async def _read_snapshot(funding: AttemptFundingEvidence) -> BudgetWarningSnapshot:
-    from framework.budget.partitions import next_month_reset_utc
-
     now = datetime.now(timezone.utc)
     async with tenant_context(funding.tenant_id):
         headroom = await read_admission_headroom(
@@ -141,8 +141,6 @@ async def _claim_delivery(
 
 
 async def _assistant_part_id(conversation_id: str, root_call_id: str) -> str | None:
-    from framework.services.conversation_service import ConversationService
-
     parts = await ConversationService.get_conversation_parts(
         conversation_id,
         part_type=AGENT_TEXT_PART_TYPE,

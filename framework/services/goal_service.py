@@ -12,9 +12,11 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from framework.batch.job_store import mark_cancelled
 from framework.database import clock as database_clock
 from framework.database.base import ConversationMarkerKind
 from framework.database.connection import get_database
+from framework.database.migration_models import ConversationPart
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
     ATTENTION_REMINDERS_METADATA_KEY,
@@ -70,6 +72,8 @@ from framework.goals.outbound_actions import reject_reserved_goal_autonomy_metad
 from framework.goals.transition_events import GoalTransitionState, render_goal_transition
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
+from framework.services.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
+from framework.services.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 from framework.services.system_events import (
     OpenConversationGoalSystemEventAction,
     SystemEventKind,
@@ -2392,8 +2396,6 @@ class GoalService:
 
     @staticmethod
     async def _last_persisted_transition_state_digest(session: Any, goal: GoalRunData) -> tuple[str | None, str | None]:
-        from framework.database.migration_models import ConversationPart
-
         row = (
             await session.execute(
                 sa.select(ConversationPart.id, ConversationPart.extra_metadata)
@@ -2875,9 +2877,6 @@ class GoalService:
     ) -> None:
         if not continuations:
             return
-        from framework.batch.job_store import mark_cancelled
-        from framework.services.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
-        from framework.services.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 
         seen_workflow_runs: set[str] = set()
         seen_timer_jobs: set[str] = set()

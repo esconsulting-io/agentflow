@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from framework.batch.job_store import is_terminal_async_job_status, public_async_job_status
+from framework.batch.subtree_cancellation import has_unfinished_background_descendants
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_async_session
@@ -130,8 +131,6 @@ async def build_progress_snapshot(
     }
     now = datetime.now(timezone.utc)
     if raw_status in {"completed", "failed"}:
-        from framework.batch.subtree_cancellation import has_unfinished_background_descendants
-
         scope = require_runtime_scope(runtime, "get_agent_progress")
         async with get_async_session() as session:
             stop_call_id = await delegated_conversation_stop_call_id(session, task_id, scope)

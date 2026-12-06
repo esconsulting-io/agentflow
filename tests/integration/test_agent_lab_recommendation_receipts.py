@@ -100,7 +100,7 @@ async def test_worker_retains_proposals_and_exact_evidence_after_new_recommendat
         assert tenant_id == processing_tenant and analyst_model_id == "openai/gpt-5.4"
         return result
 
-    monkeypatch.setattr(recommendations, "recommend_agent_lab_configurations", analyst)
+    monkeypatch.setattr(jobs, "recommend_agent_lab_configurations", analyst)
     funding = tenant_budget_context(processing_tenant)
     await jobs.enqueue_agent_lab_recommendation(
         session_id=parent.id,

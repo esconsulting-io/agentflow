@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import hashlib
+import json
 
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE
 
@@ -73,8 +75,5 @@ def agent_lab_candidate_experiment_id(conversation: object) -> str | None:
 
 def agent_lab_lane_job_id(conversation_id: str, message_id: str) -> str:
     """One durable dispatch identity for an exact candidate conversation and response."""
-    import hashlib
-    import json
-
     identity = json.dumps([conversation_id, message_id], separators=(",", ":"))
     return f"agent_lab_lane_{hashlib.sha256(identity.encode()).hexdigest()}"
