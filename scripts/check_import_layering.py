@@ -125,9 +125,9 @@ def main() -> int:
     baseline = json.loads(baseline_path.read_text())
     allowed = {(edge["source"], edge["target"]) for edge in baseline}
     for source, target in sorted(content_edges - allowed):
-        print(f"AF002 {source} -> {target}. Compose content through declared registries and package sources.")
+        print(f"AF006 {source} -> {target}. Compose content through declared registries and package sources.")
     for source, target in sorted(allowed - content_edges):
-        print(f"AF003 stale content baseline: {source} -> {target}. Remove the resolved exception.")
+        print(f"AF007 stale content baseline: {source} -> {target}. Remove the resolved exception.")
     if not chains and content_edges == allowed:
         print(f"Import layering passed; {len(allowed)} explicit legacy content edges remain.")
     return int(bool(chains) or content_edges != allowed)
