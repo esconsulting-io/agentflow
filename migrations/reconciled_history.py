@@ -1,4 +1,4 @@
-"""Join the frozen Honeycomb and Syncly alpha histories without replaying duplicate DDL.
+"""Join two frozen historical migration lines without replaying duplicate DDL.
 
 Seven migrations shipped the same executable code under different revision IDs.
 Explicit hash-bound execution snapshots also freeze reviewed historical runtime dependencies.
@@ -21,7 +21,7 @@ from alembic.runtime.migration import MigrationContext, RevisionStep
 from alembic.script import Script, ScriptDirectory
 
 _ROOT = Path(__file__).resolve().parent
-_MANIFEST = json.loads((_ROOT / "shared_alpha_manifest.json").read_text())
+_MANIFEST = json.loads((_ROOT / "reconciled_history_manifest.json").read_text())
 _METADATA = {"revision", "down_revision", "branch_labels", "depends_on", "backward_compatible"}
 _EXPERIMENT = "0274_experiment_origin"
 _AGENT_CHAT = "0274_agent_run_conversation_origin"

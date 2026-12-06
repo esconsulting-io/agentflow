@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from sqlalchemy import create_engine, pool
 from sqlalchemy.engine import make_url
 
+from migrations.reconciled_history import reconciled_steps
 from migrations.schema_contract import (
     comparison_options,
     get_database_url,
@@ -14,7 +15,6 @@ from migrations.schema_contract import (
     process_revision_directives,
     project_root,
 )
-from migrations.shared_alpha import reconciled_steps
 
 project_root = project_root()
 load_dotenv(dotenv_path=project_root / ".env")

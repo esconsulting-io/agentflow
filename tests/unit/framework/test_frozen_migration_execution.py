@@ -8,7 +8,7 @@ from alembic.runtime.migration import RevisionStep
 from alembic.script import ScriptDirectory
 import pytest
 
-from migrations import shared_alpha
+from migrations import reconciled_history
 
 
 @pytest.mark.parametrize(
@@ -27,15 +27,15 @@ def test_frozen_migration_planner_rejects_unreviewed_execution_bytes(monkeypatch
     revision = script.get_revision(revision_id)
     step = RevisionStep(script.revision_map, revision, is_upgrade=True)
     if changed == "historical_source":
-        monkeypatch.setitem(shared_alpha._MANIFEST["sha256"], revision_id, "0" * 64)
+        monkeypatch.setitem(reconciled_history._MANIFEST["sha256"], revision_id, "0" * 64)
         message = "differs from its frozen reconciliation input"
     else:
-        if revision_id in shared_alpha._MANIFEST["execution_dependencies"]:
-            hashes = shared_alpha._MANIFEST["execution_dependencies"][revision_id]
+        if revision_id in reconciled_history._MANIFEST["execution_dependencies"]:
+            hashes = reconciled_history._MANIFEST["execution_dependencies"][revision_id]
             dependency = next(iter(hashes))
             message = "Historical migration execution dependency changed"
         else:
-            hashes = shared_alpha._MANIFEST["frozen_executions"][revision_id]["files"]
+            hashes = reconciled_history._MANIFEST["frozen_executions"][revision_id]["files"]
             dependency = (
                 "prompt_template_contract_v1.py" if revision_id.startswith("0131") else "frozen_kb_fingerprint_v1.py"
             )
@@ -45,5 +45,7 @@ def test_frozen_migration_planner_rejects_unreviewed_execution_bytes(monkeypatch
     with pytest.raises(RuntimeError, match=message):
         # No earlier autocommit operation may be yielded before a later dependency is checked.
         next(
-            shared_alpha.reconciled_steps(lambda _heads, _context: [object(), step])((revision.down_revision,), context)
+            reconciled_history.reconciled_steps(lambda _heads, _context: [object(), step])(
+                (revision.down_revision,), context
+            )
         )

@@ -19,7 +19,7 @@ def apply_revision_operation(
     engine = sa.create_engine(make_url(database_url).set(drivername="postgresql+psycopg"))
     try:
         migration = importlib.import_module(f"migrations.versions.{revision}")
-        from migrations.shared_alpha import frozen_upgrade_for_revision
+        from migrations.reconciled_history import frozen_upgrade_for_revision
 
         operation_fn = getattr(migration, operation)
         if operation == "upgrade":

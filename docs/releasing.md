@@ -53,7 +53,8 @@ There have been 196 of these tags in 30 days. The procedure lives in two agent s
 
 `alpha/shared` exists because Syncly and Honeycomb each had their own Core line and their migrations diverged
 (300 same-path migration files with different bytes). Reconciling them needed a migration bridge (`0374_shared_alpha`),
-a review of every pair, and the `shared-alpha-reconciliation.yml` checker that runs on almost every release.
+a review of every pair, and a `shared-alpha-reconciliation.yml` checker that ran on almost every release (retired
+after the 2026-12-02 branch swap; the review evidence now lives in `esconsulting-io/agentflow-internal`).
 
 ### 1.4 What is wrong, in order of how much it hurts
 
@@ -500,23 +501,10 @@ use a new tag. Consumers reject mutable releases. Never move or reuse an alpha t
 Release cut selects the next unused version. Each consumer adopts the published package through its own pin PR
 and deployment workflow.
 
-### Retiring the shared alpha branch
+### Retired: the shared alpha branch
 
-A transition to publication from `main` requires a reviewed release-policy change. Record the exact shared
-wheel and hashes adopted by both Honeycomb and Syncly, the two adoption commits, and the migration heads
-actually reached in their supported installations. Use those revisions as the candidate's upgrade baselines.
-A shared alpha version number alone cannot establish compatibility.
-
-Before switching the publisher, reconcile both adopted trees and any newer shared work into the candidate
-on `main`. Run populated upgrades from both baselines, preserve historical revision bytes, and qualify the
-installed candidate wheel in both consumer compositions. Record the accepted head, compatibility receipts
-and rollback pins in the transition PR. If any installation still depends on a legacy path, retain its
-upgrade coverage until the owner qualifies that installation.
-
-Switch the publisher's allowed source, branch protections and release instructions together after approval.
-Subsequent releases can use a reviewed Core PR into `main`, an immutable tag on the verified merged head,
-and a separate exact pin PR per consumer. Keep package installation, migration and composition checks on
-that path. The existing shared-alpha publishing workflow remains authoritative until the transition lands.
+Publication moved from `alpha/shared` to `main` on 2026-12-02. The retained bridge revision `0374_shared_alpha`
+and the planner in `migrations/reconciled_history.py` keep upgrades from either historical line working.
 
 Pull requests run the same build/install smoke with an **unpublished** sample version. To reproduce a build locally:
 

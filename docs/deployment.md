@@ -1195,7 +1195,7 @@ recovery. No hosted source-selection settings have been changed by this implemen
 Core Alembic migrations commit each revision and its version-row update together. A later revision's failure rolls
 back that revision, releases its locks and leaves earlier completed revisions committed. Re-running the same upgrade
 resumes from the recorded head; it does not replay those completed revisions. Historical migration files and the
-shared-alpha equivalent-revision planner remain unchanged.
+reconciled-history equivalent-revision planner (`migrations/reconciled_history.py`) remain unchanged.
 
 `AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` defaults to 5 seconds and must be positive. It bounds how long a DDL
 statement waits for a conflicting chat/worker transaction rather than queuing indefinitely behind it.

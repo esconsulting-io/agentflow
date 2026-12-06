@@ -1,4 +1,4 @@
-"""Unsafe shared-alpha downgrade plans fail before a caller can execute any autocommit step."""
+"""Unsafe downgrades across the reconciled history fail before a caller can execute any autocommit step."""
 
 from pathlib import Path
 
@@ -7,7 +7,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 import pytest
 
-from migrations.shared_alpha import reconciled_steps
+from migrations.reconciled_history import reconciled_steps
 
 
 @pytest.mark.parametrize("target", ["base", "0384_drop_retired_tool_skill_requirements"])

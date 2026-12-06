@@ -212,7 +212,7 @@ def revision_backward_compatible(script: Script) -> bool:
     """
     declared = getattr(script.module, "backward_compatible", None)
     if declared is None:
-        from migrations.shared_alpha import legacy_backward_compatible
+        from migrations.reconciled_history import legacy_backward_compatible
 
         legacy_declared = legacy_backward_compatible(script)
         if legacy_declared is not None:

@@ -12,7 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
-from migrations.shared_alpha import reconciled_steps
+from migrations.reconciled_history import reconciled_steps
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 ROOT = Path(__file__).resolve().parents[2]
