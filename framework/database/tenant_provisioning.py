@@ -45,6 +45,8 @@ from framework.security.redaction import redact_text
 from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
 
 logger = get_logger()
+# Repository root, resolved once at import so migration runs do no path I/O on the event loop.
+_AGENTFLOW_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 @dataclass(frozen=True)
@@ -219,7 +221,6 @@ class TenantProvisioner:
             tenant: The tenant name (database name)
         """
         tenant = validate_tenant_name(tenant)
-        agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
         # Alembic uses a sync driver, so swap drivername via URL.set rather
         # than string-replacing the scheme prefix on the asyncpg DSN.
@@ -232,7 +233,7 @@ class TenantProvisioner:
             sys.executable,
             "scripts/db_migrate.py",
             "--migrations-only",
-            cwd=agentflow_dir,
+            cwd=_AGENTFLOW_DIR,
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

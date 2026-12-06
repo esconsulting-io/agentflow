@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -35,6 +36,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.attachments.extracted_text import file_sha256
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseModel
 
@@ -795,11 +797,8 @@ class KnowledgeBase:
                     if source_record is not None:
                         file_hash = source_hashes[effective_source_file]
                     elif source_path is not None:
-                        try:
-                            with source_path.open("rb") as f:
-                                file_hash = hashlib.sha256(f.read()).hexdigest()
-                        except OSError:
-                            pass
+                        with contextlib.suppress(OSError):
+                            file_hash = await asyncio.to_thread(file_sha256, str(source_path))
 
                     if not file_hash:
                         raise SourceDocumentUnavailableError(
@@ -1083,7 +1082,7 @@ class KnowledgeBase:
 
         try:
             if source_record is not None:
-                file_hash = verify_local_source_file(local_path, source_record)
+                file_hash = await asyncio.to_thread(verify_local_source_file, local_path, source_record)
             else:
                 file_hash = hashlib.sha256(await asyncio.to_thread(Path(local_path).read_bytes)).hexdigest()
 
@@ -1199,7 +1198,7 @@ class KnowledgeBase:
                 "s3_key": s3_key,
             }
         finally:
-            if Path(local_path).exists():
+            if Path(local_path).exists():  # noqa: ASYNC240  # ASYNC-1: local_path cleanup in finally stays synchronous so a re-cancel cannot skip it
                 os.remove(local_path)
 
     async def add_content(self, *, s3_key: str, force_reprocess: bool = False) -> dict[str, Any]:

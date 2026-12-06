@@ -52,6 +52,8 @@ from framework.services.tenant_llm_service import resolve_tenant_model
 logger = get_logger()
 
 _SYSTEM_KB_METADATA = {"managed_by": "system_kb"}
+# Resolved once at import so catalog sync does no path I/O on the event loop.
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # Settings a system KB uses where they differ from the ``KnowledgeBaseSettings`` defaults.
 _DEFAULT_CONFIG: dict[str, Any] = {"chunk_size": DEFAULT_CHUNK_SIZE}
@@ -498,7 +500,7 @@ async def reindex_system_kb_sources(
     }
 
     if specs_with_sources:
-        project_root = Path(__file__).resolve().parents[2]
+        project_root = _PROJECT_ROOT
 
         # Single query: get doc counts for all system KB IDs at once
         spec_ids = [s.id for s in specs_with_sources]

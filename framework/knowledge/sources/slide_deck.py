@@ -167,7 +167,7 @@ async def prepare_slide_deck(
             if file_path is None:
                 payload = await get_s3_service(tenant).download_bytes(original_key, max_bytes=MAX_DECK_BYTES)
             else:
-                if Path(file_path).stat().st_size > MAX_DECK_BYTES:
+                if (await asyncio.to_thread(Path(file_path).stat)).st_size > MAX_DECK_BYTES:
                     raise SlidePreparationError("PowerPoint exceeds the rendering byte limit")
                 payload = await asyncio.to_thread(Path(file_path).read_bytes)
             if hashlib.sha256(payload).hexdigest() != original_sha256:

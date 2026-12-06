@@ -105,7 +105,7 @@ async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
         return text
     finally:
         with contextlib.suppress(OSError):
-            Path(temp_path).unlink()
+            Path(temp_path).unlink()  # noqa: ASYNC240  # ASYNC-1: unlink temp_path in finally synchronously so a re-cancel cannot leak it
 
 
 @dataclass(frozen=True)
@@ -186,7 +186,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     path, allowed_extensions=SUPPORTED_FILE_TYPES
                 )
                 self._temp_dirs.append(directory)
-                temp_root = Path(directory.name).resolve()
+                temp_root = await asyncio.to_thread(Path(directory.name).resolve)
                 for extracted_path in extracted_paths:
                     file_path = Path(extracted_path)
                     if file_path.name.startswith(".") or "__MACOSX" in file_path.parts:
@@ -224,7 +224,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
 
         for source_file in expanded_files:
             file_path = source_file.local_path
-            if not os.path.isfile(file_path):
+            if not await asyncio.to_thread(os.path.isfile, file_path):
                 if self.file_sources is not None:
                     self.extraction_errors[source_file.source_file] = (
                         "The source file is unavailable. Retry processing."
@@ -325,7 +325,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             metadata = {
                 "source_type": document_type,
                 "file_name": Path(source_file.source_file).name,
-                "file_size": os.path.getsize(file_path),
+                "file_size": await asyncio.to_thread(os.path.getsize, file_path),
                 "file_extension": Path(file_path).suffix.lower(),
                 **extraction_metadata,
                 **self.kb_metadata,

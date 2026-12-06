@@ -654,7 +654,7 @@ async def _reindex_files(
         return {"documents_indexed": len(document_ids), "chunks_indexed": chunks_indexed}
     finally:
         for local_path in managed_sources:
-            Path(local_path).unlink(missing_ok=True)
+            Path(local_path).unlink(missing_ok=True)  # noqa: ASYNC240  # ASYNC-1: unlink managed_sources in finally synchronously so a re-cancel cannot skip it
 
 
 async def _publish_created_files(kb: KnowledgeBase, *, ownership: BatchJobOwnership, result: dict[str, int]) -> None:
