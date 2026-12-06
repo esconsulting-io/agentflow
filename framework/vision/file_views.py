@@ -12,6 +12,7 @@ what remains. Attachment images have their separate provider budget, and MCP als
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -273,7 +274,7 @@ async def _image_url(path: str) -> str | None:
     except ValueError:
         return None
     finally:
-        Path(path).unlink()
+        await asyncio.to_thread(Path(path).unlink)
 
 
 async def load_view(resolved: ViewSource, *, prepare: bool) -> ViewedFile | None:

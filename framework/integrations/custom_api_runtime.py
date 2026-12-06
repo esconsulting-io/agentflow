@@ -141,7 +141,7 @@ class CustomApiTool(Tool):
             error_type=error_type,
         )
 
-    async def _call_api(self, arguments: dict[str, Any], *, tenant_id: str, timeout: float) -> dict[str, Any]:
+    async def _call_api(self, arguments: dict[str, Any], *, tenant_id: str, timeout: float) -> dict[str, Any]:  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
         from framework.integrations.custom_api_service import get_custom_api_integration_service
 
         integration = await get_custom_api_integration_service().get_runtime_definition(

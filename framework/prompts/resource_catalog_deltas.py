@@ -112,7 +112,11 @@ def _catalog_update(name: str, current: str, previous: str) -> str | None:
 
 
 async def append_frozen_catalog_updates(
-    context: RuntimeContext, names: list[str], *, agent_name: str, timeout: float
+    context: RuntimeContext,
+    names: list[str],
+    *,
+    agent_name: str,
+    timeout: float,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
 ) -> None:
     stored = context.stored_system_prompt
     if stored is None or stored.provenance is None:

@@ -260,7 +260,7 @@ async def _normalize_download(path: str) -> tuple[_Normalized, str]:
         ):
             raise ValueError("Image parser returned invalid normalization metadata")
     finally:
-        Path(path).unlink()
+        await asyncio.to_thread(Path(path).unlink)
     return _Normalized(data_url, auto_detail), sha256
 
 

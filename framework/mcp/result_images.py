@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections import OrderedDict
 import hashlib
@@ -37,7 +38,7 @@ async def _normalized_image(block: dict[str, Any]) -> str:
     try:
         url, _metadata = await read_native_document("image_normalize", path)
     finally:
-        Path(path).unlink(missing_ok=True)
+        await asyncio.to_thread(Path(path).unlink, missing_ok=True)
     _NORMALIZED[key] = url
     if len(_NORMALIZED) > 8:
         _NORMALIZED.popitem(last=False)

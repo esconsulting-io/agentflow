@@ -26,7 +26,7 @@ DEFAULT_TIMEOUTS = {
 async def run_with_timeout(
     func: Callable[..., T],
     *args,
-    timeout: float | None = None,
+    timeout: float | None = None,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
     timeout_type: str = "general",
     wrap_errors: bool = True,
     _executor: Executor | None = None,

@@ -14,6 +14,7 @@ from typing import Any
 
 from config import settings
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
@@ -42,11 +43,11 @@ async def close_redis_client(client: Any) -> None:
 
 def _close_redis_client_sync(client: Any) -> None:
     try:
-        running_loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
     except RuntimeError:
         asyncio.run(close_redis_client(client))
         return
-    running_loop.create_task(close_redis_client(client))
+    fire_and_forget(close_redis_client(client), description="close stale redis client")
 
 
 async def get_shared_redis() -> Any | None:

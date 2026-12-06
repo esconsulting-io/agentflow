@@ -2,7 +2,9 @@
 A centralized service for analyzing images with vision-capable LLMs.
 """
 
+import asyncio
 import base64
+from pathlib import Path
 from typing import Any
 
 from framework.budget.context import BudgetContext, get_current_budget_context
@@ -103,8 +105,7 @@ class VisionAnalyzer:
     async def analyze_image_from_path(self, file_path: str, prompt: str, detail_level: str = "high") -> str:
         """Describe the image at ``file_path`` with a vision-capable LLM; raise ``VisionAnalysisError`` on failure."""
         try:
-            with open(file_path, "rb") as f:
-                image_bytes = f.read()
+            image_bytes = await asyncio.to_thread(Path(file_path).read_bytes)
             mime_type = get_image_mime_type(file_path)
         except (ValueError, OSError) as e:
             raise VisionAnalysisError("Could not read the image file for vision analysis") from e

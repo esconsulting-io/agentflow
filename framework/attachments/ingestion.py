@@ -283,13 +283,13 @@ async def ingest_file(
         raise ValueError("tenant is required for attachment ingestion")
 
     # Validate file exists
-    if not os.path.exists(file_path):
+    if not await asyncio.to_thread(os.path.exists, file_path):
         raise ValueError(f"File not found: {file_path}")
 
     # Validate file size before allocating parser/S3 work. This is the one
     # upload rejection boundary; parsed-content limits are represented on the
     # persisted attachment instead of rejecting the original.
-    file_size = os.path.getsize(file_path)
+    file_size = await asyncio.to_thread(os.path.getsize, file_path)
     if file_size > MAX_ATTACHMENT_FILE_SIZE_BYTES:
         raise ValueError(
             f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_ATTACHMENT_FILE_SIZE_BYTES / 1024 / 1024}MB)"
@@ -714,8 +714,7 @@ async def ingest_bytes(
     temp_dir = tempfile.mkdtemp(prefix="agentflow_save_as_file_")
     temp_path = os.path.join(temp_dir, f"{file_id}_{cleaned_filename}")
     try:
-        with open(temp_path, "wb") as fh:
-            fh.write(content_bytes)
+        await asyncio.to_thread(Path(temp_path).write_bytes, content_bytes)
 
         s3_service = get_s3_service(normalized_tenant)
         s3_key = await _upload_to_attachment_s3(

@@ -88,7 +88,7 @@ def fire_and_forget(
     return task
 
 
-async def drain_background_tasks(*, timeout: float = 10.0) -> None:
+async def drain_background_tasks(*, timeout: float = 10.0) -> None:  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
     """Wait for all in-flight fire_and_forget tasks to complete.
 
     Called from the application shutdown lifespan so a rolling deploy

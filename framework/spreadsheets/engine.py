@@ -11,6 +11,8 @@ from pydantic import ValidationError
 from framework.spreadsheets.models import CalculationSnapshot, WorkbookInput
 
 _CALCULATIONS = asyncio.Semaphore(2)
+# Worker subprocesses run from the repository root so `-m framework...` resolves.
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
 
 
 class SpreadsheetCalculationError(ValueError):
@@ -30,7 +32,7 @@ async def prepare_spreadsheet(content: dict) -> dict:
             sys.executable,
             "-m",
             "framework.spreadsheets.worker",
-            cwd=str(Path(__file__).resolve().parents[2]),
+            cwd=_REPO_ROOT,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

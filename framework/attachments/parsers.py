@@ -5,6 +5,7 @@ Every parser implements ``FileParser``: ``parse`` returns a preview bounded by
 ``parse_full`` returns the complete text where the format allows it.
 """
 
+import asyncio
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -253,7 +254,7 @@ class ImageParser:
     async def parse(self, file_path: str) -> dict[str, Any]:
         file_name = Path(file_path).name
         try:
-            file_size = Path(file_path).stat().st_size
+            file_size = (await asyncio.to_thread(Path(file_path).stat)).st_size
             image_metadata = await inspect_image_file_async(
                 file_path,
                 max_file_size=MAX_ATTACHMENT_FILE_SIZE_BYTES,

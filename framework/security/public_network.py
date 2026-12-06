@@ -17,7 +17,7 @@ async def connect_public_tcp(
     timeout_error: type[Exception],
     host: str,
     port: int,
-    timeout: float | None,
+    timeout: float | None,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
     local_address: str | None,
     socket_options: Iterable[SocketOption] | None,
 ) -> _Stream:

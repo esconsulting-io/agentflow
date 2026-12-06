@@ -59,6 +59,8 @@ NativeReader = Literal[
 # A contended semaphore holds its event loop. Weak values avoid retaining a closed loop through that back-reference.
 _CAPACITY: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
 logger = get_logger()
+# The parser worker runs from the repository root so `-m framework...` resolves.
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
 
 
 class NativeDocumentParseError(ValueError):
@@ -87,7 +89,7 @@ async def _run_native_parser_admitted(
     payload = json.dumps(
         {
             "reader": reader,
-            "path": str(Path(file_path).absolute()),
+            "path": str(Path(file_path).absolute()),  # noqa: ASYNC240  # ASYNC-1: reads cwd only, no file I/O
             "options": options,
             "package_max_bytes": MAX_EXPANDED_PACKAGE_BYTES if package_max_bytes is None else package_max_bytes,
         },
@@ -105,7 +107,7 @@ async def _run_native_parser_admitted(
             str(result_path),
             str(settings.DOCUMENT_PARSER_CPU_SECONDS),
             str(settings.DOCUMENT_PARSER_MEMORY_MB),
-            cwd=str(Path(__file__).resolve().parents[2]),
+            cwd=_REPO_ROOT,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
@@ -243,7 +245,7 @@ async def run_native_binary_job(
                 or set(receipt) != {"size", "sha256"}
                 or type(receipt["size"]) is not int
                 or not 0 < receipt["size"] <= output_limit
-                or Path(output.name).stat().st_size != receipt["size"]
+                or (await asyncio.to_thread(Path(output.name).stat)).st_size != receipt["size"]
             ):
                 raise NativeDocumentParseError("Document parser returned invalid binary output.")
 

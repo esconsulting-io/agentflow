@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass
 import inspect
@@ -376,7 +377,7 @@ async def download_slack_file_to_path(
         headers=_auth_headers(bearer_token),
         max_size_bytes=max_size_bytes,
     )
-    destination.write_bytes(content)
+    await asyncio.to_thread(destination.write_bytes, content)
 
 
 async def ingest_slack_file(

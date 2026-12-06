@@ -134,7 +134,7 @@ class BatchJobBackgroundCapacity:
         """Wait for a slot under the same fair admission as new jobs, then hold it with ``lease`` again."""
         if lease._owner is not self or lease._released or not lease._suspended:
             raise RuntimeError("Only a suspended batch job capacity lease can resume")
-        while not self._admit(tenant=lease._tenant, operation=lease._operation):
+        while not self._admit(tenant=lease._tenant, operation=lease._operation):  # noqa: ASYNC110  # ASYNC-1: fair-turn admission is re-evaluated on each poll
             await asyncio.sleep(RESUME_POLL_SECONDS)
         lease._token = next(self._next_token)
         lease._suspended = False
