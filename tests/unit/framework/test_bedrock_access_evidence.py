@@ -236,6 +236,8 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
         return client
 
     monkeypatch.setattr("boto3.client", create_client)
+    # Stubber serves responses in order, so check the targets one at a time.
+    monkeypatch.setattr("framework.llm.providers.bedrock_access._BEDROCK_FOUNDATION_ACCESS_CONCURRENCY", 1)
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(
         auth_mode="aws_credentials",

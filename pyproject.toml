@@ -358,8 +358,10 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["framework", "app", "tools"]
+source = ["framework", "app", "tools", "agents", "artifacts", "connection_providers"]
 omit = ["*/tests/*", "*/__pycache__/*"]
+# Repo-relative paths, so shard data combines across runners and lcov SF: paths match the diff.
+relative_files = true
 
 [tool.coverage.report]
 show_missing = true

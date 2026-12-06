@@ -291,10 +291,14 @@ jobs:
           CI_UNIT_SHARD_INDEX: ${{ strategy.job-index }}
           CI_UNIT_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/unit-${{ matrix.shard_number }}
+          # Pull requests collect line coverage for Bugspray's merge risk check; the test job combines it.
+          COVERAGE_FILE: test-reports/unit-${{ matrix.shard_number }}/.coverage
+          CI_COVERAGE_ARGS: ${{ github.event_name == 'pull_request' && '--cov --cov-report=' || '' }}
         run: |
           mkdir -p "$CI_REPORT_DIR"
           echo "$CI_UNIT_SHARD_TOTAL" > "$CI_REPORT_DIR/unit-shard-total"
-          uv run bash scripts/run_ci_tests.sh
+          # shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
+          uv run bash scripts/run_ci_tests.sh $CI_COVERAGE_ARGS
 
       - name: Upload unit shard reports
         if: always()
@@ -375,10 +379,13 @@ jobs:
           CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
           CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}
+          COVERAGE_FILE: test-reports/serial-${{ matrix.shard_number }}/.coverage
+          CI_COVERAGE_ARGS: ${{ github.event_name == 'pull_request' && '--cov --cov-report=' || '' }}
         run: |
           mkdir -p "$CI_REPORT_DIR"
           echo "$CI_SERIAL_SHARD_TOTAL" > "$CI_REPORT_DIR/serial-shard-total"
-          uv run bash scripts/run_ci_tests.sh
+          # shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
+          uv run bash scripts/run_ci_tests.sh $CI_COVERAGE_ARGS
 
       - name: Upload serial shard reports
         if: always()
@@ -494,6 +501,47 @@ jobs:
           python -I scripts/merge_ci_junit.py \
             --output test-reports/pytest-junit.xml \
             "${junit_reports[@]}"
+
+      # Bugspray's merge risk check reads changed-line coverage from an artifact named bugspray-coverage
+      # holding lcov.info at its root, uploaded by a pull_request run for the head SHA. Best effort:
+      # coverage problems never fail the test job.
+      - name: Combine shard coverage
+        id: coverage
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          coverage_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "coverage"))')
+          python -m pip install --quiet --disable-pip-version-check "coverage==${coverage_version}"
+          mapfile -t data_files < <(find test-reports/shards -name .coverage -type f | sort)
+          if (( ${#data_files[@]} == 0 )); then
+            echo "::warning::No shard coverage data found; skipping the bugspray-coverage artifact."
+            exit 1
+          fi
+          echo "Combining ${#data_files[@]} shard coverage files."
+          python -m coverage combine --keep --data-file=.coverage "${data_files[@]}"
+          python -m coverage lcov --data-file=.coverage --ignore-errors -o lcov.info
+          if grep -q '^SF:/' lcov.info; then
+            echo "::warning::lcov.info has absolute SF paths; Bugspray needs repo-relative paths."
+            exit 1
+          fi
+          lcov_bytes=$(wc -c < lcov.info)
+          echo "lcov.info: $(grep -c '^SF:' lcov.info) files, ${lcov_bytes} bytes"
+          if (( lcov_bytes > 16 * 1024 * 1024 )); then
+            echo "::warning::lcov.info exceeds Bugspray's 16 MiB limit."
+            exit 1
+          fi
+
+      - name: Upload coverage for Bugspray merge risk
+        if: always() && steps.coverage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: bugspray-coverage
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Publish test summary
         if: always()
